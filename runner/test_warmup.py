@@ -1,9 +1,13 @@
 import asyncio
+import json
 import random
+import re
 from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote
 
 import pytest
 
+import region
 import warmup
 from test_actions import ENGINE, b  # noqa: F401  (b is the shared hidden browser)
 from test_actions import pytestmark as needs_browser
@@ -81,12 +85,17 @@ def test_skip_result_filters_risky_links():
     assert not warmup.SKIP_RESULT.search("https://en.wikipedia.org/wiki/Salzburg")
 
 
-def test_search_engine_order_follows_the_profile_with_fallbacks():
-    s = warmup.Session(None, {"search_engine": "bing", "seed": 1})
+def test_search_engine_order_follows_the_profile_then_the_person_then_the_country():
+    google = {**warmup.persona(1), "engine": "google"}
+    s = warmup.Session(None, {"search_engine": "bing", "seed": 1, "persona": google})
     assert s.engines == ["bing", "google", "duckduckgo"]
     s.drop_engine("bing", "refused")
-    assert s.engines[0] == "google" and s.search_ok
-    assert warmup.Session(None, {"search_engine": "yahoo"}).engines[0] == "google"  # unknown -> Google first
+    assert s.engines[0] == "google" and s.search_ok and s.stats["search_refused"] == 1
+    assert warmup.Session(None, {"search_engine": "yahoo", "persona": google}).engines[0] == "google"  # unknown -> the person's own
+    # A profile left on Google searches with what its person uses; one whose engine was changed keeps that.
+    assert warmup.engine_order("google", "bing", {"google": 0.8, "bing": 0.2}) == ["bing", "google", "duckduckgo"]
+    assert warmup.engine_order("duckduckgo", "bing", {"google": 0.8, "bing": 0.2}) == ["duckduckgo", "google", "bing"]
+    assert warmup.engine_order(None, None, {"nothing we drive": 1.0}) == ["google", "bing", "duckduckgo"]
 
 
 def test_engine_internal_links_are_not_results():
@@ -94,6 +103,321 @@ def test_engine_internal_links_are_not_results():
     assert warmup.internal("https://www.bing.com/videos/search?q=x")
     assert not warmup.internal("https://www.bing.com/ck/a?!&&p=abc&u=a1aHR0cHM")
     assert not warmup.internal("https://www.espn.com/soccer/match")
+    # Google's newer click-through hides where it leads; it is a result all the same. Naver's ad addresses are not.
+    assert not warmup.internal("https://www.google.com/goto?url=CAESYQHEIkXX&gsessionid=Y1")
+    assert warmup.internal("https://ader.naver.com/v1/abc") and warmup.internal("https://search.yahoo.co.jp/search?p=x")
+
+
+def test_a_person_searches_with_an_engine_their_country_uses_and_masq_can_drive():
+    picks = lambda country, lang: {warmup.persona(s, country, lang)["engine"] for s in range(1, 300)}
+    assert picks("JP", "ja") == {"google", "bing", "yahoo_jp"} and "naver" in picks("KR", "ko") and "seznam" in picks("CZ", "cs")
+    assert picks("RU", "ru") <= {"google", "bing"}, "Yandex isn't driven: how its results page marks ads couldn't be checked"
+    assert warmup.engine_order("google", "naver", region.pack("KR")["engines"])[:2] == ["naver", "google"]
+    for name, eng in warmup.ENGINES.items():
+        assert {"name", "home", "box", "done", "results", "ads"} <= set(eng), name
+        assert any(h in eng["home"] for h in warmup.ENGINE_HOSTS), f"{name}: its own pages would be taken for results"
+
+
+def run(work):
+    """Runs a coroutine on a loop of its own, leaving the main thread's loop as it was for the browser tests."""
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(work)
+    finally:
+        loop.close()
+
+
+# ---- who the profile is, where it lives ---------------------------------------------------------------
+
+def test_a_persona_has_the_tastes_of_its_country_and_keeps_them():
+    gr = warmup.persona(48213, "GR", "el")
+    assert gr == warmup.persona(48213, "GR", "el")
+    assert gr["langs"] == ["el"] and gr["interests"][0] == "nation" and 3 <= len(gr["interests"]) <= 5
+    assert gr["city"] in region.pack("GR")["cities"] and set(gr["shops"]) <= set(region.pack("GR")["shops"]) and gr["shops"]
+    assert gr["engine"] in warmup.ENGINES and 4 <= gr["homes"] <= 8 and gr["upkeep_per_week"] in (2, 3)
+    # The habits are the seed's alone: the same person wherever the profile lives.
+    us = warmup.persona(48213, "US", "en")
+    assert {k: gr[k] for k in ("chronotype", "active_hours", "wpm", "session_minutes")} == {k: us[k] for k in ("chronotype", "active_hours", "wpm", "session_minutes")}
+    assert us["langs"][0] == "en" and us["shops"] != gr["shops"]
+    # Two people of one country don't follow the same things.
+    assert len({tuple(warmup.persona(s, "GR", "el")["interests"]) for s in range(500, 540)}) > 20
+
+
+def test_the_language_is_the_browsers_where_the_country_speaks_it_else_the_countrys():
+    assert warmup.persona(3, "IN", "hi")["langs"][0] == "hi" and warmup.persona(3, "IN", "en")["langs"][0] == "en"
+    # A country the engine's own table calls en-US: the person still reads Bulgarian, and some English.
+    assert warmup.persona(3, "BG", "en")["langs"] == ["bg", "en"]
+    swiss = {warmup.persona(s, "CH", "en")["langs"][0] for s in range(60)}
+    assert swiss == {"de", "fr", "it"}
+    # A country not in the list is never taken for the United States: it keeps its own code, and reads English.
+    nowhere = warmup.persona(3, "ZZ", "en")
+    assert nowhere["country"] == "ZZ" and nowhere["langs"] == ["en"] and nowhere["shops"] == [] and nowhere["city"] is None
+    assert warmup.persona(3, "ZZ", "fr")["langs"][0] == "fr", "and where its browser has a language of its own, it reads that"
+
+
+def test_where_a_profile_lives_without_an_exit_ip_lookup():
+    assert region.country_of("Europe/Athens", "en-US") == "GR"       # the time zone says where; the language is the browser's
+    assert region.country_of("Asia/Kolkata", "") == "IN"
+    assert region.country_of(None, "pt-BR") == "BR" and region.country_of("Nowhere/Land", "ja") == "US"
+    assert region.lang_of("el-GR") == "el" and region.lang_of(None) == "en"
+
+
+def test_country_packs():
+    gr, ru, sa, unknown = region.pack("GR"), region.pack("RU"), region.pack("SA"), region.pack("ZZ")
+    assert gr["langs"] == [["el", 1.0]] and gr["news"] == {"el": "GR:el"} and gr["music"] and gr["weekend"] == [5, 6] and gr["known"]
+    assert max(ru["engines"], key=ru["engines"].get) == "yandex" and sa["weekend"] == [4, 5]
+    assert unknown["langs"] == [["en", 1.0]] and not unknown["known"] and unknown["engines"]["google"] > 0.8
+    assert len(region.data()["countries"]) > 200
+    assert region.phrases("es", "ES")["weather"] == "el tiempo" and region.phrases("es", "MX")["weather"] == "clima"
+    assert region.phrases("el", "GR")["recipe"] == "συνταγή" and region.phrases("xx", "ZZ") == {}
+    for lang, words in region.data()["phrases"].items():           # nothing in the packs is what the filter leaves out
+        assert not any(region.blocked(w) for w in words.values()), lang
+
+
+@pytest.mark.parametrize("text", ["XHamster", "online casino bonus", "Novibet", "στοίχημα σήμερα", "bet365 login", "poker rules", "ставки на спорт"])
+def test_the_filter_leaves_out_adult_and_gambling_words(text):
+    assert region.blocked(text)
+
+
+@pytest.mark.parametrize("url", ["https://www.novibet.gr", "https://bet365.com/x", "https://www.stoiximan.gr/live", "https://some.site/casino/slots",
+                                 "https://xhamster.com", "https://sportingbet.com", "https://1xbet.com", "https://site.gr/pornstar"])
+def test_the_filter_leaves_out_adult_and_gambling_sites(url):
+    assert region.blocked_url(url)
+
+
+@pytest.mark.parametrize("url", ["https://www.gazzetta.gr", "https://www.in.gr/sports", "https://www.bbc.co.uk/news", "https://el.wikipedia.org/wiki/Αθήνα",
+                                 "https://www.skroutz.gr/c/40/kinhta-thlefwna.html", "https://www.youtube.com/watch?v=abc"])
+def test_the_filter_lets_ordinary_sites_through(url):
+    assert not region.blocked_url(url) and not region.blocked("Παναθηναϊκός: Η δωδεκάδα των πρασίνων")
+
+
+NEWS = """<rss><channel><title>Sport</title>
+<item><title>Παναθηναϊκός: Η δωδεκάδα των πρασίνων για το παιχνίδι - Gazzetta</title><link>https://news.google.com/rss/articles/1</link><source url="https://www.gazzetta.gr">Gazzetta</source></item>
+<item><title>Ολυμπιακός - ΑΕΚ: Η μέρα του ντέρμπι - SPORT24</title><source url="https://www.sport24.gr/">SPORT24</source></item>
+<item><title>Αποδόσεις για το ντέρμπι - Novibet</title><source url="https://www.novibet.gr">Novibet</source></item>
+<item><title>Highlights - YouTube</title><source url="https://www.youtube.com">YouTube</source></item>
+<item><title>Κλέι Τόμπσον: Τρίτος όλων των εποχών - In.gr</title><source url="https://www.in.gr">In.gr</source></item>
+<item><title>Άλλο ένα από το In.gr - In.gr</title><source url="https://www.in.gr">In.gr</source></item></channel></rss>"""
+
+
+def test_reading_the_local_lists():
+    news = region.parse_news(NEWS)
+    assert [n["source"] for n in news] == ["Gazzetta", "SPORT24", "YouTube", "In.gr", "In.gr"], "the betting site is left out"
+    assert news[0] == {"title": "Παναθηναϊκός: Η δωδεκάδα των πρασίνων για το παιχνίδι", "source": "Gazzetta", "url": "https://www.gazzetta.gr"}
+    assert region.parse_news("not xml") == [] and region.parse_news(None) == []
+    top = json.dumps({"items": [{"articles": [
+        {"project": "en.wikipedia", "article": "Main_Page"}, {"project": "el.wikipedia", "article": "Μάικλ_Κέιν"},
+        {"project": "en.wikipedia", "article": "File:Sign.svg"}, {"project": "en.wikipedia", "article": "Michael_Caine"},
+        {"project": "el.wikipedia", "article": "XHamster"}, {"project": "el.wiktionary", "article": "λέξη"}]}]})
+    assert region.parse_wiki_top(top, ["el"]) == [{"title": "Μάικλ Κέιν", "url": "https://el.wikipedia.org/wiki/%CE%9C%CE%AC%CE%B9%CE%BA%CE%BB_%CE%9A%CE%AD%CE%B9%CE%BD", "lang": "el"}]
+    assert [a["title"] for a in region.parse_wiki_top(top, ["el", "en"])] == ["Μάικλ Κέιν", "Michael Caine"]
+    music = json.dumps({"feed": {"results": [{"artistName": "LEX & Sin Laurent", "name": "BLACKOUT"}, {"artistName": "Cheema Y, Gur Sidhu", "name": "Louie V (feat. Gurlez Akhtar)"}]}})
+    assert region.parse_music(music) == [{"artist": "LEX", "song": "BLACKOUT"}, {"artist": "Cheema Y", "song": "Louie V"}]
+    assert region.parse_suggest('["καιρός",["καιρός αθήνα","καιρός θεσσαλονίκη","casino καιρός","x"]]') == ["καιρός αθήνα", "καιρός θεσσαλονίκη"]
+    assert region.parse_suggest("") == [] and region.parse_suggest('{"no": "list"}') == [] and region.parse_trends("<rss><channel><item><title> ντέρμπι </title></item></channel></rss>") == ["ντέρμπι"]
+
+
+def test_a_headline_becomes_what_someone_would_type():
+    rng = random.Random(4)
+    assert region.headline_query("Παναθηναϊκός: Η δωδεκάδα των πρασίνων για το παιχνίδι", rng) == "παναθηναϊκός"
+    assert region.headline_query("LIVE: Ελλάδα Κ17 – Σενεγάλη Κ17", rng) == "ελλάδα κ17"
+    assert region.headline_query("Kuka on vuoden urheilija? Äänestä suosikkiasi | Urheilu", rng).startswith("kuka on vuoden")
+    q = region.headline_query("A town switches its street lights to something new this winter", rng)
+    assert 3 <= len(q.split()) <= 5 and q.startswith("a town switches")
+    assert 6 <= len(region.headline_query("東京都心で今季初の積雪を観測気象庁が発表", rng)) <= 12, "a script without spaces: its first characters"
+
+
+def test_home_sites_are_local_papers_and_stay_the_same_for_a_person():
+    pools = {"sports": region.parse_news(NEWS)}
+    homes = region.pick_homes(pools, 5, 99)
+    assert homes == region.pick_homes(pools, 5, 99)
+    assert {warmup.site_of(h["url"]) for h in homes} == {"gazzetta.gr", "sport24.gr", "in.gr"}, "no video site, no betting site"
+    assert homes[0]["topic"] == "sports" and all(h["name"] for h in homes)
+    # A list that was searched for holds shops and other countries' papers too: only the country's own sites that ran
+    # more than one story are chosen, however few.
+    mixed = {"nation": [{"title": "t", "source": s, "url": f"https://{s}"} for s in ("a.dk", "a.dk", "b.dk", "b.dk", "shop.dk", "vg.no", "vg.no", "nrk.no", "foreign.com")]}
+    assert {warmup.site_of(h["url"]) for h in region.pick_homes(mixed, 6, 1, own=".dk")} == {"a.dk", "b.dk"}
+    assert region.pick_homes(mixed, 6, 1, own=".se") == [], "none of its own: none, not a neighbour's"
+    assert len(region.pick_homes(mixed, 6, 1)) == 6
+
+
+def test_the_local_lists_are_fetched_once_each_and_a_missing_one_is_named():
+    asked = []
+
+    async def fetch(url):
+        asked.append(url)
+        return NEWS if "topic/SPORTS" in url else '["x",["x one","x two"]]' if "complete/search" in url else None
+
+    async def go():
+        f = region.Feeds(fetch, "GR", ["el"], random.Random(1))
+        assert len(await f.news("sports")) == 5 and len(await f.news("sports")) == 5 and await f.news("health") == []
+        assert await f.music() == [] and await f.trends() == [] and await f.wiki() == []
+        assert await f.suggest("x") == ["x one", "x two"] and await f.suggest("x") == ["x one", "x two"]
+        return f
+    f = run(go())
+    assert f.thin == ["health news", "the music chart", "trending searches", "Wikipedia's most read"]
+    assert len([u for u in asked if "topic/SPORTS" in u]) == 1 and len([u for u in asked if "complete/search" in u]) == 1
+    assert "topic/SPORTS?hl=el&gl=GR&ceid=GR:el" in asked[0]
+
+
+def asked_for(url):
+    return unquote(url).split("q=")[1].split("&")[0]
+
+
+def searched(*hosts):
+    return "<rss><channel>" + "".join(f'<item><title>Story {i} - {h}</title><source url="https://{h}">{h}</source></item>' for i, h in enumerate(hosts)) + "</channel></rss>"
+
+
+def test_a_country_without_a_news_edition_is_asked_for_the_news_under_its_own_ending():
+    async def fetch(url):
+        return None
+    dk = region.Feeds(fetch, "DK", ["da"], random.Random(1))
+    urls = dk.news_searches("sports", "da")
+    assert dk.news_url("sports", "da") is None and [asked_for(u) for u in urls] == ["sport site:dk when:7d", "site:dk when:7d"]
+    assert "hl=da&gl=DK&ceid=DK:da" in urls[0]
+    assert "hl=es-419&gl=EC&ceid=EC:es-419" in region.Feeds(fetch, "EC", ["es"], random.Random(1)).news_searches("nation", "es")[0]
+    # A language with no word here: the ending alone.
+    assert [asked_for(u) for u in region.Feeds(fetch, "AD", ["ca"]).news_searches("nation", "ca")] == ["site:ad when:7d"]
+    # No web of its own to search (Kosovo has no ending, the world uses Tonga's and Belize's): a city, where one is
+    # known, and nothing by ending. A country nothing is known about: nothing.
+    xk = [asked_for(u) for u in region.Feeds(fetch, "XK", ["sq"], random.Random(1)).news_searches("nation", "sq")]
+    assert len(xk) == 1 and re.fullmatch(r"lajme .+ when:3d", xk[0]) and "site:" not in xk[0]
+    assert region.Feeds(fetch, "TO", ["en"]).news_searches("nation", "en") == [] and region.Feeds(fetch, "ZZ", ["en"]).news_searches("sports", "en") == []
+    assert "site:" not in asked_for(region.Feeds(fetch, "BZ", ["en"], random.Random(1)).news_searches("nation", "en")[0])
+
+
+def test_the_news_of_a_country_without_an_edition_is_only_what_its_own_ending_finds():
+    def feeds(answers, asked):
+        async def fetch(url):
+            asked.append(asked_for(url))
+            return answers.get(asked[-1])
+        return region.Feeds(fetch, "DK", ["da"], random.Random(1))
+
+    local, few = [f"avis{i}.dk" for i in range(12)], ["dr.dk", "tv2.dk"]
+    # The word finds enough: nothing else is asked.
+    asked = []
+    got = run(feeds({"sport site:dk when:7d": searched(*local)}, asked).news("sports"))
+    assert len(got) == 12 and asked == ["sport site:dk when:7d"]
+    # The word finds too few: the ending alone is asked too, and the longer list is the one kept.
+    asked = []
+    got = run(feeds({"sport site:dk when:7d": searched(*few), "site:dk when:7d": searched(*local)}, asked).news("sports"))
+    assert len(got) == 12 and asked == ["sport site:dk when:7d", "site:dk when:7d"]
+    asked = []
+    got = run(feeds({"sport site:dk when:7d": searched(*few)}, asked).news("sports"))
+    assert [n["source"] for n in got] == few and len(asked) == 2
+    # Nothing under the ending: no list, named as missing; no city is asked, whose papers could be a neighbour's.
+    asked = []
+    f = feeds({}, asked)
+    assert run(f.news("sports")) == [] and len(asked) == 2 and all("site:dk" in q for q in asked) and f.thin == ["sports news"]
+
+
+# ---- when it browses ----------------------------------------------------------------------------------
+
+def test_the_build_starts_gently_and_days_off_start_later():
+    start = datetime(2026, 11, 30, 5, 0, tzinfo=timezone.utc)                  # a Monday, before anyone's hours
+    for seed in range(200, 230):
+        p = warmup.persona(seed, "DE")
+        sessions = warmup.plan_schedule(seed, 14, "Europe/Berlin", start, random.Random(seed), country="DE")
+        by_day = {}
+        for s in sessions:
+            by_day.setdefault(s["day"], []).append(s)
+        assert len(by_day[1]) == 1 and len(by_day.get(2, [])) <= 1 and max(by_day) <= 14
+        assert all(len(v) <= p["max_sessions_per_day"] for v in by_day.values())
+        lo = p["active_hours"][0]
+        for s in sessions:
+            local = datetime.fromisoformat(s["at"]).astimezone(ZoneInfo("Europe/Berlin"))
+            if local.weekday() >= 5:
+                assert local.hour >= lo + p["weekend_late"] or lo + p["weekend_late"] > p["active_hours"][1] - 3, (seed, local)
+    longer = [len(warmup.plan_schedule(s, 21, "Europe/Berlin", start, random.Random(s))) for s in range(40)]
+    shorter = [len(warmup.plan_schedule(s, 7, "Europe/Berlin", start, random.Random(s))) for s in range(40)]
+    assert sum(longer) > 2.2 * sum(shorter)
+
+
+def test_upkeep_is_two_or_three_short_sessions_a_week_on_different_days():
+    born = datetime(2026, 11, 1, 9, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 11, 16, 9, 0, tzinfo=timezone.utc)
+    for seed in range(300, 330):
+        p = warmup.persona(seed, "GR")
+        got = warmup.plan_upkeep(seed, "Europe/Athens", start, random.Random(seed), country="GR", born=born)
+        assert len(got) == warmup.UPKEEP_WEEKS * p["upkeep_per_week"] and all(s["upkeep"] and 4 <= s["minutes"] <= 20 for s in got)
+        days = [datetime.fromisoformat(s["at"]).astimezone(ZoneInfo("Europe/Athens")) for s in got]
+        assert len({d.date() for d in days}) == len(days), "never two on a day"
+        assert all(start < d for d in days) and days[-1] - start < timedelta(days=7 * warmup.UPKEEP_WEEKS + 2)
+        lo, hi = p["active_hours"]
+        assert all(lo <= d.hour < hi or (d.hour == hi and d.minute == 0) for d in days)
+        assert got[0]["day"] >= 16 and [s["day"] for s in got] == sorted(s["day"] for s in got), "days count on from the day the warm-up began"
+
+
+def test_what_a_session_holds_follows_the_hour_and_the_day():
+    p = warmup.persona(5, "GR")
+    monday = datetime(2026, 11, 30)
+    morning, m = warmup.sitting(monday.replace(hour=8), [5, 6], p)
+    evening, e = warmup.sitting(monday.replace(hour=21), [5, 6], p)
+    midday, d = warmup.sitting(monday.replace(hour=14), [5, 6], p)
+    assert "morning" in morning and "evening" in evening and midday == "daytime"
+    assert m["home"] > d["home"] > e["home"] and e["video"] > d["video"] > m["video"] and d["search"] > m["search"]
+    off, o = warmup.sitting(monday.replace(day=5, month=12, hour=14), [5, 6], p)          # a Saturday
+    assert "day off" in off and o["video"] > d["video"] and o["shop"] > d["shop"]
+    friday, f = warmup.sitting(monday.replace(day=4, month=12, hour=14), [4, 5], p)       # Friday is a day off in Saudi Arabia
+    assert "day off" in friday
+
+
+def test_cookie_kinds():
+    cookies = [{"domain": ".google.com"}, {"domain": "www.youtube.com"}, {"domain": ".doubleclick.net"}, {"domain": ".skroutz.gr"}, {"domain": "www.in.gr"}]
+    assert warmup.cookie_families(cookies, ["skroutz.gr"]) == ["search", "video", "advertising", "shopping"]
+    assert warmup.cookie_families([{"domain": ".facebook.com"}], []) == ["social"] and warmup.cookie_families([], []) == []
+
+
+def fake_feeds(monkeypatch):
+    """The country's lists without the network: a sport section, a chart, a few suggestions."""
+    async def fetch(self, url):
+        if "news.google.com" in url:
+            return NEWS
+        if "complete/search" in url or "duckduckgo.com/ac" in url:
+            typed = __import__("urllib.parse").parse.unquote(url.split("q=")[1]).strip()
+            return json.dumps([typed, [f"{typed} {w}" for w in ("σήμερα", "αύριο", "τώρα", "live", "νέα", "πρόγραμμα")]])
+        if "marketingtools.apple.com" in url:
+            return json.dumps({"feed": {"results": [{"artistName": f"Artist {i}", "name": f"Song {i}"} for i in range(40)]}})
+        return None
+    monkeypatch.setattr(warmup.Session, "fetch", fetch)
+
+
+def test_home_sites_of_a_country_without_a_news_edition_are_its_own_papers(monkeypatch):
+    """Denmark's lists are searched for, and a search for "sport" finds Norway's papers too."""
+    papers = [("www.vg.no", "VG"), ("www.dagbladet.no", "Dagbladet"), ("www.nrk.no", "NRK"), ("www.aftenposten.no", "Aftenposten"), ("www.tv2.no", "TV 2"),
+              ("politiken.dk", "Politiken"), ("www.dr.dk", "DR"), ("jyllands-posten.dk", "Jyllands-Posten"), ("www.bt.dk", "B.T.")]
+    items = "".join(f'<item><title>Nyhed {i} - {name}</title><source url="https://{host}">{name}</source></item>' for i, (host, name) in enumerate(papers))
+
+    async def fetch(self, url):
+        return f"<rss><channel>{items}</channel></rss>" if "news.google.com" in url else None
+    monkeypatch.setattr(warmup.Session, "fetch", fetch)
+    assert not region.pack("DK")["news"]
+    s = warmup.Session(None, {"seed": 5, "country": "DK", "lang": "da", "persona": {**warmup.persona(5, "DK", "da"), "homes": 3}})
+    run(s.settle_homes())
+    assert len(s.homes) == 3 and all(warmup.site_of(h["url"]).endswith(".dk") for h in s.homes), s.homes
+    assert s.log[-1]["kind"] == "homes"
+    # Nothing but Norway's papers in the lists: no home sites, rather than a neighbour's.
+    items = "".join(f'<item><title>Nyhet {i} - {name}</title><source url="https://{host}">{name}</source></item>' for i, (host, name) in enumerate(papers[:5]))
+    s = warmup.Session(None, {"seed": 6, "country": "DK", "lang": "da", "persona": {**warmup.persona(6, "DK", "da"), "homes": 3}})
+    run(s.settle_homes())
+    assert s.homes == [] and not any(e["kind"] == "homes" for e in s.log)
+
+
+def test_two_people_of_one_country_look_up_different_things(monkeypatch):
+    fake_feeds(monkeypatch)
+
+    async def asks(seed):
+        s = warmup.Session(None, {"seed": seed, "country": "GR", "lang": "el"})
+        got = [await s.query() for _ in range(12)]
+        songs = {await s.video_query() for _ in range(12)}
+        return [q for q in got if q], songs
+    a, a_songs = run(asks(1001))
+    b, b_songs = run(asks(2002))
+    assert len(a) >= 8 and len(set(a)) == len(a), "nothing twice in a session"
+    assert len(set(a) & set(b)) <= len(a) // 2 and not any(region.blocked(q) for q in a + b)
+    # Each keeps to their own few artists of the country's chart.
+    artists = lambda songs: {q.split(" song")[0] for q in songs if q.startswith("artist")}
+    assert artists(a_songs) and artists(b_songs) and artists(a_songs) != artists(b_songs)
 
 
 # ---- a session in a real (hidden) browser: every bit of input is Masq's own hands ------------------
@@ -117,7 +441,7 @@ def test_a_session_reads_presses_and_types_with_the_hands_a_flow_uses(b, monkeyp
     async def go():
         page = await b.ctx.new_page()
         s = warmup.Session(b.ctx, {"seed": 43210, "minutes": 3, "engine": ENGINE, "profile": b.profile,
-                                   "persona": {**warmup.persona(43210), "wpm": 180, "read_fraction": 0.8}})
+                                   "persona": {**warmup.persona(43210), "wpm": 180, "read_fraction": 0.8, "depth": 0}})
         s.page = page
         try:
             b.server.hits.clear()
@@ -145,3 +469,169 @@ def test_a_session_reads_presses_and_types_with_the_hands_a_flow_uses(b, monkeyp
                 s.world.stop()
             await page.close()
     b.loop.run_until_complete(asyncio.wait_for(go(), 200))
+
+
+# ---- what a session does, on a local newspaper and search engine ------------------------------------------------
+
+NEVER = {"/ad-click", "/login", "/cart", "/subscribe", "/guide.pdf", "/casino/lamps", "/hit/AD", "/hit/SUBMIT", "/hit/CART"}
+
+
+def a_session(b, page, monkeypatch, minutes=4, **habits):
+    """A fast reader in Greece, on the local site: `seek` is its search engine, The Daily Lamp the paper it reads."""
+    import browse
+
+    fake_feeds(monkeypatch)
+    monkeypatch.setattr(browse, "READ_WPM", 2300.0)
+    monkeypatch.setitem(warmup.ENGINES, "seek", {"name": "Seek", "home": b.base + "/engine", "box": "input[name=q]", "done": ("/engine/search",),
+                                                 "results": "#res a.r", "ads": ".ads", "next": "#next"})
+    s = warmup.Session(b.ctx, {"seed": 43210, "minutes": minutes, "engine": ENGINE, "profile": b.profile, "country": "GR", "lang": "el",
+                               "homes": [{"url": b.base + "/paper", "name": "The Daily Lamp", "topic": "nation"}],
+                               "persona": {**warmup.persona(43210, "GR", "el"), "wpm": 2000, "read_fraction": 0.4, "homes": 1, "shops": [], **habits}})
+    s.page, s.engines = page, ["seek"]
+    b.server.hits.clear()
+    return s
+
+
+def finish(b, s, page):
+    async def go():
+        if s.world is not None:
+            s.world.stop()
+        for p in list(b.ctx.pages):
+            if p is not page and p.url.startswith(b.base + "/story"):
+                await p.close()
+        await page.close()
+    b.loop.run_until_complete(go())
+
+
+@needs_browser
+def test_a_search_opens_natural_results_only_and_is_asked_again_in_other_words(b, monkeypatch):
+    page = b.loop.run_until_complete(b.ctx.new_page())
+    s = a_session(b, page, monkeypatch, new_tab_chance=0.0, back_chance=1.0, refine_chance=1.0, depth=0.0)
+    try:
+        b.loop.run_until_complete(asyncio.wait_for(s.search("lamps"), 200))
+        searches = [e["detail"] for e in s.log if e["kind"] == "search"]
+        assert searches[0] == "Seek: lamps" and len(searches) >= 2 and searches[1].startswith("Seek: lamps "), searches
+        read = [u for u in s.visited if "/engine" not in u]
+        assert len(set(searches)) == len(searches) and s.stats["searches"] == len(searches), searches
+        assert len(read) >= 2 and all("/story?n=1" in u for u in read) and not any(e["kind"] == "error" for e in s.log), s.log
+        assert not NEVER & set(b.server.hits), b.server.hits
+        second = [e["url"] for e in s.log if e["kind"] == "search"][1]
+        assert "q=lamps+" in second and "lampslamps" not in second, "the new words were typed over the old ones"
+    finally:
+        finish(b, s, page)
+
+
+@needs_browser
+def test_an_engine_whose_page_shows_nothing_it_may_open_is_given_up_and_nothing_is_opened(b, monkeypatch):
+    """An engine with a check for what a natural result looks like: when its page changes, nothing passes the check,
+    so nothing is opened (never an ad), and after two such searches the session stops using it."""
+    page = b.loop.run_until_complete(b.ctx.new_page())
+    s = a_session(b, page, monkeypatch, new_tab_chance=0.0)
+    warmup.ENGINES["seek"]["keep"] = "(el) => false"
+    try:
+        b.loop.run_until_complete(asyncio.wait_for(s.search("lamps"), 120))
+        assert s.engines == ["seek"] and s.log[-1]["detail"] == "no natural results to open", s.log
+        b.loop.run_until_complete(asyncio.wait_for(s.search("desks"), 120))
+        assert s.engines == [] and not s.search_ok and "showed no natural results twice" in s.log[-1]["detail"], s.log
+        assert s.stats["search_refused"] == 0, "nothing refused the IP: the report isn't told it did"
+        assert not [u for u in s.visited if "/engine" not in u] and not any("/story" in h for h in b.server.hits), b.server.hits
+    finally:
+        finish(b, s, page)
+
+
+@needs_browser
+def test_results_are_opened_in_tabs_of_their_own_read_and_closed(b, monkeypatch):
+    page = b.loop.run_until_complete(b.ctx.new_page())
+    s = a_session(b, page, monkeypatch, new_tab_chance=1.0, back_chance=0.0, refine_chance=0.0, depth=0.0)
+    try:
+        before = len(b.ctx.pages)
+        b.loop.run_until_complete(asyncio.wait_for(s.search("lamps"), 200))
+        tabs = [e["url"] for e in s.log if e["kind"] == "tab"]
+        assert len(tabs) == 2 and len(set(tabs)) == 2 and all("/story?n=1" in u for u in tabs), s.log
+        assert len(b.ctx.pages) == before and s.page is page and "/engine/search" in page.url, "both tabs closed, back at the results"
+        assert not NEVER & set(b.server.hits), b.server.hits
+    finally:
+        finish(b, s, page)
+
+
+@needs_browser
+def test_a_home_site_is_read_from_its_front_page_into_its_stories(b, monkeypatch):
+    page = b.loop.run_until_complete(b.ctx.new_page())
+    s = a_session(b, page, monkeypatch)
+    try:
+        b.loop.run_until_complete(asyncio.wait_for(s.home(), 220))
+        kinds = [e["kind"] for e in s.log]
+        assert kinds[0] == "home" and "link" in kinds, s.log
+        stories = [e["url"] for e in s.log if e["kind"] == "link"]
+        assert all("/story?n=" in u for u in stories) and page.url == b.base + "/paper", (stories, page.url)
+        assert not (NEVER | {"/terms"}) & set(b.server.hits), b.server.hits       # no ad, no sign-in, no link that opens a tab
+        assert not s.can("home") and s.visited[0] == b.base + "/paper"
+        b.loop.run_until_complete(s.home())                                        # nothing left to look at in this session
+        assert [e["kind"] for e in s.log] == kinds
+    finally:
+        finish(b, s, page)
+
+
+@needs_browser
+def test_a_reader_goes_on_to_another_page_of_the_site_and_comes_back(b, monkeypatch):
+    page = b.loop.run_until_complete(b.ctx.new_page())
+    s = a_session(b, page, monkeypatch, depth=1.0)
+
+    async def go():
+        await page.goto(b.base + "/story?n=1")
+        await s.read(12)
+    try:
+        b.loop.run_until_complete(asyncio.wait_for(go(), 150))
+        went = [e["url"] for e in s.log if e["kind"] == "link"]
+        assert went == [b.base + "/story?n=9"] and b.server.hits.count("/story") == 2, (b.server.hits, s.log)   # the link inside the story
+        assert page.url == b.base + "/story?n=1", page.url                       # and back to where it was
+        assert not NEVER & set(b.server.hits) and not any(e["kind"] == "error" for e in s.log), (b.server.hits, s.log)
+        # Someone who never goes deeper stays on the page.
+        b.server.hits.clear()
+        s.p["depth"] = 0
+        b.loop.run_until_complete(asyncio.wait_for(s.read(8), 60))
+        assert "/story" not in b.server.hits and [e["kind"] for e in s.log] == ["link"] and page.url == b.base + "/story?n=1"
+    finally:
+        finish(b, s, page)
+
+
+@needs_browser
+def test_a_bot_check_is_left_not_waited_on(b, monkeypatch):
+    from flow import FlowError
+
+    page = b.loop.run_until_complete(b.ctx.new_page())
+    s = a_session(b, page, monkeypatch)
+
+    async def go():
+        assert await s.goto(b.base + "/check", "visit"), "a check that passes by itself is waited for"
+        assert not await s.goto(b.base + "/wall", "visit") and s.stats["challenges"] == 1 and s.log[-1]["kind"] == "challenge"
+        world, flow = await s.kit()
+        with pytest.raises(FlowError) as e:                # met while following a link in the Browse step: no pause for a person
+            await world.landed(flow)
+        assert e.value.kind == "challenge"
+    try:
+        b.loop.run_until_complete(asyncio.wait_for(go(), 120))
+    finally:
+        finish(b, s, page)
+
+
+@needs_browser
+def test_a_whole_session_reports_what_it_did_and_closes_what_it_opened(b, monkeypatch):
+    page = b.loop.run_until_complete(b.ctx.new_page())
+    s = a_session(b, page, monkeypatch, minutes=2.5, new_tab_chance=0.5, back_chance=0.5, depth=0.5)
+    monkeypatch.setattr(warmup, "sitting", lambda *_a: ("a morning check", {"home": 1.0, "search": 1.0}))
+    try:
+        before = set(b.ctx.pages)
+        result = b.loop.run_until_complete(asyncio.wait_for(warmup.Session.run(s), 300))
+        kinds = [e["kind"] for e in result["log"]]
+        assert kinds[0] == "start" and kinds[-1] == "done" and "home" in kinds and "search" in kinds, kinds
+        assert "GR, reads el" in result["log"][0]["detail"]
+        stats = result["stats"]
+        assert stats["pages"] == len(result["visited"]) >= 3 and stats["sites"] == ["127.0.0.1"] and stats["searches"] >= 1
+        assert stats["refused"] == 0 and stats["challenges"] == 0 and isinstance(stats["cookies"], list)
+        assert re.fullmatch(r"\d{4}-\d\d-\d\d", stats["date"]), "the day it browsed on, by the profile's own clock"
+        assert result["homes"][0]["url"] == b.base + "/paper"
+        assert set(b.ctx.pages) == before, "its own tabs are closed, the profile's stay"
+        assert not NEVER & set(b.server.hits), b.server.hits
+    finally:
+        finish(b, s, page)

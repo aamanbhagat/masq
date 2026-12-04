@@ -123,8 +123,8 @@ you are looking at, and opens its settings. Change what you need and press **Sav
 1. The **…** menu of a row has: **Open Settings**, **Launch**, **Stop**, **Warm Up…** (Part 4),
    **Synchronize…** (Part 5), **Change Proxy…**, **Change Session ID** (gives a proxy username that has a
    session part, such as `sessid-0123`, a new value, so the proxy hands out a new IP; greyed out when the proxy
-   has no session part), **Change Seed…** (a new fingerprint: sites see a different browser), **Clear Data…**,
-   **Move to Group**, **Clone** (same settings, new seed, empty browser data) and **Delete…** (the browser data
+   has no session part), **Check Profile…** (2.5), **Change Seed…** (a new fingerprint: sites see a different
+   browser), **Clear Data…**, **Back Up…** (2.6), **Move to Group**, **Clone** (same settings, new seed, empty browser data) and **Delete…** (the browser data
    goes to the Trash/Recycle Bin, so you can still recover it).
 
 ### 2.3 Work on many profiles at once
@@ -163,6 +163,77 @@ Also on the bar: **Move** (to a group) and **Change Session** (new proxy session
 3. **Reset everything**: deletes all browser data, as if the profile were new. The seed, proxy and settings stay.
 4. **Review…**: shows what will be removed and asks you to confirm. Nothing is removed before that.
 
+### 2.4 The proxy pool
+
+Keep your proxies in one place instead of pasting them profile by profile: **Proxies** in the sidebar.
+
+![The proxy pool](images/44-proxies.png)
+
+1. **Add Proxies**: paste them one per line, as your provider gives them (`socks5://user:pass@host:1080`,
+   `http://user:pass@host:8080`, or `host:port`). A line that isn't a proxy is named and nothing is added, so you
+   can fix it and try again. Proxies already in the pool are skipped. Each new proxy is checked at once.
+2. **What the check found**: the exit IP's **country**, the **exit IP**, the **speed** (how long the check took)
+   and **Working** or **Not answering** (point at it for the reason). **Check All** at the top checks every proxy
+   again, a few at a time.
+3. **Which profile uses it.** A profile uses a pool proxy by having its address.
+4. **Free to give out**: working proxies no profile uses. **Fill From Pool** in the **Change Proxy…** sheet (2.3)
+   hands them to the selected profiles, from any country or from one country; press **Save** there to keep them.
+5. **A mobile proxy** with a change-IP link. **Add Change-IP Link…** in the row's menu stores the link your
+   provider gives for a new IP; then **Change IP** (in the row's menu, and on the Network tab of a profile using
+   that proxy) opens the link, waits for the proxy to come back and checks it again, showing the old and new IP.
+   The link usually carries your provider's key: Masq never shows it in logs.
+6. **The row's menu**: **Check**, **Change IP**, **Add/Edit Change-IP Link…**, **Copy Address** and **Remove from
+   Pool** (takes it out of the pool only; profiles keep their address).
+
+Before every launch Masq makes sure the profile's proxy answers. If it doesn't, the browser isn't opened, so a
+profile never browses from your own IP by accident.
+
+### 2.5 Check a profile
+
+**Check Profile…** in a profile's menu, or on its Network tab (save first), opens a hidden, throwaway copy of the
+profile (same engine, fingerprint, proxy and location settings, empty browser data) and lists what sites see. The
+profile itself can be open meanwhile; nothing is added to its history. It takes up to a minute.
+
+![Checking a profile](images/45-profile-check.png)
+
+| Check | Passes when |
+|---|---|
+| Proxy | It answers. If it doesn't, nothing else is checked. |
+| IP | Sites see the proxy's exit IP, not this computer's. A different IP of the proxy's is a warning (rotating proxies do that; a signed-in profile is safer on a sticky session). |
+| Time zone | It is the time zone of the IP's location. |
+| Language | It is spoken where the IP is (English passes anywhere). |
+| WebRTC | It shows no public address other than the one sites already see. |
+| DNS | Names are looked up near the proxy, not by your own internet provider. Use a `socks5://` proxy if this fails. |
+
+1. A check that **passed**, with what was found.
+2. A **warning** (or a failure, in red), with what to do about it.
+3. **Check Again** runs it once more, after you fix something.
+
+Without a proxy, the check says so and judges the rest against your own connection.
+
+### 2.6 Back up, restore and move to another computer
+
+![Backing up a profile](images/47-backup.png)
+
+1. Choose **Back Up…** in a profile's **…** menu (on its row or its page). For several at once, tick them and
+   right-click one of them: the menu then acts on all the ticked profiles. Close them first: a browser changes
+   its files while it is open.
+2. Choose a **password** (8 characters or more) and type it twice (1), then **Choose Where to Save…** (2). Masq
+   writes one `.masqbackup` file with each profile's settings (seed, proxy, notes, tags, group), browser data
+   (cookies and sign-ins, history, site data; caches are left out, the browser rebuilds them), saved logins and
+   warm-up. The file is encrypted with your password: without it nobody can open it, Masq included, and there is
+   no way to recover a forgotten password.
+3. To restore, choose **Restore from Backup…** in the arrow beside **New Profile** (or on the empty profile list),
+   choose the file, type the password and press **Restore**. The profiles are made new beside the ones you have
+   (a name already used gets *(restored)* after it); their group is matched by name or made.
+4. After a restore Masq tells you what didn't come along: extensions that aren't on this computer (add them again
+   on the Extensions tab), and a warm-up that was running (it is paused: resume it once the proxy works there).
+
+On macOS and Windows, Chromium-based browsers lock cookies to the computer they were saved on. A backup restored on
+the same computer signs in as before; on another computer, only cookies saved with **Portable cookies** on
+(Compatibility tab) carry the sign-ins. The backup tells you which profiles have it off. Turn it on *before*
+signing in to the sites you want to move.
+
 ---
 
 ## Part 3. Profile settings, tab by tab
@@ -178,7 +249,7 @@ first. A profile that is open uses saved changes the next time it launches.
 ![Identity tab](images/07-profile-identity.png)
 
 1. **Profiles.** Back to the list.
-2. **Tabs.** Identity, Network, Hardware, Behavior, Compatibility, Extensions, Warm-up, Data. A dot on a tab
+2. **Tabs.** Identity, Network, Hardware, Behavior, Compatibility, Extensions, Warm-up, Logins, Data. A dot on a tab
    means it has unsaved changes.
 3. **Browser.** The engine. CloakBrowser and Clearcote need a key (each open profile takes one); AliasMode
    Chromium and Firefox are free. The card says whether it is installed or how big the download is.
@@ -205,6 +276,9 @@ first. A profile that is open uses saved changes the next time it launches.
    proxy). Sites compare these with your IP, so leave it on unless you have a reason.
 6. **Time zone and Language.** Set them by hand when Match the exit IP is off (`America/New_York`, `en-US`).
 7. **Unsaved changes** counter, 8. **Revert**, 9. **Save Changes**, 10. **Save and Launch**.
+
+Also on this tab: **Change IP** when the profile's proxy is a pool proxy with a change-IP link (2.4), and the
+**Check** panel with **Check Profile…** (2.5).
 
 ### 3.3 Hardware
 
@@ -242,14 +316,23 @@ first. A profile that is open uses saved changes the next time it launches.
 
 ![Extensions tab](images/12-profile-extensions.png)
 
-1. **Extensions.** Folders of unpacked Chrome extensions, loaded every launch. Type a path and **Add Path**, or
-2. **Choose Folder…**.
-3. **Launch arguments.** Extra Chromium switches such as `--disable-features=Translate`. For advanced use; a
+1. **Chrome Web Store.** Paste an extension's address from the store (or its 32-letter ID) and press **Add**.
+   Masq downloads it once into its own library and switches it on for this profile.
+2. **Your library.** Every extension added from the store, for every profile. Switch one on to load it in this
+   profile, off to stop. Adding a link that is already in the library downloads nothing. The **⋯** menu beside
+   an extension has **Update** (fetches the store's newest version into the same folder, so every profile keeps
+   it and its settings) and **Remove from Library…** (deletes it and takes it out of every profile). Close the
+   profiles whose browsers use an extension before updating or removing it.
+3. **Unpacked folders.** Your own unpacked Chrome extension folders, loaded every launch. Type a path and
+   **Add Path**, or
+4. **Choose Folder…**.
+5. **Launch arguments.** Extra Chromium switches such as `--disable-features=Translate`. For advanced use; a
    wrong switch can stop the browser from starting.
 
 ### 3.7 Warm-up tab
 
-See Part 4.
+Start a warm-up for this profile, or follow the one that is running: where it stands, what it has built, who the
+profile is, its schedule and what it did. See Part 4.
 
 ### 3.8 Data
 
@@ -262,40 +345,142 @@ See Part 4.
 5. **Clone**: a copy of the saved settings with a new seed and empty browser data.
 6. **Delete…**: the browser data goes to the Trash, so you can still recover it.
 
+### 3.9 Logins
+
+The accounts this profile signs in to, kept with it.
+
+![Logins tab](images/46-logins.png)
+
+1. **Add Login**: the **site** (its address, like `example.com`; `https://www.example.com/login` is kept as
+   `example.com`), the **username or email**, the **password**, the **2FA secret** and a **note**. The 2FA secret
+   is the line of letters and digits a site shows under "can't scan the code?" when you turn on an authenticator
+   app, or the `otpauth://` link inside its QR code. Nothing is stored until you press **Save**. One login per
+   site per profile.
+2. **Show** the password (it is dots until you ask).
+3. **Copy** the password.
+4. The **live 2FA code** and the seconds it has left. Click it to copy it.
+5. **…**: **Edit…** (a saved password or 2FA secret is kept unless you choose **Change or Remove**; left empty,
+   it is removed), **Copy Username** and **Delete…** (asks first).
+
+In flows: `{{ logins["example.com"].username }}`, `.password` and `.code` (the 2FA code at the moment it is read).
+Use them in *Type text*. Passwords and codes are shown as ••• in run logs and typed exactly.
+
+Passwords and 2FA secrets are stored encrypted. The key is kept in the macOS Keychain or the Windows Credential
+Manager (the first time, the system may ask whether Masq may use it: choose **Always Allow**); on Linux it is a
+file only your account can read. Deleting a profile deletes its logins. A backup (2.6) carries them.
+
 ---
 
 ## Part 4. Warm-up
 
-A new profile has no history, which some sites find suspicious. A **warm-up** browses like a person over a few
-days, in the profile's own local time, so the profile builds an ordinary history.
+A new profile has no history, which some sites find suspicious. A **warm-up** makes the profile a resident of the
+country its proxy exits in. For weeks it browses as someone living there does, in that country's language and at
+its own local hours, so the profile builds the history and cookies of an ordinary person from there. A Greek
+profile reads Greek news and hears Greek music; it never draws from another country's lists.
 
 **Start one:** tick profiles and press **Warm Up** (or a profile's menu → **Warm Up…**).
 
 ![Start a warm-up](images/15-warmup-sheet.png)
 
-1. **Length.** 3, 5 or 7 days. Sessions happen at the profile's local hours, 1 to 3 a day, with the odd day off.
-2. **Sites to visit (optional).** From day 3 the warm-up also visits these sites logged out, for example the
+1. **Build.** 7, 14 or 21 days; 14 unless you change it. Sessions happen at the profile's local hours, 1 to 3 a
+   day. It starts gently (one short session a day for the first two days), takes the odd day off, and on days off
+   it starts later and browses longer.
+2. **Upkeep.** On unless you switch it off. After the build, 2 or 3 short sessions a week keep the profile alive
+   for as long as you leave it on. Each session uses a license key while it runs.
+3. **Sites to visit (optional).** From day 3 the warm-up also visits these sites logged out, for example the
    platform you will use the profile on. Type an address and **Add Site**.
-3. **Start Warm-ups.** Each profile gets its own schedule. A license key is used only while a session runs.
+4. **Start Warm-ups.** Each profile gets its own person and its own schedule.
 
-What a warm-up does: searches local trending topics, reads articles at a natural pace, watches some videos and
-comes back to sites it saw before. **What it never does:** solve CAPTCHAs or bot checks (it leaves those sites),
-click ads, log in, sign up, fill in forms or buy anything.
+### 4.1 Who the profile becomes
 
-**Follow it** on the profile's Warm-up tab:
+Masq reads the country of the proxy's exit IP and gives the profile a person who lives there. The person is fixed
+by the profile's seed, so it is the same in every session, and two profiles in one country are two different
+people with different histories.
+
+- **Languages.** The country's own, by how many people there speak each: a profile in India reads Hindi or
+  English, one in Switzerland German, French or Italian.
+- **Interests.** The local news, plus two to four of: sport, entertainment, technology, world news, business,
+  health, science, cooking, travel, games, cars, fashion.
+- **Regular sites.** 4 to 8 of the country's own news sites, chosen in the first session from what that
+  country's papers are running. The profile keeps going back to them. Google News has an edition for 72 of the
+  209 countries. In the other 137 (Denmark and Croatia among them) Masq finds the sites by the country's own web
+  ending (.dk, .hr): they are always the country's own, but there can be fewer than four and not all are
+  newspapers. Eleven countries get no regular sites, because nothing local can be found that way: Kosovo,
+  Eritrea, Antigua and Barbuda, Belize, Laos, Somalia, Tonga, Samoa, St Vincent and the Grenadines, the British
+  Virgin Islands and the Turks and Caicos Islands.
+- **Shops.** One or two of the country's big online shops (known for 79 countries).
+- **Search engine.** Picked by how the country searches: Google, Bing, DuckDuckGo, Yahoo! JAPAN (Japan), Naver
+  (South Korea) or Seznam (Czechia). Yandex is not supported; profiles in Russia and its neighbours search with
+  Google or Bing.
+- **Music.** The country's own most-played chart decides what it watches on YouTube, and each profile keeps to a
+  few artists of its own.
+
+Masq knows 209 countries. A profile in a country it doesn't know still uses that country's own trending searches
+and Wikipedia list, in the browser's language.
+
+### 4.2 What a session does
+
+- **Goes to its regular sites:** the front page, then a story or two by the links on it.
+- **Looks something up:** a story from the news it follows, the weather where it lives, a recipe, a pastime, or
+  what the country is searching for. It opens a natural result, sometimes two in tabs of their own, and now and
+  then searches again in other words or goes on to the next page of results.
+- **Watches** one to three videos on YouTube.
+- **Looks round a shop:** its front page and a few of its pages. Never the basket.
+- **Reads Wikipedia:** something the country is reading that day.
+- **Visits your sites**, logged out, from day 3.
+
+A morning is mostly the regular sites; an evening or a day off has more video and more shops.
+
+**What it never does:** solve CAPTCHAs or bot checks (it leaves the site), click ads or sponsored results, log in,
+sign up, fill in forms, buy, post or download, or open adult or gambling pages.
+
+### 4.3 Follow it
+
+On the profile's Warm-up tab:
 
 ![The Warm-up tab](images/13-profile-warmup.png)
 
-1. **Progress.** Day and sessions done, the profile's time zone, language and exit IP, and when the next session
-   is (in their time and yours).
+1. **Where it stands.** The day of the build and the sessions done, and when the next session is (in their time
+   and yours). After the build the title reads *Keeping it up*.
 2. **Run Next Now.** Starts the next session at once.
 3. **Pause** the plan (resume it later), 4. **Stop** it.
-5. **Schedule.** Every session: day, time in the profile's zone, length, and whether it is Done, Planned or
-   Skipped (with why, such as "Masq was closed").
-6. **Activity.** What it did, most recent first: searches, visits, reads.
-7. A site that showed a bot check was **skipped**, never solved.
+5. **Upkeep.** Turn it off and the warm-up ends with its build; turn it on (also after the build has finished) and
+   it carries on from where it is.
+6. **What it has built.** The five things a profile needs before Masq calls it warmed, each with how much there is
+   and how much is needed:
 
-Masq must be open for sessions to run. The sidebar's **Warming up** list shows every profile with a plan.
+   | Needed | How much |
+   |---|---|
+   | Days browsed | 4 |
+   | Days since its first visit | 5 |
+   | Sites | 12 |
+   | Return visits (to a site it had been to in an earlier session) | 4 |
+   | Searches a search engine answered | 1 |
+
+   Under them: videos watched, how many sites have set cookies, bot checks met, refusals, and the kinds of cookie
+   it holds (search, video, advertising, social, shopping). When all five are met the profile gets the tag
+   **Warmed**; until then a note says what is still to come. Running out of days earns nothing by itself.
+7. **Who it is.** Where it lives, what it reads and follows, its search engine, its regular sites and shops, and
+   its habits.
+8. **Schedule.** The last few sessions and the next ones: day, time in the profile's zone, length, and whether it
+   is Done, Planned or Skipped (with why). **Show all** lists every session.
+
+Below the schedule, **Activity** lists what it did, most recent first: searches, visits, links followed, videos,
+and every bot check it walked away from.
+
+Good to know:
+
+- Masq must be open for sessions to run. A session more than three hours late is skipped, not run at an odd hour.
+- While you have the profile open, or a flow is using it, its session waits.
+- **If the IP is the problem, Masq says so.** When sites keep refusing the proxy's IP or putting bot checks in
+  front of it, or no search engine accepts it, a warning appears in *What it has built*. Warm-up cannot mend a
+  bad IP: try another proxy.
+- If the proxy's exit IP changes, the warm-up pauses and tells you. Three sessions in a row that cannot run (an
+  expired proxy, for example) pause it too, with the reason.
+- A build that ends before the profile is warmed says what is short. Turn on **Upkeep** to carry on from there.
+- SOCKS4 proxies are not supported by warm-up; use SOCKS5 or HTTP.
+
+The sidebar's **Warming up** list shows every profile with a plan.
 
 ---
 
@@ -371,7 +556,10 @@ Start and stop profiles and run flows from your own scripts, then drive the brow
 | Request | What it does |
 |---|---|
 | `GET /v1/profiles` | Lists profiles. |
-| `GET /v1/profiles/{id}` | One profile. |
+| `GET /v1/profiles/{id}` | One profile, with all its settings. |
+| `POST /v1/profiles` | Makes a profile. Body: any settings by their names in `GET` (`name`, `proxy`, `engine`, `group_id`, `tags`, `notes`, `timezone`, …); the rest are the defaults, with a new random seed. Answers `201` and the profile. An unknown name is refused with `400`. |
+| `PATCH /v1/profiles/{id}` | Changes only the settings in the body. An open browser uses them from its next launch. |
+| `DELETE /v1/profiles/{id}` | Closes it if it is open and deletes it; its browser data goes to the Trash. |
 | `POST /v1/profiles/{id}/start` | Launches it; the answer has `cdp_ws` (AliasMode Firefox has no CDP endpoint; run Masq flows in it instead). |
 | `POST /v1/profiles/{id}/stop` | Closes it. |
 | `GET /v1/flows` | Lists flows. |
@@ -579,6 +767,8 @@ to each element by itself), and neither is hovering to open a menu: add a Hover 
    ever closed).
 8. **Shared with every flow**: values every flow reads as `{{ globals.name }}`, such as a site address. Saved
    separately with **Save Shared Values**.
+
+A flow also reads the profile's saved logins (3.9) as `{{ logins["example.com"].password }}`; nothing to set up.
 
 ### 7.9 Data: different values for each profile
 
@@ -2323,6 +2513,7 @@ Anything inside `{{ }}` is worked out when the step runs. You can use it in almo
 | `attempt` | The attempt number inside a Retry (1, 2, 3…) |
 | `error.message`, `error.type`, `error.step` | Inside a Try's *If it fails* (the name you chose in *Put the error in*) |
 | `globals.<name>` | Values shared with every flow |
+| `logins["site"].username`, `.password`, `.code` | The profile's saved login for that site (3.9); `.code` is its 2FA code right now. Shown as ••• in logs |
 | `true`, `false`, `null` | Constants |
 
 **Functions**
@@ -2371,6 +2562,9 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 |---|---|
 | "All license keys are in use" | Each open CloakBrowser or Clearcote profile takes a key. Stop one, add keys in Settings → Licenses, or use AliasMode profiles (no key). |
 | A key shows *Invalid* | The server refused it (expired or wrong). Remove it and paste a valid one. |
+| *The profile wasn't opened* after a proxy message | Masq checks the proxy before every launch and doesn't open a profile whose proxy doesn't answer. Fix or change the proxy (Proxies page, **Change IP** for mobile proxies), then launch again. |
+| A saved login says *can't be unlocked* | Its key in the keychain is missing or Masq was refused access to it. Allow Masq in the system's prompt (macOS: **Always Allow**). Logins from another computer come over only through a backup. |
+| *The password is wrong, or the backup is damaged* | Type the password the backup was made with. A file that was cut short (an unfinished download or copy) can't be restored; copy it again. |
 | *The browser didn't start: the proxy didn't connect* | Use **Test Proxy** on the Network tab; check the address format; for rotating proxies press **New Session**. SOCKS4 is not supported. |
 | A step says the element *wasn't found* | Open the page, use **Test** on the step; **Pick** it again; add another way; raise *Give up after*; add a **Wait for element** before it. |
 | A click does nothing | The element may be covered or still moving: add **Wait for element** *Stops moving* or *Can be used*; turn on *This opens a new page* if it navigates. |
@@ -2379,6 +2573,8 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | Masq says it is already open | Only one Masq can use a data folder at a time. Close the other window. |
 | Recording doesn't work in a profile | AliasMode Firefox can't record; use a Chromium-based profile. |
 | Sync leaves a profile out | AliasMode Firefox can't be mirrored. |
+| A warm-up's build ended but the profile has no *Warmed* tag | The tag is earned, not timed: the Warm-up tab's *What it has built* shows what is short (Part 4.3). Turn on **Upkeep** to carry on. |
+| Warm-up warns that the proxy's IP is the problem | Sites keep refusing that IP or showing it bot checks. Warm-up can't mend an IP's reputation: change the proxy and start a new warm-up. |
 | macOS says the app can't be opened | System Settings → Privacy & Security → **Open Anyway** (see [INSTALL.md](../INSTALL.md)). |
 | Where is my data? | macOS `~/Library/Application Support/Masq`, Windows `%APPDATA%\Masq`, Linux `~/.local/share/Masq`. Each profile's folder is on its Data tab. |
 

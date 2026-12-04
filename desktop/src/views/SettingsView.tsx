@@ -351,6 +351,9 @@ function APISettings({ settings }: { settings: AppSettings }) {
         <Panel title="Example">
           <pre className="m-api-example mono selectable">
             {`curl -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles
+curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"name": "Shop 4", "proxy": "socks5://user:pass@host:1080"}' ${base}/v1/profiles
+curl -X PATCH -H "Authorization: Bearer $TOKEN" -d '{"proxy": "http://user:pass@host:8080"}' ${base}/v1/profiles/<id>
+curl -X DELETE -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles/<id>
 curl -X POST -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles/<id>/start
 # returns {"cdp_ws": "ws://127.0.0.1:…", ...}
 # Playwright: p.chromium.connect_over_cdp(cdp_ws)

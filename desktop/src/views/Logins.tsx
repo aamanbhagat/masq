@@ -1,0 +1,314 @@
+// A profile's saved logins: each site's username, password and 2FA secret, with the live 2FA code. Flows type them
+// in with {{ logins["example.com"].password }} and .code. Passwords are shown only when asked, and stored locked
+// with a key kept in the system's keychain.
+import { useEffect, useRef, useState } from "react";
+import { useStore } from "../store";
+import { useApp } from "./context";
+import { useDismiss } from "./Sheets";
+import { errorText } from "../kit/format";
+import type { Login, LoginCode, LoginInput } from "../kit/models";
+import { copyText } from "../native";
+import { Alert, Button, Icon, InlineNotice, Input, Menu, Panel, ProgressView, Sheet, SheetLayout, Spacer, StackedField, TextArea } from "../ui";
+import "./Logins.css";
+
+export function LoginsTab({ profileId, name }: { profileId: string; name: string }) {
+  useStore();
+  const app = useApp();
+  const [logins, setLogins] = useState<Login[] | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [removing, setRemoving] = useState<Login | undefined>(undefined);
+  const noSheet = app.sheet === undefined;
+
+  // Again when a sheet closes: it may have saved one.
+  useEffect(() => {
+    let gone = false;
+    app.api
+      .listLogins(profileId)
+      .then((l) => !gone && (setLogins(l), setError(undefined)))
+      .catch((e) => !gone && setError(errorText(e)));
+    return () => {
+      gone = true;
+    };
+  }, [app, profileId, noSheet]);
+
+  const remove = (l: Login) =>
+    void app.attempt(async () => {
+      await app.api.deleteLogin(l.id);
+      setLogins((all) => all?.filter((x) => x.id !== l.id));
+      app.notify(`Login for ${l.site} deleted`);
+    });
+
+  const add = () => (app.sheet = { kind: "login", profileId });
+  return (
+    <>
+      <Panel
+        title="Saved logins"
+        note={
+          <>
+            Flows type them in with <code className="lg-code">{'{{ logins["example.com"].password }}'}</code> and <code className="lg-code">.code</code> for the 2FA
+            code. They are stored locked; the key is kept in this computer's keychain.
+          </>
+        }
+      >
+        {error !== undefined && <InlineNotice tone="error" text={error} title="Couldn't read the saved logins." />}
+        {logins === undefined && error === undefined ? (
+          <ProgressView size={14} label="Loading" />
+        ) : logins?.length === 0 ? (
+          <div className="lg-empty">
+            <span className="lg-emptyicon" aria-hidden="true">
+              <Icon name="key" size={16} />
+            </span>
+            <span className="lg-emptytext">No saved logins yet. Keep the accounts {name} signs in to here, with their 2FA secrets, so the code is always at hand.</span>
+            <Button icon="plus" onClick={add}>
+              Add Login
+            </Button>
+          </div>
+        ) : (
+          <>
+            <div className="lg-list" role="list" aria-label="Saved logins">
+              {logins?.map((l) => <LoginRow key={l.id} login={l} onEdit={() => (app.sheet = { kind: "login", profileId, login: l })} onRemove={() => setRemoving(l)} />)}
+            </div>
+            <div className="m-hstack">
+              <Button icon="plus" onClick={add}>
+                Add Login
+              </Button>
+            </div>
+          </>
+        )}
+      </Panel>
+      <Alert
+        open={removing !== undefined}
+        title={`Delete the login for ${removing?.site ?? "this site"}?`}
+        message="Its password and 2FA secret are deleted from Masq. Flows that type it in will stop at that step."
+        buttons={[
+          { label: "Cancel", role: "cancel" },
+          { label: "Delete Login", role: "destructive", action: () => removing && remove(removing) },
+        ]}
+        onClose={() => setRemoving(undefined)}
+      />
+    </>
+  );
+}
+
+function LoginRow({ login, onEdit, onRemove }: { login: Login; onEdit: () => void; onRemove: () => void }) {
+  const app = useApp();
+  const [password, setPassword] = useState<string | undefined>(undefined);
+
+  const reveal = async () => (await app.api.revealLogin(login.id)).password;
+  const copy = (what: string, text: string) => void copyText(text).then(() => app.notify(`${what} copied`));
+  const copyPassword = () => void app.attempt(async () => copy("Password", password ?? (await reveal())));
+
+  return (
+    <div className="lg-row" role="listitem">
+      <div className="lg-site">
+        <span className="lg-mark" aria-hidden="true">
+          {login.site.charAt(0).toUpperCase()}
+        </span>
+        <div className="lg-lines">
+          <span className="lg-sitename">{login.site}</span>
+          <span className="lg-user selectable" title={login.note || undefined}>
+            {login.username || <span className="lg-none">No username</span>}
+            {login.note !== "" && <span className="lg-note"> · {login.note}</span>}
+          </span>
+        </div>
+      </div>
+      <div className="lg-password">
+        {login.has_password ? (
+          <>
+            <span className={password === undefined ? "lg-dots" : "mono selectable"}>{password ?? "••••••••"}</span>
+            <Button
+              kind="icon"
+              icon={password === undefined ? "eye" : "eye.slash"}
+              title={password === undefined ? "Show password" : "Hide password"}
+              aria-label={password === undefined ? `Show the password for ${login.site}` : `Hide the password for ${login.site}`}
+              onClick={() => (password === undefined ? void app.attempt(async () => setPassword(await reveal())) : setPassword(undefined))}
+            />
+            <Button kind="icon" icon="doc.on.doc" title="Copy password" aria-label={`Copy the password for ${login.site}`} onClick={copyPassword} />
+          </>
+        ) : (
+          <span className="lg-none">No password</span>
+        )}
+      </div>
+      <div className="lg-totp">{login.has_totp ? <LiveCode login={login} onCopy={(code) => copy("2FA code", code)} /> : <span className="lg-none">No 2FA</span>}</div>
+      <Menu
+        kind="icon"
+        icon="ellipsis"
+        small
+        align="end"
+        title="More"
+        aria-label={`More for ${login.site}`}
+        items={[
+          { label: "Edit…", icon: "slider.horizontal.3", action: onEdit },
+          login.username !== "" && { label: "Copy Username", icon: "person", action: () => copy("Username", login.username) },
+          { divider: true },
+          { label: "Delete…", icon: "trash", destructive: true, action: onRemove },
+        ]}
+      />
+    </div>
+  );
+}
+
+/** The 2FA code now, with the time it has left; a new one is fetched when it runs out. */
+function LiveCode({ login, onCopy }: { login: Login; onCopy: (code: string) => void }) {
+  const app = useApp();
+  const [code, setCode] = useState<LoginCode | undefined>(undefined);
+  const [failed, setFailed] = useState<string | undefined>(undefined);
+  const [now, setNow] = useState(() => Date.now());
+  const got = useRef(0);
+
+  useEffect(() => {
+    let gone = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const fetch = () =>
+      app.api
+        .loginCode(login.id)
+        .then((c) => {
+          if (gone) return;
+          got.current = Date.now();
+          setCode(c);
+          setFailed(undefined);
+          timer = setTimeout(fetch, c.left * 1000 + 150);
+        })
+        .catch((e) => !gone && setFailed(errorText(e)));
+    void fetch();
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+      clearInterval(tick);
+    };
+  }, [app, login.id, login.updated_at]);
+
+  if (failed !== undefined) {
+    return (
+      <span className="lg-none" title={failed}>
+        <Icon name="exclamationmark.triangle" size={11} /> Code unavailable
+      </span>
+    );
+  }
+  if (!code) return <ProgressView size={11} label="Loading the code" />;
+  const left = Math.max(0, code.left - Math.floor((now - got.current) / 1000));
+  const shown = code.code.length === 6 ? `${code.code.slice(0, 3)} ${code.code.slice(3)}` : code.code;
+  return (
+    <button type="button" className={`lg-codebtn${left <= 5 ? " lg-ending" : ""}`} onClick={() => onCopy(code.code)} title="Copy the 2FA code" aria-label={`2FA code ${code.code}, ${left} seconds left. Copy`}>
+      <span className="mono">{shown}</span>
+      <span className="lg-ring" style={{ ["--left" as string]: `${(left / code.period) * 100}%` }} aria-hidden="true" />
+      <span className="lg-left">{left}s</span>
+    </button>
+  );
+}
+
+/** Adds or edits one login. Nothing is stored until Save. */
+export function LoginSheet({ profileId, login }: { profileId: string; login?: Login }) {
+  useStore();
+  const app = useApp();
+  const dismiss = useDismiss();
+  const editing = login !== undefined;
+  const [site, setSite] = useState(login?.site ?? "");
+  const [username, setUsername] = useState(login?.username ?? "");
+  const [note, setNote] = useState(login?.note ?? "");
+  // Left undefined while editing: the stored one is kept unless something is typed (or it is removed).
+  const [password, setPassword] = useState<string | undefined>(editing ? undefined : "");
+  const [totp, setTotp] = useState<string | undefined>(editing ? undefined : "");
+  const [showPassword, setShowPassword] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  const changed =
+    !editing ||
+    site.trim() !== login.site ||
+    username.trim() !== login.username ||
+    note.trim() !== login.note ||
+    password !== undefined ||
+    totp !== undefined;
+
+  const save = () => {
+    setBusy(true);
+    setError(undefined);
+    const input: LoginInput = { id: login?.id, profile_id: profileId, site, username, note, password, totp };
+    void (async () => {
+      try {
+        const saved = await app.api.saveLogin(input);
+        dismiss();
+        app.notify(editing ? `Login for ${saved.site} saved` : `Login for ${saved.site} added`);
+      } catch (e) {
+        setError(errorText(e));
+        setBusy(false);
+      }
+    })();
+  };
+
+  const kept = (has: boolean | undefined, what: string, change: () => void) => (
+    <div className="lg-kept">
+      <span>{has ? `The saved ${what} is kept.` : `No ${what} saved.`}</span>
+      <Button kind="textLink" onClick={change}>
+        {has ? "Change or Remove" : "Add"}
+      </Button>
+    </div>
+  );
+
+  return (
+    <Sheet open={true} onCancel={dismiss}>
+      <SheetLayout
+        title={editing ? `Edit the login for ${login.site}` : "Add a login"}
+        message="Saved for this profile only. The password and 2FA secret are stored locked."
+        width={520}
+        actions={
+          <>
+            <Spacer />
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
+              Cancel
+            </Button>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={save} disabled={busy || !changed || site.trim() === ""}>
+              {busy ? "Saving…" : "Save"}
+            </Button>
+          </>
+        }
+      >
+        <StackedField title="Site" hint="Its address, like example.com. Flows find the login by it.">
+          <Input value={site} onChange={setSite} prompt="example.com" aria-label="Site" data-autofocus={!editing || undefined} />
+        </StackedField>
+        <StackedField title="Username or email">
+          <Input value={username} onChange={setUsername} aria-label="Username or email" data-autofocus={editing || undefined} />
+        </StackedField>
+        <StackedField title="Password">
+          {password === undefined ? (
+            kept(login?.has_password, "password", () => setPassword(""))
+          ) : (
+            <div className="m-hstack">
+              <Input
+                value={password}
+                onChange={setPassword}
+                type={showPassword ? "text" : "password"}
+                mono={showPassword}
+                aria-label="Password"
+                boxStyle={{ flex: "1 1 auto" }}
+                data-autofocus={editing || undefined}
+              />
+              <Button
+                kind="icon"
+                icon={showPassword ? "eye.slash" : "eye"}
+                title={showPassword ? "Hide" : "Show"}
+                aria-label={showPassword ? "Hide the password" : "Show the password"}
+                onClick={() => setShowPassword((s) => !s)}
+              />
+            </div>
+          )}
+          {editing && password === "" && login.has_password && <span className="lg-hint">Left empty, the saved password is removed.</span>}
+        </StackedField>
+        <StackedField title="2FA secret" hint="The line of letters and digits the site shows under “can't scan the code?”, or the otpauth:// link in its QR code. Masq then makes the 6-digit codes.">
+          {totp === undefined ? (
+            kept(login?.has_totp, "2FA secret", () => setTotp(""))
+          ) : (
+            <Input value={totp} onChange={setTotp} mono prompt="JBSW Y3DP EHPK 3PXP" aria-label="2FA secret" />
+          )}
+          {editing && totp === "" && login.has_totp && <span className="lg-hint">Left empty, the saved 2FA secret is removed.</span>}
+        </StackedField>
+        <StackedField title="Note">
+          <TextArea value={note} onChange={setNote} height={52} aria-label="Note" placeholder="Recovery email, security answers' hint…" />
+        </StackedField>
+        {error !== undefined && <InlineNotice tone="error" text={error} />}
+      </SheetLayout>
+    </Sheet>
+  );
+}

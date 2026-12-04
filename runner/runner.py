@@ -630,6 +630,14 @@ async def run_launch(cfg: dict) -> None:
         # built-in humanizing would re-path those moves, so it is off here (Chromium engines' only wraps calls we don't make).
         profile = {**profile, "humanize": False}
     validate_profile(profile)
+    proxy = (profile.get("proxy") or "").strip()
+    if proxy:
+        # A proxy that doesn't answer is found before the browser opens, not by the sites it would fail to load (or,
+        # with no time zone from it, by a profile that opens set to this computer's).
+        try:
+            check_proxy_reachable(proxy)
+        except RuntimeError as e:
+            raise RuntimeError(f"{e} The profile wasn't opened.") from None
     state_dir = Path(cfg["state_dir"])
     state_dir.mkdir(parents=True, exist_ok=True)
     udd = profile["user_data_dir"]
@@ -757,37 +765,87 @@ def oneshot_test_proxy(payload: dict) -> dict:
     tz, locale, ip = resolve_proxy_geo_with_ip(proxy)
     if not ip:
         raise RuntimeError("Proxy did not respond (no exit IP).")
-    return {"ip": ip, "timezone": tz, "locale": locale, "latency_ms": int((time.monotonic() - started) * 1000)}
+    return {"ip": ip, "timezone": tz, "locale": locale, "country": exit_country(ip), "latency_ms": int((time.monotonic() - started) * 1000)}
+
+
+def oneshot_proxy_change_ip(payload: dict) -> dict:
+    """Opens a mobile proxy's change-IP link, as the provider asks: a plain request from this computer, not through
+    the proxy. What the link answers is not shown: it may carry the provider's key."""
+    import httpx
+
+    url = (payload.get("url") or "").strip()
+    if not url.startswith(("https://", "http://")):
+        raise RuntimeError("A change-IP link is a web address starting with https:// or http://.")
+    try:
+        r = httpx.get(url, timeout=30.0, follow_redirects=True)
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"The change-IP link couldn't be opened: {type(e).__name__}.") from None
+    if r.status_code >= 400:
+        raise RuntimeError(f"The change-IP link answered {r.status_code}. Check the link your provider gave you.")
+    return {"status": r.status_code}
+
+
+def exit_country(ip: str | None) -> str | None:
+    """The country an exit IP lies in, from the database the engines already keep."""
+    if not ip:
+        return None
+    try:
+        import geoip2.database
+        from cloakbrowser.geoip import _ensure_geoip_db
+
+        db = _ensure_geoip_db()
+        if not db:
+            return None
+        with geoip2.database.Reader(str(db)) as reader:
+            return reader.city(ip).country.iso_code
+    except Exception:
+        return None
 
 
 def oneshot_warmup_plan(payload: dict) -> dict:
-    """Region (exit IP's time zone, language, country) and a schedule for a new warm-up."""
+    """Where a new warm-up's profile lives (exit IP's time zone and country, the browser's language), who it is
+    there (the persona) and the schedule of its build."""
     from datetime import datetime, timezone
+    import region
     import warmup
 
     profile = payload["profile"]
-    days = max(1, min(14, int(payload.get("days") or 5)))
+    days = max(1, min(warmup.MAX_DAYS, int(payload.get("days") or 14)))
     proxy = (profile.get("proxy") or "").strip() or None
     if proxy and proxy.lower().startswith("socks4://"):
         raise RuntimeError(warmup.SOCKS4)   # said now, not by sessions that would each fail days later
-    tz = locale = ip = None
+    tz = locale = ip = country = None
     if profile.get("geoip", True):
         os.environ.setdefault("CLOAKBROWSER_GEOIP_TIMEOUT_SECONDS", TEST_GEOIP_TIMEOUT)
         from cloakbrowser.geoip import resolve_proxy_geo_with_ip
         if proxy:
             check_proxy_reachable(proxy)
         tz, locale, ip = resolve_proxy_geo_with_ip(proxy)
+        # The engine's table of languages covers some forty countries and calls every other one en-US. The country
+        # itself is read here, so a profile in any of the others still lives where its exit is.
+        country = exit_country(ip)
     else:
         tz, locale = profile.get("timezone") or None, profile.get("locale") or None
     if not tz:
         raise RuntimeError("Couldn't work out this profile's time zone. Test the proxy, or set a time zone on the Network tab.")
-    lang, country = warmup.region_of(locale)
+    country = (country or region.country_of(tz, locale)).upper()
+    lang = region.lang_of(locale)
     seed = int(profile.get("fingerprint_seed") or 1)
     return {
         "timezone": tz, "locale": locale or f"{lang}-{country}", "lang": lang, "country": country, "ip": ip,
-        "persona": warmup.persona(seed),
-        "sessions": warmup.plan_schedule(seed, days, tz, datetime.now(timezone.utc)),
+        "persona": warmup.persona(seed, country, lang),
+        "sessions": warmup.plan_schedule(seed, days, tz, datetime.now(timezone.utc), country=country),
     }
+
+
+def oneshot_warmup_upkeep(payload: dict) -> dict:
+    """The next weeks of upkeep for a warm-up whose build is over: two or three short sessions a week."""
+    from datetime import datetime, timezone
+    import warmup
+
+    seed = int((payload.get("profile") or {}).get("fingerprint_seed") or 1)
+    born = datetime.fromisoformat(str(payload["born"]).replace("Z", "+00:00")) if payload.get("born") else None
+    return {"sessions": warmup.plan_upkeep(seed, payload["timezone"], datetime.now(timezone.utc), country=payload.get("country") or "US", born=born)}
 
 
 def _cloak_key(keys: list) -> str | None:
@@ -959,8 +1017,15 @@ def main() -> int:
                 data = oneshot_info(cfg)
             elif cmd == "test_proxy":
                 data = oneshot_test_proxy(cfg)
+            elif cmd == "proxy_change_ip":
+                data = oneshot_proxy_change_ip(cfg)
+            elif cmd == "profile_check":
+                import check
+                data = asyncio.run(check.run(cfg))
             elif cmd == "warmup_plan":
                 data = oneshot_warmup_plan(cfg)
+            elif cmd == "warmup_upkeep":
+                data = oneshot_warmup_upkeep(cfg)
             elif cmd == "engines":
                 import engines
                 data = engines.status(cfg.get("engines_dir") or "")
@@ -978,6 +1043,9 @@ def main() -> int:
             elif cmd == "engine_install":
                 import engines
                 data = str(engines.ensure(cfg.get("engines_dir") or "", cfg.get("engine") or ""))
+            elif cmd == "extension_install":
+                import extensions
+                data = extensions.install(cfg.get("dir") or "", cfg.get("link") or "", update=bool(cfg.get("update")))
             elif cmd == "flow_check":
                 import flow
                 data = flow.check(cfg.get("flow") or {}, cfg.get("flows") or {}, set(cfg.get("known") or []))

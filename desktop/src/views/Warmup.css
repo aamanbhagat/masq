@@ -1,4 +1,4 @@
-/* Warmup.swift: a profile's Warm-up tab and the sheet for several profiles. */
+/* A profile's Warm-up tab and the sheet for several profiles. */
 
 .warmup-callout {
   font-size: var(--font-callout);
@@ -38,6 +38,93 @@
 .warmup-progress-fill {
   height: 100%;
   border-radius: 3px;
+}
+
+/* What "warmed" needs, one tile each: how much there is, of how much, and a bar of it. */
+.warmup-goals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 8px;
+}
+.warmup-goal {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 12px 11px;
+  border-radius: 8px;
+  background: var(--sunken);
+}
+.warmup-goal-top {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.warmup-goal-value {
+  font-size: 21px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+.warmup-goal-needs {
+  font-size: var(--font-callout);
+  color: var(--text3);
+}
+.warmup-goal-label {
+  font-size: var(--font-callout);
+  color: var(--text2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.warmup-goal-bar {
+  height: 3px;
+  margin-top: 5px;
+  border-radius: 2px;
+  background: var(--hover);
+  overflow: hidden;
+}
+.warmup-goal-bar > div {
+  height: 100%;
+  border-radius: 2px;
+}
+
+/* The counts no goal is set for, in a line. */
+.warmup-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  font-size: var(--font-callout);
+  color: var(--text2);
+}
+.warmup-facts b {
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A fact about the profile's person: what it is on the left, the fact (words, or a run of pills) beside it. */
+.warmup-fact {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  min-width: 0;
+}
+.warmup-fact-label {
+  flex: none;
+  width: 118px;
+  color: var(--text2);
+}
+.warmup-fact-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.warmup-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
 }
 
 .warmup-session {

@@ -14,18 +14,22 @@ import {
   tagColors,
   transparentProxyValid,
   warmupIsOpen,
-  warmupNext,
+  warmupStanding,
+  countryFlag,
+  sameProxyAddress,
   type BrowserState,
   type Engine,
   type GPUMode,
   type HumanPreset,
   type Profile,
+  type ExtensionInfo,
   type ProfileFields,
   type ProxyResult,
   type StatusInfo,
 } from "../kit/models";
 import { errorText, hasProxySession, plural, proxyLabel, timeAgo, withNewProxySession } from "../kit/format";
 import {
+  Alert,
   Avatar,
   BackButton,
   Button,
@@ -59,6 +63,7 @@ import {
 import { useApp } from "./context";
 import { LaunchButton, MiddleText } from "./ProfileList";
 import { WarmupTab } from "./Warmup";
+import { LoginsTab } from "./Logins";
 import "./ProfileEditor.css";
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
@@ -170,6 +175,7 @@ export function ProfileEditor({ profile, fields: given }: { profile: Profile; fi
               items={[
                 { label: "Clone", icon: "plus.square.on.square", action: () => app.clone(profile.id) },
                 { label: "Clear Data…", icon: "eraser", action: () => (app.sheet = { kind: "clear", ids: [profile.id] }) },
+                { label: "Back Up…", icon: "square.and.arrow.up", action: () => (app.sheet = { kind: "backup", ids: [profile.id] }) },
                 { divider: true },
                 { label: "Delete…", icon: "trash", destructive: true, action: () => (app.deleting = [profile.id]) },
               ]}
@@ -193,6 +199,7 @@ export function ProfileEditor({ profile, fields: given }: { profile: Profile; fi
           {app.tab === "compatibility" && <CompatibilityTab fields={fields} />}
           {app.tab === "extensions" && <ExtensionsTab fields={fields} />}
           {app.tab === "warmup" && <WarmupTab profile={profile} warmup={app.warmups[profile.id]} />}
+          {app.tab === "logins" && <LoginsTab profileId={profile.id} name={fields.name || "this profile"} />}
           {app.tab === "data" && <DataTab profile={profile} fields={fields} active={browserStateIsActive(state)} />}
         </FormPage>
         <div className="pe-side">
@@ -264,7 +271,7 @@ export function ProfileSummary({ profile, fields, status }: { profile: Profile; 
             <span className="pe-fact-label">Warm-up</span>
             <Spacer />
             <Button kind="textLink" onClick={() => (app.tab = "warmup")}>
-              {warmup.state === "paused" ? "Paused" : `Day ${warmupNext(warmup)?.day ?? warmup.days} of ${warmup.days}`}
+              {warmupStanding(warmup)}
             </Button>
           </div>
         )}
@@ -497,6 +504,8 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
   current.current = fields.proxy;
 
   useEffect(() => setResult(undefined), [fields.proxy]);
+  // A pool proxy with a change-IP link: its IP can be changed from here.
+  const pooled = app.proxyPool.find((p) => p.change_url !== "" && sameProxyAddress(p.address, fields.proxy));
 
   const test = () => {
     setTesting(true);
@@ -529,6 +538,15 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
                   New Session
                 </Button>
               )}
+              {pooled && (
+                <Button
+                  title="Opens this proxy's change-IP link (set on the Proxies page), then checks it again. A browser that is open keeps its connections until they close."
+                  onClick={() => app.changeProxyIp(pooled.id)}
+                  disabled={app.proxiesBusy.has(pooled.id)}
+                >
+                  {app.proxiesBusy.has(pooled.id) ? "Changing IP…" : "Change IP"}
+                </Button>
+              )}
               <Button onClick={test} disabled={testing}>
                 {testing ? "Testing…" : fields.proxy.trim() === "" ? "Test Connection" : "Test Proxy"}
               </Button>
@@ -541,7 +559,10 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
               <span className="pe-callout">Time zone</span>
               <span className="pe-callout">Language</span>
               <span className="pe-callout">Response</span>
-              <span className="mono selectable">{result.ok.ip}</span>
+              <span className="mono selectable">
+                {result.ok.ip}
+                {result.ok.country && <span title={result.ok.country}> {countryFlag(result.ok.country)} {result.ok.country}</span>}
+              </span>
               <span>{result.ok.timezone ?? "Unknown"}</span>
               <span>{result.ok.locale ?? "Unknown"}</span>
               <span>{Math.round(result.ok.latency_ms)} ms</span>
@@ -567,6 +588,25 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
             <Input value={fields.locale} onChange={(v) => app.setField("locale", v)} prompt="en-US" aria-label="Language" width={240} disabled={fields.geoip} />
           </Row>
         </Disabled>
+      </Panel>
+      <Panel title="Check">
+        <Row
+          label={
+            <Explained
+              title="Check this profile"
+              hint="Opens a hidden copy with this fingerprint and proxy and looks at what sites see: IP, time zone, language, WebRTC and DNS."
+            />
+          }
+        >
+          <Button
+            icon="checkmark.shield"
+            disabled={app.dirty}
+            title={app.dirty ? "Save your changes first: the check uses the saved settings." : undefined}
+            onClick={() => app.open && (app.sheet = { kind: "check", id: app.open })}
+          >
+            Check Profile…
+          </Button>
+        </Row>
       </Panel>
     </>
   );
@@ -785,35 +825,173 @@ export function ExtensionsTab({ fields }: { fields: ProfileFields }) {
   useStore();
   const app = useApp();
   const firefox = fields.engine === "aliasmode-firefox";
+  const [link, setLink] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  /** The library extension being updated or removed: one at a time. */
+  const [working, setWorking] = useState<{ id: string; what: string } | undefined>(undefined);
+  const [removing, setRemoving] = useState<ExtensionInfo | undefined>(undefined);
+  useEffect(() => {
+    app.loadExtensions().catch((e) => setError(errorText(e)));
+  }, [app]);
+
+  // The draft as it is now: an add finishes after other edits may have been made.
+  const current = () => app.fields?.extension_paths ?? fields.extension_paths;
+  const library = new Set(app.extensions.map((e) => e.path));
+  const setUsed = (path: string, on: boolean) => {
+    const now = current();
+    if (on && !now.includes(path)) app.setField("extension_paths", [...now, path]);
+    if (!on) app.setField("extension_paths", now.filter((p) => p !== path));
+  };
+  const add = () => {
+    const wanted = link.trim();
+    if (wanted === "" || adding) return;
+    const profile = app.open;
+    const known = new Set(app.extensions.map((e) => e.id));
+    setAdding(true);
+    setError(undefined);
+    void (async () => {
+      try {
+        const ext = await app.api.addExtension(wanted);
+        await app.loadExtensions();
+        if (app.open === profile) setUsed(ext.path, true); // not into another profile opened meanwhile
+        setLink("");
+        app.notify(known.has(ext.id) ? `${ext.name} was already in your library, so nothing was downloaded` : `${ext.name} added to your library`);
+      } catch (e) {
+        setError(errorText(e));
+      }
+      setAdding(false);
+    })();
+  };
+  const inLibrary = (e: ExtensionInfo, what: string, work: () => Promise<void>) => {
+    setWorking({ id: e.id, what });
+    setError(undefined);
+    void (async () => {
+      try {
+        await work();
+      } catch (err) {
+        setError(errorText(err));
+      }
+      await app.loadExtensions().catch(() => {});
+      setWorking(undefined);
+    })();
+  };
+  const update = (e: ExtensionInfo) =>
+    inLibrary(e, "Updating…", async () => {
+      const now = await app.api.updateExtension(e.id);
+      app.notify(now.version === e.version ? `${e.name} is up to date` : `${e.name} updated to version ${now.version}`);
+    });
+  const remove = (e: ExtensionInfo) =>
+    inLibrary(e, "Removing…", async () => {
+      await app.api.removeExtension(e.id);
+      // The core took it out of every saved profile; this one's unsaved changes lose it too.
+      if (current().includes(e.path)) app.setField("extension_paths", current().filter((p) => p !== e.path));
+      await app.reload();
+      app.notify(`${e.name} removed from your library`);
+    });
+  const users = (e: ExtensionInfo) => app.profiles.filter((p) => p.extension_paths.includes(e.path)).length;
+
   const chooseFolder = () =>
     app.run(async () => {
       const paths = await askOpenPaths({ folders: true });
-      const now = app.fields?.extension_paths ?? fields.extension_paths;
+      const now = current();
       const add = paths.filter((p) => !now.includes(p));
       if (add.length > 0) app.setField("extension_paths", [...now, ...add]);
     });
+
+  if (firefox) {
+    return (
+      <>
+        <Panel title="Extensions">
+          <span style={{ color: Paint.text2 }}>Chrome extensions don't run in Firefox. Use a Chromium engine to load them.</span>
+        </Panel>
+        <LaunchArgsPanel fields={fields} firefox />
+      </>
+    );
+  }
   return (
     <>
-      <Panel title="Extensions" note={firefox ? undefined : "Unpacked Chrome extension folders, loaded every launch."}>
-        {firefox ? (
-          <span style={{ color: Paint.text2 }}>Chrome extensions don't run in Firefox. Use a Chromium engine to load them.</span>
+      <Panel title="Chrome Web Store" note="Each extension is downloaded once into Masq's library. Switch it on here for every profile that should load it.">
+        <div className="m-hstack">
+          <Input
+            value={link}
+            onChange={setLink}
+            onCommit={add}
+            disabled={adding}
+            prompt="https://chromewebstore.google.com/detail/…"
+            aria-label="Chrome Web Store link"
+            boxStyle={{ flex: "1 1 auto" }}
+          />
+          <Button icon="plus" onClick={add} disabled={adding || link.trim() === ""}>
+            {adding ? "Adding…" : "Add"}
+          </Button>
+        </div>
+        {error !== undefined && <InlineNotice tone="error" text={error} title="Couldn't add the extension." />}
+        {app.extensions.length === 0 ? (
+          <span style={{ color: Paint.text2 }}>Your library is empty. Paste an extension's store link above to add it.</span>
         ) : (
-          <>
-            <StringListEditor values={fields.extension_paths} onChange={(v) => app.setField("extension_paths", v)} placeholder={platform === "windows" ? "C:\\path\\to\\extension" : "/path/to/extension"} addLabel="Add Path" mono />
-            <div className="m-hstack">
-              <span style={{ color: Paint.text2 }}>Or pick the extension's folder</span>
-              <Spacer />
-              <Button small icon="folder" onClick={chooseFolder}>
-                Choose Folder…
-              </Button>
+          app.extensions.map((e) => (
+            <div key={e.id} className="m-hstack">
+              <Switch className="pe-extension" checked={fields.extension_paths.includes(e.path)} onChange={(on) => setUsed(e.path, on)} disabled={working?.id === e.id}>
+                {e.name}
+                {working?.id === e.id ? working.what : e.version !== "" && `Version ${e.version}`}
+              </Switch>
+              <Menu
+                kind="plain"
+                className="pe-extmore"
+                icon="ellipsis"
+                align="end"
+                title="More"
+                aria-label={`More for ${e.name}`}
+                disabled={working !== undefined}
+                items={[
+                  { label: "Update", icon: "arrow.clockwise", action: () => update(e), help: "Downloads the store's newest version, if there is one" },
+                  { label: "Remove from Library…", icon: "trash", destructive: true, action: () => setRemoving(e) },
+                ]}
+              />
             </div>
-          </>
+          ))
         )}
       </Panel>
-      <Panel title="Launch arguments" note={`Extra ${firefox ? "Firefox" : "Chromium"} switches. For advanced use; a wrong switch can stop the browser from starting.`}>
-        <StringListEditor values={fields.launch_args} onChange={(v) => app.setField("launch_args", v)} placeholder="--disable-features=Translate" addLabel="Add Argument" mono />
+      <Alert
+        open={removing !== undefined}
+        title={`Remove ${removing?.name ?? "the extension"} from your library?`}
+        message={removing && (users(removing) > 0
+          ? `It's switched on in ${plural(users(removing), "profile")}. It will be taken out of ${users(removing) === 1 ? "it" : "them"}. You can add it again from the store later.`
+          : "It isn't switched on in any profile. You can add it again from the store later.")}
+        buttons={[
+          { label: "Cancel", role: "cancel" },
+          { label: "Remove", role: "destructive", action: () => removing && remove(removing) },
+        ]}
+        onClose={() => setRemoving(undefined)}
+      />
+      <Panel title="Unpacked folders" note="Your own unpacked Chrome extension folders, loaded every launch.">
+        <StringListEditor
+          values={fields.extension_paths.filter((p) => !library.has(p))}
+          onChange={(v) => app.setField("extension_paths", [...current().filter((p) => library.has(p)), ...v])}
+          placeholder={platform === "windows" ? "C:\\path\\to\\extension" : "/path/to/extension"}
+          addLabel="Add Path"
+          mono
+        />
+        <div className="m-hstack">
+          <span style={{ color: Paint.text2 }}>Or pick the extension's folder</span>
+          <Spacer />
+          <Button small icon="folder" onClick={chooseFolder}>
+            Choose Folder…
+          </Button>
+        </div>
       </Panel>
+      <LaunchArgsPanel fields={fields} firefox={false} />
     </>
+  );
+}
+
+function LaunchArgsPanel({ fields, firefox }: { fields: ProfileFields; firefox: boolean }) {
+  const app = useApp();
+  return (
+    <Panel title="Launch arguments" note={`Extra ${firefox ? "Firefox" : "Chromium"} switches. For advanced use; a wrong switch can stop the browser from starting.`}>
+      <StringListEditor values={fields.launch_args} onChange={(v) => app.setField("launch_args", v)} placeholder="--disable-features=Translate" addLabel="Add Argument" mono />
+    </Panel>
   );
 }
 

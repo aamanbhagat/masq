@@ -1,18 +1,35 @@
-//! Warm-up plans: a multi-day schedule of automated, human-paced browsing sessions per profile.
+//! Warm-up plans: a schedule of automated, human-paced browsing sessions per profile. First the build (one to
+//! three weeks), then, if asked for, upkeep: a few short sessions a week for as long as it is left on.
 //!
-//! The runner works out the region and schedule (`warmup_plan`) and runs each session
-//! (`warmup_session`); this module stores the plan and decides what is due. `Core` drives it.
+//! The runner works out who the profile is and where it lives, and the schedule (`warmup_plan`, `warmup_upkeep`),
+//! and runs each session (`warmup_session`); this module stores the plan, decides what is due, and keeps the
+//! report of what the sessions built: a profile is "warmed" by what is in that report, not by the plan running out.
+//! `Core` drives it.
 use anyhow::{anyhow, Result};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use rand::seq::SliceRandom;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 /// A session more than this late (app closed, no free key for hours) is skipped, not run at an odd hour.
 pub const MISSED_AFTER: Duration = Duration::hours(3);
 const LOG_CAP: usize = 400;
 const VISITED_CAP: usize = 60;
+/// Finished sessions kept in the schedule once upkeep has begun (the report keeps the count of all of them).
+const KEPT_SESSIONS: usize = 30;
+const SITES_CAP: usize = 400;
+
+// What "warmed" means: enough days browsed on, enough days between the first of them and the latest, enough sites,
+// some of them gone back to, and at least one search that a search engine answered.
+pub const WARM_DAYS: u32 = 4;
+pub const WARM_SPAN_DAYS: u32 = 5;
+pub const WARM_SITES: u32 = 12;
+pub const WARM_RETURNS: u32 = 4;
+/// This many sessions running that couldn't run pauses the warm-up: upkeep has no end, and a proxy that has
+/// expired would otherwise fail unseen for months.
+pub const FAILING: usize = 3;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +61,136 @@ pub struct Planned {
     /// When a postponed session is tried again. `at` stays the planned time, which lateness is counted from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_at: Option<DateTime<Utc>>,
+    /// One of the short sessions that keep the profile alive after its build.
+    #[serde(default)]
+    pub upkeep: bool,
+}
+
+/// One of the things a profile needs before it is called warmed: how much of it there is, and how much is needed.
+/// `key`: days, span, sites, returns or searches.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Goal {
+    pub key: String,
+    pub has: u32,
+    pub needs: u32,
+}
+
+/// What the sessions have built so far, from what each one reported.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Report {
+    /// The first and the latest page it read.
+    pub first: Option<DateTime<Utc>>,
+    pub last: Option<DateTime<Utc>>,
+    /// The days (in the profile's own time zone) it browsed on, oldest first.
+    pub days: Vec<String>,
+    /// Each site it has been to, and in how many sessions.
+    pub sites: BTreeMap<String, u32>,
+    /// Visits to a site it had been to in an earlier session.
+    pub returns: u32,
+    pub pages: u32,
+    pub sessions: u32,
+    pub searches: u32,
+    pub search_refused: u32,
+    pub refused: u32,
+    pub challenges: u32,
+    pub videos: u32,
+    /// The kinds of cookie the profile held when its last session ended, and how many sites had set any.
+    pub cookies: Vec<String>,
+    pub cookie_sites: u32,
+    /// The last few sessions: pages read, times refused or checked, searches answered, search engines that refused.
+    pub recent: Vec<[u32; 4]>,
+    pub warmed_at: Option<DateTime<Utc>>,
+    /// How far each thing "warmed" needs has got.
+    pub goals: Vec<Goal>,
+    /// Said when the proxy's IP, not the warm-up, is what is failing.
+    pub warning: Option<String>,
+}
+
+impl Report {
+    /// Nothing built yet, with the goals set out.
+    fn new() -> Self {
+        let mut r = Report::default();
+        r.judge(Utc::now());
+        r
+    }
+
+    fn add(&mut self, result: &Value, now: DateTime<Utc>) {
+        let stats = &result["stats"];
+        let n = |k: &str| stats[k].as_u64().unwrap_or(0) as u32;
+        let pages = n("pages").max(result["visited"].as_array().map(|v| v.len() as u32).unwrap_or(0));
+        self.sessions += 1;
+        self.pages += pages;
+        self.searches += n("searches");
+        self.search_refused += n("search_refused");
+        self.refused += n("refused");
+        self.challenges += n("challenges");
+        self.videos += n("videos");
+        if pages > 0 {
+            self.first.get_or_insert(now);
+            self.last = Some(now);
+            let day = stats["date"].as_str().map(String::from).unwrap_or_else(|| now.format("%Y-%m-%d").to_string());
+            if !self.days.contains(&day) {
+                self.days.push(day);
+            }
+        }
+        for site in stats["sites"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+            if let Some(seen) = self.sites.get_mut(site) {
+                *seen += 1;
+                self.returns += 1;
+            } else if self.sites.len() < SITES_CAP {
+                self.sites.insert(site.to_string(), 1);
+            }
+        }
+        if let Some(kinds) = stats["cookies"].as_array() {
+            self.cookies = kinds.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+            self.cookie_sites = n("cookie_sites");
+        }
+        self.recent.push([pages, n("refused") + n("challenges"), n("searches"), n("search_refused")]);
+        let excess = self.recent.len().saturating_sub(3);
+        self.recent.drain(..excess);
+        self.judge(now);
+    }
+
+    /// Works out how far each goal has got, whether the IP is the trouble, and notes the moment it became warmed.
+    fn judge(&mut self, now: DateTime<Utc>) {
+        let goal = |key: &str, has: usize, needs: u32| Goal { key: key.into(), has: has as u32, needs };
+        self.goals = vec![
+            goal("days", self.days.len(), WARM_DAYS),
+            goal("span", self.span_days() as usize, WARM_SPAN_DAYS),
+            goal("sites", self.sites.len(), WARM_SITES),
+            goal("returns", self.returns as usize, WARM_RETURNS),
+            goal("searches", self.searches as usize, 1),
+        ];
+        if self.warmed_at.is_none() && self.goals.iter().all(|g| g.has >= g.needs) {
+            self.warmed_at = Some(now);
+        }
+        let sum = |i: usize| self.recent.iter().map(|r| r[i]).sum::<u32>();
+        self.warning = if self.recent.len() < 2 {
+            None
+        } else if sum(1) >= 4 && sum(1) >= sum(0) {
+            Some(format!(
+                "In the last {} sessions sites refused this proxy's IP or put a bot check in front of it {} times, against {} pages read. \
+                 The IP's reputation is the problem, and warm-up can't mend that: try another proxy.", self.recent.len(), sum(1), sum(0)))
+        } else if sum(2) == 0 && sum(3) >= 2 {
+            Some("No search engine has accepted this proxy's IP in the last sessions, so nothing was searched for. Try another proxy.".into())
+        } else {
+            None
+        };
+    }
+
+    pub fn warmed(&self) -> bool {
+        self.warmed_at.is_some()
+    }
+
+    /// Calendar days from the first day it browsed on to the latest: how old its oldest traces are.
+    pub fn span_days(&self) -> i64 {
+        let day = |d: Option<&String>| d.and_then(|d| d.parse::<NaiveDate>().ok());
+        match (day(self.days.first()), day(self.days.last())) {
+            (Some(a), Some(b)) => (b - a).num_days().max(0),
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -60,10 +207,18 @@ pub struct Warmup {
     pub ip: Option<String>,
     pub persona: Value,
     pub sessions: Vec<Planned>,
+    /// Whether it carries on after the build with a few short sessions a week, until it is stopped.
+    #[serde(default)]
+    pub upkeep: bool,
     #[serde(default)]
     pub targets: Vec<String>,
+    /// The sites the profile's person keeps going back to, chosen by the first sessions.
+    #[serde(default)]
+    pub homes: Vec<Value>,
     #[serde(default)]
     pub visited: Vec<String>,
+    #[serde(default)]
+    pub report: Report,
     #[serde(default)]
     pub log: Vec<Value>,
     /// Why it is paused or stopped, shown to the user.
@@ -73,7 +228,7 @@ pub struct Warmup {
 
 impl Warmup {
     /// Builds a warm-up from the runner's `warmup_plan` result.
-    pub fn from_plan(profile_id: &str, days: u32, targets: Vec<String>, plan: &Value) -> Result<Self> {
+    pub fn from_plan(profile_id: &str, days: u32, upkeep: bool, targets: Vec<String>, plan: &Value) -> Result<Self> {
         let s = |k: &str| plan[k].as_str().map(String::from).ok_or_else(|| anyhow!("warm-up plan is missing {k}"));
         let sessions: Vec<Planned> = plan["sessions"]
             .as_array()
@@ -87,6 +242,7 @@ impl Warmup {
                     state: SessionState::Pending,
                     note: None,
                     retry_at: None,
+                    upkeep: x["upkeep"].as_bool().unwrap_or(false),
                 })
             })
             .collect::<Result<_>>()?;
@@ -105,8 +261,11 @@ impl Warmup {
             ip: plan["ip"].as_str().map(String::from),
             persona: plan["persona"].clone(),
             sessions,
+            upkeep,
             targets: targets.into_iter().map(|t| t.trim().to_string()).filter(|t| t.starts_with("http")).collect(),
+            homes: Vec::new(),
             visited: Vec::new(),
+            report: Report::new(),
             log: Vec::new(),
             reason: None,
         })
@@ -141,19 +300,101 @@ impl Warmup {
         self.sessions.iter().find(|s| matches!(s.state, SessionState::Pending | SessionState::Running))
     }
 
-    /// Ends the warm-up once no session is left to run: done when at least one ran, stopped (and saying why)
-    /// when none did, so a week with Masq closed or a dead proxy doesn't leave a profile called warmed.
+    fn ran(&self) -> bool {
+        self.report.sessions > 0 || self.sessions.iter().any(|s| s.state == SessionState::Done)
+    }
+
+    /// With upkeep on, an active warm-up that has run out of planned sessions wants its next weeks planned.
+    pub fn wants_upkeep(&self) -> bool {
+        self.state == State::Active && self.upkeep && self.next().is_none() && self.ran()
+    }
+
+    /// Ends the warm-up once no session is left to run: stopped (and saying why) when none ever ran, so a week with
+    /// Masq closed or a dead proxy doesn't leave a profile called warmed; done otherwise, saying what is still
+    /// short if the report doesn't call it warmed. With upkeep on it doesn't end: see `wants_upkeep`.
     /// Returns true when it just ended.
     pub fn finish_if_complete(&mut self) -> bool {
         if self.state != State::Active || self.next().is_some() {
             return false;
         }
-        if self.sessions.iter().any(|s| s.state == SessionState::Done) {
-            self.state = State::Done;
-        } else {
+        if !self.ran() {
             self.state = State::Stopped;
             self.reason = Some("None of the sessions could run, so the profile isn't warmed up. Start a new warm-up to try again.".into());
+            return true;
         }
+        if self.upkeep {
+            return false;
+        }
+        self.state = State::Done;
+        if !self.report.warmed() {
+            self.reason = Some("The sessions are over, but the profile isn't warmed yet: the report shows what is still short. Turn on upkeep to carry on from here.".into());
+        }
+        true
+    }
+
+    /// Turns upkeep on or off. On, a warm-up whose build has ended carries on from where it is; off, the upkeep
+    /// sessions still planned are dropped, and it ends once its build has.
+    pub fn set_upkeep(&mut self, on: bool) {
+        self.upkeep = on;
+        if on {
+            if self.state == State::Done {
+                self.state = State::Active;
+                self.reason = None;
+            }
+        } else {
+            self.sessions.retain(|s| !(s.upkeep && s.state == SessionState::Pending));
+            self.finish_if_complete();
+        }
+    }
+
+    /// Adds the next weeks of upkeep. The oldest finished sessions drop off the schedule, which would otherwise grow
+    /// for as long as upkeep runs; the report has counted them.
+    pub fn extend(&mut self, plan: &Value) -> Result<usize> {
+        let more: Vec<Planned> = plan["sessions"]
+            .as_array()
+            .ok_or_else(|| anyhow!("upkeep plan has no sessions"))?
+            .iter()
+            .map(|x| -> Result<Planned> {
+                Ok(Planned {
+                    at: x["at"].as_str().ok_or_else(|| anyhow!("session without a time"))?.parse()?,
+                    minutes: x["minutes"].as_f64().unwrap_or(8.0),
+                    day: x["day"].as_u64().unwrap_or(1) as u32,
+                    state: SessionState::Pending,
+                    note: None,
+                    retry_at: None,
+                    upkeep: true,
+                })
+            })
+            .collect::<Result<_>>()?;
+        if more.is_empty() {
+            return Err(anyhow!("upkeep plan has no sessions"));
+        }
+        let excess = self.sessions.len().saturating_sub(KEPT_SESSIONS);
+        self.sessions.drain(..excess);
+        let (n, last) = (more.len(), more.iter().map(|s| s.at).max().unwrap_or_else(Utc::now));
+        let begins = !self.sessions.iter().any(|s| s.upkeep);
+        self.sessions.extend(more);
+        let until = last.format("%-d %B");
+        self.note("plan", &if begins {
+            format!("The build is over. Upkeep begins: {n} short sessions until {until}, and more after that for as long as it is left on")
+        } else {
+            format!("Upkeep: {n} more short sessions until {until}")
+        });
+        Ok(n)
+    }
+
+    /// Pauses a warm-up whose last `FAILING` sessions all failed to run (missed ones aside), saying why.
+    /// Returns whether it paused.
+    pub fn pause_if_failing(&mut self) -> bool {
+        let ended: Vec<&Planned> = self.sessions.iter().rev()
+            .filter(|s| matches!(s.state, SessionState::Done | SessionState::Failed))
+            .take(FAILING).collect();
+        if self.state != State::Active || ended.len() < FAILING || ended.iter().any(|s| s.state != SessionState::Failed) {
+            return false;
+        }
+        let why = ended[0].note.clone().unwrap_or_default();
+        self.state = State::Paused;
+        self.reason = Some(format!("The last {FAILING} sessions couldn't run ({why}). Fix that, then resume."));
         true
     }
 
@@ -166,18 +407,21 @@ impl Warmup {
         json!({
             "day": s.day,
             "minutes": s.minutes,
+            "upkeep": s.upkeep,
+            "timezone": self.timezone,
             "lang": self.lang,
             "country": self.country,
             "persona": self.persona,
             "expected_ip": self.ip,
+            "homes": self.homes,
             "revisit": revisit,
             // Sites the user wants visited (logged out), from day 3, once the profile has some history.
             "targets": if s.day >= 3 { self.targets.clone() } else { Vec::new() },
         })
     }
 
-    /// Stores a finished session's result.
-    pub fn record(&mut self, i: usize, result: &Value) {
+    /// Stores a finished session's result, and adds it to the report.
+    pub fn record(&mut self, i: usize, result: &Value, now: DateTime<Utc>) {
         if self.ip.is_none() {
             self.ip = result["ip"].as_str().map(String::from);
         }
@@ -193,6 +437,16 @@ impl Warmup {
         }
         let excess = self.visited.len().saturating_sub(VISITED_CAP);
         self.visited.drain(..excess);
+        if let Some(homes) = result["homes"].as_array().filter(|h| !h.is_empty()) {
+            self.homes = homes.clone();
+        }
+        let was = self.report.warmed();
+        self.report.add(result, now);
+        if !was && self.report.warmed() {
+            let r = &self.report;
+            let detail = format!("{} days of browsing over {} days, {} sites, {} visits back to sites it knows", r.days.len(), r.span_days() + 1, r.sites.len(), r.returns);
+            self.note("warmed", &detail);
+        }
         let pages = result["visited"].as_array().map(|v| v.len()).unwrap_or(0);
         self.sessions[i].state = SessionState::Done;
         self.sessions[i].note = Some(format!("{pages} page{}", if pages == 1 { "" } else { "s" }));
@@ -244,39 +498,62 @@ mod tests {
         })
     }
 
+    fn t(s: &str) -> DateTime<Utc> {
+        s.parse().unwrap()
+    }
+
+    /// What a session reports: the day it browsed on, the sites it went to, and whether it could search.
+    fn session(date: &str, sites: &[&str], searches: u32) -> Value {
+        json!({
+            "ip": "1.2.3.4", "log": [], "visited": sites.iter().map(|s| format!("https://{s}/a")).collect::<Vec<_>>(),
+            "homes": [{"site": "zeit.de", "url": "https://www.zeit.de/"}],
+            "stats": {"date": date, "pages": sites.len(), "sites": sites, "searches": searches, "search_refused": 0, "refused": 0, "challenges": 0,
+                      "videos": 1, "cookies": ["google", "youtube"], "cookie_sites": 9},
+        })
+    }
+
     #[test]
     fn due_missed_and_done() {
-        let mut w = Warmup::from_plan("p1", 3, vec![], &plan(&["2026-11-27T08:00:00Z", "2026-11-27T12:00:00Z", "2026-11-28T09:00:00Z"])).unwrap();
-        let t = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        let mut w = Warmup::from_plan("p1", 3, false, vec![], &plan(&["2026-11-27T08:00:00Z", "2026-11-27T12:00:00Z", "2026-11-28T09:00:00Z"])).unwrap();
         assert_eq!(w.due(t("2026-11-27T07:59:00Z")), None);
         assert_eq!(w.due(t("2026-11-27T08:01:00Z")), Some(0));
-        w.record(0, &json!({"ip": "1.2.3.4", "log": [{"kind": "visit"}], "visited": ["https://a.example/x"]}));
+        w.record(0, &json!({"ip": "1.2.3.4", "log": [{"kind": "visit"}], "visited": ["https://a.example/x"]}), t("2026-11-27T08:10:00Z"));
         // Second session never ran; 4 hours later it is missed, not run at an odd hour.
         assert!(w.mark_missed(t("2026-11-27T16:30:00Z")));
         assert_eq!(w.sessions[1].state, SessionState::Missed);
         assert_eq!(w.due(t("2026-11-27T16:30:00Z")), None);
         assert!(!w.finish_if_complete());
         assert_eq!(w.due(t("2026-11-28T09:05:00Z")), Some(2));
-        w.record(2, &json!({"log": [], "visited": []}));
+        w.record(2, &json!({"log": [], "visited": []}), t("2026-11-28T09:15:00Z"));
         assert!(w.finish_if_complete());
         assert_eq!(w.state, State::Done);
         assert_eq!(w.visited, vec!["https://a.example/x"]);
+        assert!(!w.report.warmed(), "two sessions on one site are not a history");
+        assert!(w.reason.as_deref().unwrap().contains("isn't warmed yet"), "{:?}", w.reason);
+        // Upkeep turned on afterwards carries on from here; turned off again, it is over.
+        w.set_upkeep(true);
+        assert!(w.state == State::Active && w.reason.is_none() && w.wants_upkeep());
+        w.extend(&json!({"sessions": [{"at": "2026-11-30T09:00:00Z", "minutes": 6.0, "day": 4, "upkeep": true}]})).unwrap();
+        w.set_upkeep(false);
+        assert_eq!((w.state, w.sessions.len()), (State::Done, 3), "the upkeep session still planned is dropped");
     }
 
     #[test]
     fn a_warm_up_where_no_session_ran_ends_stopped_not_done() {
-        let mut w = Warmup::from_plan("p1", 2, vec![], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
-        assert!(w.mark_missed("2026-12-05T08:00:00Z".parse().unwrap()), "Masq was closed all week");
-        assert!(w.finish_if_complete());
-        assert_eq!(w.state, State::Stopped, "nothing was browsed, so it isn't warmed");
-        assert!(w.reason.is_some());
-        assert!(!w.finish_if_complete(), "it ends once");
+        for upkeep in [false, true] {
+            let mut w = Warmup::from_plan("p1", 2, upkeep, vec![], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
+            assert!(w.mark_missed(t("2026-12-05T08:00:00Z")), "Masq was closed all week");
+            assert!(!w.wants_upkeep(), "nothing was built, so there is nothing to keep up");
+            assert!(w.finish_if_complete());
+            assert_eq!(w.state, State::Stopped, "nothing was browsed, so it isn't warmed");
+            assert!(w.reason.is_some());
+            assert!(!w.finish_if_complete(), "it ends once");
+        }
     }
 
     #[test]
     fn a_postponed_session_is_still_missed_counting_from_its_planned_time() {
-        let mut w = Warmup::from_plan("p1", 1, vec![], &plan(&["2026-11-27T10:00:00Z"])).unwrap();
-        let t = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        let mut w = Warmup::from_plan("p1", 1, false, vec![], &plan(&["2026-11-27T10:00:00Z"])).unwrap();
         assert_eq!(w.due(t("2026-11-27T10:01:00Z")), Some(0));
         w.sessions[0].retry_at = Some(t("2026-11-27T10:21:00Z")); // the profile was open
         assert_eq!(w.due(t("2026-11-27T10:10:00Z")), None, "not before the retry");
@@ -288,24 +565,160 @@ mod tests {
 
     #[test]
     fn paused_runs_nothing_and_targets_wait_for_day_three() {
-        let mut w = Warmup::from_plan("p1", 3, vec!["https://target.example".into(), "not a url".into()],
+        let mut w = Warmup::from_plan("p1", 3, false, vec!["https://target.example".into(), "not a url".into()],
             &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z", "2026-11-29T08:00:00Z"])).unwrap();
         assert_eq!(w.targets, vec!["https://target.example"]);
         assert!(w.plan_for(0)["targets"].as_array().unwrap().is_empty());
         assert_eq!(w.plan_for(2)["targets"][0], "https://target.example");
         assert_eq!(w.plan_for(1)["expected_ip"], "1.2.3.4");
+        assert_eq!(w.plan_for(1)["timezone"], "Europe/Berlin", "a session browses by the profile's own clock");
         w.state = State::Paused;
-        assert_eq!(w.due("2026-11-29T09:00:00Z".parse().unwrap()), None);
+        assert_eq!(w.due(t("2026-11-29T09:00:00Z")), None);
     }
 
     #[test]
     fn storage_roundtrip() {
         let conn = crate::db::memory();
-        let w = Warmup::from_plan("p1", 1, vec![], &plan(&["2026-11-27T08:00:00Z"])).unwrap();
+        let mut w = Warmup::from_plan("p1", 1, true, vec![], &plan(&["2026-11-27T08:00:00Z"])).unwrap();
+        w.record(0, &session("2026-11-27", &["zeit.de", "spiegel.de"], 1), t("2026-11-27T08:20:00Z"));
         save(&conn, &w).unwrap();
-        assert_eq!(get(&conn, "p1").unwrap().unwrap().country, "DE");
+        let back = get(&conn, "p1").unwrap().unwrap();
+        assert_eq!(back.country, "DE");
+        assert!(back.upkeep);
+        assert_eq!(back.report.sites.len(), 2);
+        assert_eq!(back.homes[0]["site"], "zeit.de");
         assert_eq!(list(&conn).unwrap().len(), 1);
         delete(&conn, "p1").unwrap();
         assert!(get(&conn, "p1").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_warm_up_stored_before_reports_existed_still_loads() {
+        let mut old = serde_json::to_value(Warmup::from_plan("p1", 1, false, vec![], &plan(&["2026-11-27T08:00:00Z"])).unwrap()).unwrap();
+        for k in ["upkeep", "homes", "report"] {
+            old.as_object_mut().unwrap().remove(k);
+        }
+        old["sessions"][0].as_object_mut().unwrap().remove("upkeep");
+        let w: Warmup = serde_json::from_value(old).unwrap();
+        assert!(!w.upkeep && w.homes.is_empty() && w.report.sessions == 0 && !w.sessions[0].upkeep);
+    }
+
+    #[test]
+    fn warmed_is_earned_by_what_was_built_not_by_the_days_running_out() {
+        let days = ["2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02"];
+        let times: Vec<String> = days.iter().map(|d| format!("{d}T08:00:00Z")).collect();
+        let mut w = Warmup::from_plan("p1", 6, false, vec![], &plan(&times.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
+        let sites = [
+            vec!["zeit.de", "spiegel.de", "google.com", "youtube.com"],
+            vec!["zeit.de", "kicker.de", "wikipedia.org", "chefkoch.de"],
+            vec!["spiegel.de", "otto.de", "heise.de"],
+            vec!["zeit.de", "faz.net", "tagesschau.de"],
+            vec!["kicker.de", "welt.de", "google.com"],
+            vec!["zeit.de", "sueddeutsche.de"],
+        ];
+        for (i, (day, sites)) in days.iter().zip(&sites).enumerate() {
+            assert!(!w.report.warmed(), "not warmed after {i} days: {:?}", w.report.goals);
+            w.record(i, &session(day, sites, 1), t(&format!("{day}T08:20:00Z")));
+        }
+        let r = &w.report;
+        assert_eq!((r.days.len(), r.span_days(), r.sites.len(), r.sessions, r.videos), (6, 5, 13, 6, 6));
+        assert_eq!(r.returns, 6, "zeit.de three times; spiegel.de, kicker.de and google.com once each: {:?}", r.sites);
+        assert_eq!(r.sites["zeit.de"], 4);
+        assert!(r.warmed() && r.goals.iter().all(|g| g.has >= g.needs) && r.warning.is_none());
+        assert_eq!(r.cookies, vec!["google", "youtube"]);
+        assert!(w.log.iter().any(|e| e["kind"] == "warmed"));
+        assert!(w.finish_if_complete());
+        assert_eq!((w.state, w.reason.clone()), (State::Done, None));
+    }
+
+    #[test]
+    fn each_goal_says_how_far_it_has_got() {
+        let mut w = Warmup::from_plan("p1", 2, false, vec![], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
+        let goals = |w: &Warmup| w.report.goals.iter().map(|g| (g.key.clone(), g.has, g.needs)).collect::<Vec<_>>();
+        let g = |k: &str, has: u32, needs: u32| (k.to_string(), has, needs);
+        assert_eq!(goals(&w), vec![g("days", 0, 4), g("span", 0, 5), g("sites", 0, 12), g("returns", 0, 4), g("searches", 0, 1)], "set out before anything ran");
+        w.record(0, &session("2026-11-27", &["zeit.de"], 0), t("2026-11-27T08:20:00Z"));
+        assert_eq!(goals(&w), vec![g("days", 1, 4), g("span", 0, 5), g("sites", 1, 12), g("returns", 0, 4), g("searches", 0, 1)]);
+        // A session that read nothing adds no day and no site.
+        w.record(1, &json!({"log": [], "visited": [], "stats": {"date": "2026-11-28", "pages": 0, "sites": [], "searches": 0}}), t("2026-11-28T08:20:00Z"));
+        assert_eq!((w.report.days.len(), w.report.sessions), (1, 2));
+    }
+
+    #[test]
+    fn a_failing_ip_is_named_as_the_problem() {
+        let times = ["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z", "2026-11-29T08:00:00Z"];
+        let refused = |date: &str, pages: u32, refused: u32, challenges: u32, searches: u32, search_refused: u32| {
+            json!({"log": [], "visited": [], "stats": {"date": date, "pages": pages, "sites": [], "searches": searches, "search_refused": search_refused,
+                   "refused": refused, "challenges": challenges}})
+        };
+        let mut w = Warmup::from_plan("p1", 3, false, vec![], &plan(&times)).unwrap();
+        w.record(0, &refused("2026-11-27", 1, 2, 1, 0, 0), t(times[0]));
+        assert!(w.report.warning.is_none(), "one session is not a pattern");
+        w.record(1, &refused("2026-11-28", 1, 1, 2, 0, 0), t(times[1]));
+        assert!(w.report.warning.as_deref().unwrap().contains("another proxy"), "{:?}", w.report.warning);
+
+        let mut w = Warmup::from_plan("p1", 3, false, vec![], &plan(&times)).unwrap();
+        w.record(0, &refused("2026-11-27", 6, 0, 0, 0, 1), t(times[0]));
+        w.record(1, &refused("2026-11-28", 5, 0, 0, 0, 2), t(times[1]));
+        assert!(w.report.warning.as_deref().unwrap().contains("No search engine"), "{:?}", w.report.warning);
+        w.record(2, &refused("2026-11-29", 5, 0, 1, 2, 0), t(times[2]));
+        assert!(w.report.warning.is_none(), "it searched again, and one bot check is ordinary");
+    }
+
+    #[test]
+    fn upkeep_carries_on_after_the_build_and_the_schedule_does_not_grow_for_ever() {
+        let mut w = Warmup::from_plan("p1", 2, true, vec![], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
+        assert!(!w.wants_upkeep());
+        w.record(0, &session("2026-11-27", &["zeit.de"], 1), t("2026-11-27T08:20:00Z"));
+        w.record(1, &session("2026-11-28", &["zeit.de"], 1), t("2026-11-28T08:20:00Z"));
+        assert!(!w.finish_if_complete(), "with upkeep on, the end of the build is not the end");
+        assert_eq!(w.state, State::Active);
+        assert!(w.wants_upkeep());
+
+        let more = |from: u32, n: u32| json!({"sessions": (0..n).map(|i| json!({
+            "at": (t("2026-11-30T09:00:00Z") + Duration::days((from + i) as i64)).to_rfc3339(), "minutes": 6.0, "day": from + i + 3, "upkeep": true})).collect::<Vec<_>>()});
+        assert_eq!(w.extend(&more(1, 10)).unwrap(), 10);
+        assert!(!w.wants_upkeep());
+        assert!(w.sessions[2].upkeep && w.plan_for(2)["upkeep"] == true);
+        assert!(w.log.last().unwrap()["detail"].as_str().unwrap().starts_with("The build is over"));
+        assert!(w.extend(&json!({"sessions": []})).is_err());
+
+        // Paused or stopped, it asks for nothing.
+        for s in &mut w.sessions[2..12] {
+            s.state = SessionState::Missed;
+        }
+        assert!(w.wants_upkeep(), "a month with Masq closed: it picks up again, since the build did run");
+        w.state = State::Paused;
+        assert!(!w.wants_upkeep());
+        w.state = State::Active;
+        for from in [11, 21, 31, 41] {
+            for s in &mut w.sessions {
+                s.state = SessionState::Done;
+            }
+            w.extend(&more(from, 10)).unwrap();
+        }
+        assert_eq!(w.sessions.len(), KEPT_SESSIONS + 10, "the oldest finished sessions drop off");
+        assert_eq!(w.sessions.iter().filter(|s| s.state == SessionState::Pending).count(), 10);
+        assert_eq!(w.report.sessions, 2, "and the report still counts what ran");
+    }
+
+    #[test]
+    fn three_sessions_running_that_could_not_run_pause_it() {
+        let times = ["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z", "2026-11-29T08:00:00Z", "2026-11-30T08:00:00Z", "2026-12-01T08:00:00Z"];
+        let mut w = Warmup::from_plan("p1", 5, true, vec![], &plan(&times)).unwrap();
+        w.record(0, &session("2026-11-27", &["zeit.de"], 1), t(times[0]));
+        let fail = |w: &mut Warmup, i: usize| {
+            w.sessions[i].state = SessionState::Failed;
+            w.sessions[i].note = Some("couldn't open the browser: proxy refused".into());
+        };
+        fail(&mut w, 1);
+        w.sessions[2].state = SessionState::Missed;
+        fail(&mut w, 3);
+        assert!(!w.pause_if_failing(), "two so far; the missed one says nothing either way");
+        fail(&mut w, 4);
+        assert!(w.pause_if_failing());
+        assert_eq!(w.state, State::Paused);
+        assert!(w.reason.as_deref().unwrap().contains("proxy refused"));
+        assert!(!w.pause_if_failing(), "it pauses once");
     }
 }

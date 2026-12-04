@@ -50,15 +50,34 @@ Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
 - **Proxies.** Paste one per profile, **Test Proxy** to see the exit IP and where it is, **New Session** for a new
   IP from rotating providers. With *Match the exit IP* on, the time zone and language follow where the proxy
   exits.
-- **Extensions** per profile (unpacked Chrome extensions), and a **Data** tab with the profile's folder and the
+- **A proxy pool** (sidebar → *Proxies*): paste your provider's proxies once; Masq checks each (does it answer,
+  exit IP, country, speed), shows which profile uses which, and *Fill From Pool* in *Change Proxy* hands the
+  working, unused ones to profiles, by country if you like. A mobile proxy's change-IP link gets a **Change IP**
+  button. A profile with a proxy that doesn't answer is not opened, so it never browses from your own IP.
+- **Check Profile** opens a hidden copy of the profile and lists what sites see, as pass, warning or fail: the IP
+  (the proxy's, not yours), whether the time zone and language fit that IP, WebRTC leaks and DNS leaks, each with
+  what to do about it.
+- **Saved logins** per profile (the *Logins* tab): site, username, password and 2FA secret, with the live 2FA code
+  one click from the clipboard. Flows type them in with `{{ logins["example.com"].password }}` and `.code`, and
+  run logs show them as •••. They are stored encrypted; the key is in the macOS Keychain or Windows Credential
+  Manager (a file only your account can read on Linux).
+- **Back up and restore**: *Back Up…* writes one or more profiles into a single password-locked `.masqbackup`
+  file (settings, cookies and sign-ins, history, saved logins, warm-up; caches left out). *Restore from Backup…*
+  (beside *New Profile*) makes them again, here or on another computer.
+- **Extensions** from the Chrome Web Store by link, downloaded once into a library any profile can switch on, or
+  unpacked folders; and a **Data** tab with the profile's folder and the
   values flows have stored for it.
 - **Clear data** by kind (history, cookies and site data, cache, passwords and autofill, saved tabs) or reset
   everything, always after a review.
 
 ### Keeping profiles lived-in
 
-- **Warm-up** visits ordinary sites for a while like a person would: reading, scrolling, clicking around. It
-  never signs in, fills forms, buys, posts or downloads, and never clicks ads.
+- **Warm-up** makes a profile a resident of the country its proxy exits in (209 countries): for weeks it reads
+  that country's news sites and keeps going back to its favourites, searches in the local language, watches
+  music from the local chart and looks round local shops, at the profile's own local hours. A build of 7, 14 or
+  21 days is followed by upkeep, a few short sessions a week. A report shows what was built, and the *Warmed* tag
+  is given only once enough is there. It never signs in, fills forms, buys, posts or downloads, never clicks
+  ads, and stays away from adult and gambling pages.
 - **Synchronizer** mirrors what you do in one browser (clicks, typing, scrolling, navigation) into the others,
   live.
 
@@ -206,7 +225,10 @@ request needs the token shown there.
 | Request | What it does |
 |---|---|
 | `GET /v1/profiles` | Lists profiles |
-| `GET /v1/profiles/{id}` | One profile |
+| `GET /v1/profiles/{id}` | One profile, with all its settings |
+| `POST /v1/profiles` | Makes a profile. Body: any settings (`name`, `proxy`, `engine`, `group_id`, `tags`, `notes`, …); the rest are the defaults and a new random seed. Answers `201` with the profile |
+| `PATCH /v1/profiles/{id}` | Changes only the settings in the body. An open browser uses them from its next launch |
+| `DELETE /v1/profiles/{id}` | Closes it if open; its browser data goes to the Trash (Recycle Bin) |
 | `POST /v1/profiles/{id}/start` | Launches it; the answer has `cdp_ws` for Playwright or Puppeteer (AliasMode Firefox has none) |
 | `POST /v1/profiles/{id}/stop` | Closes it |
 | `GET /v1/flows` | Lists flows |
@@ -217,6 +239,10 @@ request needs the token shown there.
 ```sh
 TOKEN=...   # from Settings → Automation API
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles
+curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"name": "Shop 4", "proxy": "socks5://user:pass@host:1080"}' \
+     http://127.0.0.1:18200/v1/profiles
+curl -X PATCH -H "Authorization: Bearer $TOKEN" -d '{"notes": "moved to the EU proxy"}' \
+     http://127.0.0.1:18200/v1/profiles/<id>
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
      -d '{"profile_ids": ["<id>"], "vars": {"limit": 40}, "concurrency": 2}' \
      http://127.0.0.1:18200/v1/flows/<flow id>/run
@@ -242,7 +268,10 @@ with sync_playwright() as p:
 | Linux | `~/.local/share/Masq` |
 
 Profiles, flows, runs and settings live in a database there, and each profile has its own browser folder
-(shown on its **Data** tab). Only one Masq can use a data folder at a time. On macOS this is the same folder the
+(shown on its **Data** tab). Saved logins are in the database too, encrypted; their key is not in the folder
+(macOS Keychain, Windows Credential Manager; `logins.key` beside the database on Linux), so a copy of the folder
+alone doesn't reveal them. To move profiles to another computer, use *Back Up…* and *Restore from Backup…*.
+Only one Masq can use a data folder at a time. On macOS this is the same folder the
 earlier Swift version used, so everything carries over.
 
 ---

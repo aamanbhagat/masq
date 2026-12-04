@@ -1240,7 +1240,7 @@ class Run:
 
     async def block_try(self, step: dict) -> None:
         name = ((step.get("p") or {}).get("as") or "error").strip() or "error"
-        if name in CONSTANTS or name in ("profile", "run", "loop", "globals", "attempt"):    # Masq's own values
+        if name in CONSTANTS or name in ("profile", "run", "loop", "globals", "attempt", "logins"):    # Masq's own values
             raise FlowError("value", f"{name!r} is reserved; choose another name to put the error in.", step.get("id"))
         catches = any(b.get("k") == "catch" for b in step.get("branches") or [])
         try:
@@ -1558,7 +1558,7 @@ def check(flow: dict, flows: dict | None = None, known: set[str] | None = None) 
     cat = catalog()
     problems: list[dict] = []
     declared = {d["name"] for d in flow.get("vars") or [] if d.get("name")} | set(known or ()) | {
-        "profile", "run", "loop", "error", "last_error", "attempt", "globals"}
+        "profile", "run", "loop", "error", "last_error", "attempt", "globals", "logins"}
 
     def note(step: dict, message: str) -> None:
         problems.append({"step": step.get("id"), "message": message})

@@ -165,6 +165,7 @@ function Empty() {
           New Profile
         </Button>
         <Button onClick={() => (app.sheet = { kind: "bulkCreate" })}>Create Several…</Button>
+        <Button onClick={() => (app.sheet = { kind: "restore" })}>Restore from Backup…</Button>
       </EmptyState>
     );
   }
@@ -261,6 +262,8 @@ export function NewProfileButton() {
         items={[
           { label: "Create Several…", action: () => (app.sheet = { kind: "bulkCreate" }) },
           { label: "New Group…", action: () => (app.sheet = { kind: "group" }) },
+          { divider: true },
+          { label: "Restore from Backup…", action: () => (app.sheet = { kind: "restore" }) },
         ]}
       >
         <Icon name="chevron.down" size={9} weight="bold" />
@@ -477,9 +480,11 @@ export function ProfileActions({ app, ids, inMenu = false }: { app: AppModel; id
     { label: "Warm Up…", icon: "flame", action: () => (app.sheet = { kind: "warmup", ids }) },
     { label: "Synchronize…", icon: "link", action: () => app.startSync(ids) },
     { label: "Change Proxy…", icon: "network", action: () => (app.sheet = { kind: "proxy", ids }) },
+    inMenu && ids.length === 1 && { label: "Check Profile…", icon: "checkmark.shield", action: () => (app.sheet = { kind: "check", id: ids[0] }) },
     { label: "Change Session ID", icon: "arrow.triangle.2.circlepath", action: () => app.newProxySessions(ids), disabled: app.withProxySession(ids).length === 0 },
     { label: "Change Seed…", icon: "dice", action: () => (app.reseeding = ids) },
     { label: "Clear Data…", icon: "eraser", action: () => (app.sheet = { kind: "clear", ids }) },
+    { label: ids.length === 1 ? "Back Up…" : `Back Up ${ids.length} Profiles…`, icon: "square.and.arrow.up", action: () => (app.sheet = { kind: "backup", ids }) },
     { label: "Move to Group", icon: "folder", items: moveItems(app, ids) },
     inMenu && ids.length === 1 && { label: "Clone", icon: "plus.square.on.square", action: () => app.clone(ids[0]) },
     inMenu && { divider: true },

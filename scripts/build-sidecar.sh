@@ -43,9 +43,10 @@ PYTHONPATH="$PYDEPS" "$PY" -m PyInstaller --noconfirm --clean --onedir --name ma
   --collect-all clearcote --collect-all tzdata --collect-submodules packaging --copy-metadata packaging --copy-metadata maxminddb \
   --copy-metadata playwright --copy-metadata httpx --copy-metadata cryptography --copy-metadata geoip2 --copy-metadata socksio \
   --add-data "$PWD/runner/catalog.json:." --add-data "$PWD/runner/humanize_spec.json:." --add-data "$PWD/runner/bench.html:." \
+  --add-data "$PWD/runner/regions.json:." \
   runner/runner.py
-# The three data files above: the action catalogue the app's builder shares with the runner, the limits the
-# input test checks, and the test page itself.
+# The four data files above: the action catalogue the app's builder shares with the runner, the limits the
+# input test checks, the test page itself, and what warm-up knows of each country (scripts/build-regions.py).
 # Stage a copy with the symlinks inside the embedded Python.framework resolved to real files.
 # That is what the app bundles.
 rm -rf build/sidecar-bundle

@@ -25,7 +25,7 @@ pub(crate) fn no_free_key(e: &anyhow::Error) -> bool {
 }
 
 /// A profile's place in `Core::launching`, given back when dropped.
-struct Launching<'a>(&'a Mutex<HashSet<String>>, &'a str);
+pub(crate) struct Launching<'a>(&'a Mutex<HashSet<String>>, &'a str);
 
 impl Drop for Launching<'_> {
     fn drop(&mut self) {
@@ -38,6 +38,32 @@ impl Drop for Launching<'_> {
 pub enum Role {
     Flow,
     Record,
+}
+
+/// An extension in Masq's library (`<data>/Masq/extensions/`, written by the runner's extensions.py).
+#[derive(serde::Serialize, Clone, PartialEq, Debug)]
+pub struct Extension {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The unpacked folder, as a profile's `extension_paths` names it.
+    pub path: String,
+}
+
+impl Extension {
+    /// The entry `<id>.json` holds, if it is one: its own id, and the folder beside it is whole.
+    fn read(dir: &Path, id: &str, entry: &str) -> Option<Self> {
+        if id.len() != 32 || !id.bytes().all(|b| (b'a'..=b'p').contains(&b)) {
+            return None;
+        }
+        let v: Value = serde_json::from_str(entry).ok()?;
+        let folder = dir.join(id);
+        if v["id"].as_str() != Some(id) || !folder.join("manifest.json").is_file() {
+            return None;
+        }
+        let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+        Some(Extension { id: id.to_owned(), name: text("name"), version: text("version"), path: folder.to_str()?.to_owned() })
+    }
 }
 
 /// Held while a flow uses a profile; dropping it frees the profile.
@@ -82,6 +108,8 @@ pub struct Core {
     /// Runs that were asked to stop.
     pub(crate) stopping: Mutex<HashSet<String>>,
     pub(crate) notify: Notify,
+    /// The key that locks saved logins, once read (the keychain is asked once a session).
+    pub(crate) logins_key: Mutex<Option<crate::logins::Key>>,
 }
 
 impl Core {
@@ -134,6 +162,7 @@ impl Core {
             active: Default::default(),
             stopping: Default::default(),
             notify,
+            logins_key: Mutex::new(None),
         });
         let listener = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -257,6 +286,7 @@ impl Core {
         self.with_db(|c| profiles::delete(c, id))?;
         self.with_db(|c| warmup::delete(c, id))?;
         self.with_db(|c| automation::forget_profile(c, id))?;
+        self.with_db(|c| crate::logins::delete_profile(c, id))?;
         self.warmup_changed(id);
         Ok(())
     }
@@ -328,7 +358,7 @@ impl Core {
 
     // ----- lifecycle ------------------------------------------------------
 
-    fn dirs(&self, p: &Profile) -> Result<(PathBuf, Option<PathBuf>, PathBuf)> {
+    pub(crate) fn dirs(&self, p: &Profile) -> Result<(PathBuf, Option<PathBuf>, PathBuf)> {
         let udd = PathBuf::from(&p.user_data_dir);
         if !self.paths.owns_profile_dir(&udd) {
             bail!("Profile data directory is outside the app's profiles folder");
@@ -397,7 +427,7 @@ impl Core {
 
     /// Takes the profile's place in `launching` until the guard is dropped: one browser on a data folder at a time,
     /// whether the person's, a flow's or the short hidden one that reads a stopped profile's cookies.
-    fn begin_launch<'a>(&'a self, id: &'a str, taken: &str) -> Result<Launching<'a>> {
+    pub(crate) fn begin_launch<'a>(&'a self, id: &'a str, taken: &str) -> Result<Launching<'a>> {
         if !self.launching.lock().unwrap().insert(id.to_string()) {
             bail!("{taken}");
         }
@@ -566,6 +596,82 @@ impl Core {
         Ok(())
     }
 
+    /// The Chrome Web Store extensions in Masq's library, by name. A profile loads one by naming its `path`.
+    pub fn extensions(&self) -> Result<Vec<Extension>> {
+        let dir = self.paths.extensions();
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e).context("Couldn't read the extensions folder"),
+        };
+        let mut out: Vec<Extension> = entries
+            .flatten()
+            .filter_map(|e| {
+                let stem = e.file_name().to_str()?.strip_suffix(".json")?.to_owned();
+                Extension::read(&dir, &stem, &std::fs::read_to_string(e.path()).ok()?)
+            })
+            .collect();
+        out.sort_by_key(|x| (x.name.to_lowercase(), x.id.clone()));
+        Ok(out)
+    }
+
+    /// Adds the extension a store link names to the library (downloading it only if it isn't there yet).
+    pub async fn extension_add(&self, link: &str) -> Result<Extension> {
+        let s = self.settings()?;
+        let dir = self.paths.extensions();
+        let payload = json!({ "dir": dir, "link": link });
+        let v = runner::oneshot_within(&s, &self.paths.engines(), "extension_install", payload, &self.paths.root, runner::INSTALL_TIMEOUT).await?;
+        let id = v["id"].as_str().unwrap_or_default();
+        Extension::read(&dir, id, &v.to_string()).ok_or_else(|| anyhow!("The extension couldn't be added to the library"))
+    }
+
+    /// Downloads the store's current build of a library extension into its folder, if it is newer.
+    pub async fn extension_update(&self, id: &str) -> Result<Extension> {
+        let ext = self.library_entry(id)?;
+        self.extension_idle(&ext)?;
+        let s = self.settings()?;
+        let dir = self.paths.extensions();
+        let payload = json!({ "dir": dir, "link": ext.id, "update": true });
+        let v = runner::oneshot_within(&s, &self.paths.engines(), "extension_install", payload, &self.paths.root, runner::INSTALL_TIMEOUT).await?;
+        Extension::read(&dir, &ext.id, &v.to_string()).ok_or_else(|| anyhow!("The extension couldn't be updated"))
+    }
+
+    /// Deletes an extension from the library and from every profile that loads it.
+    pub fn extension_remove(&self, id: &str) -> Result<()> {
+        let ext = self.library_entry(id)?;
+        self.extension_idle(&ext)?;
+        let dir = self.paths.extensions();
+        // The entry goes first: without it the folder is no longer in the library, whatever happens next.
+        std::fs::remove_file(dir.join(format!("{}.json", ext.id))).context("Couldn't remove the extension")?;
+        if !self.with_db(|c| profiles::drop_extension(c, &ext.path))?.is_empty() {
+            (self.notify)("profiles-changed", Value::Null);
+        }
+        // A folder left behind (a file another program holds open on Windows) is an unfinished download to the
+        // library: adding the extension again replaces it.
+        let _ = std::fs::remove_dir_all(&ext.path);
+        Ok(())
+    }
+
+    fn library_entry(&self, id: &str) -> Result<Extension> {
+        self.extensions()?.into_iter().find(|e| e.id == id).ok_or_else(|| anyhow!("That extension isn't in the library any more"))
+    }
+
+    /// Refuses while a browser that loads the extension is open or opening: its files are in use.
+    fn extension_idle(&self, ext: &Extension) -> Result<()> {
+        let busy: Vec<String> = self
+            .list()?
+            .into_iter()
+            .filter(|p| p.fields.extension_paths.contains(&ext.path))
+            .filter(|p| self.sup.is_active(&p.id) || self.launching.lock().unwrap().contains(&p.id))
+            .map(|p| p.fields.name)
+            .collect();
+        match busy.as_slice() {
+            [] => Ok(()),
+            [one] => bail!("Close {one} first: its browser is using {}.", ext.name),
+            many => bail!("Close these profiles first, their browsers are using {}: {}.", ext.name, many.join(", ")),
+        }
+    }
+
     pub fn preview(&self, id: &str) -> Option<String> {
         let bytes = std::fs::read(self.paths.state_dir(id).join("preview.jpg")).ok()?;
         Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
@@ -678,8 +784,9 @@ impl Core {
         self.with_db(warmup::list)
     }
 
-    /// Plans and starts a warm-up for each profile. Returns (id, error) for those that failed.
-    pub async fn warmup_start(&self, ids: &[String], days: u32, targets: Vec<String>) -> Vec<(String, String)> {
+    /// Plans and starts a warm-up for each profile: a build of `days` days and, with `upkeep`, a few short sessions
+    /// a week after it until it is stopped. Returns (id, error) for those that failed.
+    pub async fn warmup_start(&self, ids: &[String], days: u32, upkeep: bool, targets: Vec<String>) -> Vec<(String, String)> {
         let mut errors = Vec::new();
         for id in ids {
             let r: Result<()> = async {
@@ -692,8 +799,9 @@ impl Core {
                 let p = self.get(id)?;
                 let s = self.settings()?;
                 let plan = runner::oneshot(&s, &self.paths.engines(), "warmup_plan", json!({ "profile": p, "days": days }), &self.paths.state_dir(id)).await?;
-                let mut w = Warmup::from_plan(id, days, targets.clone(), &plan)?;
-                w.note("plan", &format!("{} sessions over {days} days, {} time ({})", w.sessions.len(), w.timezone, w.locale));
+                let mut w = Warmup::from_plan(id, days, upkeep, targets.clone(), &plan)?;
+                w.note("plan", &format!("{} sessions over {days} days{}, {} time, lives in {} ({})", w.sessions.len(),
+                    if upkeep { ", then upkeep" } else { "" }, w.timezone, w.country, w.locale));
                 self.with_db(|c| warmup::save(c, &w))?;
                 Ok(())
             }
@@ -728,20 +836,26 @@ impl Core {
     }
 
     pub fn warmup_resume(&self, id: &str) -> Result<Warmup> {
-        let mut finished = false;
-        let w = self.update_warmup(id, |w| {
+        self.update_warmup(id, |w| {
             if w.state == warmup::State::Paused {
                 w.state = warmup::State::Active;
                 w.reason = None;
                 w.mark_missed(chrono::Utc::now());
-                finished = w.finish_if_complete();
+                w.finish_if_complete();
             }
             Ok(())
-        })?;
-        if finished {
-            self.warmup_finished(&w);
-        }
-        Ok(w)
+        })
+    }
+
+    /// Turns upkeep on or off for a warm-up that is planned, running or finished.
+    pub fn warmup_set_upkeep(&self, id: &str, on: bool) -> Result<Warmup> {
+        self.update_warmup(id, |w| {
+            if w.state == warmup::State::Stopped {
+                bail!("This warm-up was stopped. Start a new one.");
+            }
+            w.set_upkeep(on);
+            Ok(())
+        })
     }
 
     pub async fn warmup_stop(&self, id: &str) -> Result<Warmup> {
@@ -782,8 +896,8 @@ impl Core {
         })
     }
 
-    /// Called every few seconds: skips late sessions, finishes complete warm-ups, and starts
-    /// whatever is due.
+    /// Called every few seconds: skips late sessions, finishes complete warm-ups, plans the next weeks of upkeep
+    /// for those that have run out of sessions, and starts whatever is due.
     pub async fn warmup_tick(self: &Arc<Self>) {
         let now = chrono::Utc::now();
         // Who is in a session is noted before the warm-ups are read: a session that ends in between has already
@@ -803,10 +917,7 @@ impl Core {
                 changed = true;
             }
             changed |= w.mark_missed(now);
-            if w.finish_if_complete() {
-                self.warmup_finished(&w);
-                changed = true;
-            }
+            changed |= w.finish_if_complete();
             let mut start = None;
             if let Some(i) = w.due(now) {
                 let open = self.sup.is_active(&id) || self.launching.lock().unwrap().contains(&id);
@@ -825,6 +936,9 @@ impl Core {
                 let _ = self.with_db(|c| warmup::save(c, &w));
                 self.warmup_changed(&w.profile_id);
             }
+            if w.wants_upkeep() {
+                self.warmup_extend(&id).await;
+            }
             if let Some(i) = start {
                 self.warming.lock().unwrap().insert(id.clone());
                 let core = self.clone();
@@ -835,6 +949,28 @@ impl Core {
                 });
             }
         }
+    }
+
+    /// Plans the next weeks of upkeep for a warm-up that has run every session it had. The warm-up is read again
+    /// before the new sessions are added: planning takes a moment, and it may have been paused or stopped in it.
+    async fn warmup_extend(&self, id: &str) {
+        let plan: Result<Value> = async {
+            let (p, s) = (self.get(id)?, self.settings()?);
+            let w = self.with_db(|c| warmup::get(c, id))?.ok_or_else(|| anyhow::anyhow!("This profile has no warm-up"))?;
+            let ask = json!({ "profile": p, "timezone": w.timezone, "country": w.country, "born": w.created_at });
+            runner::oneshot(&s, &self.paths.engines(), "warmup_upkeep", ask, &self.paths.state_dir(id)).await
+        }
+        .await;
+        let _ = self.update_warmup(id, |w| {
+            if !w.wants_upkeep() {
+                return Ok(());
+            }
+            if let Err(e) = plan.and_then(|p| w.extend(&p)) {
+                w.state = warmup::State::Paused;
+                w.reason = Some(format!("Couldn't plan the next upkeep sessions: {e:#}. Resume to try again."));
+            }
+            Ok(())
+        });
     }
 
     async fn warmup_session(self: &Arc<Self>, id: &str, i: usize) {
@@ -866,7 +1002,8 @@ impl Core {
                 } else {
                     w.sessions[i].state = SessionState::Failed;
                     w.sessions[i].note = Some(format!("couldn't open the browser: {msg}"));
-                    w.note("error", &format!("Session {} couldn't open the browser: {msg}", i + 1));
+                    w.note("error", &format!("A session couldn't open the browser: {msg}"));
+                    w.pause_if_failing();
                 }
             });
             return;
@@ -885,23 +1022,25 @@ impl Core {
                     w.log.extend(log.iter().cloned());
                 }
             }
-            Ok(r) => w.record(i, r),
+            Ok(r) => w.record(i, r, chrono::Utc::now()),
             Err(e) => {
                 w.sessions[i].state = SessionState::Failed;
                 w.sessions[i].note = Some(format!("{e:#}"));
-                w.note("error", &format!("Session {} ended early: {e:#}", i + 1));
+                w.note("error", &format!("A session ended early: {e:#}"));
+                w.pause_if_failing();
             }
         });
         let Ok(Some(mut w)) = self.with_db(|c| warmup::get(c, id)) else { return };
         if w.finish_if_complete() {
             let _ = self.with_db(|c| warmup::save(c, &w));
-            self.warmup_finished(&w);
         }
+        self.tag_if_warmed(&w);
     }
 
-    /// Tags the profile "Warmed" so it's easy to find. A warm-up that ended without one session run isn't tagged.
-    fn warmup_finished(&self, w: &Warmup) {
-        if w.state != warmup::State::Done {
+    /// Tags the profile "Warmed" so it's easy to find, once its report says it is: the days, sites and return visits
+    /// are there (`warmup::Report`). Running out of planned sessions earns nothing by itself.
+    fn tag_if_warmed(&self, w: &Warmup) {
+        if !w.report.warmed() {
             return;
         }
         if let Ok(mut p) = self.get(&w.profile_id) {
@@ -936,6 +1075,62 @@ mod e2e {
         }
         drop(first);
         open().unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_extension_library_lists_only_whole_entries_by_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+                              Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        assert_eq!(core.extensions().unwrap(), vec![]);
+        let dir = core.paths.extensions();
+        let put = |id: &str, name: &str, manifest: bool| {
+            std::fs::create_dir_all(dir.join(id)).unwrap();
+            if manifest {
+                std::fs::write(dir.join(id).join("manifest.json"), "{}").unwrap();
+            }
+            std::fs::write(dir.join(format!("{id}.json")), json!({ "id": id, "name": name, "version": "1.0" }).to_string()).unwrap();
+        };
+        let (a, b) = ("a".repeat(32), "b".repeat(32));
+        put(&b, "zebra", true);
+        put(&a, "Alpha", true);
+        put(&"c".repeat(32), "no manifest", false);
+        put("not-an-id", "bad", true);
+        std::fs::write(dir.join(format!("{}.json", "d".repeat(32))), json!({ "id": a, "name": "lies" }).to_string()).unwrap();
+        std::fs::create_dir_all(dir.join("d".repeat(32)).join("x")).unwrap();
+        let got = core.extensions().unwrap();
+        assert_eq!(got.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Alpha", "zebra"]);
+        assert_eq!(got[0], Extension { id: a.clone(), name: "Alpha".into(), version: "1.0".into(), path: dir.join(&a).to_str().unwrap().into() });
+    }
+
+    #[tokio::test]
+    async fn removing_an_extension_takes_it_out_of_the_library_and_every_profile_but_never_from_an_open_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+                              Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let dir = core.paths.extensions();
+        let id = "a".repeat(32);
+        std::fs::create_dir_all(dir.join(&id).join("js")).unwrap();
+        std::fs::write(dir.join(&id).join("manifest.json"), "{}").unwrap();
+        std::fs::write(dir.join(format!("{id}.json")), json!({ "id": id, "name": "Blocker", "version": "1" }).to_string()).unwrap();
+        let path = core.extensions().unwrap()[0].path.clone();
+        let mk = |n: &str, paths: Vec<String>| core.create(ProfileFields { name: n.into(), extension_paths: paths, ..Default::default() }).unwrap();
+        let a = mk("Shop A", vec!["/mine/tool".into(), path.clone()]);
+        let b = mk("Shop B", vec![path.clone()]);
+        let c = mk("Other", vec!["/mine/tool".into()]);
+
+        core.launching.lock().unwrap().insert(b.id.clone());
+        let said = core.extension_remove(&id).unwrap_err().to_string();
+        assert!(said.contains("Close Shop B first") && said.contains("Blocker"), "{said}");
+        assert_eq!(core.extensions().unwrap().len(), 1, "nothing removed");
+        core.launching.lock().unwrap().clear();
+
+        core.extension_remove(&id).unwrap();
+        assert!(core.extensions().unwrap().is_empty() && !dir.join(&id).exists());
+        assert_eq!(core.get(&a.id).unwrap().fields.extension_paths, ["/mine/tool"]);
+        assert!(core.get(&b.id).unwrap().fields.extension_paths.is_empty());
+        assert_eq!(core.get(&c.id).unwrap().fields.extension_paths, ["/mine/tool"]);
+        assert!(core.extension_remove(&id).unwrap_err().to_string().contains("isn't in the library"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1256,6 +1451,47 @@ mod e2e {
         assert!(err.contains("AliasMode Firefox"), "{err}");
     }
 
+    /// A profile check and a pool check through the whole stack, all in hidden browsers and short processes, on this
+    /// computer's own connection: `MASQ_E2E_ENGINES=~/Library/Application\ Support/Masq/engines cargo test -- --ignored
+    /// check_and_pool_e2e --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn check_and_pool_e2e() {
+        let engines = std::env::var("MASQ_E2E_ENGINES").expect("set MASQ_E2E_ENGINES");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("data"), tmp.path().join("cache"));
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::os::unix::fs::symlink(&engines, paths.engines()).unwrap();
+        let core = Core::open(paths, Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+
+        // Set to Tokyo by hand, browsing from wherever this computer is: the time zone doesn't fit the IP.
+        let p = core.create(ProfileFields {
+            name: "Tokyo".into(), engine: profiles::ENGINE_CHROMIUM.into(), geoip: false, timezone: "Asia/Tokyo".into(), locale: "ja-JP".into(),
+            ..Default::default()
+        }).unwrap();
+        let got = core.profile_check(&p.id).await.unwrap();
+        let states: Vec<(String, String)> = got["checks"].as_array().unwrap().iter()
+            .map(|c| (c["key"].as_str().unwrap().to_string(), c["state"].as_str().unwrap().to_string())).collect();
+        println!("{states:?}");
+        assert_eq!(states.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["proxy", "ip", "timezone", "language", "webrtc", "dns"]);
+        assert_eq!(states[0].1, "warn", "no proxy");
+        assert_eq!(states[2].1, "bad", "Tokyo time on a non-Japanese IP");
+        assert!(!p.user_data_dir.is_empty() && !std::path::Path::new(&p.user_data_dir).exists(), "the profile's own folder isn't made or touched");
+
+        // A proxy that doesn't answer: the check stops at it, and the pool says so.
+        let dead = "socks5://u:p@127.0.0.1:9";
+        core.update(&p.id, ProfileFields { proxy: dead.into(), ..core.get(&p.id).unwrap().fields }).unwrap();
+        let got = core.profile_check(&p.id).await.unwrap();
+        assert_eq!(got["checks"].as_array().unwrap().len(), 1);
+        assert_eq!(got["checks"][0]["state"], "bad");
+        let added = core.proxies_add(&[dead.into()]).unwrap();
+        assert_eq!(core.proxies_check(added.added.clone()).await.unwrap(), 0);
+        let pool = core.proxy_pool().unwrap();
+        assert_eq!(pool[0].used_by, vec![p.id.clone()]);
+        let check = pool[0].proxy.check.clone().unwrap();
+        assert!(!check.ok && check.error.as_deref().is_some_and(|e| e.contains("127.0.0.1:9") && !e.contains("u:p")), "{check:?}");
+    }
+
     /// One real warm-up session through scheduler, key pool, runner and browser, then the
     /// IP-change pause. `MASQ_E2E_KEY=… MASQ_E2E_PROXY=… cargo test -- --ignored warmup_e2e --nocapture`
     #[tokio::test(flavor = "multi_thread")]
@@ -1271,7 +1507,7 @@ mod e2e {
         core.save_settings(s).await.unwrap();
         let p = core.create(ProfileFields { name: "W".into(), proxy, capture_preview: false, humanize: false, ..Default::default() }).unwrap();
 
-        let errors = core.warmup_start(std::slice::from_ref(&p.id), 3, vec![]).await;
+        let errors = core.warmup_start(std::slice::from_ref(&p.id), 3, false, vec![]).await;
         assert!(errors.is_empty(), "{errors:?}");
         let w = core.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap();
         println!("planned: {} sessions, {} {} ip={:?}", w.sessions.len(), w.timezone, w.locale, w.ip);

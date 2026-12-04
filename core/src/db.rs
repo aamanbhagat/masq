@@ -49,6 +49,20 @@ const MIGRATIONS: &[&str] = &[r#"
         data TEXT NOT NULL
     );
     CREATE INDEX runs_by_time ON runs (started_at);
+"#, r#"
+    CREATE TABLE proxies (
+        id TEXT PRIMARY KEY,
+        data TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+"#, r#"
+    CREATE TABLE logins (
+        id TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        data TEXT NOT NULL,
+        secret BLOB NOT NULL
+    );
+    CREATE INDEX logins_by_profile ON logins (profile_id);
 "#];
 
 /// Something asked for by id that isn't in the store (a profile, group, flow or run). Its text is what the person

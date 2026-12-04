@@ -260,3 +260,14 @@
   height: auto;
   border-radius: 7px;
 }
+
+/* A library extension's row: its switch, then its menu. */
+.pe-extension {
+  flex: 1 1 auto;
+}
+.pe-extmore.m-btn {
+  width: 26px;
+  height: 26px;
+  justify-content: center;
+  color: var(--text2);
+}

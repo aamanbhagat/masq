@@ -42,6 +42,7 @@ class World:
         self.kits: dict[Any, tuple[handslib.Hands, domlib.Dom]] = {}
         self.page = page
         self.run_stopping: Callable[[], bool] = lambda: False    # the run's Stop: long typing ends early
+        self.leaves_bot_checks = False               # warm-up: no one is there to deal with a bot check, so the site is left
         self.store, self.store_changed = dict(store or {}), False
         self.globals = dict(globals_ or {})
         self.downloads = Path(downloads) if downloads else Path.home() / "Downloads"
@@ -310,6 +311,8 @@ class World:
         from warmup import challenged
 
         check = await challenged(self.page)
+        if check and self.leaves_bot_checks:
+            raise FlowError("challenge", f"bot check ({check})")
         while check:
             run.log(f"A bot check is showing ({check}). Masq doesn't solve these: deal with it in the browser, then resume.", "warn")
             await run.pause_for("challenge", f"Bot check: {check}")
@@ -1423,6 +1426,7 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
                    persona: handslib.Persona | None = None, page: Any = None) -> tuple[Run, World]:
     """Builds the run for a `flow_run` command. The caller awaits `run.run()` and keeps `run` for flow_ctl."""
     from flow import CORE
+    from logins import Logins
 
     flow = msg["flow"]
     fixed = {"profile": {"name": profile.get("name"), "id": profile.get("id"), "tags": [t.get("name") if isinstance(t, dict) else t for t in profile.get("tags") or []],
@@ -1430,14 +1434,17 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
              "run": {"id": msg.get("run_id"), "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
                      # this profile's place among the run's profiles, so they can share out work (a scraper's addresses)
                      "index": int((msg.get("share") or {}).get("index") or 0), "of": int((msg.get("share") or {}).get("of") or 1)},
-             "globals": msg.get("globals") or {}}
+             "globals": msg.get("globals") or {},
+             "logins": (logins := Logins(msg.get("logins"), msg.get("logins_error")))}
     world = World(ctx, profile, state_dir, engine=engine, store=msg.get("store"), globals_=msg.get("globals"),
                   downloads=msg.get("downloads"), pace=(flow.get("settings") or {}).get("pace") or "normal", persona=persona, page=page)
     await world.start()
     values = {d["name"]: d.get("default") for d in flow.get("vars") or [] if d.get("name")}
     values.update(msg.get("vars") or {})
     secrets = [to_text(values.get(d["name"])) for d in flow.get("vars") or [] if d.get("type") == "secret" and values.get(d.get("name"))]
+    secrets += logins.secrets()
     run = Run(flow, handlers={**CORE, **HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
               step_mode=msg.get("mode") == "step", from_step=msg.get("from_step"), world=world)
     world.run_stopping = lambda: run.stop_requested
+    logins.keep_secret = run.keep_secret
     return run, world
