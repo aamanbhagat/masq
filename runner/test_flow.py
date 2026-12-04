@@ -233,6 +233,21 @@ def test_outputs_fall_back_to_declared_variables_and_stop_statuses():
     assert result["status"] == "failed" and result["error"]["message"] == "bad data"
 
 
+def test_a_stop_point_ends_the_run_after_its_step():
+    # The first stop point reached ends the run as finished, after its own step ran; later ones never matter.
+    steps = [st("set", name="a", value="1"), st("set", name="b", value="2", _stop_here=True), st("set", name="c", value="3", _stop_here=True)]
+    result, out, events = run(steps)
+    assert result["status"] == "ok" and out.get("b") == "2" and "c" not in out and result["steps_run"] == 2
+    assert any(e["t"] == "log" and "stop point" in e["message"] for e in events)
+    # Inside a loop it ends the whole run in the first round; a Finally around it still runs.
+    loop = st("loop", [br("body", [st("set", name="r", value="{{ loop.round }}", _stop_here=True)])], mode="times", count="5")
+    result, out, _ = run([st("try", [br("try", [loop]), br("finally", [st("set", name="tidied", value="yes")])])])
+    assert result["status"] == "ok" and out["r"] == 1 and out["tidied"] == "yes"
+    # A skipped step's stop point doesn't count.
+    result, out, _ = run([st("set", name="a", value="1", _stop_here=True, _disabled=True), st("set", name="b", value="2")])
+    assert out["b"] == "2"
+
+
 def test_timeouts_name_the_limit():
     result = run([st("wait", seconds="5", _timeout="0.05")])[0]
     assert result["error"]["type"] == "timeout" and "0.05 seconds" in result["error"]["message"]

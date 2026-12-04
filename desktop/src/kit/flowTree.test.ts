@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Catalog, Cond } from "./catalog.ts";
 import {
-  addBranch, applyRecorded, decodeFlow, dropLoc, duplicate, findStep, flowFile, flowsInFile, inner, insert, locate, makeStep, move,
+  addBranch, applyRecorded, decodeFlow, decodeStep, dropLoc, duplicate, findStep, flowFile, flowsInFile, inner, insert, locate, makeStep, move,
   newFlow, NotAFlowFile, nudge, remove, removeBranch, rows, setBranch, setParam, uniqueIDs, unwrap, walk, wrap, writtenVars,
   type Branch, type Loc, type Row, type Step,
 } from "./flowTree.ts";
@@ -34,6 +34,11 @@ describe("FlowTreeTests", () => {
 
   test("sampleReadsAsExpected", () => {
     assert.equal(show(steps), "a1 b2 if8(c3 loop7(d4) | e5) f6");
+  });
+
+  test("aStopPointIsKeptWhenAStepIsRead", () => {
+    assert.equal(decodeStep({ id: "a", type: "click", p: {}, stop_here: true }).stop_here, true);
+    assert.equal("stop_here" in decodeStep({ id: "b", type: "click", p: {}, stop_here: false }), false, "only a stop point is written down");
   });
 
   test("insertRemoveAndUpdateLeaveTheOriginalAlone", () => {

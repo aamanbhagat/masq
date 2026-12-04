@@ -203,6 +203,7 @@ export function StepSettings({ step }: { step: Step }) {
                 <div className="fi-text2">{f.label}</div>
                 {f.hint !== undefined && <div className="fi-caption fi-text2">{f.hint}</div>}
                 <FieldEditor field={f} step={step} />
+                {f.key === "y" && asString(step.p.on) === "point" && <PlacePicker step={step} />}
               </div>
             ),
           )}
@@ -259,6 +260,79 @@ export function StepSettings({ step }: { step: Step }) {
           </div>
         </div>
       </ControlSize>
+    </div>
+  );
+}
+
+/** The keys that choose the place the pointer is over. */
+const placeKeys = isMac ? "⌘ Command and ⇧ Shift" : "Ctrl and Shift";
+
+/** For a step that acts on a place in the window: choose it in an open browser, by hovering it and pressing
+ *  ⌘⇧ (Ctrl+Shift off a Mac), or by clicking it (that click doesn't reach the page). */
+function PlacePicker({ step }: { step: Step }) {
+  useStore();
+  const flows = useApp().flows;
+  const [mode, setModeState] = useState<"keys" | "click">(() => (localStorage.getItem("masq.placePick") === "click" ? "click" : "keys"));
+  const setMode = (m: "keys" | "click") => {
+    localStorage.setItem("masq.placePick", m);
+    setModeState(m);
+  };
+  const open = flows.pickers;
+  const choose = async (id: string) => {
+    const got = await flows.pickPoint(id, mode);
+    if (!got) return;
+    flows.setMeta(step.id, "place", (s) => {
+      s.p.x = String(got.x);
+      s.p.y = String(got.y);
+    });
+  };
+  let action;
+  if (flows.picking !== undefined) {
+    action = (
+      <span className="fi-picking">
+        <ProgressView />
+        <span>{mode === "keys" ? `Hover the place in the browser, then press ${placeKeys}…` : "Click the place in the browser…"}</span>
+        <Button kind="textLink" onClick={() => flows.cancelPick()}>
+          Cancel
+        </Button>
+      </span>
+    );
+  } else if (open.length === 1) {
+    action = (
+      <Button kind="textLink" icon="scope" onClick={() => void choose(open[0].id)}>
+        {`Choose in ${open[0].name}`}
+      </Button>
+    );
+  } else if (open.length > 1) {
+    action = (
+      <Menu kind="textLink" icon="scope" items={open.map((p) => ({ label: p.name, action: () => void choose(p.id) }))}>
+        Choose in a Browser
+      </Menu>
+    );
+  } else {
+    action = (
+      <span className="fi-text3" title="Open a Chromium-based profile and go to the page; then you can point at the place there.">
+        Open a profile to choose the place there
+      </span>
+    );
+  }
+  return (
+    <div className="fi-place">
+      <Segmented
+        aria-label="How to choose the place"
+        value={mode}
+        onChange={setMode}
+        options={[
+          { value: "keys", label: "Hover + keys" },
+          { value: "click", label: "Hover + click" },
+        ]}
+      />
+      <div className="fi-caption fi-text2">
+        {mode === "keys"
+          ? `Point at the place in the browser and press ${placeKeys} together. Nothing on the page is pressed.`
+          : "Point at the place in the browser and click. The click only marks the place; the page doesn't get it."}
+      </div>
+      <div>{action}</div>
     </div>
   );
 }

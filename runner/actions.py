@@ -257,21 +257,38 @@ class World:
                 await run.sleep(0.3)
 
     async def press_at(self, run: Run, target: Any, *, button: str = "left", count: int = 1, modifiers: list[str] | None = None,
-                       kind: str | None = None) -> Any:
-        loc, box, (x, y) = await self.reach(run, target, kind)
+                       kind: str | None = None, at: tuple[float, float] | None = None) -> Any:
+        """Presses the element `target`, or the place `at` in the window (see `spot`) when given."""
+        if at is None:
+            loc, box, (x, y) = await self.reach(run, target, kind)
+            width = min(box["width"], box["height"]) if kind != "field" else box["height"]
+        else:
+            loc, (x, y), width = None, at, 24.0
         _page, hands, _d = await self.tools()
         mods = [m for m in (modifiers or []) if m in handslib.MOD_BITS]
         for m in mods:
             await hands._key("down", m)
             await asyncio.sleep(self.rng.uniform(0.05, 0.14))
         try:
-            await hands.click_at(x, y, min(box["width"], box["height"]) if kind != "field" else box["height"], button=button, count=count)
+            await hands.click_at(x, y, width, button=button, count=count)
         finally:
             for m in reversed(mods):
                 await asyncio.sleep(self.rng.uniform(0.03, 0.1))
                 await hands._key("up", m)
             await hands.flush()
         return loc
+
+    async def spot(self, run: Run, p: dict) -> tuple[float, float]:
+        """A step's place in the window: `x`, `y` in CSS pixels of the page area, checked to be inside it."""
+        _page, hands, d = await self.tools()
+        view = await self.pointer(hands, d)
+        try:
+            x, y = to_number(p.get("x")), to_number(p.get("y"))
+        except ExprError:
+            raise FlowError("value", "The place needs a number of pixels from the left and from the top.")
+        if not (0 <= x < view["w"] and 0 <= y < view["h"]):
+            raise FlowError("value", f"The place {x:g}, {y:g} is outside the window, which is {view['w']:g} × {view['h']:g} pixels.")
+        return float(x), float(y)
 
     async def landed(self, run: Run, wait: str = "load") -> None:
         """After something that changes the page: let it load, and stop for the person if it is a bot check."""
@@ -478,8 +495,9 @@ async def do_download_dir(run: Run, _s: dict, p: dict) -> None:
 
 async def _click(run: Run, p: dict, *, button: str = "left", count: int = 1) -> None:
     w = W(run)
+    at = await w.spot(run, p) if (p.get("on") or "element") == "point" else None
     if not truthy(p.get("expects_nav")):
-        await w.press_at(run, p.get("target"), button=button, count=count, modifiers=p.get("modifiers"))
+        await w.press_at(run, p.get("target"), button=button, count=count, modifiers=p.get("modifiers"), at=at)
     else:
         # Listen before pressing: the old page is still "loaded" until the new one starts, so only its own
         # navigation says the press took it somewhere.
@@ -490,7 +508,7 @@ async def _click(run: Run, p: dict, *, button: str = "left", count: int = 1) -> 
                 gone.set_result(True)
         page.on("framenavigated", moved)
         try:
-            await w.press_at(run, p.get("target"), button=button, count=count, modifiers=p.get("modifiers"))
+            await w.press_at(run, p.get("target"), button=button, count=count, modifiers=p.get("modifiers"), at=at)
             try:
                 await run.until(asyncio.wait_for(asyncio.shield(gone), 15), limit=False)
             except asyncio.TimeoutError:
@@ -540,14 +558,8 @@ async def _hold(run: Run, p: dict, *, count: int = 1) -> None:
     w = W(run)
     await w.landed(run, "none")              # a "Press & Hold" bot check is the person's to deal with, never ours
     if (p.get("on") or "element") == "point":
+        x, y = await w.spot(run, p)
         _page, hands, d = await w.tools()
-        view = await w.pointer(hands, d)
-        try:
-            x, y = to_number(p.get("x")), to_number(p.get("y"))
-        except ExprError:
-            raise FlowError("value", "The place to hold needs a number of pixels from the left and from the top.")
-        if not (0 <= x < view["w"] and 0 <= y < view["h"]):
-            raise FlowError("value", f"The place {x:g}, {y:g} is outside the window, which is {view['w']:g} × {view['h']:g} pixels.")
         loc, width = None, 24.0
     else:
         loc, box, (x, y) = await w.reach(run, p.get("target"))

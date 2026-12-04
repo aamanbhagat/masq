@@ -232,6 +232,16 @@ export class API {
   recordStop(profileId: string): Promise<void> {
     return this.run("record_stop", { profile_id: profileId });
   }
+  /** Pauses (`on`) or resumes a recording: while paused, nothing done in the browser becomes a step. */
+  recordPause(profileId: string, on: boolean): Promise<void> {
+    return this.run("record_pause", { profile_id: profileId, on });
+  }
+  /** The person points at a place in the profile's browser window (`keys`: hover, then Shift with ⌘ or Ctrl;
+   *  `click`: click it, the click not reaching the page). Pixels of the page area; undefined when cancelled. */
+  async pickPoint(profileId: string, mode: "keys" | "click"): Promise<{ x: number; y: number } | undefined> {
+    const got = (await this.backend.call("pick_point", { profile_id: profileId, mode })) as unknown;
+    return isJSONObject(got) && typeof got.x === "number" && typeof got.y === "number" ? { x: got.x, y: got.y } : undefined;
+  }
   /** Waits for a click in the profile's browser and returns the element clicked (with `image`, a picture of it, as
    *  StepPicture JSON); undefined when picking was cancelled. */
   async pickElement(profileId: string, image = false): Promise<JSONValue | undefined> {

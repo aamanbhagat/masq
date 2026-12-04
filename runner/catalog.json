@@ -256,10 +256,57 @@
    "summary": "Click {target}",
    "fields": [
     {
+     "key": "on",
+     "label": "Click",
+     "kind": "choice",
+     "options": [
+      [
+       "element",
+       "An element"
+      ],
+      [
+       "point",
+       "A place in the window"
+      ]
+     ],
+     "default": "element"
+    },
+    {
      "key": "target",
      "label": "Element",
      "kind": "target",
-     "required": true
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "element"
+      ]
+     }
+    },
+    {
+     "key": "x",
+     "label": "From the left (pixels)",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     }
+    },
+    {
+     "key": "y",
+     "label": "From the top (pixels)",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     },
+     "hint": "Counted from the top-left corner of the page area, below the address bar."
     },
     {
      "key": "modifiers",
@@ -299,10 +346,57 @@
    "summary": "Double click {target}",
    "fields": [
     {
+     "key": "on",
+     "label": "Double click",
+     "kind": "choice",
+     "options": [
+      [
+       "element",
+       "An element"
+      ],
+      [
+       "point",
+       "A place in the window"
+      ]
+     ],
+     "default": "element"
+    },
+    {
      "key": "target",
      "label": "Element",
      "kind": "target",
-     "required": true
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "element"
+      ]
+     }
+    },
+    {
+     "key": "x",
+     "label": "From the left (pixels)",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     }
+    },
+    {
+     "key": "y",
+     "label": "From the top (pixels)",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     },
+     "hint": "Counted from the top-left corner of the page area, below the address bar."
     }
    ]
   },
@@ -313,10 +407,57 @@
    "summary": "Right click {target}",
    "fields": [
     {
+     "key": "on",
+     "label": "Right click",
+     "kind": "choice",
+     "options": [
+      [
+       "element",
+       "An element"
+      ],
+      [
+       "point",
+       "A place in the window"
+      ]
+     ],
+     "default": "element"
+    },
+    {
      "key": "target",
      "label": "Element",
      "kind": "target",
-     "required": true
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "element"
+      ]
+     }
+    },
+    {
+     "key": "x",
+     "label": "From the left (pixels)",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     }
+    },
+    {
+     "key": "y",
+     "label": "From the top (pixels)",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     },
+     "hint": "Counted from the top-left corner of the page area, below the address bar."
     }
    ]
   },

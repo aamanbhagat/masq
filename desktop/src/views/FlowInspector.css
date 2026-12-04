@@ -89,6 +89,12 @@
   align-items: center;
   gap: 5px;
 }
+.fi-place {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
 
 /* ---------- Actions ---------- */
 

@@ -19,7 +19,7 @@ pub const METHODS: &[&str] = &[
     "get_settings", "save_settings", "regenerate_token", "list_warmups", "warmup_start", "warmup_pause", "warmup_resume", "warmup_stop",
     "warmup_delete", "warmup_run_now", "sync_state", "sync_start", "sync_stop", "sync_set_follower", "sync_align", "list_flows", "save_flow",
     "delete_flow", "check_flow", "flow_inputs", "save_flow_inputs", "run_flow", "control_run", "stop_run", "list_runs", "get_run",
-    "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "pick_element", "pick_cancel",
+    "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
     "test_element", "scrape_pick", "scrape_preview", "scrape_detect",
 ];
 
@@ -118,6 +118,8 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "record_start" => core.record_start(&arg::<String>(&p, "profile_id")?, arg::<Option<Vec<String>>>(&p, "taken")?.unwrap_or_default(),
                                             arg::<Option<bool>>(&p, "adaptive")?.unwrap_or(false)).await?,
         "record_stop" => json!(core.record_stop(&arg::<String>(&p, "profile_id")?).await?),
+        "record_pause" => core.record_pause(&arg::<String>(&p, "profile_id")?, arg::<bool>(&p, "on")?).await?,
+        "pick_point" => core.pick_point(&arg::<String>(&p, "profile_id")?, &arg::<String>(&p, "mode")?).await?,
         "pick_element" => core.pick_element(&arg::<String>(&p, "profile_id")?, arg::<Option<bool>>(&p, "image")?.unwrap_or(false)).await?,
         "pick_cancel" => json!(core.pick_cancel(&arg::<String>(&p, "profile_id")?).await?),
         "test_element" => core.test_element(&arg::<String>(&p, "profile_id")?, arg(&p, "target")?).await?,

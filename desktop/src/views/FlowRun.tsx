@@ -282,6 +282,13 @@ export function RunStrip({ run }: { run: RunSummary }) {
   const flows = useApp().flows;
   const done = run.items.filter((i) => itemStatusIsOver(i.status)).length;
   const watched = run.items.find((i) => flows.watching?.run === run.id && i.profile_id === flows.watching?.profile) ?? run.items[0];
+  // A pause takes hold between steps: until the step going on ends, the button says it was heard.
+  const [pausing, setPausing] = useState<string | undefined>(undefined);
+  const watchedKey = watched ? `${run.id}/${watched.profile_id}` : undefined;
+  const watchedStatus = watched?.status;
+  useEffect(() => {
+    if (watchedStatus !== "running") setPausing(undefined);
+  }, [watchedStatus, watchedKey]);
   return (
     <ControlSize small>
       <div className="fr-strip" role="group" aria-label="Run in progress">
@@ -327,11 +334,23 @@ export function RunStrip({ run }: { run: RunSummary }) {
                 </Button>
               </>
             ) : (
-              watched.status === "running" && (
-                <Button icon="pause.fill" onClick={() => flows.control("pause", run.id, watched.profile_id)}>
+              watched.status === "running" &&
+              (pausing === watchedKey ? (
+                <Button icon="pause.fill" disabled title="The run pauses when the step going on now ends">
+                  Pausing after this step…
+                </Button>
+              ) : (
+                <Button
+                  icon="pause.fill"
+                  title="Pause the run after the step going on now"
+                  onClick={() => {
+                    setPausing(watchedKey);
+                    flows.control("pause", run.id, watched.profile_id);
+                  }}
+                >
                   Pause
                 </Button>
-              )
+              ))
             )}
             <Button icon="stop.fill" destructive onClick={() => flows.stopRun(run.id)}>
               Stop

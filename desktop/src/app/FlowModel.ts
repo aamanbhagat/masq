@@ -60,7 +60,9 @@ export function newLive(): Live {
 export type FlowSheet =
   | { kind: "run"; flow: Flow; from?: string; stepMode: boolean }
   | { kind: "record" }
-  | { kind: "scraper"; step: string };
+  | { kind: "scraper"; step: string }
+  /** A step's picture, shown large (`png`: its base64 data). */
+  | { kind: "picture"; png: string };
 
 /** Swift `sheet.id`. */
 export function flowSheetId(s: FlowSheet): string {
@@ -68,6 +70,7 @@ export function flowSheetId(s: FlowSheet): string {
     case "run": return "run";
     case "record": return "record";
     case "scraper": return `scraper-${s.step}`;
+    case "picture": return "picture";
   }
 }
 
@@ -131,7 +134,8 @@ export class FlowModel {
   watching: { run: string; profile: string } | undefined = undefined;
   live: Live = newLive();
   showLog = false;
-  recording: { profileId: string; at: Loc } | undefined = undefined;
+  /** `at`: where the next recorded step goes (after the last one); `paused`: the person paused the recording. */
+  recording: { profileId: string; at: Loc; paused: boolean } | undefined = undefined;
   /** The profile whose browser is waiting for a click on an element. */
   picking: string | undefined = undefined;
   /** A scraper's try-out on an open page: the profile it looks in, what it found there. */
@@ -785,6 +789,16 @@ export class FlowModel {
     }));
   }
 
+  /** Puts a stop point on a step, or takes it off: a run (any run, once saved) ends after that step. */
+  toggleStopPoint(id: string): void {
+    this.change(update(this.steps, id, (s) => {
+      const copy = { ...s };
+      if (s.stop_here === true) delete copy.stop_here;
+      else copy.stop_here = true;
+      return copy;
+    }));
+  }
+
   toggleCollapsed(id: string): void {
     const next = new Set(this.collapsed);
     if (next.has(id)) next.delete(id);
@@ -1152,7 +1166,7 @@ export class FlowModel {
   /** Throws what the core said. */
   async startRecording(profileId: string, adaptive: boolean): Promise<void> {
     const at = this.placeAfterSelection();
-    this.recording = { profileId, at };
+    this.recording = { profileId, at, paused: false };
     try {
       await this.api.recordStart(profileId, this.draft?.vars.map((v) => v.name) ?? [], adaptive);
       this.notify("Recording. Do the task in the browser, then press Stop Recording.");
@@ -1191,7 +1205,22 @@ export class FlowModel {
     this.edit((f) => {
       [f.steps, at] = applyRecorded(f.steps, { op: ev.op, step: ev.step, id: ev.id, p: ev.p, at: rec.at });
     }, ev.op === "update" ? `rec.${ev.id ?? ""}` : undefined);
-    this.recording = { profileId: rec.profileId, at };
+    this.recording = { ...rec, at };
+  }
+
+  /** Pauses (`on`) or resumes the recording. Resumed, steps go on after the last one recorded. */
+  async pauseRecording(on: boolean): Promise<void> {
+    const rec = this.recording;
+    if (!rec || rec.paused === on) return;
+    try {
+      await this.api.recordPause(rec.profileId, on);
+      const now = this.recording;
+      if (now?.profileId !== rec.profileId) return; // stopped meanwhile
+      this.recording = { ...now, paused: on };
+      this.notify(on ? "Recording paused: what you do in the browser now doesn't become steps." : "Recording again: new steps go after the last one recorded.");
+    } catch (e) {
+      this.notify(errorText(e), true);
+    }
   }
 
   /** Waits for a click on an element in a profile's browser and hands back how to find it. */
@@ -1201,6 +1230,22 @@ export class FlowModel {
       const got = await this.api.pickElement(profileId, image);
       if (got !== undefined) return got;
       this.notify(image ? "No picture was taken." : "No element was picked.");
+    } catch (e) {
+      this.notify(errorText(e), true);
+    } finally {
+      this.picking = undefined;
+    }
+    return undefined;
+  }
+
+  /** Waits for the person to point at a place in a profile's browser window (`keys`: hover, then Shift with ⌘ or
+   *  Ctrl; `click`: click it) and hands back where, in pixels of the page area. */
+  async pickPoint(profileId: string, mode: "keys" | "click"): Promise<{ x: number; y: number } | undefined> {
+    this.picking = profileId;
+    try {
+      const got = await this.api.pickPoint(profileId, mode);
+      if (got !== undefined) return got;
+      this.notify("No place was chosen.");
     } catch (e) {
       this.notify(errorText(e), true);
     } finally {

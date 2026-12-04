@@ -249,15 +249,84 @@
   align-items: stretch;
   height: 100%;
 }
+/* The step's number is also where its stop point goes: a click puts a red dot behind the number. */
 .fe-number {
   flex: none;
   align-self: center;
-  width: 26px;
-  margin-right: 10px;
-  text-align: right;
+  display: flex;
+  justify-content: flex-end;
+  width: 30px;
+  margin: 0 6px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--text3);
+  cursor: pointer;
+}
+.fe-number > span {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  line-height: 18px;
+  text-align: center;
+}
+.fe-number:hover > span {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.fe-number:focus-visible {
+  outline: none;
+}
+.fe-number:focus-visible > span {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.fe-number-stop > span,
+.fe-number-stop:hover > span {
+  background: var(--bad);
+  color: var(--on-bad);
+  font-weight: 600;
+}
+
+/* A step's picture, small in its row; a press shows it larger. */
+.fe-thumb {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  max-width: 84px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  cursor: zoom-in;
+}
+.fe-thumb:hover {
+  border-color: var(--accent);
+}
+.fe-thumb img {
+  display: block;
+  max-height: 20px;
+  max-width: 78px;
+  object-fit: contain;
+}
+.fe-picturebig {
+  display: flex;
+  justify-content: center;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--hover);
+}
+.fe-picturebig img {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  object-fit: contain;
 }
 .fe-guides {
   display: flex;
@@ -406,6 +475,12 @@
 }
 .fe-recording .m-icon {
   animation: fe-pulse 1.4s ease-in-out infinite;
+}
+.fe-recording-paused {
+  color: var(--warn);
+}
+.fe-recording-paused .m-icon {
+  animation: none;
 }
 @keyframes fe-pulse {
   50% {

@@ -4,19 +4,21 @@ import { useEffect, useRef, type DragEvent, type KeyboardEvent as ReactKeyboardE
 import { useStore } from "../store";
 import { useApp } from "./context";
 import type { FlowModel, FlowTab } from "../app/FlowModel";
-import { Catalog } from "../kit/catalog";
-import { addBranch, canRunFrom, inner, removeBranch, rowId, stepIsDisabled, unwrap, walk, type Flow, type Row, type Step } from "../kit/flowTree";
+import { Catalog, Target } from "../kit/catalog";
+import { StepPicture } from "../kit/picture";
+import { addBranch, canRunFrom, inner, removeBranch, rowId, stepIsDisabled, unwrap, update as updateStep, walk, type Flow, type Row, type Step } from "../kit/flowTree";
 import { plural } from "../kit/format";
 import { textOf } from "../kit/json";
 import { flowIsScraper } from "../kit/scraper";
 import { isCommandKey, quietMenu, shortcut, swallowSecondClick } from "../native";
 import {
-  Alert, BackButton, Button, ControlSize, EmptyState, Icon, InlineNotice, Input, Menu, Pill, SaveBar, Sheet, Spacer, TabStrip, TopBar, hexColor,
+  Alert, BackButton, Button, ControlSize, EmptyState, Icon, InlineNotice, Input, Menu, Pill, SaveBar, Sheet, SheetLayout, Spacer, TabStrip, TopBar, hexColor,
   useContextMenu, type MenuEntry,
 } from "../ui";
 import { FlowInspector } from "./FlowInspector";
 import { FlowDataTab, RecordSheet, RunLog, RunSheet, RunStrip, RunsTab, ScheduleTab, VariablesTab } from "./FlowRun";
 import { ScraperEditor, ScrapersPage, ScraperStepSheet } from "./ScraperEditor";
+import { pictureImage } from "./FlowPicture";
 import "./FlowEditor.css";
 import { ProgressView } from "../ui";
 
@@ -63,6 +65,39 @@ export function StepIcon(props: { type: string; size?: number } | { symbol: stri
   );
 }
 
+/** The picture a step works with, as base64: its own (Mouse on a picture, Wait for picture, If picture shows), or
+ *  the first picture among the ways its element is found. */
+export function stepPicturePNG(s: Step): string | undefined {
+  const own = new StepPicture(s.p.image);
+  if (!own.isEmpty) return own.png;
+  const shown = new Target(s.p.target).pictures.find((x) => !x.picture.isEmpty);
+  return shown?.picture.png;
+}
+
+/** A step's picture, shown large over the flow. */
+function PictureSheet({ png }: { png: string }) {
+  const flows = useApp().flows;
+  const close = () => (flows.sheet = undefined);
+  return (
+    <SheetLayout
+      title="Picture"
+      width={560}
+      actions={
+        <>
+          <Spacer />
+          <Button kind="primary" keyboardShortcut="defaultAction" onClick={close}>
+            Done
+          </Button>
+        </>
+      }
+    >
+      <div className="fe-picturebig">
+        <img src={pictureImage(png)} alt="The step's picture" />
+      </div>
+    </SheetLayout>
+  );
+}
+
 export const branchLabels: Record<string, string> = {
   then: "Then", elif: "Else if", else: "Else", case: "Case", default: "Otherwise", body: "Do", try: "Try", catch: "If it fails", finally: "Always, at the end",
 };
@@ -89,10 +124,11 @@ export function FlowsArea() {
   return (
     <>
       {draft ? flowIsScraper(draft) ? <ScraperEditor /> : <FlowEditor /> : app.sidebar.kind === "scrapers" ? <ScrapersPage /> : <FlowsPage />}
-      <Sheet open={sheet !== undefined}>
+      <Sheet open={sheet !== undefined} onCancel={sheet?.kind === "picture" ? () => (flows.sheet = undefined) : undefined}>
         {sheet?.kind === "run" && <RunSheet flow={sheet.flow} from={sheet.from} stepMode={sheet.stepMode} />}
         {sheet?.kind === "record" && <RecordSheet />}
         {sheet?.kind === "scraper" && <ScraperStepSheet />}
+        {sheet?.kind === "picture" && <PictureSheet png={sheet.png} />}
       </Sheet>
       <Alert
         open={flows.deleting !== undefined}
@@ -269,9 +305,20 @@ export function FlowEditor() {
         trailing={
           <>
             {flows.recording !== undefined ? (
-              <Button destructive icon="stop.circle.fill" onClick={() => flows.stopRecording()}>
-                Stop Recording
-              </Button>
+              <>
+                {flows.recording.paused ? (
+                  <Button kind="tinted" icon="record.circle" onClick={() => void flows.pauseRecording(false)} title="Carry on recording, after the last step recorded">
+                    Resume Recording
+                  </Button>
+                ) : (
+                  <Button icon="pause.fill" onClick={() => void flows.pauseRecording(true)} title="Stop turning what you do into steps for now">
+                    Pause Recording
+                  </Button>
+                )}
+                <Button destructive icon="stop.circle.fill" onClick={() => flows.stopRecording()}>
+                  Stop Recording
+                </Button>
+              </>
             ) : (
               <Button icon="record.circle" disabled={busy} onClick={() => (flows.sheet = { kind: "record" })} title="Record what you do in a browser as steps">
                 Record
@@ -351,9 +398,39 @@ export function StepsPane() {
           {flows.problems.length > 6 && <div className="fe-callout fe-text2">{`And ${flows.problems.length - 6} more.`}</div>}
         </div>
       )}
+      <StopPoints />
       <StepList />
       {flows.selected.length > 1 && <WrapBar />}
       {flows.showLog && flows.watching !== undefined && <RunLog />}
+    </div>
+  );
+}
+
+/** Says where runs end while the flow has stop points, since they count in every run once saved. */
+function StopPoints() {
+  useStore();
+  const flows = useApp().flows;
+  const all = walk(flows.steps);
+  const numbers = all.flatMap((s, i) => (s.stop_here === true && !stepIsDisabled(s) ? [i + 1] : []));
+  if (numbers.length === 0) return null;
+  const list = numbers.length === 1 ? `step ${numbers[0]}` : `step ${numbers.slice(0, -1).join(", ")} or ${numbers[numbers.length - 1]}, whichever comes first`;
+  return (
+    <div className="fe-problems">
+      <InlineNotice tone="info" text={`Runs end after ${list}. Click a step's number to add or remove a stop point.`}>
+        <Button
+          onClick={() => {
+            let steps = flows.steps;
+            for (const s of all) if (s.stop_here === true) steps = updateStep(steps, s.id, (x) => {
+              const copy = { ...x };
+              delete copy.stop_here;
+              return copy;
+            });
+            flows.change(steps);
+          }}
+        >
+          Remove All
+        </Button>
+      </InlineNotice>
     </div>
   );
 }
@@ -506,12 +583,19 @@ export function StepList() {
     const on = flows.selected.includes(s.id), state = flows.live.states[s.id], shut = flows.collapsed.has(s.id);
     const gaps = flows.catalog.missing(s);
     const current = flows.live.current === s.id;
+    const stop = s.stop_here === true;
+    const png = stepPicturePNG(s);
     const items = (): MenuEntry[] => [
       canRunFrom(flows.steps, s.id) && { label: "Run from Here", icon: "play", action: () => flows.openRun({ from: s.id }) },
       {
         label: stepIsDisabled(s) ? "Turn This Step On" : "Skip This Step",
         icon: stepIsDisabled(s) ? "eye" : "eye.slash",
         action: () => flows.toggleDisabled(s.id),
+      },
+      {
+        label: s.stop_here === true ? "Remove Stop Point" : "Stop Runs After This Step",
+        icon: "stop.circle",
+        action: () => flows.toggleStopPoint(s.id),
       },
       { label: "Duplicate", icon: "plus.square.on.square", action: () => flows.duplicateSteps(on ? flows.selected : [s.id]) },
       s.branches !== undefined && { label: "Remove Block, Keep Steps", action: () => flows.change(unwrap(flows.steps, s.id)) },
@@ -542,7 +626,21 @@ export function StepList() {
         }}
         onContextMenu={(e) => menu.open(e, items)}
       >
-        <span className="fe-number">{row.number}</span>
+        <button
+          type="button"
+          className={stop ? "fe-number fe-number-stop" : "fe-number"}
+          aria-pressed={stop}
+          aria-label={stop ? `Step ${row.number}, stop point: runs end after it` : `Step ${row.number}: stop runs after it`}
+          title={stop ? "Runs end after this step. Click to remove the stop point." : "Click to end runs after this step (a stop point)"}
+          onClick={(e) => {
+            e.stopPropagation();
+            flows.toggleStopPoint(s.id);
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          draggable={false}
+        >
+          <span>{row.number}</span>
+        </button>
         {guides(row.depth)}
         <div className="fe-stepbox" style={{ background: on ? "var(--accent-soft)" : "var(--surface)", boxShadow: border, paddingLeft: s.branches !== undefined ? 8 : 9 }}>
           {s.branches !== undefined && (
@@ -561,6 +659,20 @@ export function StepList() {
           )}
           <StepIcon type={s.type} />
           {summary(s)}
+          {png !== undefined && (
+            <button
+              type="button"
+              className="fe-thumb"
+              title="Show the picture larger"
+              aria-label="Show the step's picture larger"
+              onClick={(e) => {
+                e.stopPropagation();
+                flows.sheet = { kind: "picture", png };
+              }}
+            >
+              <img src={pictureImage(png)} alt="" draggable={false} />
+            </button>
+          )}
           {shut && <span className="fe-callout fe-text3 fe-nowrap">{`${plural(inner(s).length, "step")} inside`}</span>}
           {s.note !== undefined && s.note !== "" && <span className="fe-callout fe-text2 fe-note">{s.note}</span>}
           <Spacer min={4} />
@@ -716,9 +828,13 @@ export function StepList() {
         </div>
       )}
       {flows.recording !== undefined && (
-        <div className="fe-recording fe-callout">
-          <Icon name="record.circle.fill" />
-          <span>Recording: new steps appear here as you work in the browser.</span>
+        <div className={flows.recording.paused ? "fe-recording fe-recording-paused fe-callout" : "fe-recording fe-callout"}>
+          <Icon name={flows.recording.paused ? "pause.circle.fill" : "record.circle.fill"} />
+          <span>
+            {flows.recording.paused
+              ? "Recording paused: what you do in the browser now isn't recorded. Resume to carry on after the last step recorded."
+              : "Recording: new steps appear here as you work in the browser."}
+          </span>
         </div>
       )}
       <Isolated>{menu.element}</Isolated>

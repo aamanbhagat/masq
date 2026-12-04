@@ -937,6 +937,11 @@ class Run:
                     self.scope.fixed["last_error"] = err.as_value()
                     break
                 raise err
+        if step.get("stop_here"):
+            # A stop point (the red dot on a step's number): the run ends here, as a finished run, wherever the
+            # step sits. Like a Stop step, Finally branches still run on the way out.
+            self.log("Reached a stop point: the run ends here.", step=sid)
+            raise Stopped(True, "Reached a stop point.")
         if self.step_mode:
             self.pause_reason, self.paused = "step", True
 

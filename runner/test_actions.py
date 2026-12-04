@@ -333,6 +333,17 @@ def test_double_click_and_hold_on_a_place_in_the_window(b):
     assert _held(values["log"], "pad", 1) < 300 and 550 <= _held(values["log"], "pad", 2) <= 1200, log
 
 
+def test_clicks_on_a_place_in_the_window(b):
+    result, values, _events = b.run([st("goto", url=b.base + "/hold"), st("click", on="point", x="430", y="320"),
+                                     st("rclick", on="point", x="470", y="340"), st("dblclick", on="point", x="500", y="360"),
+                                     st("read_text", target="#log", into="log"),
+                                     st("try", [br("try", [st("click", on="point", x="10", y="9000")]), br("catch", [st("set", name="far", value="{{ error }}")])])])
+    ok(result)
+    log = [w.split(":")[1] for w in values["log"].split() if w.startswith("pad:")]
+    assert log[:2] == ["down1", "up1"] and log[2:4] == ["down1", "up1"] and log[4:] == ["down1", "up1", "down2", "up2", "dbl"], values["log"]
+    assert values["far"]["type"] == "value" and "outside the window" in values["far"]["message"]
+
+
 def test_a_hold_that_runs_out_of_time_still_lets_go(b):
     def caught(step, into):
         return st("try", [br("try", [step]), br("catch", [st("set", name=into, value="{{ error }}")])])

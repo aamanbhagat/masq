@@ -26,7 +26,8 @@
 //   flows-import, flow-variety                                       blocks that make runs differ
 //   flow-random-1 … flow-random-7                                    counting, random values, lists
 //   flow-scraper-1 … flow-scraper-3, flow-scraper-sheet              the Scraper action in a flow
-//   flow-hold-1 … flow-hold-3                                        click and hold
+//   flow-hold-1 … flow-hold-4                                        click and hold, a click on a place, a stop point
+//   flow-recording, flow-recording-paused, flow-picture-big          recording (paused), a step's picture shown large
 //   flow-picture-1 … flow-picture-3                                  pictures
 //   flow-blocks-1 … flow-blocks-4                                    named blocks
 //   scrapers, scraper, scraper-runs, scrapers-none, scraper-pages
@@ -403,7 +404,9 @@ export class MockBackend implements Backend {
       this.marks.steps = steps.map((s) => s.id);
     } else if (screen.startsWith("flow-hold")) {
       const button: JSONObject = { ...by({ role: "button", name: "Hold to confirm" }), name: "Hold to confirm" };
-      const steps = [step("hold", { target: button, seconds: "3" }), step("hold", { target: button, until: "change" }), step("dblhold", { on: "point", x: "480", y: "345", seconds: "1-2" })];
+      const steps = [step("hold", { target: button, seconds: "3" }), step("hold", { target: button, until: "change" }), step("dblhold", { on: "point", x: "480", y: "345", seconds: "1-2" }),
+        step("click", { on: "point", x: "120", y: "64" })];
+      steps[1].stop_here = true;
       this.flows = [flowOf("f11", "Hold to confirm", steps)];
       this.marks.steps = steps.map((s) => s.id);
     } else if (screen.startsWith("flow-picture")) {
@@ -700,9 +703,11 @@ export class MockBackend implements Backend {
         return null;
       case "record_start":
       case "record_stop":
+      case "record_pause":
       case "pick_cancel":
         return null;
       case "pick_element":
+      case "pick_point":
       case "scrape_pick":
         return null; // picking is cancelled: there is no browser to click in
       case "scrape_preview":
@@ -761,6 +766,13 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.setField("geoip", false);
     }
     if (tab === "hardware") app.setField("gpu_mode", "custom");
+    return;
+  }
+  if (name === "flow-picture-big") {
+    app.show({ kind: "flows" });
+    await open(flows.flows[0]?.id ?? "");
+    const png = flows.draft ? (await import("./views/FlowEditor")).stepPicturePNG(flows.draft.steps[0]) : undefined;
+    if (png !== undefined) flows.sheet = { kind: "picture", png };
     return;
   }
   if (name.startsWith("flow-random-") || name.startsWith("flow-hold-") || name.startsWith("flow-picture-") || name.startsWith("flow-blocks-")) {
@@ -934,6 +946,12 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     case "flow-variety":
       app.show({ kind: "flows" });
       await open("f9");
+      return;
+    case "flow-recording":
+    case "flow-recording-paused":
+      app.show({ kind: "flows" });
+      await open("f1");
+      flows.recording = { profileId: "p1", at: { branch: 0, index: 2 }, paused: name === "flow-recording-paused" };
       return;
     case "scrapers":
     case "scrapers-none":

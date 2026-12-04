@@ -27,6 +27,8 @@ export interface Step {
   p: JSONObject;
   branches?: Branch[];
   disabled?: boolean;
+  /** A stop point (the red dot on the step's number): a run ends after this step. */
+  stop_here?: boolean;
   note?: string;
   /** Swift `LooseText`: the core may hold these as numbers; they are read and sent as text. */
   timeout?: string;
@@ -121,6 +123,7 @@ export function decodeStep(raw: unknown): Step {
   };
   if (Array.isArray(r.branches)) s.branches = r.branches.map(decodeBranch);
   if (typeof r.disabled === "boolean") s.disabled = r.disabled;
+  if (r.stop_here === true) s.stop_here = true;
   if (typeof r.note === "string") s.note = r.note;
   const timeout = looseText(r.timeout), before = looseText(r.before), after = looseText(r.after);
   if (timeout !== undefined) s.timeout = timeout;

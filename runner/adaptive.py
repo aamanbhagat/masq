@@ -272,6 +272,10 @@ class Steps(record.Steps):
         finally:
             self.key = None
 
+    def resumed(self, ev: dict, now: float, tab: int) -> None:
+        self.coding, self.start = False, None
+        super().resumed(ev, now, tab)
+
     def action(self, ev: dict, now: float, tab: int, kind: str, **p: Any) -> None:
         self.clock = now
         self.follow_tab(ev, tab)

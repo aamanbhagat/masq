@@ -336,3 +336,61 @@ def test_recording_twice_on_one_page_reports_each_press_once(b, kind):
     again, _ = recording(b, cls, [st("click", target="#caps"), st("press", keys="Enter")])      # the same document, not loaded again
     assert [s["type"] for s in again if s["type"] != "goto"] == ["click", "press"], again
     assert [s["p"]["keys"] for s in again if s["type"] == "press"] == ["Enter"]
+
+
+@pytest.mark.parametrize("kind", ["standard", "adaptive"])
+def test_a_paused_recording_keeps_nothing_done_meanwhile_and_carries_on_after(b, kind):
+    import adaptive
+
+    cls, ops = (adaptive.Recorder if kind == "adaptive" else record.Recorder), []
+
+    async def start():
+        await b.ctx.pages[-1].goto(b.base + "/rec")
+        rec = cls(b.ctx, ops.append)
+        await rec.start()
+        return rec
+    rec = b.loop.run_until_complete(start())
+    ok(act(b, [st("click", target="#caps")])[0])
+    b.loop.run_until_complete(asyncio.sleep(0.6))
+    assert b.loop.run_until_complete(rec.pause(True)) == {"recording": True, "paused": True}
+    ok(act(b, [st("press", keys="Enter"), st("goto", url=b.base + "/hold")])[0])
+    b.loop.run_until_complete(asyncio.sleep(0.6))
+    b.loop.run_until_complete(rec.pause(False))
+    ok(act(b, [st("click", target="#plain")])[0])
+    b.loop.run_until_complete(asyncio.sleep(0.6))
+    b.loop.run_until_complete(rec.stop())
+    steps = [op["step"] for op in ops if op["op"] == "add"]
+    gone = {op["id"] for op in ops if op["op"] == "remove"}
+    steps = [s for s in steps if s["id"] not in gone]
+    assert [s["type"] for s in steps] == ["goto", "click", "goto", "click"], steps
+    assert steps[2]["p"]["url"].endswith("/hold"), "carried on from the page in front, which the run goes to first"
+    assert "Hold me" in str(steps[3]["p"]["target"])
+
+
+def test_pick_a_place_by_clicking_or_by_keys(b):
+    async def go():
+        page = b.ctx.pages[-1]
+        await page.goto(b.base + "/hold")
+        task = asyncio.ensure_future(record.pick_point(b.ctx, "click", 20))
+        await asyncio.sleep(0.8)
+        await page.mouse.move(460, 330)
+        await page.mouse.click(470, 340)                 # the person clicks the place they mean
+        clicked = await asyncio.wait_for(task, 20)
+        await asyncio.sleep(0.3)
+        log_after_click = await page.locator("#log").inner_text()
+        task = asyncio.ensure_future(record.pick_point(b.ctx, "keys", 20))
+        await asyncio.sleep(0.8)
+        await page.mouse.move(420, 310)
+        await page.mouse.move(450, 320)
+        await page.keyboard.down("Meta")
+        await page.keyboard.down("Shift")
+        keyed = await asyncio.wait_for(task, 20)
+        await page.keyboard.up("Shift")
+        await page.keyboard.up("Meta")
+        await page.mouse.click(430, 320)                 # once picked, presses reach the page again
+        await asyncio.sleep(0.3)
+        return clicked, log_after_click, keyed, await page.locator("#log").inner_text()
+    clicked, log_after_click, keyed, log = b.loop.run_until_complete(go())
+    assert clicked == {"x": 470, "y": 340} and keyed == {"x": 450, "y": 320}
+    assert "pad" not in log_after_click, "the picking click never reached the page"
+    assert "pad:down1" in log, "the listeners are gone after the pick"

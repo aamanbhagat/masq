@@ -234,6 +234,10 @@ export class Catalog {
       }
       return out;
     }
+    if ((step.type === "click" || step.type === "dblclick" || step.type === "rclick") && asString(p.on) === "point") {
+      const x = t("x") === "" ? "…" : t("x"), y = t("y") === "" ? "…" : t("y");
+      return [part(spec.label), part(" at "), part(`${x}, ${y}`, true)];
+    }
     if (step.type === "hold" || step.type === "dblhold") {
       let at: SummaryPart[];
       if (asString(p.on) === "point") {

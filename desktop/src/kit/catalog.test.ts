@@ -40,6 +40,9 @@ describe("CatalogTests", () => {
     assert.ok(line(c.newStep("click", { target: { by: [{ text: "Sign in" }] } })).includes("Sign in"));
     assert.equal(line(c.newStep("loop", { count: 3 })), "Repeat 3 times");
     const ok: JSONValue = { by: [{ text: "OK" }], name: "OK" };
+    assert.equal(line(c.newStep("rclick", { on: "point", x: "12", y: "40" })), "Right click at 12, 40");
+    assert.equal(line(c.newStep("click", { target: ok })), "Click OK", "a click on an element reads as before");
+    assert.deepEqual(c.missing(c.newStep("dblclick", { on: "point" })), ["From the left (pixels)", "From the top (pixels)"], "a place needs both numbers, not an element");
     assert.equal(line(c.newStep("hold", { target: ok })), "Click and hold OK for 2 s", "an empty time holds for the default 2 s");
     assert.equal(line(c.newStep("hold", { target: ok, until: "change" })), "Click and hold OK until it changes");
     assert.equal(line(c.newStep("dblhold", { on: "point", x: "480", y: "345", seconds: "1-2" })), "Double click and hold at 480, 345 for 1-2 s");

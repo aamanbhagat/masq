@@ -499,8 +499,17 @@ async def read_stdin_lines(session: Session) -> None:
                     rec = None
                 rec = sync["recorder"] = rec or kind(session.ctx, emit)
                 rec.steps.taken = set(taken)
-                return await rec.start()
+                out = await rec.start()
+                if rec.held:                     # a recording started again is a recording going on
+                    await rec.pause(False)
+                return out
             spawn(reply(rid, begin()))
+            continue
+        if cmd == "record_pause":
+            async def paused(on: bool = bool(msg.get("on"))) -> dict:
+                rec = sync.get("recorder")
+                return await rec.pause(on) if rec else {"recording": False}
+            spawn(reply(rid, paused()))
             continue
         if cmd == "record_stop":
             recorder = sync.pop("recorder", None)
@@ -512,6 +521,12 @@ async def read_stdin_lines(session: Session) -> None:
         if cmd == "pick":
             import record
             sync["pick"] = asyncio.ensure_future(reply(rid, called_off(record.pick_any(session.ctx, float(msg.get("timeout") or 120), image=bool(msg.get("image"))))))
+            background.add(sync["pick"])
+            sync["pick"].add_done_callback(background.discard)
+            continue
+        if cmd == "pick_point":
+            import record
+            sync["pick"] = asyncio.ensure_future(reply(rid, called_off(record.pick_point(session.ctx, str(msg.get("mode") or "click"), float(msg.get("timeout") or 120)))))
             background.add(sync["pick"])
             sync["pick"].add_done_callback(background.discard)
             continue

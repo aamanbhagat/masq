@@ -206,6 +206,8 @@ class Steps:
         self.made: dict[str, float] = {}     # step id -> when it was recorded
         self.tags: dict[str, str] = {}       # a Click step's id -> the tag of what was clicked
         self.fresh: int | None = None        # a tab a press just opened, until its first address
+        self.paused = False                  # the person paused the recording: what they do is not a step
+        self.paused_url: str | None = None   # the address in front when they paused
 
     def add(self, kind: str, **p: Any) -> dict:
         # An id no other step has, in this recording or any other: a flow can be recorded into many times, and the
@@ -259,12 +261,34 @@ class Steps:
         return json.dumps((el.get("target") or {}).get("by")) in self.vars.values()
 
     def feed(self, ev: dict, now: float, tab: int = 0) -> None:
-        """One report from the page (`ev`), at time `now` (seconds), from tab number `tab`."""
+        """One report from the page (`ev`), at time `now` (seconds), from tab number `tab`. The recording's own
+        `pause` and `resume` come in the same order as the page's reports, so all done before a pause is kept."""
+        kind = ev.get("t")
+        if kind == "pause":
+            self.paused, self.paused_url = True, ev.get("url")
+            return
+        if kind == "resume":
+            if self.paused:
+                self.resumed(ev, now, tab)
+            return
+        if self.paused:
+            return
         typed = (ev.get("el") or {}).get("value")
         ev = literal(ev)
         if typed is not None:
             ev["el"]["typed"] = typed        # as it was typed, for a secret variable's value (which is no template)
         self.turn(ev, now, tab)
+
+    def resumed(self, ev: dict, now: float, tab: int) -> None:
+        """The recording carries on after the last step it made. Nothing done before the pause caused what comes
+        next; and if the person went to another tab or page meanwhile, the flow goes there too, so a run that
+        follows the steps is where the person was when they carried on."""
+        self.paused, self.clock = False, now
+        self.acted_at, self.fresh = -1e9, None
+        self.follow_tab({"t": "nav", "front": True}, tab)
+        url, last = ev.get("url") or "", self.last
+        if recordable(url) and url != self.paused_url and not (last and last["type"] == "goto" and last["p"].get("url") == url):
+            self.add("goto", url=literal(url))
 
     def turn(self, ev: dict, now: float, tab: int) -> None:
         """A report into steps."""
@@ -395,6 +419,8 @@ class Recorder:
         self.sessions: dict[Any, Any] = {}
         self.listening: list[tuple[Any, str, Any]] = []    # what this recording listens to on each tab, taken off at stop
         self.on = False
+        self.held = False                   # paused by the person (Steps.paused follows, in report order)
+        self.switching = asyncio.Lock()
         # A binding of this recording's own. A document recorded before keeps that recording's script (its world
         # outlives the session that made it), and a binding of the same name would wake it: every press would be
         # reported twice.
@@ -439,6 +465,20 @@ class Recorder:
                 pass
         self.listening.clear()
         return {"recording": False, "steps": len(self.steps.steps)}
+
+    async def front(self) -> Any:
+        live = [p for p in self.pages if not p.is_closed()]
+        return await _front(self.ctx, live) if live else None
+
+    async def pause(self, on: bool) -> dict:
+        """Pauses (`on`) or resumes the recording. While paused, nothing the person does becomes a step; resumed,
+        steps go on after the last one, from the tab and page in front then."""
+        async with self.switching:          # a quick pause and resume reach the steps in the order they were asked
+            if self.on and on != self.held:
+                self.held = on
+                page = await self.front()
+                self.report({"t": "pause" if on else "resume", "url": page.url if page else None}, self.index(page) if page else self.steps.tab)
+        return {"recording": self.on, "paused": self.held}
 
     def index(self, page: Any) -> int:
         live = [p for p in self.pages if not p.is_closed()]
@@ -774,3 +814,123 @@ async def pick_any(ctx: Any, timeout: float = 120.0, *, function: str | None = N
     finally:
         for t in tasks:
             t.cancel()
+
+
+# ---------------------------------------------------------------------------
+# Picking a place in the window
+# ---------------------------------------------------------------------------
+
+POINT_WORLD = "masq-point"
+
+# Runs in our own world in each frame of the tab (nothing is added to the page). Reports where the pointer is, in
+# CSS pixels of the whole window, and when the person chose: `keys` waits for Shift with ⌘ (or Ctrl) held, `click`
+# for a press, which never reaches the page. A frame from another site gets no script, so the pointer over it is
+# reported as unknown rather than left where it was last seen.
+POINT_JS = r"""(binding, mode) => {
+  if (globalThis.__masqPoint) globalThis.__masqPoint.stop(true);
+  const offset = () => {
+    let x = 0, y = 0, w = window;
+    try {
+      while (w !== w.top) {
+        const f = w.frameElement, r = f.getBoundingClientRect();
+        x += r.left + f.clientLeft; y += r.top + f.clientTop; w = w.parent;
+      }
+    } catch (e) { return null; }
+    return [x, y];
+  };
+  const send = (o) => { const f = globalThis[binding]; if (typeof f === "function") f(JSON.stringify(o)); };
+  const where = (e) => { const o = offset(); return o ? [e.clientX + o[0], e.clientY + o[1]] : null; };
+  let down = false, ending = false;
+  const on = [];
+  const listen = (type, fn) => { addEventListener(type, fn, true); on.push([type, fn]); };
+  const off = () => { for (const [t, fn] of on) removeEventListener(t, fn, true); on.length = 0; delete globalThis.__masqPoint; };
+  listen("mousemove", (e) => send({ t: "move", at: where(e) }));
+  listen("mouseover", (e) => {
+    const el = e.target;
+    if (el && (el.tagName === "IFRAME" || el.tagName === "FRAME")) {
+      let inside = false;
+      try { inside = !!el.contentDocument; } catch (x) {}
+      if (!inside) send({ t: "move", at: null });
+    }
+  });
+  if (mode === "keys") {
+    listen("keydown", (e) => { if (e.shiftKey && (e.metaKey || e.ctrlKey)) send({ t: "key" }); });
+  } else {
+    const swallow = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+    listen("pointerdown", (e) => { swallow(e); if (!down) { down = true; send({ t: "pick", at: where(e) }); } });
+    for (const t of ["mousedown", "pointerup", "mouseup", "auxclick", "contextmenu", "dblclick"]) listen(t, swallow);
+    listen("click", (e) => { swallow(e); down = false; if (ending) off(); });
+  }
+  globalThis.__masqPoint = {
+    // The press that chose the place still has its click to come: that is swallowed too before letting go.
+    stop(now) { ending = true; if (now || !down) off(); else setTimeout(off, 1500); },
+  };
+}"""
+
+
+async def pick_point(ctx: Any, mode: str = "click", timeout: float = 120.0) -> dict | None:
+    """Lets the person point at a place in the tab in front: they hover it and press Shift with ⌘ (Ctrl off a Mac)
+    when `mode` is `keys`, or click it when `mode` is `click` (the click never reaches the page). Returns `x`, `y`
+    in CSS pixels of the page area (what a step's place in the window means), or None if the time ran out."""
+    pages = [p for p in ctx.pages if not p.is_closed()]
+    if not pages:
+        return None
+    page = await _front(ctx, pages)
+    cdp = await ctx.new_cdp_session(page)
+    name = "masqPoint_" + "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
+    chosen: asyncio.Future = asyncio.get_event_loop().create_future()
+    last: dict = {"at": None, "seen": False}
+
+    def called(ev: dict) -> None:
+        if ev.get("name") != name or chosen.done():
+            return
+        try:
+            msg = json.loads(ev.get("payload") or "")
+        except ValueError:
+            return
+        if msg.get("t") == "move":
+            last["at"], last["seen"] = msg.get("at"), True
+        elif msg.get("t") == "pick":
+            chosen.set_result(msg.get("at"))
+        elif msg.get("t") == "key":
+            chosen.set_result(last["at"] if last["seen"] else "unmoved")
+    cdp.on("Runtime.bindingCalled", called)
+    worlds: list[int] = []
+    try:
+        tree = await cdp.send("Page.getFrameTree")
+        stack = [tree["frameTree"]]
+        while stack:
+            node = stack.pop()
+            stack.extend(node.get("childFrames") or [])
+            try:
+                w = await cdp.send("Page.createIsolatedWorld", {"frameId": node["frame"]["id"], "worldName": POINT_WORLD})
+                worlds.append(w["executionContextId"])
+            except Exception:
+                pass                         # a frame from another site: the script says so when the pointer is there
+        await cdp.send("Runtime.addBinding", {"name": name, "executionContextName": POINT_WORLD})
+        for ctx_id in worlds:
+            await cdp.send("Runtime.evaluate", {"expression": f"({POINT_JS})({json.dumps(name)}, {json.dumps(mode)})", "contextId": ctx_id})
+        await page.bring_to_front()
+        try:
+            at = await asyncio.wait_for(chosen, timeout)
+        except asyncio.TimeoutError:
+            return None
+        if at == "unmoved":
+            raise RuntimeError("Masq didn't see the pointer over the page yet. Move it over the place, then press the keys again.")
+        if not at:
+            raise RuntimeError("The pointer was over a part of the page from another site, where Masq can't read it. Choose a place outside it.")
+        x, y = round(float(at[0])), round(float(at[1]))
+        task = asyncio.ensure_future(_outline(ctx, page, {"x": x - 6, "y": y - 6, "width": 12, "height": 12}, 2.5))
+        _outlines.add(task)
+        task.add_done_callback(_outlines.discard)
+        return {"x": x, "y": y}
+    finally:
+        for ctx_id in worlds:
+            try:
+                await cdp.send("Runtime.evaluate", {"expression": "globalThis.__masqPoint && globalThis.__masqPoint.stop(false)", "contextId": ctx_id})
+            except Exception:
+                pass
+        try:
+            await cdp.detach()
+        except Exception:
+            pass

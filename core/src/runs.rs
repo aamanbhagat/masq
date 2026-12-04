@@ -480,6 +480,30 @@ impl Core {
         Ok(())
     }
 
+    /// Pauses (`on`) or resumes a recording: while paused, nothing done in the browser becomes a step.
+    pub async fn record_pause(&self, id: &str, on: bool) -> Result<Value> {
+        if !self.sup.is_active(id) {
+            bail!("The browser being recorded in is closed.");
+        }
+        self.sup.command(id, json!({ "cmd": "record_pause", "on": on })).await
+    }
+
+    /// Lets the person point at a place in the window of the profile's browser: `mode` is `keys` (hover, then press
+    /// Shift with ⌘ or Ctrl) or `click`. Returns `{x, y}` in CSS pixels of the page area, or null if none was chosen.
+    pub async fn pick_point(&self, id: &str, mode: &str) -> Result<Value> {
+        let p = self.get(id)?;
+        if p.fields.engine == crate::profiles::ENGINE_FIREFOX {
+            bail!("Choosing a place works in CloakBrowser, Clearcote and AliasMode Chromium profiles. In Firefox, type the numbers.");
+        }
+        if !matches!(mode, "keys" | "click") {
+            bail!("Unknown way to choose a place {mode:?}");
+        }
+        if !self.sup.is_active(id) {
+            bail!("Open {} first, and go to the page.", p.fields.name);
+        }
+        self.sup.command_within(id, json!({ "cmd": "pick_point", "mode": mode, "timeout": 120 }), Duration::from_secs(135)).await
+    }
+
     /// Lets the person click one element in the profile's browser and returns how a flow can find it
     /// (with `image`, a picture of it instead), or null if they didn't pick one in time.
     pub async fn pick_element(&self, id: &str, image: bool) -> Result<Value> {
