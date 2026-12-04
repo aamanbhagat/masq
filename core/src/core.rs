@@ -1,0 +1,1307 @@
+//! Application service shared by the UI commands and the Automation API.
+use crate::clear::{self, Category, ProfileDirs};
+use crate::keys::{mask, KeyPool};
+use crate::paths::Paths;
+use crate::profiles::{self, BulkSpec, Group, Profile, ProfileFields, Settings};
+use crate::automation;
+use crate::runner::{self, Emit, Purpose, StatusInfo, Supervisor, SyncEmit, SyncFollower, SyncState};
+use crate::warmup::{self, SessionState, Warmup};
+use anyhow::{anyhow, bail, Context, Result};
+use base64::Engine;
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Tells the UI something changed: (event name, payload).
+pub type Notify = Arc<dyn Fn(&str, Value) + Send + Sync>;
+
+/// A launch that failed only because every license key or seat is taken right now, so it can wait for one:
+/// all of Masq's keys are busy here, or Clearcote has no seat free on any of them.
+pub(crate) fn no_free_key(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<crate::keys::AllInUse>().is_some()
+        || e.downcast_ref::<runner::LaunchFailure>().is_some_and(|f| f.code.as_deref() == Some("key_busy"))
+}
+
+/// A profile's place in `Core::launching`, given back when dropped.
+struct Launching<'a>(&'a Mutex<HashSet<String>>, &'a str);
+
+impl Drop for Launching<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(self.1);
+    }
+}
+
+/// What a flow or a recording is doing with a profile, so nothing else drives it meanwhile.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Role {
+    Flow,
+    Record,
+}
+
+/// Held while a flow uses a profile; dropping it frees the profile.
+pub struct Claim {
+    core: Arc<Core>,
+    id: String,
+    role: Role,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut claims = self.core.claims.lock().unwrap();
+        if claims.get(&self.id) == Some(&self.role) {
+            claims.remove(&self.id);
+        }
+    }
+}
+
+pub struct Core {
+    /// Held for as long as this Masq is open; the system lets go of it when the process ends, however it ends.
+    _lock: std::fs::File,
+    db: Mutex<Connection>,
+    pub paths: Paths,
+    pub sup: Supervisor,
+    pub keys: Arc<KeyPool>,
+    /// Clearcote keys; each admits its plan's number of Clearcote browsers.
+    pub cc_keys: Arc<KeyPool>,
+    /// Profiles between "launch requested" and "runner registered", so a double click
+    /// can't start the same profile twice (and take two keys).
+    launching: Mutex<HashSet<String>>,
+    /// Profiles a warm-up session is running in right now.
+    warming: Mutex<HashSet<String>>,
+    /// Tells the UI a profile's warm-up changed.
+    on_warmup: Arc<dyn Fn(&str) + Send + Sync>,
+    api: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// What the update check at startup did, per browser; None while it runs.
+    updates: Mutex<Option<Value>>,
+    /// Profiles a flow or a recording is using. A recording's claim ends with its browser.
+    pub(crate) claims: Arc<Mutex<HashMap<String, Role>>>,
+    /// Runs in progress, by id.
+    pub(crate) active: Mutex<HashMap<String, automation::Run>>,
+    /// Runs that were asked to stop.
+    pub(crate) stopping: Mutex<HashSet<String>>,
+    pub(crate) notify: Notify,
+}
+
+impl Core {
+    pub fn open(paths: Paths, emit: Emit, on_warmup: Arc<dyn Fn(&str) + Send + Sync>, on_sync: SyncEmit, notify: Notify) -> Result<Arc<Self>> {
+        std::fs::create_dir_all(&paths.profiles)?;
+        std::fs::create_dir_all(&paths.state)?;
+        #[cfg(unix)]
+        {
+            // Cookies, sign-ins, proxy logins and license keys are all under here.
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&paths.root, std::fs::Permissions::from_mode(0o700));
+        }
+        // One Masq per data folder: a second one would start the same schedules and warm-ups again, hand out the
+        // same license keys twice, and mark the first one's runs as cut off.
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.root.join("masq.lock"))?;
+        if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
+            bail!("Masq is already open. Use the window that is open, or quit it first.");
+        } // any other answer is a disk that can't lock files, which is no reason not to start
+        let db = crate::db::open(&paths.db())?;
+        profiles::rehome(&db, &paths)?;
+        automation::interrupt_stale(&db)?;
+        let engines = paths.engines();
+        let (events, mut incoming) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+        let claims: Arc<Mutex<HashMap<String, Role>>> = Default::default();
+        let emit: Emit = {
+            let claims = claims.clone();
+            Arc::new(move |info: &StatusInfo| {
+                if matches!(info.status, runner::Status::Stopped | runner::Status::Error) {
+                    let mut c = claims.lock().unwrap();
+                    if c.get(&info.id) == Some(&Role::Record) {
+                        c.remove(&info.id); // the browser being recorded closed
+                    }
+                }
+                emit(info)
+            })
+        };
+        let core = Arc::new(Core {
+            _lock: lock,
+            db: Mutex::new(db),
+            paths,
+            sup: Supervisor::new(emit, on_sync, engines, events),
+            keys: Default::default(),
+            cc_keys: Arc::new(KeyPool::new("Clearcote key")),
+            launching: Default::default(),
+            warming: Default::default(),
+            on_warmup,
+            api: Mutex::new(None),
+            updates: Mutex::new(None),
+            claims,
+            active: Default::default(),
+            stopping: Default::default(),
+            notify,
+        });
+        let listener = Arc::downgrade(&core);
+        tokio::spawn(async move {
+            while let Some((profile_id, ev)) = incoming.recv().await {
+                let Some(core) = listener.upgrade() else { break };
+                core.runner_event(&profile_id, ev);
+            }
+        });
+        Ok(core)
+    }
+
+    /// What is driving a profile right now, if anything is.
+    pub(crate) fn busy_with(&self, id: &str) -> Option<&'static str> {
+        if self.warming.lock().unwrap().contains(id) {
+            return Some("a warm-up session");
+        }
+        if self.sup.sync_state().map(|s| s.leader == id || s.followers.iter().any(|f| f.id == id)).unwrap_or(false) {
+            return Some("a sync");
+        }
+        match self.claims.lock().unwrap().get(id) {
+            Some(Role::Flow) => Some("an automation"),
+            Some(Role::Record) => Some("a recording"),
+            None => None,
+        }
+    }
+
+    /// Takes a profile for a flow or a recording, or says what already has it.
+    pub(crate) fn claim(self: &Arc<Self>, id: &str, role: Role) -> Result<Claim> {
+        if let Some(what) = self.busy_with(id) {
+            bail!("{} is busy with {what}.", self.get(id).map(|p| p.fields.name).unwrap_or_else(|_| "That profile".into()));
+        }
+        let mut claims = self.claims.lock().unwrap();
+        if claims.contains_key(id) {
+            bail!("That profile is busy with another automation.");
+        }
+        claims.insert(id.to_string(), role);
+        Ok(Claim { core: self.clone(), id: id.to_string(), role })
+    }
+
+    pub(crate) fn with_db<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        // A panic in one request must not take every later one down with it: the connection itself is still sound
+        // (an unfinished transaction was rolled back when it unwound).
+        f(&self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// Waits out a browser that is starting or stopping, then says whether it is open. Something that drives a
+    /// profile decides by this whether to launch it, so it never meets a browser halfway up or down.
+    pub(crate) async fn open_now(&self, id: &str) -> bool {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20 * 60);
+        loop {
+            let starting = self.launching.lock().unwrap().contains(id);
+            match self.sup.status(id).status {
+                runner::Status::Running => return true,
+                runner::Status::Starting | runner::Status::Stopping => {}
+                _ if !starting => return false,
+                _ => {}
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return self.sup.status(id).status == runner::Status::Running;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+
+    // ----- profiles -------------------------------------------------------
+
+    pub fn list(&self) -> Result<Vec<Profile>> {
+        self.with_db(profiles::list)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Profile> {
+        self.with_db(|c| profiles::get(c, id))
+    }
+
+    pub fn create(&self, fields: ProfileFields) -> Result<Profile> {
+        self.with_db(|c| profiles::create(c, &self.paths, fields))
+    }
+
+    pub fn update(&self, id: &str, fields: ProfileFields) -> Result<Profile> {
+        self.with_db(|c| profiles::update(c, id, fields))
+    }
+
+    pub fn clone_profile(&self, id: &str) -> Result<Profile> {
+        self.with_db(|c| profiles::clone(c, &self.paths, id))
+    }
+
+    pub fn bulk_create(&self, spec: BulkSpec) -> Result<Vec<Profile>> {
+        self.with_db(|c| profiles::bulk_create(c, &self.paths, spec))
+    }
+
+    /// Deletes profiles. Their browser data goes to the macOS Trash, not permanent deletion.
+    pub async fn delete(&self, ids: &[String]) -> Result<()> {
+        self.sup.stop_many(ids).await;
+        // Each profile on its own: one that can't be deleted doesn't leave the ones after it behind, and whatever
+        // was deleted is told to the lists either way.
+        let mut failed: Vec<String> = Vec::new();
+        for id in ids {
+            if let Err(e) = self.delete_one(id) {
+                failed.push(format!("{e:#}"));
+            }
+        }
+        (self.notify)("schedules-changed", Value::Null);
+        match failed.len() {
+            0 => Ok(()),
+            n if n == ids.len() => bail!("{}", failed[0]),
+            n => bail!("{n} of {} profiles couldn't be deleted: {}", ids.len(), failed[0]),
+        }
+    }
+
+    fn delete_one(&self, id: &str) -> Result<()> {
+        let p = self.get(id)?;
+        let dirs = self.dirs(&p)?;
+        let trash: Vec<&Path> = [Some(dirs.0.as_path()), dirs.1.as_deref(), Some(dirs.2.as_path())]
+            .into_iter()
+            .flatten()
+            .filter(|p| p.exists())
+            .collect();
+        if !trash.is_empty() {
+            trash::delete_all(trash)?;
+        }
+        self.with_db(|c| profiles::delete(c, id))?;
+        self.with_db(|c| warmup::delete(c, id))?;
+        self.with_db(|c| automation::forget_profile(c, id))?;
+        self.warmup_changed(id);
+        Ok(())
+    }
+
+    pub fn groups(&self) -> Result<Vec<Group>> {
+        self.with_db(profiles::list_groups)
+    }
+
+    pub fn save_group(&self, id: Option<String>, name: &str, color: &str) -> Result<Group> {
+        self.with_db(|c| profiles::save_group(c, id, name, color))
+    }
+
+    pub fn delete_group(&self, id: &str) -> Result<()> {
+        self.with_db(|c| profiles::delete_group(c, id))
+    }
+
+    pub fn set_group(&self, ids: &[String], group_id: Option<String>) -> Result<()> {
+        self.with_db(|c| profiles::set_group(c, ids, group_id))
+    }
+
+    /// New proxies for several profiles at once. A browser that is open keeps the one it started with until its next launch.
+    pub fn set_proxies(&self, proxies: &[(String, String)]) -> Result<()> {
+        self.with_db(|c| profiles::set_proxies(c, proxies))
+    }
+
+    /// New fingerprint seeds. A browser that is open keeps the one it started with until its next launch.
+    pub fn reseed(&self, ids: &[String]) -> Result<()> {
+        self.with_db(|c| profiles::reseed(c, ids))
+    }
+
+    // ----- settings -------------------------------------------------------
+
+    pub fn settings(&self) -> Result<Settings> {
+        self.with_db(profiles::load_settings)
+    }
+
+    pub async fn save_settings(self: &Arc<Self>, mut s: Settings) -> Result<Settings> {
+        s.license_keys = profiles::normalize_keys(&s.license_keys)?;
+        s.clearcote_keys = profiles::normalize_keys(&s.clearcote_keys)?;
+        let before = self.settings()?;
+        self.with_db(|c| profiles::save_settings(c, &s))?;
+        if let Err(e) = self.restart_api().await {
+            // The port is taken: nothing was saved, and the API goes on as it was, rather than stored settings
+            // that say it is on while nothing listens.
+            let _ = self.with_db(|c| profiles::save_settings(c, &before));
+            let _ = self.restart_api().await;
+            return Err(e);
+        }
+        Ok(s)
+    }
+
+    /// (Re)binds the API so a busy port is reported to the caller.
+    pub async fn restart_api(self: &Arc<Self>) -> Result<()> {
+        let s = self.settings()?;
+        let old = self.api.lock().unwrap().take();
+        if let Some(h) = old {
+            h.abort();
+            let _ = h.await; // wait until the old listener is dropped
+        }
+        if s.api_enabled {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", s.api_port))
+                .with_context(|| format!("Automation API could not use port {}", s.api_port))?;
+            listener.set_nonblocking(true)?;
+            let task = tokio::spawn(crate::api::serve(self.clone(), listener, s.api_token));
+            *self.api.lock().unwrap() = Some(task);
+        }
+        Ok(())
+    }
+
+    // ----- lifecycle ------------------------------------------------------
+
+    fn dirs(&self, p: &Profile) -> Result<(PathBuf, Option<PathBuf>, PathBuf)> {
+        let udd = PathBuf::from(&p.user_data_dir);
+        if !self.paths.owns_profile_dir(&udd) {
+            bail!("Profile data directory is outside the app's profiles folder");
+        }
+        let cache = self.paths.cache_dir_for(&udd);
+        Ok((udd, cache, self.paths.state_dir(&p.id)))
+    }
+
+    pub async fn start(&self, id: &str) -> Result<StatusInfo> {
+        self.launch(id, Purpose::User).await
+    }
+
+    pub(crate) async fn launch(&self, id: &str, warmup: Purpose) -> Result<StatusInfo> {
+        let p = self.get(id)?;
+        self.dirs(&p)?;
+        let s = self.settings()?;
+        // Already open: nothing to start. (Asked of the supervisor in one look, so a browser that closes right now
+        // is started below with its key, never through a second path without one.)
+        if let Some(info) = self.sup.open_or_busy(id)? {
+            return Ok(info);
+        }
+        let _done = self.begin_launch(id, "This profile is already starting")?;
+        let info = if p.fields.engine == profiles::ENGINE_CLEARCOTE {
+            self.launch_clearcote(&p, &s, warmup).await?
+        } else {
+            // One key per running CloakBrowser; refused when every key is taken. AliasMode engines need none.
+            let lease = if p.fields.needs_license() { self.keys.lease(&s.license_keys, id)? } else { None };
+            // CDP is only exposed while the Automation API is on.
+            self.sup.start(&p, &s, lease, self.paths.state_dir(id), s.api_enabled, warmup).await?
+        };
+        self.with_db(|c| profiles::mark_launched(c, id))?;
+        Ok(info)
+    }
+
+    /// Takes a free Clearcote key and launches with it. When Clearcote says that key has no seat
+    /// free (in use on another computer) or rejects it, the launch moves on to the next key.
+    async fn launch_clearcote(&self, p: &Profile, s: &Settings, warmup: Purpose) -> Result<StatusInfo> {
+        if s.clearcote_keys.is_empty() {
+            bail!("Add a Clearcote license key in Settings to launch Clearcote profiles.");
+        }
+        let mut tried: Vec<String> = Vec::new();
+        let mut last: Option<anyhow::Error> = None;
+        loop {
+            let left: Vec<String> = s.clearcote_keys.iter().filter(|k| !tried.contains(k)).cloned().collect();
+            let lease = match self.cc_keys.lease(&left, &p.id) {
+                Ok(Some(l)) => l,
+                Ok(None) => return Err(last.unwrap_or_else(|| anyhow!("No Clearcote key could start this profile"))),
+                Err(e) => return Err(last.unwrap_or(e)),
+            };
+            let key = lease.key().to_string();
+            match self.sup.start(p, s, Some(lease), self.paths.state_dir(&p.id), s.api_enabled, warmup).await {
+                Ok(info) => return Ok(info),
+                Err(e) => {
+                    let code = e.downcast_ref::<runner::LaunchFailure>().and_then(|f| f.code.clone());
+                    match code.as_deref() {
+                        Some("key_invalid") => self.cc_keys.set_validity(&[(key.clone(), false)]),
+                        Some("key_busy") => {}
+                        _ => return Err(e),
+                    }
+                    tried.push(key);
+                    last = Some(e);
+                }
+            }
+        }
+    }
+
+    /// Takes the profile's place in `launching` until the guard is dropped: one browser on a data folder at a time,
+    /// whether the person's, a flow's or the short hidden one that reads a stopped profile's cookies.
+    fn begin_launch<'a>(&'a self, id: &'a str, taken: &str) -> Result<Launching<'a>> {
+        if !self.launching.lock().unwrap().insert(id.to_string()) {
+            bail!("{taken}");
+        }
+        Ok(Launching(&self.launching, id))
+    }
+
+    pub async fn start_many(self: &Arc<Self>, ids: Vec<String>) -> Vec<(String, String)> {
+        let handles: Vec<_> = ids
+            .into_iter()
+            .map(|id| {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let r = core.start(&id).await;
+                    (id, r.err().map(|e| e.to_string()))
+                })
+            })
+            .collect();
+        let mut errors = Vec::new();
+        for h in handles {
+            if let Ok((id, Some(e))) = h.await {
+                errors.push((id, e));
+            }
+        }
+        errors
+    }
+
+    pub async fn autolaunch(self: &Arc<Self>) {
+        let ids = self.list().unwrap_or_default().into_iter().filter(|p| p.fields.auto_launch).map(|p| p.id).collect();
+        self.start_many(ids).await;
+    }
+
+    // ----- data -----------------------------------------------------------
+
+    pub fn clear_data(&self, id: &str, cats: &[Category]) -> Result<usize> {
+        if self.sup.is_active(id) {
+            bail!("Stop the profile before clearing its data");
+        }
+        // Starting, or its cookies are being read by the hidden browser: its files are in use.
+        let _idle = self.begin_launch(id, "This profile is starting. Clear its data once it is stopped.")?;
+        let p = self.get(id)?;
+        let (udd, cache, state) = self.dirs(&p)?;
+        let dirs = ProfileDirs { udd: &udd, cache: cache.as_deref(), state: &state, firefox: p.fields.engine == profiles::ENGINE_FIREFOX };
+        Ok(clear::clear(&dirs, cats)?.len())
+    }
+
+    pub async fn cookies(&self, id: &str, cmd: &str, extra: Value) -> Result<Value> {
+        let mut msg = json!({ "cmd": cmd });
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            msg[k] = v.clone();
+        }
+        if self.sup.is_active(id) {
+            return self.sup.command(id, msg).await;
+        }
+        let p = self.get(id)?;
+        self.dirs(&p)?;
+        let s = self.settings()?;
+        // The hidden browser below opens the profile's own folder: nothing else may start on it meanwhile.
+        let _done = self.begin_launch(id, "This profile is starting. Try again once it is open.")?;
+        // A stopped profile's cookies are read by a short headless browser; CloakBrowser and Clearcote need a key.
+        let clearcote = p.fields.engine == profiles::ENGINE_CLEARCOTE;
+        if clearcote && s.clearcote_keys.is_empty() {
+            bail!("Add a Clearcote license key in Settings to open this profile's cookies.");
+        }
+        let lease = if clearcote {
+            self.cc_keys.lease(&s.clearcote_keys, id)?
+        } else if p.fields.needs_license() {
+            self.keys.lease(&s.license_keys, id)?
+        } else {
+            None
+        };
+        msg["profile"] = serde_json::to_value(&p)?;
+        msg["state_dir"] = json!(self.paths.state_dir(id));
+        msg["engines_dir"] = json!(self.paths.engines());
+        msg["settings"] = runner::settings_payload(&s, lease.as_ref().map(|l| l.key()), clearcote);
+        runner::oneshot(&s, &self.paths.engines(), cmd, msg, &self.paths.state_dir(id)).await
+    }
+
+    pub async fn test_proxy(&self, proxy: &str) -> Result<Value> {
+        let s = self.settings()?;
+        runner::oneshot(&s, &self.paths.engines(), "test_proxy", json!({ "proxy": proxy }), &self.paths.root).await
+    }
+
+    /// Browser and license status. With keys configured, `licenses` has one entry per key
+    /// (in Settings order) with its plan, validity, and the profile currently using it.
+    pub async fn info(&self) -> Result<Value> {
+        let s = self.settings()?;
+        let mut info = runner::oneshot(&s, &self.paths.engines(), "info", json!({ "settings": runner::settings_payload(&s, None, false) }), &self.paths.root).await?;
+        // Clearcote keys: plan, seats in use (on any computer) and seat limit, plus who here holds them.
+        if let Some(list) = info["clearcote_licenses"].as_array_mut() {
+            let (mut validity, mut caps) = (Vec::new(), Vec::new());
+            for (entry, key) in list.iter_mut().zip(&s.clearcote_keys) {
+                if let Some(v) = entry["valid"].as_bool() {
+                    validity.push((key.clone(), v)); // a key that couldn't be checked stays usable
+                }
+                if let Some(n) = entry["limit"].as_u64() {
+                    caps.push((key.clone(), n as usize));
+                } else if entry["valid"].as_bool() == Some(true) && entry["limit"].is_null() {
+                    caps.push((key.clone(), 1000)); // no seat limit
+                }
+                entry["key"] = json!(mask(key));
+                entry["in_use_by"] = json!(self.cc_keys.holders(key));
+            }
+            self.cc_keys.set_validity(&validity);
+            self.cc_keys.set_capacity(&caps);
+        }
+        if let Some(list) = info["licenses"].as_array_mut() {
+            let mut validity = Vec::new();
+            for (entry, key) in list.iter_mut().zip(&s.license_keys) {
+                if let Some(v) = entry["valid"].as_bool() {
+                    validity.push((key.clone(), v)); // a key that couldn't be checked stays usable
+                }
+                entry["key"] = json!(mask(key));
+                entry["in_use_by"] = json!(self.keys.holder(key));
+            }
+            self.keys.set_validity(&validity);
+        }
+        Ok(info)
+    }
+
+    /// Updates CloakBrowser and both AliasMode engines, without asking. Run at every app start.
+    /// A new build is only switched to after it opens cleanly; profiles that are open keep running.
+    pub async fn update_browsers(&self) -> Value {
+        let result = async {
+            let s = self.settings()?;
+            let payload = json!({ "settings": runner::settings_payload(&s, None, false), "engines_dir": self.paths.engines() });
+            runner::oneshot_within(&s, &self.paths.engines(), "update_browsers", payload, &self.paths.root, runner::INSTALL_TIMEOUT).await
+        }
+        .await
+        .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+        *self.updates.lock().unwrap() = Some(result.clone());
+        result
+    }
+
+    pub fn browser_updates(&self) -> Option<Value> {
+        self.updates.lock().unwrap().clone()
+    }
+
+    /// Which AliasMode engines are installed on this Mac.
+    pub async fn engines(&self) -> Result<Value> {
+        let s = self.settings()?;
+        runner::oneshot(&s, &self.paths.engines(), "engines", json!({ "engines_dir": self.paths.engines() }), &self.paths.root).await
+    }
+
+    /// Downloads each browser this Mac can have but doesn't yet: on a new Mac's first start, the AliasMode engines;
+    /// once a license key is in Settings, CloakBrowser or Clearcote. Tells the app how far it got with
+    /// `setup-progress` events (`done` of `total` bytes, `estimated` when a server gave no size, `labels`).
+    /// Returns at once when there is nothing to fetch.
+    pub async fn setup(&self) -> Result<Value> {
+        let s = self.settings()?;
+        let notify = self.notify.clone();
+        let payload = json!({ "settings": runner::settings_payload(&s, None, false), "engines_dir": self.paths.engines() });
+        runner::oneshot_events(&s, &self.paths.engines(), "setup", payload, &self.paths.root, runner::SETUP_TIMEOUT, move |ev| {
+            notify("setup-progress", json!({ "done": ev["done"], "total": ev["total"], "estimated": ev["estimated"], "labels": ev["labels"] }))
+        })
+        .await
+    }
+
+    /// Downloads and verifies an AliasMode engine ahead of its first launch.
+    pub async fn engine_install(&self, engine: &str) -> Result<()> {
+        if ![profiles::ENGINE_CHROMIUM, profiles::ENGINE_FIREFOX].contains(&engine) {
+            bail!("Unknown browser engine");
+        }
+        let s = self.settings()?;
+        let payload = json!({ "engines_dir": self.paths.engines(), "engine": engine });
+        runner::oneshot_within(&s, &self.paths.engines(), "engine_install", payload, &self.paths.root, runner::INSTALL_TIMEOUT).await?;
+        Ok(())
+    }
+
+    pub fn preview(&self, id: &str) -> Option<String> {
+        let bytes = std::fs::read(self.paths.state_dir(id).join("preview.jpg")).ok()?;
+        Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    }
+
+    // ----- synchronizer ---------------------------------------------------
+
+    /// Launches the profiles that aren't open, then mirrors `leader` into `followers`.
+    /// Returns (id, error) for profiles that couldn't join.
+    pub async fn sync_start(self: &Arc<Self>, leader: String, followers: Vec<String>) -> Result<Vec<(String, String)>> {
+        let mut seen = HashSet::new();
+        let followers: Vec<String> = followers.into_iter().filter(|f| *f != leader && seen.insert(f.clone())).collect();
+        if followers.is_empty() {
+            bail!("Choose at least one other profile to synchronize with");
+        }
+        if self.sup.sync_state().is_some() {
+            bail!("A sync is already running. Stop it first");
+        }
+        let all: Vec<String> = std::iter::once(leader.clone()).chain(followers.iter().cloned()).collect();
+        // Mirroring drives input over CDP, which Firefox doesn't have.
+        if let Some(p) = all.iter().filter_map(|id| self.get(id).ok()).find(|p| p.fields.engine == profiles::ENGINE_FIREFOX) {
+            bail!("{} uses AliasMode Firefox. Sync works with CloakBrowser and AliasMode Chromium profiles", p.fields.name);
+        }
+        if let Some((id, what)) = all.iter().find_map(|id| self.busy_with(id).map(|w| (id, w))) {
+            bail!("{} is busy with {what} right now", self.get(id).map(|p| p.fields.name).unwrap_or_default());
+        }
+        let mut closed = Vec::new();
+        for id in &all {
+            if !self.open_now(id).await {
+                closed.push(id.clone());
+            }
+        }
+        let mut errors = self.start_many(closed).await;
+        if let Some((_, e)) = errors.iter().find(|(id, _)| *id == leader) {
+            bail!("The main profile didn't open: {e}");
+        }
+        let joined: Vec<String> = followers.into_iter().filter(|f| !errors.iter().any(|(id, _)| id == f)).collect();
+        if joined.is_empty() {
+            bail!("None of the other profiles could open: {}", errors.iter().map(|(_, e)| e.as_str()).collect::<Vec<_>>().join("; "));
+        }
+        let state = self.sup.command(&leader, json!({ "cmd": "sync_capture", "on": true })).await?;
+        self.sup.sync_set(Some(SyncState {
+            leader: leader.clone(),
+            followers: joined.iter().map(|id| SyncFollower { id: id.clone(), active: true }).collect(),
+        }));
+        errors.extend(self.sync_align_ids(&joined, &state).await);
+        Ok(errors)
+    }
+
+    /// Makes followers match the main profile's tabs, addresses and window size, all at once.
+    async fn sync_align_ids(self: &Arc<Self>, ids: &[String], state: &Value) -> Vec<(String, String)> {
+        let handles: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let (core, id, state) = (self.clone(), id.clone(), state.clone());
+                tokio::spawn(async move {
+                    let r = core.sup.command_within(&id, json!({ "cmd": "sync_align", "state": state }), std::time::Duration::from_secs(90)).await;
+                    (id, r.err().map(|e| format!("couldn't match the main window: {e:#}")))
+                })
+            })
+            .collect();
+        let mut errors = Vec::new();
+        for h in handles {
+            if let Ok((id, Some(e))) = h.await {
+                errors.push((id, e));
+            }
+        }
+        errors
+    }
+
+    pub async fn sync_align(self: &Arc<Self>) -> Result<Vec<(String, String)>> {
+        let s = self.sup.sync_state().ok_or_else(|| anyhow::anyhow!("Nothing is synchronized"))?;
+        let state = self.sup.command(&s.leader, json!({ "cmd": "sync_capture", "on": true })).await?;
+        let ids: Vec<String> = s.followers.iter().filter(|f| f.active).map(|f| f.id.clone()).collect();
+        Ok(self.sync_align_ids(&ids, &state).await)
+    }
+
+    /// Pauses or resumes one follower; a resumed follower is brought back in line first.
+    pub async fn sync_follower(self: &Arc<Self>, id: &str, active: bool) -> Result<()> {
+        if active {
+            let s = self.sup.sync_state().ok_or_else(|| anyhow::anyhow!("Nothing is synchronized"))?;
+            if !s.followers.iter().any(|f| f.id == id) {
+                bail!("That profile isn't in the sync");
+            }
+            let state = self.sup.command(&s.leader, json!({ "cmd": "sync_capture", "on": true })).await?;
+            if let Some((_, e)) = self.sync_align_ids(&[id.to_string()], &state).await.into_iter().next() {
+                bail!(e);
+            }
+        }
+        self.sup.sync_toggle(id, active)
+    }
+
+    /// Ends the sync. Every profile stays open and can be used on its own.
+    pub async fn sync_stop(&self) {
+        let Some(s) = self.sup.sync_state() else { return };
+        self.sup.sync_set(None);
+        let _ = self.sup.command(&s.leader, json!({ "cmd": "sync_capture", "on": false })).await;
+        for f in s.followers {
+            let _ = self.sup.command(&f.id, json!({ "cmd": "sync_release" })).await;
+        }
+    }
+
+    // ----- warm-up --------------------------------------------------------
+
+    fn warmup_changed(&self, id: &str) {
+        (self.on_warmup)(id);
+    }
+
+    pub fn warmups(&self) -> Result<Vec<Warmup>> {
+        self.with_db(warmup::list)
+    }
+
+    /// Plans and starts a warm-up for each profile. Returns (id, error) for those that failed.
+    pub async fn warmup_start(&self, ids: &[String], days: u32, targets: Vec<String>) -> Vec<(String, String)> {
+        let mut errors = Vec::new();
+        for id in ids {
+            let r: Result<()> = async {
+                if self.with_db(|c| warmup::get(c, id))?.is_some_and(|w| w.is_open()) {
+                    bail!("This profile is already warming up");
+                }
+                if self.warming.lock().unwrap().contains(id) {
+                    bail!("The last warm-up session is still closing. Try again in a moment.");
+                }
+                let p = self.get(id)?;
+                let s = self.settings()?;
+                let plan = runner::oneshot(&s, &self.paths.engines(), "warmup_plan", json!({ "profile": p, "days": days }), &self.paths.state_dir(id)).await?;
+                let mut w = Warmup::from_plan(id, days, targets.clone(), &plan)?;
+                w.note("plan", &format!("{} sessions over {days} days, {} time ({})", w.sessions.len(), w.timezone, w.locale));
+                self.with_db(|c| warmup::save(c, &w))?;
+                Ok(())
+            }
+            .await;
+            if let Err(e) = r {
+                errors.push((id.clone(), format!("{e:#}")));
+            }
+            self.warmup_changed(id);
+        }
+        errors
+    }
+
+    fn update_warmup(&self, id: &str, f: impl FnOnce(&mut Warmup) -> Result<()>) -> Result<Warmup> {
+        let w = self.with_db(|c| {
+            let mut w = warmup::get(c, id)?.ok_or_else(|| anyhow::anyhow!("This profile has no warm-up"))?;
+            f(&mut w)?;
+            warmup::save(c, &w)?;
+            Ok(w)
+        })?;
+        self.warmup_changed(id);
+        Ok(w)
+    }
+
+    pub fn warmup_pause(&self, id: &str) -> Result<Warmup> {
+        self.update_warmup(id, |w| {
+            if w.state == warmup::State::Active {
+                w.state = warmup::State::Paused;
+                w.reason = Some("Paused by you".into());
+            }
+            Ok(())
+        })
+    }
+
+    pub fn warmup_resume(&self, id: &str) -> Result<Warmup> {
+        let mut finished = false;
+        let w = self.update_warmup(id, |w| {
+            if w.state == warmup::State::Paused {
+                w.state = warmup::State::Active;
+                w.reason = None;
+                w.mark_missed(chrono::Utc::now());
+                finished = w.finish_if_complete();
+            }
+            Ok(())
+        })?;
+        if finished {
+            self.warmup_finished(&w);
+        }
+        Ok(w)
+    }
+
+    pub async fn warmup_stop(&self, id: &str) -> Result<Warmup> {
+        let w = self.update_warmup(id, |w| {
+            if w.is_open() {
+                w.state = warmup::State::Stopped;
+                w.reason = Some("Stopped by you".into());
+            }
+            Ok(())
+        })?;
+        if self.warming.lock().unwrap().contains(id) {
+            self.sup.stop(id).await?; // cancels the running session
+        }
+        Ok(w)
+    }
+
+    /// Removes the warm-up record so the profile can be warmed up again from scratch.
+    pub fn warmup_delete(&self, id: &str) -> Result<()> {
+        if self.warming.lock().unwrap().contains(id) {
+            bail!("A warm-up session is running; stop it first");
+        }
+        self.with_db(|c| warmup::delete(c, id))?;
+        self.warmup_changed(id);
+        Ok(())
+    }
+
+    /// Moves the next pending session to now (it starts on the next tick).
+    pub fn warmup_run_now(&self, id: &str) -> Result<Warmup> {
+        self.update_warmup(id, |w| {
+            if w.state != warmup::State::Active {
+                bail!("Resume the warm-up first");
+            }
+            let s = w.sessions.iter_mut().find(|s| s.state == SessionState::Pending)
+                .ok_or_else(|| anyhow::anyhow!("No sessions left to run"))?;
+            s.at = chrono::Utc::now();
+            s.retry_at = None;
+            Ok(())
+        })
+    }
+
+    /// Called every few seconds: skips late sessions, finishes complete warm-ups, and starts
+    /// whatever is due.
+    pub async fn warmup_tick(self: &Arc<Self>) {
+        let now = chrono::Utc::now();
+        // Who is in a session is noted before the warm-ups are read: a session that ends in between has already
+        // written its result, and a copy read before that must not be saved over it.
+        let in_session = self.warming.lock().unwrap().clone();
+        let Ok(all) = self.warmups() else { return };
+        for mut w in all.into_iter().filter(|w| w.state == warmup::State::Active) {
+            let id = w.profile_id.clone();
+            if in_session.contains(&id) {
+                continue;
+            }
+            let mut changed = false;
+            for s in w.sessions.iter_mut().filter(|s| s.state == SessionState::Running) {
+                // Nothing is running it (Masq quit mid-session): count it as interrupted.
+                s.state = SessionState::Failed;
+                s.note = Some("interrupted: Masq closed during the session".into());
+                changed = true;
+            }
+            changed |= w.mark_missed(now);
+            if w.finish_if_complete() {
+                self.warmup_finished(&w);
+                changed = true;
+            }
+            let mut start = None;
+            if let Some(i) = w.due(now) {
+                let open = self.sup.is_active(&id) || self.launching.lock().unwrap().contains(&id);
+                if open || self.busy_with(&id).is_some() {
+                    // The user has this profile open, or a flow or recording has it: don't drive it. Try again later,
+                    // still counting lateness from the planned time, so it is skipped rather than run at an odd hour.
+                    w.sessions[i].retry_at = Some(now + chrono::Duration::minutes(20));
+                    w.sessions[i].note = Some(if open { "postponed: the profile was open" } else { "postponed: the profile was in use" }.into());
+                    changed = true;
+                } else {
+                    start = Some(i);
+                }
+            }
+            // Saved before the session starts: the session writes its own progress, which this copy would undo.
+            if changed {
+                let _ = self.with_db(|c| warmup::save(c, &w));
+                self.warmup_changed(&w.profile_id);
+            }
+            if let Some(i) = start {
+                self.warming.lock().unwrap().insert(id.clone());
+                let core = self.clone();
+                tokio::spawn(async move {
+                    core.warmup_session(&id, i).await;
+                    core.warming.lock().unwrap().remove(&id);
+                    core.warmup_changed(&id);
+                });
+            }
+        }
+    }
+
+    async fn warmup_session(self: &Arc<Self>, id: &str, i: usize) {
+        let set = |f: &dyn Fn(&mut Warmup)| {
+            let _ = self.with_db(|c| {
+                if let Some(mut w) = warmup::get(c, id)? {
+                    f(&mut w);
+                    warmup::save(c, &w)?;
+                }
+                Ok(())
+            });
+            self.warmup_changed(id);
+        };
+        let Ok(Some(w)) = self.with_db(|c| warmup::get(c, id)) else { return };
+        let plan = w.plan_for(i);
+        let minutes = w.sessions[i].minutes;
+        set(&|w| w.sessions[i].state = SessionState::Running);
+
+        if let Err(e) = self.launch(id, Purpose::Warmup).await {
+            let msg = format!("{e:#}");
+            let wait = no_free_key(&e);
+            set(&|w| {
+                if wait {
+                    // Wait for a key instead of failing; it's skipped if this drags on for hours. Asked again in a
+                    // few minutes, not on every tick: each try for a Clearcote seat starts a runner and asks its server.
+                    w.sessions[i].state = SessionState::Pending;
+                    w.sessions[i].retry_at = Some(chrono::Utc::now() + chrono::Duration::minutes(3));
+                    w.sessions[i].note = Some("waiting for a free license key".into());
+                } else {
+                    w.sessions[i].state = SessionState::Failed;
+                    w.sessions[i].note = Some(format!("couldn't open the browser: {msg}"));
+                    w.note("error", &format!("Session {} couldn't open the browser: {msg}", i + 1));
+                }
+            });
+            return;
+        }
+        let timeout = std::time::Duration::from_secs_f64(minutes * 60.0 + 300.0);
+        let result = self.sup.command_within(id, json!({ "cmd": "warmup_session", "plan": plan }), timeout).await;
+        let _ = self.sup.stop(id).await;
+        set(&|w| match &result {
+            Ok(r) if r["aborted"] == "ip_changed" => {
+                w.sessions[i].state = SessionState::Pending;
+                w.state = warmup::State::Paused;
+                w.reason = Some(format!(
+                    "The proxy's exit IP changed from {} to {}. A new IP undoes warm-up progress, so it's paused. Fix the proxy (or accept the new IP by restarting the warm-up).",
+                    w.ip.clone().unwrap_or_default(), r["ip"].as_str().unwrap_or("unknown")));
+                if let Some(log) = r["log"].as_array() {
+                    w.log.extend(log.iter().cloned());
+                }
+            }
+            Ok(r) => w.record(i, r),
+            Err(e) => {
+                w.sessions[i].state = SessionState::Failed;
+                w.sessions[i].note = Some(format!("{e:#}"));
+                w.note("error", &format!("Session {} ended early: {e:#}", i + 1));
+            }
+        });
+        let Ok(Some(mut w)) = self.with_db(|c| warmup::get(c, id)) else { return };
+        if w.finish_if_complete() {
+            let _ = self.with_db(|c| warmup::save(c, &w));
+            self.warmup_finished(&w);
+        }
+    }
+
+    /// Tags the profile "Warmed" so it's easy to find. A warm-up that ended without one session run isn't tagged.
+    fn warmup_finished(&self, w: &Warmup) {
+        if w.state != warmup::State::Done {
+            return;
+        }
+        if let Ok(mut p) = self.get(&w.profile_id) {
+            if !p.fields.tags.iter().any(|t| t.tag == profiles::WARMED_TAG) {
+                p.fields.tags.push(profiles::Tag { tag: profiles::WARMED_TAG.into(), color: "#5fb85f".into() });
+                if self.update(&w.profile_id, p.fields).is_ok() {
+                    (self.notify)("profiles-changed", json!(w.profile_id));
+                }
+            }
+        }
+    }
+}
+
+/// Real launches through the whole stack (runner, cloakbrowser, browser). Needs network and a
+/// valid key: `MASQ_E2E_KEY=cb_… cargo test -- --ignored key_pool_e2e --nocapture`
+#[cfg(test)]
+mod e2e {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_second_masq_on_the_same_data_is_refused_until_the_first_ends() {
+        let tmp = tempfile::tempdir().unwrap();
+        let open = || Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+                                 Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {}));
+        let first = open().unwrap();
+        let said = open().err().expect("the data is in use").to_string();
+        assert!(said.contains("already open"), "{said}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&first.paths.root).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        drop(first);
+        open().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn key_pool_e2e() {
+        let key = std::env::var("MASQ_E2E_KEY").expect("set MASQ_E2E_KEY");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("data"), tmp.path().join("cache"));
+        let core = Core::open(paths, Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let mut s = core.settings().unwrap();
+        s.license_keys = vec![key, "cb_0000000000000000000000000000dead".into()];
+        core.save_settings(s).await.unwrap();
+
+        let info = core.info().await.unwrap();
+        let valid: Vec<bool> = info["licenses"].as_array().unwrap().iter().map(|l| l["valid"].as_bool().unwrap()).collect();
+        println!("key validity: {valid:?}");
+        assert_eq!(valid, vec![true, false]);
+
+        let mk = |n: &str| core.create(ProfileFields { name: n.into(), geoip: false, capture_preview: false, ..Default::default() }).unwrap();
+        let (a, b) = (mk("A"), mk("B"));
+
+        let ia = core.start(&a.id).await.expect("A launches with the valid key");
+        println!("A: {:?} key={:?}", ia.status, ia.license_key);
+        assert!(ia.license_key.is_some());
+
+        let err = core.start(&b.id).await.expect_err("B must be refused while A holds the only valid key").to_string();
+        println!("B refused: {err}");
+        assert!(err.contains("All 1 license key is in use"), "{err}");
+
+        core.sup.stop(&a.id).await.unwrap();
+        let ib = core.start(&b.id).await.expect("B launches once A released its key");
+        println!("B after A stopped: {:?} key={:?}", ib.status, ib.license_key);
+        assert_eq!(ib.license_key, ia.license_key);
+        core.sup.stop_all().await;
+    }
+
+    /// A Clearcote key Clearcote rejects is skipped and the next one launches the profile.
+    /// `MASQ_E2E_CC_KEY=<a real key> MASQ_E2E_ENGINES=<engines dir> cargo test -- --ignored clearcote_failover_e2e`
+    #[cfg(unix)] // makes a symlink
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn clearcote_failover_e2e() {
+        let real = std::env::var("MASQ_E2E_CC_KEY").expect("set MASQ_E2E_CC_KEY");
+        let engines = std::env::var("MASQ_E2E_ENGINES").expect("set MASQ_E2E_ENGINES");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("data"), tmp.path().join("cache"));
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::os::unix::fs::symlink(&engines, paths.engines()).unwrap();
+        let core = Core::open(paths, Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let mut s = core.settings().unwrap();
+        let fake = "cc_lic_0000000000000000000000000000000000000000000".to_string();
+        s.clearcote_keys = vec![fake.clone(), real.clone()];
+        core.save_settings(s).await.unwrap();
+        let p = core.create(ProfileFields {
+            name: "cc".into(), engine: profiles::ENGINE_CLEARCOTE.into(), geoip: false, timezone: "UTC".into(),
+            capture_preview: false, ..Default::default()
+        }).unwrap();
+        let info = core.start(&p.id).await.expect("the second key launches it");
+        println!("launched: {:?} with {:?}", info.status, info.license_key);
+        assert_eq!(info.license_key, Some(mask(&real)));
+        let Err(err) = core.cc_keys.lease(std::slice::from_ref(&fake), "x") else { panic!("the rejected key is skipped from now on") };
+        let err = err.to_string();
+        assert!(err.contains("None of your Clearcote keys are valid"), "{err}");
+        core.sup.stop_all().await;
+    }
+
+    /// Flows through the whole stack on two AliasMode Chromium profiles (no key needed), in hidden windows:
+    /// a queue of one at a time, each profile's own data, values stored between runs, a failing flow,
+    /// stop, and a schedule coming due.
+    /// `MASQ_E2E_ENGINES=<dir with the engines installed> cargo test -- --ignored flow_run_e2e --nocapture`
+    #[cfg(unix)] // makes a symlink
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn flow_run_e2e() {
+        use crate::automation::{self, ItemStatus, Rule, Schedule};
+        use crate::runs::RunRequest;
+        let engines = std::env::var("MASQ_E2E_ENGINES").expect("set MASQ_E2E_ENGINES");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("data"), tmp.path().join("cache"));
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::os::unix::fs::symlink(&engines, paths.engines()).unwrap();
+        let seen: Arc<Mutex<Vec<(String, Value)>>> = Default::default();
+        let sink = seen.clone();
+        let core = Core::open(paths, Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}),
+                              Arc::new(move |name: &str, v: Value| sink.lock().unwrap().push((name.to_string(), v)))).unwrap();
+        let mut ids = Vec::new();
+        for name in ["One", "Two"] {
+            ids.push(core.create(ProfileFields { name: name.into(), engine: profiles::ENGINE_CHROMIUM.into(), geoip: false, timezone: "Europe/Lisbon".into(),
+                                               locale: "en-US".into(), launch_args: vec!["--headless=new".into()], ..Default::default() }).unwrap().id);
+        }
+        let step = |id: &str, kind: &str, p: Value| json!({ "id": id, "type": kind, "p": p });
+        let double = core.save_flow(json!({ "name": "Double", "vars": [{ "name": "n" }], "inputs": ["n"], "outputs": ["out"],
+            "steps": [step("d1", "return", json!({ "values": { "out": "{{ n * 2 }}" } }))] })).unwrap();
+        let page = "data:text/html,<title>start</title><button id=b onclick=\"document.title='clicked'\">Go</button>";
+        let flow = core.save_flow(json!({ "name": "Press and count", "vars": [{ "name": "n", "per_profile": true }, { "name": "pw", "type": "secret", "default": "hunter2" }],
+            "outputs": ["title", "doubled", "visits", "who"], "settings": { "pace": "quick" },
+            "steps": [step("s1", "goto", json!({ "url": page })), step("s2", "click", json!({ "target": "#b" })),
+                      step("s3", "page_info", json!({ "what": "title", "into": "title" })),
+                      step("s4", "call", json!({ "flow": double["id"], "args": { "n": "{{ n }}" }, "into": { "out": "doubled" } })),
+                      step("s5", "recall", json!({ "key": "visits", "into": "visits", "default": "{{ 0 }}" })),
+                      step("s6", "set", json!({ "name": "visits", "value": "{{ visits + 1 }}" })),
+                      step("s7", "store", json!({ "key": "visits", "value": "{{ visits }}" })),
+                      step("s8", "set", json!({ "name": "who", "value": "{{ profile.name }}" }))] })).unwrap();
+        let fid = flow["id"].as_str().unwrap().to_string();
+        core.save_flow_inputs(&fid, HashMap::from([(ids[0].clone(), json!({ "n": 3 }).as_object().unwrap().clone()),
+                                                   (ids[1].clone(), json!({ "n": 5 }).as_object().unwrap().clone())])).unwrap();
+
+        async fn finished(core: &Arc<Core>, run_id: &str) -> automation::Run {
+            for _ in 0..1200 {
+                let run = core.run(run_id).unwrap();
+                if !run.active() { return run; }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            panic!("the run didn't finish");
+        }
+        let req = |flow_id: &str| RunRequest { flow_id: Some(flow_id.to_string()), profile_ids: ids.clone(), concurrency: Some(1), ..Default::default() };
+        let run_id = core.run_start(req(&fid)).await.unwrap();
+        // One at a time, watched over the whole run (a fast launch may finish the first in a second or two): never
+        // both going at once, and the second waiting while the first goes. A profile in a run can't be taken meanwhile.
+        let (mut waited, mut held) = (false, false);
+        loop {
+            let r = core.run(&run_id).unwrap();
+            let going = r.items.iter().filter(|i| matches!(i.status, ItemStatus::Starting | ItemStatus::Running)).count();
+            assert!(going <= 1, "one at a time ({:?})", r.items.iter().map(|i| i.status).collect::<Vec<_>>());
+            if going == 1 && r.items.iter().any(|i| i.status == ItemStatus::Queued) {
+                waited = true;
+                held |= core.claim(&ids[0], Role::Record).is_err() || core.claim(&ids[1], Role::Record).is_err();
+            }
+            if !r.active() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+        assert!(waited, "the second profile waited for the first");
+        assert!(held, "a profile in a run can't be taken");
+        let run = finished(&core, &run_id).await;
+        println!("first run: {}", run.summary());
+        assert_eq!(run.status, "done");
+        for (item, n) in run.items.iter().zip([3, 5]) {
+            assert_eq!(item.status, ItemStatus::Ok, "{:?}", item.error);
+            assert_eq!(item.outputs, json!({ "title": "clicked", "doubled": n * 2, "visits": 1, "who": item.profile_name }));
+        }
+        assert!(core.claims.lock().unwrap().is_empty() && !core.sup.is_active(&ids[0]) && !core.sup.is_active(&ids[1]), "profiles are freed and closed");
+        let events = seen.lock().unwrap().clone();
+        assert!(events.iter().any(|(n, v)| n == "flow-event" && v["event"]["t"] == "step_start" && v["profile"] == ids[1].as_str()));
+        assert!(events.iter().any(|(n, _)| n == "runs-changed") && events.iter().any(|(n, _)| n == "flows-changed"));
+        assert!(!format!("{events:?}").contains("hunter2") && !run.public().to_string().contains("hunter2"));
+
+        // Values stored by the first run are there for the second; this run's own values win over the saved rows.
+        let mut again = req(&fid);
+        again.rows = HashMap::from([(ids[0].clone(), json!({ "n": 10 }).as_object().unwrap().clone())]);
+        again.concurrency = Some(2);
+        let run = finished(&core, &core.run_start(again).await.unwrap()).await;
+        assert_eq!(run.items[0].outputs["visits"], 2);
+        assert_eq!((run.items[0].outputs["doubled"].clone(), run.items[1].outputs["doubled"].clone()), (json!(20), json!(10)));
+
+        // A flow that can't find its element fails for that profile with a picture of the page.
+        let broken = core.save_flow(json!({ "name": "Broken", "settings": { "step_timeout": 1 },
+            "steps": [step("b1", "goto", json!({ "url": page })), step("b2", "click", json!({ "target": { "by": [{ "css": "#nope" }], "name": "the Buy button" } }))] })).unwrap();
+        let mut one = req(broken["id"].as_str().unwrap());
+        one.profile_ids.truncate(1);
+        let run = finished(&core, &core.run_start(one).await.unwrap()).await;
+        let item = &run.items[0];
+        assert_eq!(item.status, ItemStatus::Failed);
+        assert_eq!(item.error.as_ref().unwrap()["message"], "Waited 1 seconds for the Buy button to appear.");
+        assert!(std::path::Path::new(item.screenshot.as_deref().unwrap()).is_file());
+        assert!(core.run_start(RunRequest { flow: Some(json!({ "name": "Bad", "steps": [step("x", "break", json!({}))] })), profile_ids: ids.clone(), ..Default::default() })
+            .await.unwrap_err().to_string().contains("only for inside a loop"), "a flow with a problem doesn't start");
+
+        // A scraper in both profiles, sharing out its addresses: each reads its own page and saves its own file.
+        let site = tmp.path().join("site");
+        std::fs::create_dir_all(&site).unwrap();
+        for (n, names) in [(1, ["Lamp", "Desk"]), (2, ["Rug", "Vase"])] {
+            let cards: String = names.iter().map(|t| format!("<li class=card><h3>{t}</h3><span class=price>${n}0.50</span></li>")).collect();
+            std::fs::write(site.join(format!("p{n}.html")), format!("<title>List {n}</title><ul>{cards}</ul>")).unwrap();
+        }
+        let out = tmp.path().join("scrapes");
+        let scraper = core.save_flow(json!({ "name": "Shop list", "kind": "scraper", "outputs": ["scrape"], "steps": [step("sc", "scrape", json!({
+            "urls": format!("file://{}/p{{1-2}}.html", site.display()), "split": true, "items": "li.card", "pace": "0.1",
+            "fields": [{ "name": "title", "sel": "h3" }, { "name": "price", "sel": ".price", "number": true }],
+            "output": { "formats": ["csv", "json"], "folder": out.display().to_string(), "name": "{scraper}" } }))] })).unwrap();
+        let mut both = req(scraper["id"].as_str().unwrap());
+        both.concurrency = Some(2);
+        let run = finished(&core, &core.run_start(both).await.unwrap()).await;
+        let mut titles = Vec::new();
+        for item in &run.items {
+            assert_eq!(item.status, ItemStatus::Ok, "{:?} {:?}", item.error, item.log);
+            let got = &item.outputs["scrape"];
+            assert_eq!((got["rows"].as_u64(), got["pages"].as_u64()), (Some(2), Some(1)), "each profile takes one of the two pages");
+            let json_file = got["files"].as_array().unwrap().iter().filter_map(|f| f.as_str()).find(|f| f.ends_with(".json")).unwrap().to_string();
+            assert!(json_file.contains(&item.profile_name), "with several profiles each file carries the profile's name: {json_file}");
+            let rows: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&json_file).unwrap()).unwrap();
+            titles.extend(rows.iter().map(|r| r["title"].as_str().unwrap().to_string()));
+        }
+        titles.sort();
+        assert_eq!(titles, ["Desk", "Lamp", "Rug", "Vase"], "between them they read every page once");
+
+        // Stop: the running profile stops, the waiting one never starts.
+        let endless = core.save_flow(json!({ "name": "Endless", "steps": [step("e1", "goto", json!({ "url": page })),
+            { "id": "e2", "type": "loop", "p": { "mode": "times", "count": "100000" }, "branches": [{ "k": "body", "steps": [step("e3", "hover", json!({ "target": "#b", "dwell": "0.2" }))] }] }] })).unwrap();
+        let run_id = core.run_start(req(endless["id"].as_str().unwrap())).await.unwrap();
+        for _ in 0..200 {
+            if core.run(&run_id).unwrap().items.iter().any(|i| i.status == ItemStatus::Running && i.steps_run > 2) { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        assert!(core.delete_flow(endless["id"].as_str().unwrap()).is_err(), "a running flow can't be deleted");
+        core.run_stop(&run_id).await.unwrap();
+        let run = finished(&core, &run_id).await;
+        assert_eq!(run.status, "stopped");
+        assert!(run.items.iter().all(|i| i.status == ItemStatus::Stopped), "{}", run.summary());
+
+        // A schedule that has come due starts a run and moves on to its next time.
+        let sched = core.save_schedule(Schedule { id: String::new(), flow_id: fid.clone(), profile_ids: vec![ids[1].clone()], rule: Rule::Every { minutes: 30 },
+                                                  enabled: true, concurrency: 1, last_run: None, next: None, note: None }).unwrap();
+        let mut due = sched.clone();
+        due.next = Some(chrono::Utc::now() - chrono::Duration::seconds(5));
+        core.with_db(|c| automation::save_schedule(c, due)).unwrap();
+        core.automation_tick().await;
+        let started = core.runs(Some(&fid)).unwrap();
+        assert_eq!(started[0]["trigger"], "schedule");
+        let run = finished(&core, started[0]["id"].as_str().unwrap()).await;
+        assert_eq!((run.items[0].status, run.items[0].outputs["visits"].clone()), (ItemStatus::Ok, json!(3)));
+        let after = core.schedules().unwrap().remove(0);
+        assert!(after.last_run.is_some() && after.next.unwrap() > chrono::Utc::now() + chrono::Duration::minutes(25));
+        assert_eq!(core.runs(None).unwrap().len(), 6);
+
+        // A browser the person opened stays open after a run, and a step's element can be looked for in it.
+        core.start(&ids[0]).await.unwrap();
+        let look = core.save_flow(json!({ "name": "Look", "steps": [step("k1", "goto", json!({ "url": page }))] })).unwrap();
+        let mut one = req(look["id"].as_str().unwrap());
+        one.profile_ids.truncate(1);
+        let run = finished(&core, &core.run_start(one).await.unwrap()).await;
+        assert_eq!(run.items[0].status, ItemStatus::Ok, "{:?}", run.items[0].error);
+        assert!(core.sup.is_active(&ids[0]), "it was open before the run, so it stays open");
+        let found = core.test_element(&ids[0], json!({ "by": [{ "css": "#b" }] })).await.unwrap();
+        assert_eq!((found["found"].clone(), found["matches"].clone(), found["title"].clone()), (json!(true), json!(1), json!("start")), "{found}");
+        assert_eq!(core.test_element(&ids[0], json!({ "by": [{ "css": "#nope" }] })).await.unwrap()["found"], false);
+        assert!(core.test_element(&ids[1], json!({ "by": [{ "css": "#b" }] })).await.unwrap_err().to_string().contains("Open Two first"));
+
+        // The Adaptive Recorder, asked for through the core, records the page it starts on without the token the
+        // site put in its address for this visit. The profile is the recording's until it stops.
+        let start_page = tmp.path().join("start.html");
+        std::fs::write(&start_page, "<title>rec</title><button id=b>Go</button>").unwrap();
+        let there = core.save_flow(json!({ "name": "There", "steps": [step("t1", "goto", json!({ "url": format!("file://{}?id=3&__cf_chl_tk=Ab1.cD2", start_page.display()) }))] })).unwrap();
+        let mut one = req(there["id"].as_str().unwrap());
+        one.profile_ids.truncate(1);
+        assert_eq!(finished(&core, &core.run_start(one).await.unwrap()).await.items[0].status, ItemStatus::Ok);
+        let started = core.record_start(&ids[0], vec![], true).await.unwrap();
+        assert_eq!(started["recording"], true, "{started}");
+        assert!(core.claim(&ids[0], Role::Flow).is_err(), "a recording holds its profile");
+        let mut recorded = None;
+        for _ in 0..40 {
+            recorded = seen.lock().unwrap().iter().rev().find(|(n, v)| n == "flow-recorded" && v["profile"] == ids[0].as_str()).map(|(_, v)| v["event"].clone());
+            if recorded.is_some() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let recorded = recorded.expect("a recorded step");
+        assert_eq!((recorded["op"].clone(), recorded["step"]["type"].clone()), (json!("add"), json!("goto")), "{recorded}");
+        assert_eq!(recorded["step"]["p"]["url"], format!("file://{}?id=3", start_page.display()));
+        core.record_stop(&ids[0]).await.unwrap();
+        assert!(core.claim(&ids[0], Role::Flow).is_ok(), "and lets it go when it stops");
+
+        // A Close the browser step ends the flow there and closes the browser, even one that was open before the run.
+        let close = core.save_flow(json!({ "name": "Close", "steps": [step("c1", "goto", json!({ "url": page })), step("c2", "close_browser", json!({})),
+                                                                     step("c3", "click", json!({ "target": "#nope" }))] })).unwrap();
+        let mut one = req(close["id"].as_str().unwrap());
+        one.profile_ids.truncate(1);
+        let run = finished(&core, &core.run_start(one).await.unwrap()).await;
+        assert_eq!(run.items[0].status, ItemStatus::Ok, "{:?}", run.items[0].error);
+        for _ in 0..40 {
+            if !core.sup.is_active(&ids[0]) { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        assert!(!core.sup.is_active(&ids[0]), "the step closed a browser that was open before the run");
+        core.sup.stop_all().await;
+    }
+
+    /// Both AliasMode engines launch while every license key is taken, since they hold none.
+    /// `MASQ_E2E_ENGINES=<dir with the engines installed> cargo test -- --ignored aliasmode_e2e --nocapture`
+    #[cfg(unix)] // makes a symlink
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn aliasmode_e2e() {
+        let engines = std::env::var("MASQ_E2E_ENGINES").expect("set MASQ_E2E_ENGINES");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("data"), tmp.path().join("cache"));
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::os::unix::fs::symlink(&engines, paths.engines()).unwrap(); // reuse the downloads
+        let core = Core::open(paths, Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let mut s = core.settings().unwrap();
+        s.license_keys = vec!["cb_00000000000000000000000000000001".into()];
+        core.save_settings(s.clone()).await.unwrap();
+        let _held = core.keys.lease(&s.license_keys, "someone else").unwrap(); // every key is in use
+
+        let cloak = core.create(ProfileFields { name: "Cloak".into(), ..Default::default() }).unwrap();
+        let err = core.start(&cloak.id).await.expect_err("CloakBrowser needs a free key").to_string();
+        assert!(err.contains("in use"), "{err}");
+
+        let mut ids = Vec::new();
+        for engine in [profiles::ENGINE_CHROMIUM, profiles::ENGINE_FIREFOX] {
+            let p = core.create(ProfileFields {
+                name: engine.into(), engine: engine.into(), geoip: false, timezone: "Asia/Tokyo".into(), locale: "ja-JP".into(),
+                start_urls: vec!["https://example.com".into()], ..Default::default()
+            }).unwrap();
+            let info = core.start(&p.id).await.unwrap_or_else(|e| panic!("{engine} launches without a key: {e}"));
+            println!("{engine}: {:?} key={:?} cdp={:?}", info.status, info.license_key, info.cdp_ws.is_some());
+            assert_eq!(info.status, runner::Status::Running);
+            assert!(info.license_key.is_none());
+            ids.push(p.id);
+        }
+        core.sup.stop_all().await;
+        // A stopped Firefox profile's cookies are read by a short headless launch.
+        let out = core.cookies(&ids[1], "cookies_export", json!({ "format": "json" })).await.unwrap();
+        println!("firefox cookies after stop: {} bytes", out.as_str().map(str::len).unwrap_or(0));
+        assert!(out.is_string());
+        // Mirroring needs CDP, which Firefox lacks.
+        let err = core.sync_start(ids[0].clone(), vec![ids[1].clone()]).await.err().unwrap().to_string();
+        assert!(err.contains("AliasMode Firefox"), "{err}");
+    }
+
+    /// One real warm-up session through scheduler, key pool, runner and browser, then the
+    /// IP-change pause. `MASQ_E2E_KEY=… MASQ_E2E_PROXY=… cargo test -- --ignored warmup_e2e --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn warmup_e2e() {
+        let key = std::env::var("MASQ_E2E_KEY").expect("set MASQ_E2E_KEY");
+        let proxy = std::env::var("MASQ_E2E_PROXY").unwrap_or_default();
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+            Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let mut s = core.settings().unwrap();
+        s.license_keys = vec![key];
+        core.save_settings(s).await.unwrap();
+        let p = core.create(ProfileFields { name: "W".into(), proxy, capture_preview: false, humanize: false, ..Default::default() }).unwrap();
+
+        let errors = core.warmup_start(std::slice::from_ref(&p.id), 3, vec![]).await;
+        assert!(errors.is_empty(), "{errors:?}");
+        let w = core.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap();
+        println!("planned: {} sessions, {} {} ip={:?}", w.sessions.len(), w.timezone, w.locale, w.ip);
+        core.update_warmup(&p.id, |w| { w.sessions[0].minutes = 3.0; Ok(()) }).unwrap();
+        core.warmup_run_now(&p.id).unwrap();
+
+        core.warmup_tick().await;
+        assert!(core.warming.lock().unwrap().contains(&p.id), "session should have started");
+        while core.warming.lock().unwrap().contains(&p.id) {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+        let w = core.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap();
+        println!("session 1: {:?} ({:?}); log entries: {}; visited: {}", w.sessions[0].state, w.sessions[0].note, w.log.len(), w.visited.len());
+        for e in &w.log { println!("   {} {} {}", e["kind"], e["title"].as_str().or(e["detail"].as_str()).unwrap_or(""), e["url"].as_str().unwrap_or("")); }
+        assert_eq!(w.sessions[0].state, SessionState::Done);
+        assert!(!w.visited.is_empty());
+        assert!(!core.sup.is_active(&p.id), "browser closes after the session");
+
+        // A different exit IP must pause the warm-up instead of browsing.
+        core.update_warmup(&p.id, |w| { w.ip = Some("203.0.113.7".into()); Ok(()) }).unwrap();
+        core.warmup_run_now(&p.id).unwrap();
+        core.warmup_tick().await;
+        while core.warming.lock().unwrap().contains(&p.id) {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+        let w = core.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap();
+        println!("after IP change: {:?}: {:?}", w.state, w.reason);
+        assert_eq!(w.state, warmup::State::Paused);
+        assert!(w.reason.unwrap().contains("exit IP changed"));
+    }
+
+}
+

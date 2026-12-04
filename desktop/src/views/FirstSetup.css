@@ -1,0 +1,81 @@
+/* FirstSetup.swift's SetupScreen: over the whole window, title bar strip included. */
+.m-setup {
+  position: absolute;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding: 40px;
+  background: var(--canvas);
+  color: var(--text);
+}
+.m-setup-symbol {
+  width: 56px;
+  height: 56px;
+  border-radius: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.m-setup-words {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.m-setup-title {
+  font-size: 18px;
+  font-weight: 600;
+}
+.m-setup-text {
+  color: var(--text2);
+  text-align: center;
+  max-width: 440px;
+}
+.m-setup-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 400px;
+}
+.m-setup-stage {
+  font-size: 12px;
+  font-weight: 500;
+  text-align: center;
+}
+.m-setup-bar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+.m-setup-bar-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+  transition: width 0.4s ease-out;
+}
+.m-setup-numbers {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text2);
+}
+.m-setup-error {
+  font-size: 12px;
+  color: var(--bad);
+  text-align: center;
+  max-width: 440px;
+}
+.m-setup-buttons {
+  display: flex;
+  gap: 8px;
+}

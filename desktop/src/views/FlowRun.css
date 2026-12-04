@@ -1,0 +1,244 @@
+/* FlowRun.swift's views: run and record sheets, the run strip and log, and the Variables, Data, Schedule and Runs tabs. */
+
+.fr-callout {
+  font-size: var(--font-callout);
+}
+.fr-caption {
+  font-size: 10px;
+}
+.fr-semibold {
+  font-weight: 600;
+}
+.fr-medium {
+  font-weight: 500;
+}
+.fr-oneline {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.fr-vstack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+.fr-grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.fr-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.fr-vline {
+  flex: none;
+  width: 1px;
+  align-self: stretch;
+  background: var(--line);
+}
+.fr-scroll {
+  height: 100%;
+  overflow: auto;
+}
+.fr-time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--text3);
+}
+
+/* ---------- The strip while a run goes ---------- */
+
+.fr-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 8px 0 14px;
+  background: var(--accent-soft);
+  border-radius: 10px;
+  /* (The first is for a webview without color-mix: macOS 13.0's.) */
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+  flex: none;
+  min-width: 0;
+}
+.fr-strip-title {
+  flex: none;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.fr-strip-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  /* Room for a chip's keyboard ring, which a scrolling box would cut off at its edge. */
+  padding: 4px;
+  margin: -4px;
+}
+.fr-strip-chips::-webkit-scrollbar {
+  display: none;
+}
+.fr-strip-note {
+  font-size: var(--font-callout);
+  max-width: 240px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ---------- The log under the steps ---------- */
+
+.fr-log {
+  display: flex;
+  height: 176px;
+  flex: none;
+  background: var(--surface);
+  box-shadow: inset 0 1px 0 var(--line);
+}
+.fr-log-lines {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: auto;
+}
+.fr-log-column {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 24px;
+  font-size: var(--font-callout);
+}
+.fr-logline {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.fr-logline-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fr-logline > .m-btn-icon {
+  align-self: center;
+}
+.fr-log-vars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 230px;
+  flex: none;
+  padding: 10px 14px;
+  min-height: 0;
+}
+.fr-log-varlist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: auto;
+  min-height: 0;
+  font-size: var(--font-callout);
+}
+.fr-logvar {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* ---------- Variables ---------- */
+
+.fr-var {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+/* ---------- Data ---------- */
+
+.fr-data {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px;
+}
+.fr-grid {
+  display: grid;
+  column-gap: 8px;
+  row-gap: 6px;
+  align-items: center;
+  padding: 14px;
+  background: var(--surface);
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.fr-grid-head {
+  font-size: var(--font-callout);
+  font-weight: 600;
+  color: var(--text2);
+}
+.fr-grid-line {
+  grid-column: 1 / -1;
+  height: 1px;
+  background: var(--line);
+}
+
+/* ---------- Runs ---------- */
+
+.fr-runs {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+.fr-runs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 300px;
+  flex: none;
+  padding: 12px;
+  overflow: auto;
+}
+.fr-runrow {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  margin: 0;
+  padding: 8px 11px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  min-width: 0;
+}
+.fr-runrow-on {
+  background: var(--accent-soft);
+}
+.fr-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.fr-runs-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: auto;
+  padding: 24px;
+}
+.fr-outputs {
+  display: grid;
+  /* (A long value with no spaces, an address or JSON, breaks inside its column.) */
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 3px;
+  align-items: baseline;
+}

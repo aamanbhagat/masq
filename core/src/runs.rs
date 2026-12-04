@@ -1,0 +1,570 @@
+//! Running flows: in one profile or many at once, by hand, on a schedule or from the API.
+//!
+//! A run has one item per profile. Each item claims its profile, attaches to the open browser (in a
+//! new tab) or opens it, hands the flow to the runner and follows the events it streams back. A
+//! limit keeps only so many going at once; a profile whose license key or seat isn't free waits.
+use crate::automation::{self, ItemStatus, ProfileData, Rule, Run, RunItem, Schedule};
+use crate::core::{Core, Role};
+use crate::runner::{self, Purpose};
+use anyhow::{anyhow, bail, Result};
+use chrono::{Local, Utc};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// A flow may pause for the person for as long as they like, so its command has no real time limit.
+const NO_LIMIT: Duration = Duration::from_secs(14 * 24 * 3600);
+const KEY_WAIT: Duration = Duration::from_secs(10);
+/// How long a profile waits for a free key or seat before its part of the run fails.
+const KEY_WAIT_ROUNDS: usize = 720;
+
+#[derive(Deserialize, Default, Debug, Clone)]
+pub struct RunRequest {
+    #[serde(default)]
+    pub flow_id: Option<String>,
+    /// A flow to run as given (the builder's unsaved draft), instead of the saved one.
+    #[serde(default)]
+    pub flow: Option<Value>,
+    #[serde(default)]
+    pub profile_ids: Vec<String>,
+    /// Values for this run, for every profile.
+    #[serde(default)]
+    pub vars: Map<String, Value>,
+    /// Values for this run, per profile.
+    #[serde(default)]
+    pub rows: HashMap<String, Map<String, Value>>,
+    #[serde(default)]
+    pub concurrency: Option<usize>,
+    #[serde(default)]
+    pub from_step: Option<String>,
+    /// "step": pause after every step.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Leave a browser this run opened open afterwards (the builder does, so you can look).
+    #[serde(default)]
+    pub keep_open: bool,
+    #[serde(default)]
+    pub trigger: Option<String>,
+    /// The schedule starting it, so that schedule (and only it) waits for this run to end before its next.
+    #[serde(skip)]
+    pub schedule_id: Option<String>,
+}
+
+struct Shared {
+    flow: Value,
+    flows: Value,
+    req: RunRequest,
+    data: HashMap<String, ProfileData>,
+    globals: Value,
+}
+
+/// Is a profile's browser closed when its part of a run ends? A browser the run opened is, unless the run or
+/// the flow says to keep it. A Close the browser step closes it whatever else holds: one that was open before the
+/// run, one the run was told to keep.
+fn closes_after(asked_to_close: bool, was_open: bool, keep_open: bool) -> bool {
+    asked_to_close || (!was_open && !keep_open)
+}
+
+impl Core {
+    // ----- flows ------------------------------------------------------------
+
+    pub fn flows(&self) -> Result<Vec<Value>> {
+        self.with_db(automation::list_flows)
+    }
+
+    pub fn save_flow(&self, flow: Value) -> Result<Value> {
+        let saved = self.with_db(|c| automation::save_flow(c, flow))?;
+        (self.notify)("flows-changed", saved["id"].clone());
+        Ok(saved)
+    }
+
+    pub fn delete_flow(&self, id: &str) -> Result<()> {
+        if self.active.lock().unwrap().values().any(|r| r.flow_id == id) {
+            bail!("This flow is running. Stop the run first.");
+        }
+        self.with_db(|c| automation::delete_flow(c, id))?;
+        (self.notify)("flows-changed", json!(id));
+        (self.notify)("schedules-changed", Value::Null);
+        Ok(())
+    }
+
+    fn flow_map(&self) -> Result<Value> {
+        let map: Map<String, Value> = self.flows()?.into_iter().filter_map(|f| f["id"].as_str().map(String::from).map(|id| (id, f))).collect();
+        Ok(Value::Object(map))
+    }
+
+    /// Problems that would stop the flow from running, each with the step it is in.
+    pub async fn flow_check(&self, flow: Value, known: Vec<String>) -> Result<Value> {
+        let mut flows = self.flow_map()?;
+        if let Some(id) = flow["id"].as_str().filter(|s| !s.is_empty()) {
+            flows[id] = flow.clone();
+        }
+        let s = self.settings()?;
+        runner::oneshot(&s, &self.paths.engines(), "flow_check", json!({ "flow": flow, "flows": flows, "known": known }), &self.paths.state).await
+    }
+
+    pub fn flow_inputs(&self, flow_id: &str) -> Result<HashMap<String, ProfileData>> {
+        self.with_db(|c| automation::flow_data(c, flow_id))
+    }
+
+    pub fn save_flow_inputs(&self, flow_id: &str, rows: HashMap<String, Map<String, Value>>) -> Result<()> {
+        self.with_db(|c| automation::save_inputs(c, flow_id, &rows))
+    }
+
+    // ----- schedules --------------------------------------------------------
+
+    pub fn schedules(&self) -> Result<Vec<Schedule>> {
+        self.with_db(automation::list_schedules)
+    }
+
+    pub fn save_schedule(&self, mut s: Schedule) -> Result<Schedule> {
+        self.with_db(|c| automation::get_flow(c, &s.flow_id))?;
+        automation::check_rule(&s.rule)?;
+        s.next = if s.enabled { automation::next_due(&s.rule, Local::now()) } else { None };
+        if s.enabled && s.next.is_none() {
+            bail!("That time has already passed.");
+        }
+        s.note = None;
+        let saved = self.with_db(|c| automation::save_schedule(c, s))?;
+        (self.notify)("schedules-changed", Value::Null);
+        Ok(saved)
+    }
+
+    pub fn delete_schedule(&self, id: &str) -> Result<()> {
+        self.with_db(|c| automation::delete_schedule(c, id))?;
+        (self.notify)("schedules-changed", Value::Null);
+        Ok(())
+    }
+
+    /// Called with the warm-up tick: starts whatever a schedule says is due.
+    pub async fn automation_tick(self: &Arc<Self>) {
+        let now = Utc::now();
+        let Ok(all) = self.schedules() else { return };
+        for s in all.into_iter().filter(|s| s.enabled && s.next.map(|n| n <= now).unwrap_or(false)) {
+            let still_going = self.active.lock().unwrap().values().any(|r| r.schedule_id.as_deref() == Some(s.id.as_str()));
+            let (started, note) = if still_going {
+                (false, Some("Skipped a run: the one before it was still going.".to_string()))
+            } else {
+                let req = RunRequest {
+                    flow_id: Some(s.flow_id.clone()), profile_ids: s.profile_ids.clone(), concurrency: Some(s.concurrency),
+                    trigger: Some("schedule".into()), schedule_id: Some(s.id.clone()), ..Default::default()
+                };
+                match self.run_start(req).await {
+                    Ok(_) => (true, None),
+                    Err(e) => (false, Some(format!("Didn't run: {e:#}"))),
+                }
+            };
+            // Starting a run takes a moment (the flow is checked first), so this changes only what the tick decided,
+            // on the schedule as it is now: one deleted or saved again meanwhile keeps what the person did.
+            let _ = self.with_db(|c| {
+                let Some(mut cur) = automation::list_schedules(c)?.into_iter().find(|x| x.id == s.id) else { return Ok(()) };
+                if started {
+                    cur.last_run = Some(now);
+                }
+                cur.note = note;
+                if cur.next == s.next {
+                    cur.next = automation::next_due(&cur.rule, Local::now());
+                    if matches!(cur.rule, Rule::Once { .. }) {
+                        cur.enabled = false;
+                        cur.next = None;
+                    }
+                }
+                automation::save_schedule(c, cur).map(|_| ())
+            });
+            (self.notify)("schedules-changed", Value::Null);
+        }
+    }
+
+    // ----- runs -------------------------------------------------------------
+
+    /// Recent runs, newest first, without logs. Runs in progress are shown as they are right now.
+    pub fn runs(&self, flow_id: Option<&str>) -> Result<Vec<Value>> {
+        let live = self.active.lock().unwrap().clone();
+        let stored = self.with_db(|c| automation::list_runs(c, flow_id, 100))?;
+        Ok(stored.iter().map(|r| live.get(&r.id).unwrap_or(r).summary()).collect())
+    }
+
+    pub fn run(&self, id: &str) -> Result<Run> {
+        if let Some(r) = self.active.lock().unwrap().get(id) {
+            return Ok(r.clone());
+        }
+        self.with_db(|c| automation::get_run(c, id))
+    }
+
+    fn runs_changed(&self, run_id: &str) {
+        (self.notify)("runs-changed", json!(run_id));
+    }
+
+    /// Changes one profile's part of a run in progress and tells the UI.
+    fn item(&self, run_id: &str, profile_id: &str, f: impl FnOnce(&mut RunItem)) {
+        if let Some(i) = self.active.lock().unwrap().get_mut(run_id).and_then(|r| r.item_mut(profile_id)) {
+            f(i);
+        }
+        self.runs_changed(run_id);
+    }
+
+    fn stop_asked(&self, run_id: &str) -> bool {
+        self.stopping.lock().unwrap().contains(run_id)
+    }
+
+    /// Starts a run and returns its id at once; progress arrives as events.
+    pub async fn run_start(self: &Arc<Self>, req: RunRequest) -> Result<String> {
+        let flow = match (&req.flow, &req.flow_id) {
+            (Some(f), _) => f.clone(),
+            (None, Some(id)) => self.with_db(|c| automation::get_flow(c, id))?,
+            _ => bail!("Choose a flow to run."),
+        };
+        let mut ids: Vec<String> = Vec::new();
+        for id in &req.profile_ids {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        if ids.is_empty() {
+            bail!("Choose at least one profile to run the flow in.");
+        }
+        let profiles = ids.iter().map(|id| self.get(id)).collect::<Result<Vec<_>>>()?;
+        let flow_id = flow["id"].as_str().unwrap_or("").to_string();
+        let known: Vec<String> = req.vars.keys().cloned().chain(req.rows.values().flat_map(|r| r.keys().cloned())).collect();
+        let problems = self.flow_check(flow.clone(), known).await?;
+        if let Some(list) = problems.as_array().filter(|l| !l.is_empty()) {
+            let more = if list.len() > 1 { format!(" (and {} more)", list.len() - 1) } else { String::new() };
+            bail!("This flow can't run yet. {}{more}", list[0]["message"].as_str().unwrap_or("It has a problem."));
+        }
+        let mut flows = self.flow_map()?;
+        if !flow_id.is_empty() {
+            flows[flow_id.as_str()] = flow.clone();
+        }
+        let run = Run {
+            id: uuid::Uuid::new_v4().to_string(),
+            flow_id: flow_id.clone(),
+            flow_name: flow["name"].as_str().unwrap_or("Untitled flow").to_string(),
+            trigger: req.trigger.clone().unwrap_or_else(|| "manual".into()),
+            started_at: Utc::now(),
+            ended_at: None,
+            concurrency: req.concurrency.unwrap_or(3).clamp(1, 20),
+            status: "running".into(),
+            items: profiles.iter().map(|p| RunItem::new(&p.id, &p.fields.name)).collect(),
+            flow: flow.clone(),
+            schedule_id: req.schedule_id.clone(),
+        };
+        // Everything that can fail comes before the run is shown as going, so a failure never leaves one "running".
+        let data = if flow_id.is_empty() { HashMap::new() } else { self.flow_inputs(&flow_id).unwrap_or_default() };
+        let globals = serde_json::to_value(&self.settings()?.global_vars).unwrap_or_default();
+        self.with_db(|c| automation::save_run(c, &run))?;
+        let run_id = run.id.clone();
+        let limit = run.concurrency;
+        self.active.lock().unwrap().insert(run_id.clone(), run);
+        self.runs_changed(&run_id);
+
+        let shared = Arc::new(Shared { flow, flows, req, data, globals });
+        let core = self.clone();
+        let id = run_id.clone();
+        tokio::spawn(async move { core.drive(id, ids, limit, shared).await });
+        Ok(run_id)
+    }
+
+    async fn drive(self: Arc<Self>, run_id: String, ids: Vec<String>, limit: usize, shared: Arc<Shared>) {
+        let gate = Arc::new(tokio::sync::Semaphore::new(limit));
+        let scheduled = shared.req.trigger.as_deref() == Some("schedule");
+        let mut tasks = Vec::new();
+        let of = ids.len();
+        for (index, pid) in ids.into_iter().enumerate() {
+            let (core, gate, shared, run_id) = (self.clone(), gate.clone(), shared.clone(), run_id.clone());
+            tasks.push(tokio::spawn(async move {
+                let _slot = gate.acquire_owned().await;
+                if scheduled {
+                    // Profiles on one schedule don't all start in the same second.
+                    let jitter = (uuid::Uuid::new_v4().as_u128() % 25_000) as u64;
+                    tokio::time::sleep(Duration::from_millis(jitter)).await;
+                }
+                core.run_item(&run_id, &pid, (index, of), &shared).await;
+                core.persist(&run_id);
+            }));
+        }
+        for t in tasks {
+            let _ = t.await;
+        }
+        let stopped = self.stopping.lock().unwrap().remove(&run_id);
+        let done = self.active.lock().unwrap().remove(&run_id).map(|mut run| {
+            run.status = if stopped { "stopped" } else { "done" }.into();
+            run.ended_at = Some(Utc::now());
+            run
+        });
+        if let Some(run) = done {
+            let old_shots = self.with_db(|c| {
+                automation::save_run(c, &run)?;
+                automation::prune_runs(c)
+            });
+            // Only ever a file of Masq's own: the path came back from a runner, and is checked like anything from one.
+            for shot in old_shots.unwrap_or_default().iter().map(std::path::Path::new).filter(|p| p.starts_with(&self.paths.state)) {
+                let _ = std::fs::remove_file(shot);
+            }
+        }
+        self.runs_changed(&run_id);
+    }
+
+    fn persist(&self, run_id: &str) {
+        let copy = self.active.lock().unwrap().get(run_id).cloned();
+        if let Some(run) = copy {
+            let _ = self.with_db(|c| automation::save_run(c, &run));
+        }
+    }
+
+    /// `place`: this profile's position among the run's profiles and how many there are, so a flow can share
+    /// out work between them (a scraper's addresses).
+    async fn run_item(self: &Arc<Self>, run_id: &str, pid: &str, place: (usize, usize), sh: &Shared) {
+        let stopped = |i: &mut RunItem| {
+            i.status = ItemStatus::Stopped;
+            i.note = None;
+            i.ended_at = Some(Utc::now());
+        };
+        if self.stop_asked(run_id) {
+            return self.item(run_id, pid, stopped);
+        }
+        let _claim = match self.claim(pid, Role::Flow) {
+            Ok(c) => c,
+            Err(e) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+        };
+        self.item(run_id, pid, |i| {
+            i.status = ItemStatus::Starting;
+            i.started_at = Some(Utc::now());
+        });
+        // A browser on its way up or down is waited for, so it is never driven half open.
+        let was_open = self.open_now(pid).await;
+        let keep = sh.req.keep_open || sh.flow["settings"]["keep_open"] == true;
+        if !was_open {
+            let mut rounds = 0;
+            loop {
+                if self.stop_asked(run_id) {
+                    return self.item(run_id, pid, stopped);
+                }
+                let e = match self.launch(pid, Purpose::Flow).await {
+                    Ok(_) => break,
+                    Err(e) => e,
+                };
+                let err = format!("{e:#}");
+                // Every license key or seat is taken (other profiles of this run hold them): wait for one.
+                if crate::core::no_free_key(&e) && rounds < KEY_WAIT_ROUNDS && !self.stop_asked(run_id) {
+                    rounds += 1;
+                    self.item(run_id, pid, |i| {
+                        i.status = ItemStatus::Queued;
+                        i.note = Some("Waiting for a free license key".into());
+                    });
+                    tokio::time::sleep(KEY_WAIT).await;
+                    continue;
+                }
+                if self.stop_asked(run_id) {
+                    return self.item(run_id, pid, stopped);
+                }
+                return self.item(run_id, pid, |i| i.fail(&format!("Couldn't open the browser: {err}")));
+            }
+        }
+        let flow_id = sh.flow["id"].as_str().unwrap_or("");
+        let data = sh.data.get(pid);
+        let msg = json!({
+            "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
+            "vars": automation::run_vars(data, &sh.req.vars, sh.req.rows.get(pid)),
+            "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
+            "from_step": sh.req.from_step, "mode": sh.req.mode, "new_tab": was_open,
+            "share": { "index": place.0, "of": place.1 },
+        });
+        self.item(run_id, pid, |i| {
+            i.status = ItemStatus::Running;
+            i.note = None;
+        });
+        // Stopped while its browser was opening: the flow never starts, and a browser opened for it closes again.
+        // (Checked after Running is shown: a stop from now on is sent to the runner, which keeps it if it comes early.)
+        if self.stop_asked(run_id) {
+            if closes_after(false, was_open, keep) {
+                let _ = self.sup.stop(pid).await;
+            }
+            return self.item(run_id, pid, stopped);
+        }
+        let mut asked_to_close = false;
+        match self.sup.command_within(pid, msg, NO_LIMIT).await {
+            Ok(result) => {
+                if let (Some(store), false) = (result["store"].as_object(), flow_id.is_empty()) {
+                    let _ = self.with_db(|c| automation::save_store(c, flow_id, pid, store.clone()));
+                }
+                asked_to_close = result["close"] == true;
+                self.item(run_id, pid, |i| i.finish(&result));
+            }
+            Err(_) if self.stop_asked(run_id) => self.item(run_id, pid, stopped),
+            Err(e) => self.item(run_id, pid, |i| i.fail(&format!("The browser closed before the flow finished ({e:#})."))),
+        }
+        if closes_after(asked_to_close, was_open, keep) {
+            let _ = self.sup.stop(pid).await;
+        }
+    }
+
+    /// Pause, resume, step or stop one profile's part of a run.
+    pub async fn run_ctl(&self, run_id: &str, profile_id: &str, op: &str) -> Result<()> {
+        if !matches!(op, "pause" | "resume" | "step" | "stop") {
+            bail!("Unknown control {op:?}");
+        }
+        self.sup.command(profile_id, json!({ "cmd": "flow_ctl", "run_id": format!("{run_id}:{profile_id}"), "op": op })).await?;
+        Ok(())
+    }
+
+    /// Stops a whole run: running parts are told to stop, waiting parts never start.
+    pub async fn run_stop(&self, run_id: &str) -> Result<()> {
+        if !self.active.lock().unwrap().contains_key(run_id) {
+            bail!("That run has already finished");
+        }
+        // Marked first: a part that turns Running after this sees the mark itself, one already Running is told below.
+        self.stopping.lock().unwrap().insert(run_id.to_string());
+        let going: Vec<String> = {
+            let active = self.active.lock().unwrap();
+            let run = active.get(run_id).ok_or_else(|| anyhow!("That run has already finished"))?;
+            run.items.iter().filter(|i| matches!(i.status, ItemStatus::Running | ItemStatus::Paused)).map(|i| i.profile_id.clone()).collect()
+        };
+        for pid in going {
+            let _ = self.run_ctl(run_id, &pid, "stop").await;
+        }
+        self.runs_changed(run_id);
+        Ok(())
+    }
+
+    // ----- recording and picking -------------------------------------------
+
+    /// Starts recording what the person does in a profile; steps arrive as `flow-recorded` events.
+    /// Opens the profile if it is closed.
+    /// `taken`: the variable names the flow already has, so a recorded password gets a name of its own.
+    /// `adaptive`: the Adaptive Recorder (runner/adaptive.py), which keeps nothing a site made up for one visit.
+    pub async fn record_start(self: &Arc<Self>, id: &str, taken: Vec<String>, adaptive: bool) -> Result<Value> {
+        let p = self.get(id)?;
+        if p.fields.engine == crate::profiles::ENGINE_FIREFOX {
+            bail!("Recording works in CloakBrowser, Clearcote and AliasMode Chromium profiles. A flow recorded there also runs in Firefox profiles.");
+        }
+        // Taken before anything is awaited, so a flow can't claim the profile while its browser opens.
+        if let Some(what) = self.busy_with(id) {
+            bail!("{} is busy with {what}.", p.fields.name);
+        }
+        {
+            let mut claims = self.claims.lock().unwrap();
+            if claims.contains_key(id) {
+                bail!("{} is busy with another automation.", p.fields.name);
+            }
+            claims.insert(id.to_string(), Role::Record);
+        }
+        let started = async {
+            if !self.open_now(id).await {
+                // A browser that was still closing has ended by now, and its end let go of the claim (a recording's
+                // claim ends with its browser). Taken again before the new browser starts.
+                match self.claims.lock().unwrap().entry(id.to_string()) {
+                    std::collections::hash_map::Entry::Occupied(e) if *e.get() != Role::Record => bail!("{} is busy with another automation.", p.fields.name),
+                    std::collections::hash_map::Entry::Occupied(_) => {}
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(Role::Record);
+                    }
+                }
+                self.launch(id, Purpose::User).await?;
+            }
+            self.sup.command(id, json!({ "cmd": "record_start", "taken": taken, "adaptive": adaptive })).await
+        }
+        .await;
+        if started.is_err() {
+            self.claims.lock().unwrap().retain(|k, role| !(k == id && *role == Role::Record));
+        }
+        started
+    }
+
+    pub async fn record_stop(&self, id: &str) -> Result<()> {
+        self.claims.lock().unwrap().retain(|k, role| !(k == id && *role == Role::Record));
+        if self.sup.is_active(id) {
+            self.sup.command(id, json!({ "cmd": "record_stop" })).await?;
+        }
+        Ok(())
+    }
+
+    /// Lets the person click one element in the profile's browser and returns how a flow can find it
+    /// (with `image`, a picture of it instead), or null if they didn't pick one in time.
+    pub async fn pick_element(&self, id: &str, image: bool) -> Result<Value> {
+        let p = self.get(id)?;
+        if p.fields.engine == crate::profiles::ENGINE_FIREFOX {
+            bail!("Picking an element works in CloakBrowser, Clearcote and AliasMode Chromium profiles.");
+        }
+        if !self.sup.is_active(id) {
+            bail!("Open {} first, and go to the page with the element.", p.fields.name);
+        }
+        self.sup.command_within(id, json!({ "cmd": "pick", "timeout": 120, "image": image }), Duration::from_secs(135)).await
+    }
+
+    /// Looks for a step's element in a profile's open browser, as a run would, and outlines it there.
+    pub async fn test_element(&self, id: &str, target: Value) -> Result<Value> {
+        let p = self.get(id)?;
+        if !self.sup.is_active(id) {
+            bail!("Open {} first, and go to the page with the element.", p.fields.name);
+        }
+        self.sup.command_within(id, json!({ "cmd": "find", "target": target }), Duration::from_secs(20)).await
+    }
+
+    /// For a scraper: lets the person click an element and returns a CSS selector for it. `mode` is `items`
+    /// (every element like it), `field` (the element inside an item matching `within`) or `one`.
+    pub async fn scrape_pick(&self, id: &str, mode: &str, within: &str, taken: Vec<String>) -> Result<Value> {
+        let p = self.get(id)?;
+        if p.fields.engine == crate::profiles::ENGINE_FIREFOX {
+            bail!("Picking on the page works in CloakBrowser, Clearcote and AliasMode Chromium profiles. In Firefox, type the selector.");
+        }
+        if !matches!(mode, "items" | "field" | "one") {
+            bail!("Unknown way to pick {mode:?}");
+        }
+        if !self.sup.is_active(id) {
+            bail!("Open {} first, and go to the page you want to scrape.", p.fields.name);
+        }
+        let cmd = json!({ "cmd": "scrape_pick", "mode": mode, "within": within, "taken": taken, "timeout": 120 });
+        self.sup.command_within(id, cmd, Duration::from_secs(135)).await
+    }
+
+    /// For a scraper: what it would collect from the page in front (`detect`: the repeating items found there).
+    pub async fn scrape_look(&self, id: &str, scraper: Value, detect: bool) -> Result<Value> {
+        let p = self.get(id)?;
+        if !self.sup.is_active(id) {
+            bail!("Open {} first, and go to the page you want to scrape.", p.fields.name);
+        }
+        let cmd = if detect { json!({ "cmd": "scrape_detect" }) } else { json!({ "cmd": "scrape_preview", "scraper": scraper }) };
+        self.sup.command_within(id, cmd, Duration::from_secs(45)).await
+    }
+
+    pub async fn pick_cancel(&self, id: &str) -> Result<()> {
+        if self.sup.is_active(id) {
+            self.sup.command(id, json!({ "cmd": "pick_cancel" })).await?;
+        }
+        Ok(())
+    }
+
+    /// Something a profile's runner streamed: a flow's step or log line, or a recorded step.
+    pub(crate) fn runner_event(&self, profile_id: &str, ev: Value) {
+        match ev["event"].as_str() {
+            Some("flow") => {
+                let Some((run_id, pid)) = ev["run"].as_str().and_then(|r| r.split_once(':')) else { return };
+                let turned = matches!(ev["t"].as_str(), Some("paused") | Some("resumed"));
+                if let Some(i) = self.active.lock().unwrap().get_mut(run_id).and_then(|r| r.item_mut(pid)) {
+                    i.apply(&ev);
+                }
+                (self.notify)("flow-event", json!({ "run": run_id, "profile": pid, "event": ev }));
+                if turned {
+                    self.runs_changed(run_id);
+                }
+            }
+            Some("record") => (self.notify)("flow-recorded", json!({ "profile": profile_id, "event": ev })),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::closes_after;
+
+    #[test]
+    fn a_close_the_browser_step_closes_it_whatever_the_run_was_told() {
+        assert!(closes_after(false, false, false), "a browser the run opened is closed when the flow is done");
+        assert!(!closes_after(false, false, true), "unless the run or the flow keeps it open");
+        assert!(!closes_after(false, true, false), "and one that was open before stays open");
+        assert!(closes_after(true, true, false) && closes_after(true, false, true) && closes_after(true, true, true), "the step closes it in every case");
+    }
+}

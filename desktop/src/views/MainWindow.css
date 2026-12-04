@@ -1,0 +1,344 @@
+/* MainWindow.swift: the sidebar (232 wide, dark in both appearances) and the page beside it. */
+.m-window {
+  position: relative;
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+}
+/* The sidebar and the page: everything but what covers the window. */
+.m-window-behind {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+}
+.m-page {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+  overflow: hidden;
+}
+.m-page > * {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* ---------- Sidebar ---------- */
+
+.m-sidebar {
+  width: 232px;
+  flex: none;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--sidebar);
+  box-shadow: inset -1px 0 0 var(--sidebar-line);
+  color: var(--sidebar-text);
+  --icon-cutout: var(--sidebar);
+}
+/* The window's close, minimise and zoom buttons sit over this strip. */
+.m-sidebar-strip {
+  height: 44px;
+  flex: none;
+}
+.m-sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 18px 18px;
+  flex: none;
+}
+/* Below a native title bar (Windows, Linux) the mark keeps clear of it. */
+html:not(.mac) .m-sidebar-brand {
+  padding-top: 18px;
+}
+.m-sidebar-name {
+  font-size: 17px;
+  font-weight: 600;
+  color: #fff;
+}
+.m-sidebar-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+/* The same for a webview that knows only its own scroll bar parts (older WebKit): the page's thumb colour is a
+   light grey in the light appearance, and the sidebar is dark in both. */
+.m-sidebar-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+.m-sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.3);
+}
+.m-sidebar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 10px;
+}
+.m-sidebar-heading {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--sidebar-muted);
+  padding: 18px 9px 5px;
+}
+.m-sidebar-heading-row {
+  display: flex;
+  align-items: flex-start;
+}
+.m-sidebar-heading-row > .m-sidebar-heading {
+  flex: 1 1 auto;
+}
+.m-sidebar-add {
+  width: 22px;
+  height: 22px;
+  margin: 14px 4px 0 0;
+  padding: 0;
+  border: none;
+  background: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sidebar-muted);
+  border-radius: 5px;
+}
+.m-sidebar-add:hover {
+  color: var(--sidebar-text);
+}
+.m-sidebar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: block;
+}
+.m-sidebar-hint {
+  font-size: var(--font-callout);
+  color: var(--sidebar-muted);
+  padding: 4px 9px;
+}
+.m-sidebar-license {
+  padding: 8px 10px 0;
+  flex: none;
+}
+.m-sidebar-foot {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 10px;
+  flex: none;
+}
+.m-sidebar-foot > .m-siderow-wrap {
+  flex: 1 1 auto;
+}
+.m-sidebar-appearance {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  padding: 0;
+  border: none;
+  background: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sidebar-muted);
+  border-radius: var(--corner);
+}
+.m-sidebar-appearance:hover {
+  color: var(--sidebar-text);
+}
+
+/* A row of the sidebar. */
+.m-siderow-wrap {
+  position: relative;
+}
+.m-siderow {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--corner);
+  background: transparent;
+  color: var(--sidebar-text);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+.m-siderow:hover {
+  background: var(--sidebar-hover);
+}
+.m-siderow-on,
+.m-siderow-on:hover {
+  background: var(--sidebar-active);
+  color: #fff;
+  font-weight: 500;
+}
+.m-siderow-icon {
+  width: 18px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.m-siderow-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-siderow-count {
+  margin-left: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--sidebar-muted);
+}
+/* A group's row trades its count for the edit button while the pointer is over it. */
+.m-siderow-edit {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: none;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--sidebar-muted);
+}
+.m-siderow-edit:hover {
+  color: var(--sidebar-text);
+}
+.m-siderow-editable:hover .m-siderow-edit,
+.m-siderow-editable:focus-within .m-siderow-edit {
+  display: flex;
+}
+.m-siderow-editable:hover .m-siderow-count,
+.m-siderow-editable:focus-within .m-siderow-count {
+  display: none;
+}
+/* The name makes room for the button, count or no count, instead of running under it. */
+.m-siderow-editable:hover .m-siderow,
+.m-siderow-editable:focus-within .m-siderow {
+  padding-right: 28px;
+}
+.m-siderow-editable:hover .m-siderow {
+  background: var(--sidebar-hover);
+}
+.m-siderow-editable:hover .m-siderow-on {
+  background: var(--sidebar-active);
+}
+
+/* ---------- License status ---------- */
+
+.m-license {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  padding: 11px;
+  border: none;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  text-align: left;
+  color: var(--sidebar-muted);
+}
+.m-license-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.m-license-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.m-license-headline {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-license-bar {
+  position: relative;
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.m-license-bar-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  background: #7f8aff;
+}
+.m-license-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--sidebar-muted);
+}
+.m-license-lines:empty {
+  display: none;
+}
+.m-license-lines > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- The notice at the bottom ---------- */
+
+/* Over sheets (1000) and alerts (1100), under menus (1200). Only the toast itself takes the pointer (parts.css). */
+.m-notice-place {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 1150;
+}
+.m-notice-slot {
+  animation: m-notice-in 0.2s ease-out;
+}
+@keyframes m-notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+
+/* ---------- When Masq can't start ---------- */
+
+.m-cant-start {
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--canvas);
+}
+.m-cant-start > div {
+  width: 520px;
+  height: 320px;
+}

@@ -1,0 +1,93 @@
+/* SettingsView.swift, as a page of the main window. */
+.m-settings {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.m-settings-title {
+  font-size: 19px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* Centred over the column of panels (FormPage's 760 and its padding), as it was over the Settings window. */
+.m-settings-tabs {
+  display: flex;
+  justify-content: center;
+  max-width: 808px;
+  padding: 2px 24px;
+  flex: none;
+}
+.m-settings-page {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.m-settings-failed {
+  padding: 24px;
+}
+.m-settings-loading {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* A license key's row. */
+.m-panel-row.m-key {
+  gap: 10px;
+}
+.m-panel-row.m-key > * {
+  flex: none;
+}
+.m-panel-row.m-key > .m-spacer {
+  flex: 1 1 0;
+}
+.m-key-index {
+  width: 16px;
+  text-align: right;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.m-panel-row.m-key > .m-key-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-key-note {
+  font-size: var(--font-callout);
+  color: var(--text2);
+  white-space: nowrap;
+}
+.m-key-status {
+  width: 130px;
+  text-align: right;
+  font-size: var(--font-callout);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-panel-row.m-key-add {
+  gap: 8px;
+}
+.m-panel-row.m-key-add > .m-btn {
+  flex: none;
+}
+
+/* The local API. */
+.m-api-token {
+  font-size: var(--font-callout);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+.m-api-example {
+  margin: 0;
+  font-size: var(--font-callout);
+  color: var(--text2);
+  white-space: pre-wrap;
+  word-break: break-all;
+}

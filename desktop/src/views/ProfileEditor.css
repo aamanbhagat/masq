@@ -1,0 +1,262 @@
+/* ProfileEditor.swift: one profile's page. */
+
+.pe-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.pe-title {
+  font-size: 17px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pe-progress {
+  font-size: var(--font-callout);
+  color: var(--text2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pe-more.m-btn-plain {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--corner);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  color: var(--text2);
+}
+.pe-more.m-btn-plain:hover:enabled {
+  background-image: linear-gradient(var(--hover), var(--hover));
+  color: var(--text);
+}
+
+.pe-tabs {
+  flex: none;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.pe-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.pe-body > .m-formpage {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: auto;
+}
+.pe-side {
+  flex: none;
+  width: 304px;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  padding: 20px;
+}
+
+/* A label greyed with its control (SwiftUI's .disabled on LabeledContent). */
+.pe-page .m-disabled-group:disabled .m-rowlabel {
+  color: var(--text3);
+}
+
+.pe-callout {
+  font-size: var(--font-callout);
+  color: var(--text2);
+}
+.pe-pad2 {
+  padding: 0 2px;
+}
+
+/* ---------- Summary ---------- */
+
+.pe-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  font-size: 12px;
+}
+.pe-block {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.pe-block-tags {
+  gap: 8px;
+}
+.pe-block-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+.pe-block-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pe-fact {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+  font-size: 12px;
+}
+.pe-fact-label {
+  flex: none;
+  color: var(--text2);
+  white-space: nowrap;
+}
+.pe-fact-value {
+  margin-left: auto;
+}
+.pe-cdp-head {
+  display: flex;
+  align-items: center;
+}
+.pe-cdp {
+  padding: 9px;
+  font-size: 11px;
+  color: var(--text2);
+  background: var(--sunken);
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  word-break: break-all;
+}
+
+/* ---------- Identity ---------- */
+
+.pe-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.pe-engines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.pe-engines-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 2px;
+}
+.pe-engines-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.pe-engine-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.pe-tile {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: none;
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+  text-align: left;
+  min-width: 0;
+}
+.pe-tile:hover:not(:disabled):not(.pe-tile-on) {
+  background-image: linear-gradient(var(--hover), var(--hover));
+}
+.pe-tile-on {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.pe-tile:disabled {
+  opacity: 0.45;
+}
+.pe-tile-words {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.pe-tile-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+.pe-tile-detail {
+  display: flex;
+  gap: 8px;
+  font-size: var(--font-callout);
+  color: var(--text2);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.pe-tagadd {
+  gap: 10px;
+}
+
+.pe-notes {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  resize: none;
+  font-size: 13px;
+  line-height: 17px;
+  color: var(--text);
+}
+.pe-notes::placeholder {
+  color: var(--text3);
+  opacity: 1;
+}
+
+/* ---------- Network ---------- */
+
+.pe-stack10 {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+.pe-proxyresult {
+  display: grid;
+  /* As wide as what is in them while that fits; a long address (IPv6) or time zone breaks instead of running out. */
+  grid-template-columns: repeat(4, minmax(0, max-content));
+  column-gap: 28px;
+  row-gap: 3px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--good-soft);
+}
+.pe-proxyresult > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Data ---------- */
+
+.pe-datafolder {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pe-path {
+  font-size: var(--font-callout);
+  color: var(--text2);
+}
+.pe-preview {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 7px;
+}

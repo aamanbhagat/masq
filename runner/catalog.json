@@ -1,0 +1,3424 @@
+{
+ "version": 1,
+ "groups": [
+  {
+   "id": "browser",
+   "label": "Browser"
+  },
+  {
+   "id": "mouse",
+   "label": "Mouse"
+  },
+  {
+   "id": "human",
+   "label": "Like a person"
+  },
+  {
+   "id": "keyboard",
+   "label": "Keyboard"
+  },
+  {
+   "id": "wait",
+   "label": "Wait"
+  },
+  {
+   "id": "read",
+   "label": "Read from page"
+  },
+  {
+   "id": "data",
+   "label": "Variables and data"
+  },
+  {
+   "id": "files",
+   "label": "Files"
+  },
+  {
+   "id": "web",
+   "label": "Web requests"
+  },
+  {
+   "id": "site",
+   "label": "Site data"
+  },
+  {
+   "id": "logic",
+   "label": "Conditions and loops"
+  },
+  {
+   "id": "errors",
+   "label": "Errors and retries"
+  },
+  {
+   "id": "custom",
+   "label": "Custom and debug"
+  }
+ ],
+ "actions": [
+  {
+   "type": "goto",
+   "group": "browser",
+   "label": "Go to",
+   "summary": "Go to {url}",
+   "fields": [
+    {
+     "key": "url",
+     "label": "Address",
+     "kind": "text",
+     "required": true,
+     "placeholder": "https://example.com"
+    },
+    {
+     "key": "wait",
+     "label": "Wait until",
+     "kind": "choice",
+     "options": [
+      [
+       "load",
+       "The page has loaded"
+      ],
+      [
+       "dom",
+       "The page is ready to use"
+      ],
+      [
+       "none",
+       "Don't wait"
+      ]
+     ],
+     "default": "load"
+    }
+   ],
+   "hint": "Opens an address in the current tab."
+  },
+  {
+   "type": "back",
+   "group": "browser",
+   "label": "Go back",
+   "summary": "Go back",
+   "fields": []
+  },
+  {
+   "type": "forward",
+   "group": "browser",
+   "label": "Go forward",
+   "summary": "Go forward",
+   "fields": []
+  },
+  {
+   "type": "reload",
+   "group": "browser",
+   "label": "Reload",
+   "summary": "Reload the page",
+   "fields": []
+  },
+  {
+   "type": "new_tab",
+   "group": "browser",
+   "label": "New tab",
+   "summary": "New tab {url}",
+   "fields": [
+    {
+     "key": "url",
+     "label": "Address",
+     "kind": "text",
+     "placeholder": "Leave empty for a blank tab"
+    }
+   ]
+  },
+  {
+   "type": "switch_tab",
+   "group": "browser",
+   "label": "Switch tab",
+   "summary": "Switch to tab {by} {value}",
+   "fields": [
+    {
+     "key": "by",
+     "label": "Find the tab by",
+     "kind": "choice",
+     "options": [
+      [
+       "newest",
+       "The newest tab"
+      ],
+      [
+       "index",
+       "Position (1 is the first)"
+      ],
+      [
+       "title",
+       "Title contains"
+      ],
+      [
+       "url",
+       "Address contains"
+      ]
+     ],
+     "default": "newest"
+    },
+    {
+     "key": "value",
+     "label": "Value",
+     "kind": "text",
+     "when": {
+      "key": "by",
+      "in": [
+       "index",
+       "title",
+       "url"
+      ]
+     },
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "close_tab",
+   "group": "browser",
+   "label": "Close tab",
+   "summary": "Close {which}",
+   "fields": [
+    {
+     "key": "which",
+     "label": "Close",
+     "kind": "choice",
+     "options": [
+      [
+       "this",
+       "This tab"
+      ],
+      [
+       "others",
+       "All other tabs"
+      ]
+     ],
+     "default": "this"
+    }
+   ]
+  },
+  {
+   "type": "close_browser",
+   "group": "browser",
+   "label": "Close the browser",
+   "summary": "Close the browser",
+   "fields": [],
+   "hint": "Ends the flow here for this profile and closes its browser, even one that was open before the run or that the run was told to keep open. Steps after this one don't run."
+  },
+  {
+   "type": "dialog",
+   "group": "browser",
+   "label": "Handle dialog",
+   "summary": "{action} the next dialog",
+   "fields": [
+    {
+     "key": "action",
+     "label": "When the page shows an alert or question",
+     "kind": "choice",
+     "options": [
+      [
+       "accept",
+       "Accept it (OK)"
+      ],
+      [
+       "dismiss",
+       "Dismiss it (Cancel)"
+      ]
+     ],
+     "default": "accept"
+    },
+    {
+     "key": "text",
+     "label": "Answer to type, if it asks for one",
+     "kind": "text"
+    }
+   ],
+   "hint": "Applies to dialogs from now on. Without this step dialogs are dismissed."
+  },
+  {
+   "type": "download_dir",
+   "group": "browser",
+   "label": "Set download folder",
+   "summary": "Save downloads in {path}",
+   "fields": [
+    {
+     "key": "path",
+     "label": "Folder",
+     "kind": "file",
+     "required": true,
+     "folder": true
+    }
+   ]
+  },
+  {
+   "type": "click",
+   "group": "mouse",
+   "label": "Click",
+   "summary": "Click {target}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "modifiers",
+     "label": "Hold while clicking",
+     "kind": "choices",
+     "options": [
+      [
+       "Shift",
+       "Shift"
+      ],
+      [
+       "Alt",
+       "Option"
+      ],
+      [
+       "Meta",
+       "Command"
+      ],
+      [
+       "Control",
+       "Control"
+      ]
+     ]
+    },
+    {
+     "key": "expects_nav",
+     "label": "This opens a new page",
+     "kind": "bool",
+     "hint": "Waits for the new page before the next step."
+    }
+   ]
+  },
+  {
+   "type": "dblclick",
+   "group": "mouse",
+   "label": "Double click",
+   "summary": "Double click {target}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "rclick",
+   "group": "mouse",
+   "label": "Right click",
+   "summary": "Right click {target}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "hold",
+   "group": "mouse",
+   "label": "Click and hold",
+   "summary": "Click and hold {target} {until}",
+   "fields": [
+    {
+     "key": "on",
+     "label": "Hold",
+     "kind": "choice",
+     "options": [
+      [
+       "element",
+       "An element"
+      ],
+      [
+       "point",
+       "A place in the window"
+      ]
+     ],
+     "default": "element"
+    },
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "element"
+      ]
+     }
+    },
+    {
+     "key": "x",
+     "label": "From the left (pixels)",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     }
+    },
+    {
+     "key": "y",
+     "label": "From the top (pixels)",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     },
+     "hint": "Counted from the top-left corner of the page area, below the address bar."
+    },
+    {
+     "key": "until",
+     "label": "Let go",
+     "kind": "choice",
+     "options": [
+      [
+       "time",
+       "After a set time"
+      ],
+      [
+       "change",
+       "When the element changes"
+      ]
+     ],
+     "default": "time"
+    },
+    {
+     "key": "seconds",
+     "label": "Hold for",
+     "kind": "seconds",
+     "placeholder": "2",
+     "hint": "Seconds, or a range such as 2-4.",
+     "when": {
+      "key": "until",
+      "in": [
+       "time"
+      ]
+     }
+    },
+    {
+     "key": "watch",
+     "label": "Watch",
+     "kind": "target",
+     "when": {
+      "key": "until",
+      "in": [
+       "change"
+      ]
+     },
+     "hint": "Leave empty to watch the element being held. It counts as changed when its text, its look or state, its size or its place changes, or it goes away. The step's time limit ends the wait."
+    }
+   ]
+  },
+  {
+   "type": "dblhold",
+   "group": "mouse",
+   "label": "Double click and hold",
+   "summary": "Double click and hold {target} {until}",
+   "fields": [
+    {
+     "key": "on",
+     "label": "Hold",
+     "kind": "choice",
+     "options": [
+      [
+       "element",
+       "An element"
+      ],
+      [
+       "point",
+       "A place in the window"
+      ]
+     ],
+     "default": "element"
+    },
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "element"
+      ]
+     }
+    },
+    {
+     "key": "x",
+     "label": "From the left (pixels)",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     }
+    },
+    {
+     "key": "y",
+     "label": "From the top (pixels)",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     },
+     "hint": "Counted from the top-left corner of the page area, below the address bar."
+    },
+    {
+     "key": "until",
+     "label": "Let go",
+     "kind": "choice",
+     "options": [
+      [
+       "time",
+       "After a set time"
+      ],
+      [
+       "change",
+       "When the element changes"
+      ]
+     ],
+     "default": "time"
+    },
+    {
+     "key": "seconds",
+     "label": "Hold for",
+     "kind": "seconds",
+     "placeholder": "2",
+     "hint": "Seconds, or a range such as 2-4.",
+     "when": {
+      "key": "until",
+      "in": [
+       "time"
+      ]
+     }
+    },
+    {
+     "key": "watch",
+     "label": "Watch",
+     "kind": "target",
+     "when": {
+      "key": "until",
+      "in": [
+       "change"
+      ]
+     },
+     "hint": "Leave empty to watch the element being held. It counts as changed when its text, its look or state, its size or its place changes, or it goes away. The step's time limit ends the wait."
+    }
+   ]
+  },
+  {
+   "type": "image",
+   "group": "mouse",
+   "label": "Mouse on a picture",
+   "summary": "{do} the picture",
+   "fields": [
+    {
+     "key": "image",
+     "label": "Picture",
+     "kind": "image",
+     "required": true,
+     "hint": "Found by how it looks in the window, wherever the page puts it. Click the picture to choose where to press."
+    },
+    {
+     "key": "do",
+     "label": "Do",
+     "kind": "choice",
+     "default": "click",
+     "options": [
+      [
+       "click",
+       "Click"
+      ],
+      [
+       "dblclick",
+       "Double click"
+      ],
+      [
+       "rclick",
+       "Right click"
+      ],
+      [
+       "hover",
+       "Hover"
+      ],
+      [
+       "move",
+       "Move the mouse there"
+      ],
+      [
+       "hold",
+       "Click and hold"
+      ],
+      [
+       "dblhold",
+       "Double click and hold"
+      ],
+      [
+       "drag",
+       "Drag"
+      ]
+     ]
+    },
+    {
+     "key": "dwell",
+     "label": "Stay for",
+     "kind": "seconds",
+     "placeholder": "0.5-1.5",
+     "hint": "Seconds, or a range such as 1-3.",
+     "when": {
+      "key": "do",
+      "in": [
+       "hover"
+      ]
+     }
+    },
+    {
+     "key": "until",
+     "label": "Let go",
+     "kind": "choice",
+     "options": [
+      [
+       "time",
+       "After a set time"
+      ],
+      [
+       "change",
+       "When the element changes"
+      ]
+     ],
+     "default": "time",
+     "when": {
+      "key": "do",
+      "in": [
+       "hold",
+       "dblhold"
+      ]
+     }
+    },
+    {
+     "key": "seconds",
+     "label": "Hold for",
+     "kind": "seconds",
+     "placeholder": "2",
+     "hint": "Seconds, or a range such as 2-4.",
+     "when": {
+      "key": "until",
+      "in": [
+       "time"
+      ]
+     }
+    },
+    {
+     "key": "watch",
+     "label": "Watch",
+     "kind": "target",
+     "when": {
+      "key": "until",
+      "in": [
+       "change"
+      ]
+     },
+     "hint": "Leave empty to watch the element under the picture's press point. It counts as changed when its text, its look or state, its size or its place changes, or it goes away."
+    },
+    {
+     "key": "to",
+     "label": "Drop it",
+     "kind": "choice",
+     "options": [
+      [
+       "image",
+       "On another picture"
+      ],
+      [
+       "offset",
+       "A distance away"
+      ]
+     ],
+     "default": "image",
+     "when": {
+      "key": "do",
+      "in": [
+       "drag"
+      ]
+     }
+    },
+    {
+     "key": "dest",
+     "label": "Onto",
+     "kind": "image",
+     "required": true,
+     "when": {
+      "key": "to",
+      "in": [
+       "image"
+      ]
+     }
+    },
+    {
+     "key": "dx",
+     "label": "Right by (pixels)",
+     "kind": "number",
+     "when": {
+      "key": "to",
+      "in": [
+       "offset"
+      ]
+     }
+    },
+    {
+     "key": "dy",
+     "label": "Down by (pixels)",
+     "kind": "number",
+     "when": {
+      "key": "to",
+      "in": [
+       "offset"
+      ]
+     }
+    }
+   ],
+   "hint": "Any element can also keep a picture as a backup way of finding it: Add a picture under its other ways."
+  },
+  {
+   "type": "hover",
+   "group": "mouse",
+   "label": "Hover",
+   "summary": "Hover over {target}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "dwell",
+     "label": "Stay for",
+     "kind": "seconds",
+     "placeholder": "0.5-1.5",
+     "hint": "Seconds, or a range such as 1-3."
+    }
+   ]
+  },
+  {
+   "type": "drag",
+   "group": "mouse",
+   "label": "Drag",
+   "summary": "Drag {target}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Drag this",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "to",
+     "label": "Drop it",
+     "kind": "choice",
+     "options": [
+      [
+       "element",
+       "On another element"
+      ],
+      [
+       "offset",
+       "A distance away"
+      ]
+     ],
+     "default": "element"
+    },
+    {
+     "key": "dest",
+     "label": "Onto",
+     "kind": "target",
+     "required": true,
+     "when": {
+      "key": "to",
+      "in": [
+       "element"
+      ]
+     }
+    },
+    {
+     "key": "dx",
+     "label": "Right by (pixels)",
+     "kind": "number",
+     "when": {
+      "key": "to",
+      "in": [
+       "offset"
+      ]
+     }
+    },
+    {
+     "key": "dy",
+     "label": "Down by (pixels)",
+     "kind": "number",
+     "when": {
+      "key": "to",
+      "in": [
+       "offset"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "type": "scroll",
+   "group": "mouse",
+   "label": "Scroll",
+   "summary": "Scroll {mode} {target}",
+   "fields": [
+    {
+     "key": "mode",
+     "label": "Scroll",
+     "kind": "choice",
+     "options": [
+      [
+       "to",
+       "Until an element is in view"
+      ],
+      [
+       "by",
+       "By a distance"
+      ],
+      [
+       "bottom",
+       "To the bottom"
+      ],
+      [
+       "end",
+       "To the bottom, and on while more loads"
+      ],
+      [
+       "time",
+       "For a set time"
+      ],
+      [
+       "top",
+       "To the top"
+      ],
+      [
+       "until",
+       "Until an element appears"
+      ]
+     ],
+     "default": "to"
+    },
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true,
+     "when": {
+      "key": "mode",
+      "in": [
+       "to",
+       "until"
+      ]
+     }
+    },
+    {
+     "key": "amount",
+     "label": "Pixels (negative scrolls up)",
+     "kind": "number",
+     "when": {
+      "key": "mode",
+      "in": [
+       "by"
+      ]
+     },
+     "required": true
+    },
+    {
+     "key": "seconds",
+     "label": "Scroll for",
+     "kind": "seconds",
+     "required": true,
+     "placeholder": "10 or 8-15",
+     "hint": "Seconds. Stops sooner if the page ends first.",
+     "when": {
+      "key": "mode",
+      "in": [
+       "time"
+      ]
+     }
+    },
+    {
+     "key": "limit",
+     "label": "Stop after",
+     "kind": "seconds",
+     "placeholder": "60",
+     "hint": "Seconds. A feed may never end, so scrolling stops after this long even if more keeps loading.",
+     "when": {
+      "key": "mode",
+      "in": [
+       "end"
+      ]
+     }
+    }
+   ],
+   "hint": "To the bottom stops as soon as the bottom is reached. For a feed that loads more as you go, use the next choice."
+  },
+  {
+   "type": "browse",
+   "group": "human",
+   "label": "Browse like a person",
+   "summary": "Browse {site} for {seconds} s",
+   "fields": [
+    {
+     "key": "site",
+     "label": "Kind of page",
+     "kind": "choice",
+     "options": [
+      [
+       "any",
+       "Any page"
+      ],
+      [
+       "article",
+       "An article or blog"
+      ],
+      [
+       "shop",
+       "A shop or product page"
+      ],
+      [
+       "tool",
+       "A calculator or tool"
+      ],
+      [
+       "video",
+       "A video page"
+      ],
+      [
+       "feed",
+       "A feed, forum or listing"
+      ]
+     ],
+     "default": "any",
+     "hint": "Sets what it does and how: an article is read slowly, a shop's products are looked at and opened, a calculator's fields are used, a video is watched."
+    },
+    {
+     "key": "seconds",
+     "label": "For",
+     "kind": "seconds",
+     "placeholder": "45-90",
+     "hint": "Seconds, or a range such as 45-90."
+    },
+    {
+     "key": "do",
+     "label": "Only do",
+     "kind": "choices",
+     "options": [
+      [
+       "scroll",
+       "Scroll and read"
+      ],
+      [
+       "mouse",
+       "Move the mouse"
+      ],
+      [
+       "hover",
+       "Hover"
+      ],
+      [
+       "select",
+       "Select text"
+      ],
+      [
+       "click",
+       "Click"
+      ],
+      [
+       "rclick",
+       "Right-click"
+      ],
+      [
+       "links",
+       "Open links"
+      ],
+      [
+       "inputs",
+       "Use number fields"
+      ],
+      [
+       "watch",
+       "Watch"
+      ]
+     ],
+     "hint": "Leave all off to do what suits the kind of page. Whatever is chosen, it never clicks an ad, submits a form, signs in, buys or posts, and it stays on this site."
+    }
+   ],
+   "timeout": false,
+   "hint": "Acts as a visitor does on the page that is open: reads and scrolls, moves the pointer, hovers, selects text, clicks and right-clicks, for as long as you say."
+  },
+  {
+   "type": "mouse_move",
+   "group": "human",
+   "label": "Move the mouse",
+   "summary": "Move the mouse for {seconds} s",
+   "fields": [
+    {
+     "key": "seconds",
+     "label": "For",
+     "kind": "seconds",
+     "placeholder": "3-6",
+     "hint": "Seconds, or a range such as 3-6."
+    }
+   ],
+   "timeout": false,
+   "hint": "The pointer wanders over the page, tied to no element: short drifts, now and then a longer move, and rests between."
+  },
+  {
+   "type": "consent",
+   "group": "human",
+   "label": "Accept the cookie banner",
+   "summary": "Accept the cookie banner",
+   "fields": [
+    {
+     "key": "wait",
+     "label": "Wait for it up to",
+     "kind": "seconds",
+     "placeholder": "3",
+     "hint": "Seconds. A banner often shows a moment after the page does."
+    }
+   ],
+   "timeout": false,
+   "hint": "Presses Accept on a cookie or consent banner if the page shows one. A page without one is fine: the flow carries on."
+  },
+  {
+   "type": "type",
+   "group": "keyboard",
+   "label": "Type text",
+   "summary": "Type {text} into {target}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Field",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "text",
+     "label": "Text",
+     "kind": "text",
+     "required": true,
+     "long": true
+    },
+    {
+     "key": "clear",
+     "label": "Clear the field first",
+     "kind": "bool"
+    },
+    {
+     "key": "exact",
+     "label": "No typing mistakes",
+     "kind": "bool",
+     "hint": "On by default for secret values."
+    }
+   ]
+  },
+  {
+   "type": "press",
+   "group": "keyboard",
+   "label": "Press keys",
+   "summary": "Press {keys}",
+   "fields": [
+    {
+     "key": "keys",
+     "label": "Keys",
+     "kind": "keys",
+     "required": true,
+     "placeholder": "Enter, Tab, Meta+A"
+    },
+    {
+     "key": "count",
+     "label": "Times",
+     "kind": "number",
+     "placeholder": "1"
+    },
+    {
+     "key": "target",
+     "label": "In this field (optional)",
+     "kind": "target",
+     "required": false
+    }
+   ]
+  },
+  {
+   "type": "clear",
+   "group": "keyboard",
+   "label": "Clear field",
+   "summary": "Clear {target}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Field",
+     "kind": "target",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "select",
+   "group": "keyboard",
+   "label": "Select option",
+   "summary": "Select {option} in {target}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Dropdown",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "by",
+     "label": "Choose by",
+     "kind": "choice",
+     "options": [
+      [
+       "label",
+       "Its text"
+      ],
+      [
+       "value",
+       "Its value"
+      ],
+      [
+       "index",
+       "Its position (1 is the first)"
+      ]
+     ],
+     "default": "label"
+    },
+    {
+     "key": "option",
+     "label": "Option",
+     "kind": "text",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "check",
+   "group": "keyboard",
+   "label": "Check or uncheck",
+   "summary": "{state} {target}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Checkbox or radio",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "state",
+     "label": "Make it",
+     "kind": "choice",
+     "options": [
+      [
+       "on",
+       "Checked"
+      ],
+      [
+       "off",
+       "Unchecked"
+      ],
+      [
+       "toggle",
+       "The opposite"
+      ]
+     ],
+     "default": "on"
+    }
+   ]
+  },
+  {
+   "type": "upload",
+   "group": "keyboard",
+   "label": "Upload file",
+   "summary": "Upload to {target}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Upload button or field",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "files",
+     "label": "Files",
+     "kind": "files",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "wait",
+   "group": "wait",
+   "label": "Wait",
+   "summary": "Wait {seconds} s",
+   "fields": [
+    {
+     "key": "seconds",
+     "label": "Seconds",
+     "kind": "seconds",
+     "required": true,
+     "placeholder": "2 or 2-5",
+     "hint": "A range such as 2-5 waits a random time in it."
+    }
+   ],
+   "timeout": false
+  },
+  {
+   "type": "wait_element",
+   "group": "wait",
+   "label": "Wait for element",
+   "summary": "Wait until {target} {state}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "state",
+     "label": "Until it",
+     "kind": "choice",
+     "options": [
+      [
+       "visible",
+       "Is visible"
+      ],
+      [
+       "appear",
+       "Exists on the page"
+      ],
+      [
+       "hidden",
+       "Is hidden or gone"
+      ],
+      [
+       "enabled",
+       "Can be used"
+      ],
+      [
+       "stable",
+       "Stops moving"
+      ]
+     ],
+     "default": "visible"
+    }
+   ]
+  },
+  {
+   "type": "wait_picture",
+   "group": "wait",
+   "label": "Wait for picture",
+   "summary": "Wait until the picture {state}",
+   "fields": [
+    {
+     "key": "image",
+     "label": "Picture",
+     "kind": "image",
+     "required": true,
+     "hint": "Looked for in what the window shows. The step's time limit ends the wait."
+    },
+    {
+     "key": "state",
+     "label": "Until it",
+     "kind": "choice",
+     "options": [
+      [
+       "visible",
+       "Shows"
+      ],
+      [
+       "hidden",
+       "Is gone"
+      ]
+     ],
+     "default": "visible"
+    }
+   ]
+  },
+  {
+   "type": "wait_text",
+   "group": "wait",
+   "label": "Wait for text",
+   "summary": "Wait until the page {state} {text}",
+   "fields": [
+    {
+     "key": "text",
+     "label": "Text",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "state",
+     "label": "Until the page",
+     "kind": "choice",
+     "options": [
+      [
+       "has",
+       "Shows it"
+      ],
+      [
+       "lacks",
+       "No longer shows it"
+      ]
+     ],
+     "default": "has"
+    }
+   ]
+  },
+  {
+   "type": "wait_url",
+   "group": "wait",
+   "label": "Wait for address",
+   "summary": "Wait until the address {op} {value}",
+   "fields": [
+    {
+     "key": "op",
+     "label": "Until the address",
+     "kind": "choice",
+     "options": [
+      [
+       "contains",
+       "Contains"
+      ],
+      [
+       "is",
+       "Is exactly"
+      ],
+      [
+       "matches",
+       "Matches a pattern"
+      ]
+     ],
+     "default": "contains"
+    },
+    {
+     "key": "value",
+     "label": "Value",
+     "kind": "text",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "wait_load",
+   "group": "wait",
+   "label": "Wait for page",
+   "summary": "Wait until the page is {state}",
+   "fields": [
+    {
+     "key": "state",
+     "label": "Until",
+     "kind": "choice",
+     "options": [
+      [
+       "load",
+       "It has loaded"
+      ],
+      [
+       "dom",
+       "It is ready to use"
+      ],
+      [
+       "quiet",
+       "The network is quiet"
+      ]
+     ],
+     "default": "load"
+    }
+   ]
+  },
+  {
+   "type": "wait_cond",
+   "group": "wait",
+   "label": "Wait for condition",
+   "summary": "Wait until a condition is true",
+   "fields": [
+    {
+     "key": "cond",
+     "label": "Condition",
+     "kind": "cond",
+     "required": true
+    },
+    {
+     "key": "poll",
+     "label": "Check every",
+     "kind": "seconds",
+     "placeholder": "0.5"
+    }
+   ]
+  },
+  {
+   "type": "wait_download",
+   "group": "wait",
+   "label": "Wait for download",
+   "summary": "Wait for a download",
+   "fields": [
+    {
+     "key": "into",
+     "label": "Save the file's path into",
+     "kind": "var"
+    }
+   ],
+   "hint": "Put this after the step that starts the download."
+  },
+  {
+   "type": "wait_tab",
+   "group": "wait",
+   "label": "Wait for new tab",
+   "summary": "Wait for a new tab",
+   "fields": [
+    {
+     "key": "switch",
+     "label": "Switch to it",
+     "kind": "bool",
+     "default": true
+    }
+   ]
+  },
+  {
+   "type": "wait_response",
+   "group": "wait",
+   "label": "Wait for network response",
+   "summary": "Wait for a response from {url}",
+   "fields": [
+    {
+     "key": "url",
+     "label": "Address contains",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "status",
+     "label": "Save the status into",
+     "kind": "var"
+    },
+    {
+     "key": "body",
+     "label": "Save the body into",
+     "kind": "var"
+    }
+   ],
+   "hint": "Put this right after the step that makes the request (a click, opening a page). It takes the first matching response since that step began, or waits for one."
+  },
+  {
+   "type": "read_text",
+   "group": "read",
+   "label": "Read text",
+   "summary": "Read text of {target} into {into}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "read_attr",
+   "group": "read",
+   "label": "Read attribute",
+   "summary": "Read {name} of {target} into {into}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "name",
+     "label": "Attribute",
+     "kind": "text",
+     "required": true,
+     "placeholder": "href"
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "read_value",
+   "group": "read",
+   "label": "Read field value",
+   "summary": "Read value of {target} into {into}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Field",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "read_list",
+   "group": "read",
+   "label": "Read list",
+   "summary": "Read every {target} into {into}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Elements (all that match)",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "what",
+     "label": "From each, take",
+     "kind": "choice",
+     "options": [
+      [
+       "text",
+       "Its text"
+      ],
+      [
+       "attr",
+       "An attribute"
+      ],
+      [
+       "html",
+       "Its HTML"
+      ]
+     ],
+     "default": "text"
+    },
+    {
+     "key": "name",
+     "label": "Attribute",
+     "kind": "text",
+     "when": {
+      "key": "what",
+      "in": [
+       "attr"
+      ]
+     },
+     "placeholder": "href"
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "read_table",
+   "group": "read",
+   "label": "Read table",
+   "summary": "Read rows {target} into {into}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Rows (all that match)",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "columns",
+     "label": "Columns",
+     "kind": "columns",
+     "required": true
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ],
+   "hint": "Each row becomes an object with your column names."
+  },
+  {
+   "type": "count",
+   "group": "read",
+   "label": "Count elements",
+   "summary": "Count {target} into {into}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Elements",
+     "kind": "target",
+     "required": true
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "page_info",
+   "group": "read",
+   "label": "Get address or title",
+   "summary": "Read the page's {what} into {into}",
+   "fields": [
+    {
+     "key": "what",
+     "label": "Read",
+     "kind": "choice",
+     "options": [
+      [
+       "url",
+       "Address"
+      ],
+      [
+       "title",
+       "Title"
+      ],
+      [
+       "text",
+       "All visible text"
+      ]
+     ],
+     "default": "url"
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "screenshot",
+   "group": "read",
+   "label": "Screenshot",
+   "summary": "Screenshot {target}",
+   "fields": [
+    {
+     "key": "target",
+     "label": "Element (empty for the page)",
+     "kind": "target",
+     "required": false
+    },
+    {
+     "key": "path",
+     "label": "Save as (optional)",
+     "kind": "file",
+     "save": true
+    },
+    {
+     "key": "into",
+     "label": "Save the file's path into",
+     "kind": "var"
+    }
+   ]
+  },
+  {
+   "type": "scrape",
+   "group": "read",
+   "label": "Scraper",
+   "summary": "Scrape {urls}",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "mode",
+     "label": "What to do",
+     "kind": "choice",
+     "options": [
+      [
+       "rows",
+       "Scrape rows (every scraper setting)"
+      ],
+      [
+       "value",
+       "Pull out one value into a variable"
+      ]
+     ],
+     "default": "rows"
+    },
+    {
+     "key": "source",
+     "label": "Start from",
+     "kind": "choice",
+     "when": {
+      "key": "mode",
+      "in": [
+       "rows"
+      ]
+     },
+     "options": [
+      [
+       "here",
+       "The page open now"
+      ],
+      [
+       "urls",
+       "These addresses"
+      ]
+     ],
+     "default": "urls"
+    },
+    {
+     "key": "urls",
+     "label": "Addresses",
+     "kind": "text",
+     "long": true,
+     "when": {
+      "key": "source",
+      "in": [
+       "urls"
+      ]
+     },
+     "hint": "One per line; {1-20} stands for every number from 1 to 20."
+    },
+    {
+     "key": "rows_into",
+     "label": "Save the rows into variable",
+     "kind": "var",
+     "default": "scraped",
+     "when": {
+      "key": "mode",
+      "in": [
+       "rows"
+      ]
+     },
+     "hint": "A list with a row (an object) for each item. A summary (rows, pages, files) goes in scrape."
+    },
+    {
+     "key": "from",
+     "label": "Look in",
+     "kind": "choice",
+     "when": {
+      "key": "mode",
+      "in": [
+       "value"
+      ]
+     },
+     "default": "page",
+     "options": [
+      [
+       "page",
+       "All the text on the page"
+      ],
+      [
+       "element",
+       "One element"
+      ],
+      [
+       "var",
+       "Some text or a variable"
+      ],
+      [
+       "url",
+       "The page address"
+      ]
+     ],
+     "hint": "The page's text includes the frames in it, where many webmail sites show the message."
+    },
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true,
+     "when": {
+      "key": "from",
+      "in": [
+       "element"
+      ]
+     }
+    },
+    {
+     "key": "take",
+     "label": "From it, read",
+     "kind": "choice",
+     "when": {
+      "key": "from",
+      "in": [
+       "element"
+      ]
+     },
+     "default": "text",
+     "options": [
+      [
+       "text",
+       "Its text"
+      ],
+      [
+       "value",
+       "Its value (a field)"
+      ],
+      [
+       "attr",
+       "An attribute"
+      ],
+      [
+       "html",
+       "Its HTML"
+      ]
+     ]
+    },
+    {
+     "key": "attr",
+     "label": "Attribute",
+     "kind": "text",
+     "required": true,
+     "placeholder": "href",
+     "when": {
+      "key": "take",
+      "in": [
+       "attr"
+      ]
+     }
+    },
+    {
+     "key": "text",
+     "label": "Text",
+     "kind": "text",
+     "long": true,
+     "required": true,
+     "placeholder": "{{ email_body }}",
+     "when": {
+      "key": "from",
+      "in": [
+       "var"
+      ]
+     }
+    },
+    {
+     "key": "find",
+     "label": "Find",
+     "kind": "choice",
+     "when": {
+      "key": "mode",
+      "in": [
+       "value"
+      ]
+     },
+     "default": "all",
+     "options": [
+      [
+       "all",
+       "All of it"
+      ],
+      [
+       "code",
+       "A code (a one-time password)"
+      ],
+      [
+       "number",
+       "A number"
+      ],
+      [
+       "email",
+       "An email address"
+      ],
+      [
+       "link",
+       "A web address"
+      ],
+      [
+       "phone",
+       "A phone number"
+      ],
+      [
+       "between",
+       "The text between two pieces of text"
+      ],
+      [
+       "pattern",
+       "A pattern (regular expression)"
+      ]
+     ]
+    },
+    {
+     "key": "digits",
+     "label": "Code length",
+     "kind": "text",
+     "placeholder": "4-8",
+     "when": {
+      "key": "find",
+      "in": [
+       "code"
+      ]
+     },
+     "hint": "One number, like 6, or a range, like 4-8. Digits that are part of a date, a price or a phone number are left out."
+    },
+    {
+     "key": "letters",
+     "label": "The code can have capital letters too (like A7K2Q9)",
+     "kind": "bool",
+     "when": {
+      "key": "find",
+      "in": [
+       "code"
+      ]
+     }
+    },
+    {
+     "key": "near",
+     "label": "Written near the words",
+     "kind": "text",
+     "placeholder": "code, OTP, verification, PIN…",
+     "when": {
+      "key": "find",
+      "in": [
+       "code"
+      ]
+     },
+     "hint": "Comma separated. A code next to one of these comes first. Empty: the usual words, in several languages."
+    },
+    {
+     "key": "after",
+     "label": "After",
+     "kind": "text",
+     "required": true,
+     "placeholder": "Your code is",
+     "when": {
+      "key": "find",
+      "in": [
+       "between"
+      ]
+     }
+    },
+    {
+     "key": "before",
+     "label": "Up to",
+     "kind": "text",
+     "placeholder": "The end of the line",
+     "when": {
+      "key": "find",
+      "in": [
+       "between"
+      ]
+     }
+    },
+    {
+     "key": "pattern",
+     "label": "Pattern",
+     "kind": "text",
+     "required": true,
+     "placeholder": "Order (\\d+)",
+     "when": {
+      "key": "find",
+      "in": [
+       "pattern"
+      ]
+     },
+     "hint": "A regular expression. With a group in brackets, only the group is kept."
+    },
+    {
+     "key": "which",
+     "label": "If there are several",
+     "kind": "choice",
+     "when": {
+      "key": "mode",
+      "in": [
+       "value"
+      ]
+     },
+     "default": "first",
+     "options": [
+      [
+       "first",
+       "Take the first"
+      ],
+      [
+       "last",
+       "Take the last"
+      ],
+      [
+       "all",
+       "Take them all, as a list"
+      ]
+     ],
+     "hint": "In reading order: in a mailbox, the first is usually the newest message."
+    },
+    {
+     "key": "look",
+     "label": "Keep looking for up to (seconds)",
+     "kind": "seconds",
+     "placeholder": "0",
+     "when": {
+      "key": "mode",
+      "in": [
+       "value"
+      ]
+     },
+     "hint": "For something that comes a little later, like an email with a code: the page is read again every second until it shows."
+    },
+    {
+     "key": "reload",
+     "label": "While looking, reload the page every (seconds)",
+     "kind": "seconds",
+     "placeholder": "Never",
+     "when": {
+      "key": "from",
+      "in": [
+       "page",
+       "element"
+      ]
+     },
+     "hint": "For a mailbox that doesn't show new mail by itself."
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true,
+     "placeholder": "code",
+     "when": {
+      "key": "mode",
+      "in": [
+       "value"
+      ]
+     }
+    },
+    {
+     "key": "missing",
+     "label": "If it isn't found",
+     "kind": "choice",
+     "when": {
+      "key": "mode",
+      "in": [
+       "value"
+      ]
+     },
+     "default": "fail",
+     "options": [
+      [
+       "fail",
+       "The step fails"
+      ],
+      [
+       "empty",
+       "Leave the variable empty and go on"
+      ]
+     ]
+    }
+   ],
+   "hint": "Every scraper setting in a flow: items and fields, next pages, each item's page, links across a site, files in eight formats. Or pull one value out of a page, such as the code in an email."
+  },
+  {
+   "type": "set",
+   "group": "data",
+   "label": "Set variable",
+   "summary": "Set {name} to {value}",
+   "fields": [
+    {
+     "key": "name",
+     "label": "Variable",
+     "kind": "var",
+     "required": true
+    },
+    {
+     "key": "value",
+     "label": "Value",
+     "kind": "text",
+     "long": true,
+     "hint": "Text, a number, or an expression such as {{ count + 1 }}."
+    }
+   ]
+  },
+  {
+   "type": "change",
+   "group": "data",
+   "label": "Increase or decrease",
+   "summary": "Count {name} {dir} by {by}",
+   "fields": [
+    {
+     "key": "name",
+     "label": "Variable",
+     "kind": "var",
+     "required": true
+    },
+    {
+     "key": "dir",
+     "label": "Direction",
+     "kind": "choice",
+     "options": [
+      [
+       "up",
+       "Up"
+      ],
+      [
+       "down",
+       "Down"
+      ]
+     ],
+     "default": "up"
+    },
+    {
+     "key": "by",
+     "label": "By",
+     "kind": "number",
+     "placeholder": "1"
+    }
+   ],
+   "hint": "Adds to a number or takes from it. A variable that is still empty counts from 0."
+  },
+  {
+   "type": "random_number",
+   "group": "data",
+   "label": "Random number",
+   "summary": "Random number into {into}",
+   "fields": [
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    },
+    {
+     "key": "pick",
+     "label": "Pick",
+     "kind": "choice",
+     "options": [
+      [
+       "range",
+       "A number in a range"
+      ],
+      [
+       "list",
+       "One of my numbers"
+      ]
+     ],
+     "default": "range"
+    },
+    {
+     "key": "min",
+     "label": "From",
+     "kind": "number",
+     "placeholder": "1",
+     "when": {
+      "key": "pick",
+      "in": [
+       "range"
+      ]
+     }
+    },
+    {
+     "key": "max",
+     "label": "To",
+     "kind": "number",
+     "placeholder": "100",
+     "when": {
+      "key": "pick",
+      "in": [
+       "range"
+      ]
+     }
+    },
+    {
+     "key": "decimals",
+     "label": "Decimal places",
+     "kind": "number",
+     "placeholder": "0",
+     "when": {
+      "key": "pick",
+      "in": [
+       "range"
+      ]
+     },
+     "hint": "0 gives a whole number. From and To can both come up."
+    },
+    {
+     "key": "numbers",
+     "label": "Numbers",
+     "kind": "text",
+     "required": true,
+     "placeholder": "5, 10, 25",
+     "when": {
+      "key": "pick",
+      "in": [
+       "list"
+      ]
+     },
+     "hint": "Separated by commas or spaces; one is picked with equal chances."
+    }
+   ]
+  },
+  {
+   "type": "random_text",
+   "group": "data",
+   "label": "Random text",
+   "summary": "Make {length} random characters into {into}",
+   "fields": [
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    },
+    {
+     "key": "length",
+     "label": "Length",
+     "kind": "number",
+     "placeholder": "12"
+    },
+    {
+     "key": "use",
+     "label": "Use",
+     "kind": "choices",
+     "options": [
+      [
+       "lower",
+       "Small letters a-z"
+      ],
+      [
+       "upper",
+       "Capital letters A-Z"
+      ],
+      [
+       "digits",
+       "Numbers 0-9"
+      ],
+      [
+       "special",
+       "Special characters !@#$%"
+      ]
+     ],
+     "hint": "Leave all off for letters and numbers. Each kind ticked appears at least once, so it fits password rules."
+    },
+    {
+     "key": "chars",
+     "label": "Only these characters",
+     "kind": "text",
+     "placeholder": "abc123",
+     "hint": "Optional. When filled in, Use is ignored."
+    }
+   ],
+   "hint": "Makes a random string with a secure generator: a password, a username, a code."
+  },
+  {
+   "type": "list_create",
+   "group": "data",
+   "label": "Create list",
+   "summary": "Make {name} a list",
+   "fields": [
+    {
+     "key": "name",
+     "label": "Variable",
+     "kind": "var",
+     "required": true
+    },
+    {
+     "key": "items",
+     "label": "Items, one per line",
+     "kind": "text",
+     "long": true,
+     "placeholder": "red\ngreen\nblue",
+     "hint": "Each line is one item; empty lines are skipped. A line may use {{ }}."
+    }
+   ],
+   "hint": "Makes a list of your own items. The first item is {{ colors[0] }}, the second {{ colors[1] }}, the last {{ colors[-1] }}; {{ len(colors) }} is how many there are. Use your list's name in place of colors."
+  },
+  {
+   "type": "list_add",
+   "group": "data",
+   "label": "Add to list",
+   "summary": "Add {value} to {list}",
+   "fields": [
+    {
+     "key": "list",
+     "label": "List",
+     "kind": "var",
+     "required": true
+    },
+    {
+     "key": "value",
+     "label": "Item",
+     "kind": "text"
+    }
+   ]
+  },
+  {
+   "type": "list_remove",
+   "group": "data",
+   "label": "Remove from list",
+   "summary": "Remove {value} from {list}",
+   "fields": [
+    {
+     "key": "list",
+     "label": "List",
+     "kind": "var",
+     "required": true
+    },
+    {
+     "key": "by",
+     "label": "Remove",
+     "kind": "choice",
+     "options": [
+      [
+       "value",
+       "Items equal to"
+      ],
+      [
+       "index",
+       "The item at position"
+      ]
+     ],
+     "default": "value"
+    },
+    {
+     "key": "value",
+     "label": "Value",
+     "kind": "text",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "store",
+   "group": "data",
+   "label": "Store value",
+   "summary": "Remember {key}",
+   "fields": [
+    {
+     "key": "key",
+     "label": "Name",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "value",
+     "label": "Value",
+     "kind": "text"
+    }
+   ],
+   "hint": "Kept for this profile between runs: a counter, the last item handled."
+  },
+  {
+   "type": "recall",
+   "group": "data",
+   "label": "Recall value",
+   "summary": "Recall {key} into {into}",
+   "fields": [
+    {
+     "key": "key",
+     "label": "Name",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    },
+    {
+     "key": "default",
+     "label": "If nothing is stored yet",
+     "kind": "text"
+    }
+   ]
+  },
+  {
+   "type": "file_read",
+   "group": "files",
+   "label": "Read file",
+   "summary": "Read {path} into {into}",
+   "fields": [
+    {
+     "key": "path",
+     "label": "File",
+     "kind": "file",
+     "required": true
+    },
+    {
+     "key": "format",
+     "label": "As",
+     "kind": "choice",
+     "options": [
+      [
+       "text",
+       "The whole text"
+      ],
+      [
+       "lines",
+       "Each line as a list item"
+      ],
+      [
+       "csv",
+       "CSV (rows with the header's names)"
+      ],
+      [
+       "json",
+       "JSON"
+      ]
+     ],
+     "default": "text",
+     "hint": "With each line as an item, empty lines are skipped. The first item is {{ lines[0] }}, the second {{ lines[1] }}, the last {{ lines[-1] }}; {{ len(lines) }} is how many there are. Use your variable's name in place of lines."
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ],
+   "hint": "Reads a text, CSV or JSON file from this computer into a variable."
+  },
+  {
+   "type": "file_write",
+   "group": "files",
+   "label": "Write file",
+   "summary": "Write to {path}",
+   "fields": [
+    {
+     "key": "path",
+     "label": "File",
+     "kind": "file",
+     "required": true,
+     "save": true
+    },
+    {
+     "key": "format",
+     "label": "As",
+     "kind": "choice",
+     "options": [
+      [
+       "text",
+       "Text"
+      ],
+      [
+       "csv",
+       "A CSV row"
+      ],
+      [
+       "json",
+       "JSON"
+      ]
+     ],
+     "default": "text"
+    },
+    {
+     "key": "value",
+     "label": "Content",
+     "kind": "text",
+     "long": true
+    },
+    {
+     "key": "mode",
+     "label": "If the file exists",
+     "kind": "choice",
+     "options": [
+      [
+       "append",
+       "Add to the end"
+      ],
+      [
+       "overwrite",
+       "Replace it"
+      ]
+     ],
+     "default": "append"
+    }
+   ]
+  },
+  {
+   "type": "file_exists",
+   "group": "files",
+   "label": "File exists",
+   "summary": "Does {path} exist?",
+   "fields": [
+    {
+     "key": "path",
+     "label": "File",
+     "kind": "file",
+     "required": true
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "http",
+   "group": "web",
+   "label": "HTTP request",
+   "summary": "{method} {url}",
+   "fields": [
+    {
+     "key": "method",
+     "label": "Method",
+     "kind": "choice",
+     "options": [
+      [
+       "GET",
+       "GET"
+      ],
+      [
+       "POST",
+       "POST"
+      ],
+      [
+       "PUT",
+       "PUT"
+      ],
+      [
+       "PATCH",
+       "PATCH"
+      ],
+      [
+       "DELETE",
+       "DELETE"
+      ]
+     ],
+     "default": "GET"
+    },
+    {
+     "key": "url",
+     "label": "Address",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "headers",
+     "label": "Headers",
+     "kind": "map"
+    },
+    {
+     "key": "body",
+     "label": "Body",
+     "kind": "text",
+     "long": true
+    },
+    {
+     "key": "via",
+     "label": "Send through",
+     "kind": "choice",
+     "options": [
+      [
+       "proxy",
+       "This profile's proxy"
+      ],
+      [
+       "direct",
+       "Your own connection"
+      ]
+     ],
+     "default": "proxy"
+    },
+    {
+     "key": "status",
+     "label": "Save the status into",
+     "kind": "var"
+    },
+    {
+     "key": "body_into",
+     "label": "Save the response into",
+     "kind": "var"
+    }
+   ],
+   "hint": "A JSON response becomes an object you can read with dots."
+  },
+  {
+   "type": "cookies_get",
+   "group": "site",
+   "label": "Get cookies",
+   "summary": "Read cookies into {into}",
+   "fields": [
+    {
+     "key": "name",
+     "label": "Only the cookie named",
+     "kind": "text"
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "cookie_set",
+   "group": "site",
+   "label": "Set cookie",
+   "summary": "Set cookie {name}",
+   "fields": [
+    {
+     "key": "name",
+     "label": "Name",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "value",
+     "label": "Value",
+     "kind": "text"
+    },
+    {
+     "key": "domain",
+     "label": "Domain (empty for this site)",
+     "kind": "text"
+    }
+   ]
+  },
+  {
+   "type": "cookies_delete",
+   "group": "site",
+   "label": "Delete cookies",
+   "summary": "Delete cookies {name}",
+   "fields": [
+    {
+     "key": "name",
+     "label": "Only the cookie named (empty for all of this site)",
+     "kind": "text"
+    }
+   ]
+  },
+  {
+   "type": "storage_get",
+   "group": "site",
+   "label": "Get local storage",
+   "summary": "Read storage {key} into {into}",
+   "fields": [
+    {
+     "key": "key",
+     "label": "Key",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "storage_set",
+   "group": "site",
+   "label": "Set local storage",
+   "summary": "Set storage {key}",
+   "fields": [
+    {
+     "key": "key",
+     "label": "Key",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "value",
+     "label": "Value",
+     "kind": "text"
+    }
+   ]
+  },
+  {
+   "type": "if",
+   "group": "logic",
+   "label": "If",
+   "summary": "If",
+   "fields": [],
+   "block": true,
+   "branches": [
+    {
+     "k": "then",
+     "label": "Then",
+     "cond": true
+    },
+    {
+     "k": "elif",
+     "label": "Else if",
+     "cond": true,
+     "many": true,
+     "optional": true
+    },
+    {
+     "k": "else",
+     "label": "Else",
+     "optional": true
+    }
+   ]
+  },
+  {
+   "type": "if_picture",
+   "group": "logic",
+   "label": "If picture shows",
+   "summary": "If the picture {state}",
+   "fields": [
+    {
+     "key": "image",
+     "label": "Picture",
+     "kind": "image",
+     "required": true,
+     "hint": "Looked for once, in what the window shows when the step is reached."
+    },
+    {
+     "key": "state",
+     "label": "Run Then when it",
+     "kind": "choice",
+     "options": [
+      [
+       "visible",
+       "Shows"
+      ],
+      [
+       "hidden",
+       "Isn't showing"
+      ]
+     ],
+     "default": "visible"
+    }
+   ],
+   "block": true,
+   "branches": [
+    {
+     "k": "then",
+     "label": "Then"
+    },
+    {
+     "k": "else",
+     "label": "Else",
+     "optional": true
+    }
+   ]
+  },
+  {
+   "type": "switch",
+   "group": "logic",
+   "label": "Switch",
+   "summary": "Switch on {value}",
+   "fields": [
+    {
+     "key": "value",
+     "label": "Value",
+     "kind": "text",
+     "required": true
+    }
+   ],
+   "block": true,
+   "branches": [
+    {
+     "k": "case",
+     "label": "Case",
+     "match": true,
+     "many": true
+    },
+    {
+     "k": "default",
+     "label": "Otherwise",
+     "optional": true
+    }
+   ]
+  },
+  {
+   "type": "loop",
+   "group": "logic",
+   "label": "Loop",
+   "summary": "Loop {mode}",
+   "fields": [
+    {
+     "key": "mode",
+     "label": "Repeat",
+     "kind": "choice",
+     "options": [
+      [
+       "times",
+       "A number of times"
+      ],
+      [
+       "each",
+       "For each item in a list"
+      ],
+      [
+       "elements",
+       "For each element on the page"
+      ],
+      [
+       "while",
+       "While a condition is true"
+      ],
+      [
+       "until",
+       "Until a condition is true"
+      ],
+      [
+       "time",
+       "For a set time"
+      ]
+     ],
+     "default": "times"
+    },
+    {
+     "key": "seconds",
+     "label": "Repeat for",
+     "kind": "seconds",
+     "required": true,
+     "placeholder": "60 or 45-90",
+     "when": {
+      "key": "mode",
+      "in": [
+       "time"
+      ]
+     },
+     "hint": "Seconds. The round under way when the time is up is finished first."
+    },
+    {
+     "key": "count",
+     "label": "Times",
+     "kind": "number",
+     "when": {
+      "key": "mode",
+      "in": [
+       "times"
+      ]
+     },
+     "required": true
+    },
+    {
+     "key": "list",
+     "label": "List",
+     "kind": "text",
+     "when": {
+      "key": "mode",
+      "in": [
+       "each"
+      ]
+     },
+     "required": true,
+     "placeholder": "{{ items }}"
+    },
+    {
+     "key": "target",
+     "label": "Element",
+     "kind": "target",
+     "required": true,
+     "when": {
+      "key": "mode",
+      "in": [
+       "elements"
+      ]
+     }
+    },
+    {
+     "key": "cond",
+     "label": "Condition",
+     "kind": "cond",
+     "when": {
+      "key": "mode",
+      "in": [
+       "while",
+       "until"
+      ]
+     },
+     "required": true
+    },
+    {
+     "key": "as",
+     "label": "Put each item in",
+     "kind": "var",
+     "when": {
+      "key": "mode",
+      "in": [
+       "each",
+       "elements"
+      ]
+     },
+     "placeholder": "item"
+    },
+    {
+     "key": "index",
+     "label": "Put the position in (optional)",
+     "kind": "var"
+    },
+    {
+     "key": "pause",
+     "label": "Pause between rounds",
+     "kind": "seconds",
+     "placeholder": "1-3"
+    },
+    {
+     "key": "max",
+     "label": "Stop after this many rounds",
+     "kind": "number"
+    }
+   ],
+   "block": true,
+   "branches": [
+    {
+     "k": "body",
+     "label": "Do"
+    }
+   ],
+   "timeout": false
+  },
+  {
+   "type": "break",
+   "group": "logic",
+   "label": "Break",
+   "summary": "Leave the loop",
+   "fields": []
+  },
+  {
+   "type": "continue",
+   "group": "logic",
+   "label": "Continue",
+   "summary": "Skip to the next round",
+   "fields": []
+  },
+  {
+   "type": "sometimes",
+   "group": "logic",
+   "label": "Sometimes",
+   "summary": "{percent}% of the time",
+   "fields": [
+    {
+     "key": "percent",
+     "label": "How often (%)",
+     "kind": "number",
+     "placeholder": "50",
+     "hint": "30 runs the steps inside about 3 times in 10."
+    }
+   ],
+   "block": true,
+   "branches": [
+    {
+     "k": "body",
+     "label": "Do"
+    }
+   ],
+   "timeout": false,
+   "hint": "Runs the steps inside only some of the time."
+  },
+  {
+   "type": "one_of",
+   "group": "logic",
+   "label": "Do one of",
+   "summary": "Do one of these, at random",
+   "fields": [],
+   "block": true,
+   "branches": [
+    {
+     "k": "option",
+     "label": "Option",
+     "many": true,
+     "start": 2
+    }
+   ],
+   "timeout": false,
+   "hint": "Runs one of its options, picked at random with equal chances, so runs don't all do the same thing. An option left empty means nothing this time."
+  },
+  {
+   "type": "group",
+   "group": "logic",
+   "label": "Group",
+   "summary": "{name}",
+   "fields": [
+    {
+     "key": "name",
+     "label": "Name",
+     "kind": "text",
+     "placeholder": "Log in"
+    }
+   ],
+   "block": true,
+   "branches": [
+    {
+     "k": "body",
+     "label": "Steps"
+    }
+   ],
+   "timeout": false
+  },
+  {
+   "type": "define",
+   "group": "logic",
+   "label": "Block",
+   "summary": "Block {name}",
+   "fields": [
+    {
+     "key": "name",
+     "label": "Name",
+     "kind": "text",
+     "required": true,
+     "placeholder": "Log in"
+    },
+    {
+     "key": "inputs",
+     "label": "Inputs",
+     "kind": "text",
+     "placeholder": "user, password",
+     "hint": "Names of the values it takes, separated by commas. Inside the block each is a variable."
+    }
+   ],
+   "block": true,
+   "branches": [
+    {
+     "k": "body",
+     "label": "Steps"
+    }
+   ],
+   "timeout": false,
+   "hint": "Steps with a name, like a function: they run only when a Run block step calls them, from anywhere in this flow and as often as needed. The block sees and changes the flow's variables; its inputs are set only while it runs. A Return step ends it and hands values back."
+  },
+  {
+   "type": "run_block",
+   "group": "logic",
+   "label": "Run block",
+   "summary": "Run block {block}",
+   "fields": [
+    {
+     "key": "block",
+     "label": "Block",
+     "kind": "block",
+     "required": true
+    },
+    {
+     "key": "args",
+     "label": "Inputs",
+     "kind": "map"
+    },
+    {
+     "key": "into",
+     "label": "Outputs",
+     "kind": "vars",
+     "hint": "Values the block's Return step hands back, saved into variables."
+    }
+   ],
+   "block": false,
+   "timeout": false
+  },
+  {
+   "type": "stop",
+   "group": "logic",
+   "label": "Stop flow",
+   "summary": "Stop as {status}",
+   "fields": [
+    {
+     "key": "status",
+     "label": "End the run as",
+     "kind": "choice",
+     "options": [
+      [
+       "success",
+       "Success"
+      ],
+      [
+       "failure",
+       "Failure"
+      ]
+     ],
+     "default": "success"
+    },
+    {
+     "key": "message",
+     "label": "Message",
+     "kind": "text"
+    }
+   ]
+  },
+  {
+   "type": "retry",
+   "group": "errors",
+   "label": "Retry",
+   "summary": "Retry up to {attempts} times",
+   "fields": [
+    {
+     "key": "attempts",
+     "label": "Attempts",
+     "kind": "number",
+     "placeholder": "3"
+    },
+    {
+     "key": "delay",
+     "label": "Wait between attempts",
+     "kind": "seconds",
+     "placeholder": "2"
+    },
+    {
+     "key": "backoff",
+     "label": "Each wait is",
+     "kind": "choice",
+     "options": [
+      [
+       "fixed",
+       "The same"
+      ],
+      [
+       "grow",
+       "Twice the last"
+      ],
+      [
+       "random",
+       "Random around it"
+      ]
+     ],
+     "default": "fixed"
+    },
+    {
+     "key": "until",
+     "label": "Also retry until (optional)",
+     "kind": "cond"
+    }
+   ],
+   "block": true,
+   "branches": [
+    {
+     "k": "body",
+     "label": "Try these steps"
+    }
+   ],
+   "timeout": false
+  },
+  {
+   "type": "try",
+   "group": "errors",
+   "label": "Try",
+   "summary": "Try",
+   "fields": [
+    {
+     "key": "as",
+     "label": "Put the error in",
+     "kind": "var",
+     "placeholder": "error"
+    }
+   ],
+   "block": true,
+   "branches": [
+    {
+     "k": "try",
+     "label": "Try"
+    },
+    {
+     "k": "catch",
+     "label": "If it fails",
+     "optional": true
+    },
+    {
+     "k": "finally",
+     "label": "Always, at the end",
+     "optional": true
+    }
+   ],
+   "timeout": false
+  },
+  {
+   "type": "fail",
+   "group": "errors",
+   "label": "Fail",
+   "summary": "Fail with {message}",
+   "fields": [
+    {
+     "key": "message",
+     "label": "Message",
+     "kind": "text",
+     "required": true
+    }
+   ]
+  },
+  {
+   "type": "call",
+   "group": "custom",
+   "label": "Run flow",
+   "summary": "Run {flow}",
+   "fields": [
+    {
+     "key": "flow",
+     "label": "Flow",
+     "kind": "flow",
+     "required": true
+    },
+    {
+     "key": "args",
+     "label": "Inputs",
+     "kind": "map"
+    },
+    {
+     "key": "into",
+     "label": "Outputs",
+     "kind": "vars"
+    }
+   ],
+   "block": false,
+   "timeout": false,
+   "hint": "Your own actions: any saved flow, with its inputs and outputs."
+  },
+  {
+   "type": "return",
+   "group": "custom",
+   "label": "Return",
+   "summary": "Return values",
+   "fields": [
+    {
+     "key": "values",
+     "label": "Outputs",
+     "kind": "map"
+    }
+   ],
+   "hint": "Ends this flow, or the block it is in, and hands values back to what ran it."
+  },
+  {
+   "type": "js",
+   "group": "custom",
+   "label": "Run JavaScript",
+   "summary": "Run JavaScript",
+   "fields": [
+    {
+     "key": "code",
+     "label": "Code",
+     "kind": "code",
+     "required": true,
+     "placeholder": "return document.title"
+    },
+    {
+     "key": "args",
+     "label": "Values to pass in (as args)",
+     "kind": "map"
+    },
+    {
+     "key": "into",
+     "label": "Save the result into",
+     "kind": "var"
+    }
+   ],
+   "hint": "Runs apart from the page's own scripts, so the page can't see it. Read values you passed as args.name."
+  },
+  {
+   "type": "pause",
+   "group": "custom",
+   "label": "Pause for me",
+   "summary": "Pause: {message}",
+   "fields": [
+    {
+     "key": "message",
+     "label": "Note to yourself",
+     "kind": "text",
+     "placeholder": "Check the page, then resume"
+    }
+   ],
+   "timeout": false
+  },
+  {
+   "type": "log",
+   "group": "custom",
+   "label": "Log message",
+   "summary": "Log {message}",
+   "fields": [
+    {
+     "key": "message",
+     "label": "Message",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "level",
+     "label": "As",
+     "kind": "choice",
+     "options": [
+      [
+       "info",
+       "Information"
+      ],
+      [
+       "warn",
+       "Warning"
+      ],
+      [
+       "error",
+       "Error"
+      ]
+     ],
+     "default": "info"
+    }
+   ]
+  },
+  {
+   "type": "comment",
+   "group": "custom",
+   "label": "Comment",
+   "summary": "{text}",
+   "fields": [
+    {
+     "key": "text",
+     "label": "Note",
+     "kind": "text",
+     "long": true
+    }
+   ]
+  },
+  {
+   "type": "breakpoint",
+   "group": "custom",
+   "label": "Breakpoint",
+   "summary": "Pause here while testing",
+   "fields": [],
+   "timeout": false
+  }
+ ],
+ "operators": {
+  "value": [
+   [
+    "eq",
+    "equals"
+   ],
+   [
+    "ne",
+    "doesn't equal"
+   ],
+   [
+    "gt",
+    "is greater than"
+   ],
+   [
+    "ge",
+    "is at least"
+   ],
+   [
+    "lt",
+    "is less than"
+   ],
+   [
+    "le",
+    "is at most"
+   ],
+   [
+    "contains",
+    "contains"
+   ],
+   [
+    "not_contains",
+    "doesn't contain"
+   ],
+   [
+    "starts",
+    "starts with"
+   ],
+   [
+    "ends",
+    "ends with"
+   ],
+   [
+    "matches",
+    "matches pattern"
+   ],
+   [
+    "in",
+    "is one of"
+   ],
+   [
+    "empty",
+    "is empty"
+   ],
+   [
+    "not_empty",
+    "isn't empty"
+   ],
+   [
+    "true",
+    "is true"
+   ],
+   [
+    "false",
+    "is false"
+   ]
+  ],
+  "element": [
+   [
+    "exists",
+    "exists"
+   ],
+   [
+    "missing",
+    "doesn't exist"
+   ],
+   [
+    "visible",
+    "is visible"
+   ],
+   [
+    "hidden",
+    "is hidden"
+   ],
+   [
+    "enabled",
+    "can be used"
+   ],
+   [
+    "checked",
+    "is checked"
+   ],
+   [
+    "has_text",
+    "has text"
+   ]
+  ],
+  "page": [
+   [
+    "url_contains",
+    "address contains"
+   ],
+   [
+    "url_matches",
+    "address matches pattern"
+   ],
+   [
+    "page_has",
+    "page shows text"
+   ],
+   [
+    "page_lacks",
+    "page doesn't show text"
+   ]
+  ],
+  "unary": [
+   "empty",
+   "not_empty",
+   "true",
+   "false",
+   "exists",
+   "missing",
+   "visible",
+   "hidden",
+   "enabled",
+   "checked"
+  ]
+ }
+}

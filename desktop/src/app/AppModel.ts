@@ -1,0 +1,996 @@
+// Port of MasqUI/AppModel.swift: the state the window shows, what the core holds, and everything the menus and pages
+// do with profiles, groups, Settings and the questions about unsaved changes. Also `createApp`, which builds the
+// observable model the views use (Swift's `Launch` in MasqApp.swift), and `commitEditing`.
+//
+// Swift's `@Observable` class is a plain class here, wrapped by `observable()` (store.ts): views call `useStore()`
+// and then read and assign the model directly. Swift nil is `undefined`. Sets are replaced, never changed in place.
+import type { Backend, CoreEvent } from "../backend";
+import { ref, observable } from "../store";
+import { API } from "../kit/api";
+import { cloneJSON, asArray, asBool, asNumber, member, type JSONValue } from "../kit/json";
+import { deepEqual, errorText, hasProxySession, keyUsage, clearcoteUsage, plural, updateNotice, withNewProxySession, type KeyUsage } from "../kit/format";
+import {
+  browserStateIsActive, engineName, engineScreenFromSeed, profileFields, seedValid, transparentProxyValid, warmupIsOpen,
+  type AppSettings, type Engine, type EngineInfo, type Profile, type ProfileFields, type ProfileGroup, type RuntimeInfo,
+  type StatusInfo, type SyncState, type Warmup,
+} from "../kit/models";
+import { flowIsScraper } from "../kit/scraper";
+import { FlowModel } from "./FlowModel";
+
+/** Ends typing in the page, so what was typed counts before it is saved or left. (In Swift a number field took what
+ *  was typed only on Return or when it lost the keyboard; here fields commit as they are typed, so this only takes
+ *  the keyboard away from the field, as Swift did.) */
+export function commitEditing(): void {
+  if (typeof document === "undefined") return;
+  const el = document.activeElement;
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el instanceof HTMLElement && el.isContentEditable)) el.blur();
+}
+
+/** What the sidebar can show. `settings` is new: Settings was a window of its own in the Swift app and is a page of the
+ *  main window here, shown by the sidebar's Settings row (`app.show({ kind: "settings" })`). */
+export type SidebarItem =
+  | { kind: "all" }
+  | { kind: "running" }
+  | { kind: "warming" }
+  | { kind: "ungrouped" }
+  | { kind: "group"; id: string }
+  | { kind: "flows" }
+  | { kind: "scrapers" }
+  | { kind: "settings" };
+
+/** Swift `==` on SidebarItem. */
+export function sameSidebarItem(a: SidebarItem, b: SidebarItem): boolean {
+  return a.kind === b.kind && (a.kind !== "group" || a.id === (b as { id: string }).id);
+}
+
+export type EditorTab = "identity" | "network" | "hardware" | "behavior" | "compatibility" | "extensions" | "warmup" | "data";
+/** Swift `EditorTab.allCases`. */
+export const editorTabCases: EditorTab[] = ["identity", "network", "hardware", "behavior", "compatibility", "extensions", "warmup", "data"];
+
+/** Swift `tab.label`. */
+export function editorTabLabel(t: EditorTab): string {
+  return t === "warmup" ? "Warm-up" : t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** The tab a profile setting is on, by its name on the wire (Swift `EditorTab.of(_:)`). */
+export function editorTabOf(key: string): EditorTab {
+  switch (key) {
+    case "proxy": case "timezone": case "locale": case "geoip": return "network";
+    case "screen_w": case "screen_h": case "gpu_mode": case "gpu_vendor": case "gpu_renderer": return "hardware";
+    case "humanize": case "human_preset": case "auto_launch": case "capture_preview": case "restore_tabs": case "start_urls": return "behavior";
+    case "allow_3p_cookies": case "transparent_proxy": case "portable_cookies": case "search_engine": return "compatibility";
+    case "extension_paths": case "launch_args": return "extensions";
+    default: return "identity";
+  }
+}
+
+/** The sheets over the main window (Swift `enum Sheet`). `group` without a group is a new one. */
+export type Sheet =
+  | { kind: "clear"; ids: string[] }
+  | { kind: "bulkCreate" }
+  | { kind: "group"; group?: ProfileGroup }
+  | { kind: "warmup"; ids: string[] }
+  | { kind: "sync"; ids: string[] }
+  | { kind: "proxy"; ids: string[] };
+
+/** Swift `sheet.id`. */
+export function sheetId(s: Sheet): string {
+  switch (s.kind) {
+    case "clear": return "clear";
+    case "bulkCreate": return "bulk";
+    case "group": return `group-${s.group?.id ?? "new"}`;
+    case "warmup": return "warmup";
+    case "sync": return "sync";
+    case "proxy": return "proxy";
+  }
+}
+
+/** Browsers this computer can have but doesn't yet, downloading: on a new computer's first start the AliasMode
+ *  engines, and CloakBrowser or Clearcote once its license key is in. `done` of `total` bytes. */
+export interface FirstSetup {
+  done: number;
+  total: number;
+  /** A server gave no size ahead, so `total` is partly a guess. */
+  estimated: boolean;
+  labels: string[];
+  /** Why the download stopped, once it has. */
+  error?: string;
+}
+
+/** The order the profile list is in, when it isn't the order they were made in. */
+export interface ProfileSort {
+  key: "name" | "launched";
+  ascending: boolean;
+}
+
+export interface Notice {
+  readonly id: string;
+  text: string;
+  isError: boolean;
+}
+
+/** The editable copy of the selected profile. `base` is what's saved. Views edit `fields` through
+ *  `app.setField(key, value)` or `app.editFields(f => …)`, which also clear the save error. */
+export class ProfileDraft {
+  id: string;
+  base: ProfileFields;
+  fields: ProfileFields;
+
+  constructor(id: string, base: ProfileFields, fields: ProfileFields) {
+    this.id = id;
+    this.base = profileFields(base);
+    this.fields = profileFields(fields);
+  }
+
+  get isDirty(): boolean {
+    return !deepEqual(this.fields, this.base);
+  }
+
+  /** The settings that differ from what's saved, by their names on the wire. */
+  get changed(): string[] {
+    if (!this.isDirty) return [];
+    const a = this.fields as unknown as Record<string, unknown>, b = this.base as unknown as Record<string, unknown>;
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+    return [...keys].filter((k) => !deepEqual(a[k], b[k])).sort();
+  }
+
+  /** Takes on a newer saved profile. Settings the user hasn't touched follow it (a bulk "move to group", a tag a
+   *  warm-up added); edited ones keep the user's value. */
+  follow(saved: ProfileFields): void {
+    const now = profileFields(saved);
+    if (deepEqual(now, this.base)) return;
+    const was = this.base as unknown as Record<string, unknown>, next = now as unknown as Record<string, unknown>;
+    const mine = profileFields(this.fields) as unknown as Record<string, unknown>;
+    for (const key of new Set([...Object.keys(was), ...Object.keys(next)])) {
+      if (!deepEqual(mine[key], was[key])) continue;
+      if (next[key] === undefined) delete mine[key];
+      else mine[key] = cloneJSON(next[key]);
+    }
+    this.base = now;
+    this.fields = mine as unknown as ProfileFields;
+  }
+}
+
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+export class AppModel {
+  readonly api: API;
+  readonly flows: FlowModel;
+
+  // What the core holds.
+  profiles: Profile[] = [];
+  groups: ProfileGroup[] = [];
+  statuses: Record<string, StatusInfo> = {};
+  warmups: Record<string, Warmup> = {};
+  sync: SyncState | undefined = undefined;
+  info: RuntimeInfo | undefined = undefined;
+  infoLoaded = false;
+  /** Why the browser and key check couldn't be done, if it couldn't. */
+  infoError: string | undefined = undefined;
+  enginesError: string | undefined = undefined;
+  clearcoteKeyCount = 0;
+  engines: Record<string, EngineInfo> = {};
+  installing: Engine | undefined = undefined;
+  loaded = false;
+  /** Why the profiles couldn't be read, while they can't: the list then says so, instead of looking like an
+   *  account with no profiles in it. */
+  loadError: string | undefined = undefined;
+  coreStopped = false;
+  /** Why the core ended, when it said. */
+  coreStoppedWhy: string | undefined = undefined;
+  /** Set while a new computer's first start downloads the browsers; the window shows the wait instead of the app. */
+  firstSetup: FirstSetup | undefined = undefined;
+  /** The core is downloading for `firstSetup`, so its progress counts. A report that arrives after the answer doesn't. */
+  private settingUp = false;
+  /** Settings gained a key while a download ran, so look again once it's done. */
+  private setupAgain = false;
+
+  // What the window shows.
+  sidebar: SidebarItem = { kind: "all" };
+  /** The profile whose settings are open. */
+  open: string | undefined = undefined;
+  /** The rows ticked in the list. Replace it (`app.selection = new Set(...)`); a Set isn't watched in place. */
+  selection: Set<string> = new Set();
+  search = "";
+  /** Set to put the cursor in the search field; the field clears it once it has. */
+  searching = false;
+  sort: ProfileSort | undefined = undefined;
+  tab: EditorTab = "identity";
+  sheet: Sheet | undefined = undefined;
+  deleting: string[] | undefined = undefined;
+  /** The profiles the user is being asked about giving new fingerprint seeds. */
+  reseeding: string[] | undefined = undefined;
+  notice: Notice | undefined = undefined;
+  /** What to do once the user has decided about unsaved changes ("Save changes to “…”?"). */
+  pending: (() => void) | undefined = undefined;
+  /** Set to put the cursor in the name field of a profile, flow or scraper just made; its page clears it once it has. */
+  focusName = false;
+
+  // The Settings page's edits, kept here so Save, Revert and the questions about unsaved changes reach them.
+  settingsDraft: AppSettings | undefined = undefined;
+  settingsSaved: AppSettings | undefined = undefined;
+  settingsError: string | undefined = undefined;
+  savingSettings = false;
+  /** What to do once the user has decided about unsaved settings ("Save changes to Settings?"): leaving the page,
+   *  closing the window, quitting. */
+  settingsPending: (() => void) | undefined = undefined;
+
+  private lastTicked: string | undefined = undefined;
+  draft: ProfileDraft | undefined = undefined;
+  saving = false;
+  saveError: string | undefined = undefined;
+  private shownUpdate = false;
+  private stopEvents: (() => void) | undefined = undefined;
+
+  constructor(api: API) {
+    this.api = ref(api);
+    this.flows = new FlowModel(this.api);
+  }
+
+  get settingsDirty(): boolean {
+    return this.settingsDraft !== undefined && !deepEqual(this.settingsDraft, this.settingsSaved);
+  }
+  /** The Settings page is the one showing: Save and Revert mean its edits. (A stored flag set by the Settings window
+   *  in Swift; here it follows the sidebar, so don't assign it.) */
+  get settingsInFront(): boolean {
+    return this.sidebar.kind === "settings";
+  }
+
+  // MARK: Start
+
+  /** Loads everything and starts listening to the core. Resolves when the first load is done. */
+  async start(): Promise<void> {
+    this.stopEvents?.();
+    this.stopEvents = this.api.backend.onEvent((e) => this.handle(e));
+    void this.prepare();
+    await this.loadProfiles();
+    this.loaded = true;
+    void this.loadInfo();
+    void this.loadEngines();
+    await this.attempt(async () => {
+      const list = await this.api.statuses();
+      const statuses: Record<string, StatusInfo> = {};
+      for (const s of list) statuses[s.id] = s;
+      this.statuses = statuses;
+      await this.loadWarmups();
+      this.sync = await this.api.syncState();
+    });
+    await this.flows.load();
+    try {
+      this.showUpdate(await this.api.browserUpdates());
+    } catch {
+      // Swift: try? — no notice when the check itself can't be asked.
+    }
+  }
+
+  private handle(event: CoreEvent): void {
+    const payload = event.payload as JSONValue;
+    switch (event.name) {
+      case "profile-status": {
+        const s = payload as unknown as StatusInfo;
+        if (!s || typeof s.id !== "string") return;
+        this.statuses = { ...this.statuses, [s.id]: s };
+        if (s.status === "error" && s.error) this.notify(s.error, true);
+        if (s.status === "running") void this.attempt(() => this.reload()); // its "last launched" changed
+        break;
+      }
+      case "warmup-changed":
+        void this.attempt(() => this.loadWarmups());
+        break;
+      case "profiles-changed":
+        void this.attempt(() => this.reload()); // the core changed one itself (a warm-up's tag)
+        break;
+      case "sync-changed":
+        this.sync = payload === null || payload === undefined ? undefined : (payload as unknown as SyncState);
+        break;
+      case "browsers-updated":
+        this.showUpdate(payload);
+        break;
+      case "setup-progress": {
+        const total = asNumber(member(payload, "total"));
+        if (this.settingUp && total !== undefined && total > 0) {
+          this.firstSetup = {
+            done: asNumber(member(payload, "done")) ?? 0,
+            total,
+            estimated: asBool(member(payload, "estimated")) ?? false,
+            labels: (asArray(member(payload, "labels")) ?? []).filter((x): x is string => typeof x === "string"),
+          };
+        }
+        break;
+      }
+      case "core-exit":
+        this.coreStopped = true;
+        if (typeof payload === "string" && payload !== "") this.coreStoppedWhy = payload;
+        break;
+      default:
+        this.flows.handle(event);
+    }
+  }
+
+  /** Downloads the browsers this computer is missing, showing the wait while it does: at every start (a new
+   *  computer's first, or one after a download stopped), after a license key is saved, and for Try Again. When
+   *  nothing is missing the core answers at once and nothing shows. */
+  async prepare(): Promise<void> {
+    if (this.settingUp) {
+      this.setupAgain = true;
+      return;
+    }
+    this.settingUp = true;
+    try {
+      if (this.firstSetup) this.firstSetup.error = undefined;
+      try {
+        await this.api.setup();
+        this.settingUp = false;
+        if (this.firstSetup) {
+          this.firstSetup = undefined;
+          this.notify("The browsers are ready");
+          await this.loadEngines();
+        }
+      } catch (e) {
+        this.settingUp = false;
+        if (this.firstSetup) this.firstSetup.error = errorText(e);
+        else this.notify(`Couldn't download the browsers: ${errorText(e)}`, true);
+      }
+    } finally {
+      if (this.setupAgain && this.firstSetup?.error === undefined) {
+        this.setupAgain = false;
+        void this.prepare();
+      }
+    }
+  }
+
+  /** Browsers update themselves at every start; say what changed, once. */
+  private showUpdate(updates: JSONValue): void {
+    if (this.shownUpdate || updates === null || updates === undefined) return;
+    this.shownUpdate = true;
+    const n = updateNotice(updates);
+    if (n) this.notify(n.text, n.isError);
+    void (async () => {
+      await this.loadInfo();
+      await this.loadEngines();
+    })();
+  }
+
+  // MARK: Notices and errors
+
+  /** Shows a notice at the bottom of the window: 3 seconds, or 8 for an error. */
+  notify(text: string, error = false): void {
+    const n: Notice = { id: crypto.randomUUID(), text, isError: error };
+    this.notice = n;
+    setTimeout(() => {
+      if (this.notice?.id === n.id) this.notice = undefined;
+    }, error ? 8000 : 3000);
+  }
+
+  /** Runs a request and shows what went wrong, if anything did. Resolves to whether it worked. */
+  async attempt(work: () => Promise<void>): Promise<boolean> {
+    try {
+      await work();
+      return true;
+    } catch (e) {
+      this.notify(errorText(e), true);
+      return false;
+    }
+  }
+
+  /** `attempt` without waiting for it. */
+  run(work: () => Promise<void>): void {
+    void this.attempt(work);
+  }
+
+  // MARK: Loading
+
+  /** The first read of the profiles, and Try Again after one that failed. */
+  async loadProfiles(): Promise<void> {
+    try {
+      await this.reload();
+    } catch (e) {
+      this.loadError = errorText(e);
+    }
+  }
+
+  async reload(): Promise<void> {
+    const [ps, gs] = await Promise.all([this.api.listProfiles(), this.api.listGroups()]);
+    this.loadError = undefined;
+    this.profiles = ps;
+    this.groups = gs;
+    const known = new Set(ps.map((p) => p.id));
+    this.selection = new Set([...this.selection].filter((id) => known.has(id)));
+    if (this.open !== undefined && !known.has(this.open)) this.open = undefined;
+    this.syncDraft();
+  }
+
+  async loadInfo(): Promise<void> {
+    try {
+      this.info = await this.api.runtimeInfo();
+      this.infoError = undefined;
+    } catch (e) {
+      this.info = undefined;
+      this.infoError = errorText(e);
+    }
+    this.infoLoaded = true;
+    try {
+      const s = await this.api.getSettings();
+      this.clearcoteKeyCount = s.clearcote_keys.length;
+    } catch {
+      // Swift: try?
+    }
+  }
+
+  async loadWarmups(): Promise<void> {
+    const list = await this.api.listWarmups();
+    const out: Record<string, Warmup> = {};
+    for (const w of list) out[w.profile_id] = w;
+    this.warmups = out;
+  }
+
+  async loadEngines(): Promise<void> {
+    try {
+      this.engines = await this.api.listEngines();
+      this.enginesError = undefined;
+    } catch (e) {
+      this.enginesError = errorText(e);
+    }
+  }
+
+  /** The only screen sizes a browser can show to sites, or undefined when it takes any. AliasMode Firefox copies real
+   *  computers, so its runner reports the sizes those have; the list changes when that data is updated. */
+  screenSizes(engine: Engine): number[][] | undefined {
+    return this.engines[engine]?.screens ?? undefined;
+  }
+  /** Whether the profile's browser can show its screen size. Where it can't, sites see a screen the browser picked itself. */
+  screenFits(f: ProfileFields): boolean {
+    const sizes = this.screenSizes(f.engine);
+    return engineScreenFromSeed(f.engine) || sizes === undefined || sizes.some((s) => s[0] === f.screen_w && s[1] === f.screen_h);
+  }
+
+  install(engine: Engine): void {
+    this.installing = engine;
+    void (async () => {
+      if (await this.attempt(() => this.api.installEngine(engine))) this.notify(`${engineName(engine)} is ready`);
+      this.installing = undefined;
+      await this.loadEngines();
+    })();
+  }
+
+  // MARK: What's selected
+
+  /** The profile being edited. */
+  get selected(): Profile | undefined {
+    return this.open !== undefined ? this.profile(this.open) : undefined;
+  }
+  /** The profiles a menu command acts on: the open one, or the ticked rows the list shows. */
+  get targets(): string[] {
+    return this.open !== undefined ? [this.open] : this.ticked;
+  }
+  /** The ticked rows the list shows now: one ticked and then hidden (it stopped, a search left it out) isn't acted on. */
+  get ticked(): string[] {
+    return this.visible.map((p) => p.id).filter((id) => this.selection.has(id));
+  }
+  /** The profile whose settings "Create Several" can copy: the open one, or the only ticked row. */
+  get template(): Profile | undefined {
+    return this.selected ?? (this.selection.size === 1 ? this.profile([...this.selection][0]) : undefined);
+  }
+  profile(id: string): Profile | undefined {
+    return this.profiles.find((p) => p.id === id);
+  }
+  /** Swift `profiles(_ ids:)` (renamed: `profiles` is the list itself here). */
+  profilesWith(ids: string[]): Profile[] {
+    return this.profiles.filter((p) => ids.includes(p.id));
+  }
+  name(id: string): string {
+    return this.profile(id)?.name ?? id;
+  }
+  group(id: string | null | undefined): ProfileGroup | undefined {
+    return this.groups.find((g) => g.id === id);
+  }
+
+  get runningIds(): Set<string> {
+    return new Set(Object.values(this.statuses).filter((s) => browserStateIsActive(s.status)).map((s) => s.id));
+  }
+  get warmingIds(): Set<string> {
+    return new Set(Object.values(this.warmups).filter(warmupIsOpen).map((w) => w.profile_id));
+  }
+  isActive(id: string): boolean {
+    const s = this.statuses[id];
+    return s !== undefined && browserStateIsActive(s.status);
+  }
+
+  count(item: SidebarItem): number {
+    switch (item.kind) {
+      case "all": return this.profiles.length;
+      case "running": return this.runningIds.size;
+      case "warming": return this.warmingIds.size;
+      case "ungrouped": return this.profiles.filter((p) => p.group_id == null).length;
+      case "group": return this.profiles.filter((p) => p.group_id === item.id).length;
+      case "flows": return this.flows.plainFlows.length;
+      case "scrapers": return this.flows.scrapers.length;
+      case "settings": return 0;
+    }
+  }
+
+  get listTitle(): string {
+    const s = this.sidebar;
+    switch (s.kind) {
+      case "all": return "All profiles";
+      case "running": return "Running";
+      case "warming": return "Warming up";
+      case "ungrouped": return "Ungrouped";
+      case "group": return this.group(s.id)?.name ?? "Group";
+      case "flows": return "Flows";
+      case "scrapers": return "Scrapers";
+      case "settings": return "Settings";
+    }
+  }
+
+  /** The profiles the list shows: the sidebar's choice, narrowed by the search, in the chosen order. */
+  get visible(): Profile[] {
+    const q = this.search.trim().toLowerCase();
+    const running = this.runningIds, warming = this.warmingIds;
+    const side = this.sidebar;
+    const shown = this.profiles.filter((p) => {
+      if (side.kind === "running" && !running.has(p.id)) return false;
+      if (side.kind === "warming" && !warming.has(p.id)) return false;
+      if (side.kind === "ungrouped" && p.group_id != null) return false;
+      if (side.kind === "group" && p.group_id !== side.id) return false;
+      if (q === "") return true;
+      return p.name.toLowerCase().includes(q) || p.proxy.toLowerCase().includes(q) || p.notes.toLowerCase().includes(q) || p.tags.some((t) => t.tag.toLowerCase().includes(q));
+    });
+    const sort = this.sort;
+    if (!sort) return shown;
+    const sorted = sort.key === "name"
+      ? [...shown].sort((a, b) => collator.compare(a.name, b.name))
+      : [...shown].sort((a, b) => ((a.last_launched_at ?? "") < (b.last_launched_at ?? "") ? -1 : (a.last_launched_at ?? "") > (b.last_launched_at ?? "") ? 1 : 0));
+    return sort.ascending ? sorted : sorted.reverse();
+  }
+
+  /** A click on a column's heading: sort by it, then the other way, then back to the order profiles were made in.
+   *  (Swift `sort(by:)`, renamed: `sort` is the order itself here.) */
+  sortBy(key: ProfileSort["key"]): void {
+    if (this.sort?.key !== key) this.sort = { key, ascending: key === "name" };
+    else if (this.sort.ascending === (key === "name")) this.sort = { key, ascending: !this.sort.ascending };
+    else this.sort = undefined;
+  }
+
+  /** Keeps the draft in step with the selected profile as saved. */
+  private syncDraft(): void {
+    const p = this.selected;
+    if (!p) {
+      this.draft = undefined;
+      return;
+    }
+    if (this.draft?.id === p.id) this.draft.follow(profileFields(p));
+    else this.draft = new ProfileDraft(p.id, profileFields(p), profileFields(p));
+  }
+
+  // MARK: Unsaved changes
+
+  /** The Automations side of the window is showing (flows or scrapers), not profiles. */
+  get inAutomations(): boolean {
+    return this.sidebar.kind === "flows" || this.sidebar.kind === "scrapers";
+  }
+  /** Whichever editor is showing has edits that aren't saved. (The Settings page's are `settingsDirty`.) */
+  get dirty(): boolean {
+    return this.inAutomations ? this.flows.dirty : this.draft?.isDirty === true;
+  }
+  get dirtyName(): string {
+    const name = this.inAutomations ? this.flows.draft?.name : this.draft?.fields.name;
+    if (name !== undefined && name.trim() !== "") return name;
+    return this.inAutomations ? (this.flows.draft && flowIsScraper(this.flows.draft) ? "Untitled scraper" : "Untitled flow") : "Untitled profile";
+  }
+
+  /** Runs `action` now, or after the user decides what to do with unsaved changes: the Settings page's (asked with
+   *  `settingsPending`, as the Settings window asked when it closed) or the open profile's or flow's (`pending`). */
+  guarded(action: () => void): void {
+    commitEditing();
+    if (this.settingsInFront && this.settingsDirty) this.settingsPending = action;
+    else if (this.dirty) this.pending = action;
+    else action();
+  }
+
+  /** Save and Revert mean the page in front: Settings, or the profile or flow open. */
+  async saveCurrent(): Promise<boolean> {
+    if (this.settingsInFront) return this.saveSettings();
+    return this.inAutomations ? this.flows.save() : this.save();
+  }
+  discardCurrent(): void {
+    if (this.settingsInFront) this.revertSettings();
+    else if (this.inAutomations) this.flows.discard();
+    else this.discard();
+  }
+
+  /** Whether the window may close (or the app quit) now; with unsaved changes it asks first, and `closeAnyway`
+   *  runs once the question is answered. With the core gone nothing can be saved, so there is nothing to ask.
+   *  For native.ts `guardClose` (Swift's CloseGuard and applicationShouldTerminate). */
+  shouldClose(closeAnyway: () => void): boolean {
+    if (this.coreStopped) return true;
+    commitEditing();
+    if (this.settingsDirty) {
+      if (!this.settingsInFront) this.sidebar = { kind: "settings" };
+      this.settingsPending = closeAnyway;
+      return false;
+    }
+    if (this.dirty) {
+      this.pending = closeAnyway;
+      return false;
+    }
+    return true;
+  }
+
+  // MARK: Settings
+
+  private loadingSettings = false;
+
+  /** What is stored. Unsaved edits are kept. Call it when the Settings page shows. */
+  async loadSettings(): Promise<void> {
+    if (this.settingsDirty || this.loadingSettings) return; // (the sidebar and the page both ask as it opens)
+    this.loadingSettings = true;
+    try {
+      const s = await this.api.getSettings();
+      if (this.settingsDirty) return; // edited while the answer was on its way: the edit stays
+      this.settingsDraft = cloneJSON(s);
+      this.settingsSaved = s;
+      this.settingsError = undefined;
+    } catch (e) {
+      this.settingsError = errorText(e);
+    } finally {
+      this.loadingSettings = false;
+    }
+  }
+
+  async saveSettings(): Promise<boolean> {
+    commitEditing();
+    const s = this.settingsDraft;
+    if (!s || !this.settingsDirty) return true;
+    this.savingSettings = true;
+    try {
+      const before = this.settingsSaved;
+      const kept = await this.api.saveSettings(s);
+      const newKey = (now: string[], was: string[] | undefined) => now.some((k) => !(was ?? []).includes(k));
+      if (newKey(kept.license_keys, before?.license_keys) || newKey(kept.clearcote_keys, before?.clearcote_keys)) {
+        void this.prepare(); // a new key: its browser downloads now, not at its first launch
+      }
+      this.settingsDraft = cloneJSON(kept);
+      this.settingsSaved = kept;
+      this.settingsError = undefined;
+      await this.loadInfo();
+      this.notify("Settings saved");
+      return true;
+    } catch (e) {
+      this.settingsError = errorText(e);
+      // The core stores the settings before it starts the API on its port: a port it couldn't use doesn't mean
+      // nothing was kept. Show what is stored now (the edits stay on the page), and the keys as they are.
+      try {
+        this.settingsSaved = await this.api.getSettings();
+      } catch {
+        // Swift: try?
+      }
+      await this.loadInfo();
+      return false;
+    } finally {
+      this.savingSettings = false;
+    }
+  }
+
+  revertSettings(): void {
+    this.settingsDraft = this.settingsSaved ? cloneJSON(this.settingsSaved) : undefined;
+    this.settingsError = undefined;
+  }
+
+  /** Opens a profile's settings. */
+  openProfile(id: string): void {
+    if (id === this.open) return;
+    this.guarded(() => {
+      this.saveError = undefined;
+      if (this.inAutomations || this.settingsInFront) this.sidebar = { kind: "all" };
+      this.open = id;
+      this.tab = "identity";
+      this.syncDraft();
+    });
+  }
+
+  /** Goes back from a profile's settings to the list. */
+  closeProfile(): void {
+    this.guarded(() => {
+      this.saveError = undefined;
+      this.open = undefined;
+      this.syncDraft();
+    });
+  }
+
+  /** A choice in the sidebar: shows that list (or the Settings page), leaving whatever profile or flow was open. */
+  show(item: SidebarItem): void {
+    if (sameSidebarItem(item, this.sidebar) && this.open === undefined && this.flows.selectedID === undefined) return;
+    this.guarded(() => {
+      this.flows.leave();
+      if (!sameSidebarItem(item, this.sidebar)) this.selection = new Set();
+      this.sidebar = item;
+      this.saveError = undefined;
+      this.open = undefined;
+      this.syncDraft();
+      if (item.kind === "settings") void this.loadSettings();
+    });
+  }
+
+  /** Ticks or unticks a row. With `range` (Shift), every row between this one and the last one ticked follows it. */
+  tick(id: string, range = false): void {
+    const ids = this.visible.map((p) => p.id);
+    const on = !this.selection.has(id);
+    const next = new Set(this.selection);
+    const last = this.lastTicked;
+    const a = last !== undefined ? ids.indexOf(last) : -1, b = ids.indexOf(id);
+    if (range && a >= 0 && b >= 0) {
+      for (const other of ids.slice(Math.min(a, b), Math.max(a, b) + 1)) {
+        if (on) next.add(other);
+        else next.delete(other);
+      }
+    } else if (on) next.add(id);
+    else next.delete(id);
+    this.selection = next;
+    this.lastTicked = id;
+  }
+
+  // MARK: Editing a profile
+
+  /** The open profile's fields as edited (Swift's `fields` binding, read side). Change them with setField/editFields. */
+  get fields(): ProfileFields | undefined {
+    return this.draft?.fields;
+  }
+  /** One setting of the open profile, as typed (Swift `$fields.name = …`). */
+  setField<K extends keyof ProfileFields>(key: K, value: ProfileFields[K]): void {
+    if (!this.draft) return;
+    if (value === undefined || value === null) delete (this.draft.fields as unknown as Record<string, unknown>)[key];
+    else this.draft.fields[key] = cloneJSON(value);
+    this.saveError = undefined;
+  }
+  /** Several settings at once: `change` gets the draft's fields to change in place. */
+  editFields(change: (f: ProfileFields) => void): void {
+    if (!this.draft) return;
+    const next = profileFields(this.draft.fields);
+    change(next);
+    this.draft.fields = profileFields(next);
+    this.saveError = undefined;
+  }
+
+  async save(): Promise<boolean> {
+    commitEditing();
+    const d = this.draft;
+    if (!d || !d.isDirty) return true;
+    if (!seedValid(d.fields)) {
+      this.tab = "identity";
+      this.saveError = "The fingerprint seed must be from 10000 to 99999.";
+      return false;
+    }
+    if (!transparentProxyValid(d.fields)) {
+      this.tab = "compatibility";
+      this.saveError = "Transparent proxy needs an http:// proxy with a username and password.";
+      return false;
+    }
+    if (d.fields.name.trim() === "") {
+      this.tab = "identity";
+      this.saveError = "Give the profile a name.";
+      return false;
+    }
+    this.saving = true;
+    try {
+      const p = await this.api.updateProfile(d.id, d.fields);
+      this.profiles = this.profiles.map((x) => (x.id === p.id ? p : x));
+      if (this.draft?.id === p.id) this.draft = new ProfileDraft(p.id, profileFields(p), profileFields(p));
+      this.saveError = undefined;
+      this.notify("Changes saved");
+      return true;
+    } catch (e) {
+      this.saveError = errorText(e);
+      // The core's word on a setting goes with the tab that setting is on.
+      const why = this.saveError;
+      if (why.toLowerCase().includes("proxy")) this.tab = "network";
+      else if (why.includes("Screen resolution")) this.tab = "hardware";
+      return false;
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  discard(): void {
+    if (this.draft) this.draft.fields = profileFields(this.draft.base);
+    this.saveError = undefined;
+  }
+
+  // MARK: License keys
+
+  get keys(): KeyUsage | undefined {
+    return keyUsage(this.info, this.statuses);
+  }
+  get clearcoteKeys(): KeyUsage | undefined {
+    return clearcoteUsage(this.info, this.statuses, this.profiles);
+  }
+
+  /** Why a profile on this engine can't launch right now, if it can't. */
+  launchBlocked(engine: Engine): string | undefined {
+    return this.launchBlock(engine)?.why;
+  }
+  /** The same, in a button's few words. */
+  launchBlockedLabel(engine: Engine): string | undefined {
+    return this.launchBlock(engine)?.label;
+  }
+
+  private launchBlock(engine: Engine): { label: string; why: string } | undefined {
+    switch (engine) {
+      case "cloak": {
+        const k = this.keys;
+        if (!k || k.free !== 0) return undefined;
+        return k.valid === 0
+          ? { label: "No Valid Key", why: "None of your license keys are valid. Check them in Settings." }
+          : { label: "No Free Key", why: `All ${plural(k.valid, "license key")} are in use. Stop a profile to launch another.` };
+      }
+      case "clearcote": {
+        if (this.clearcoteKeyCount === 0) return { label: "Needs a Key", why: "Add a Clearcote license key in Settings to launch Clearcote profiles." };
+        const k = this.clearcoteKeys;
+        if (!k) return undefined;
+        if (k.valid === 0) return { label: "No Valid Key", why: "None of your Clearcote keys are valid. Check them in Settings." };
+        if (k.free === 0) {
+          return {
+            label: "No Free Seat",
+            why: `All ${k.valid} Clearcote key${k.valid === 1 ? " is" : "s are"} in use. Stop a Clearcote profile to launch another, or add a key in Settings.`,
+          };
+        }
+        return undefined;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  // MARK: Browsers
+
+  async launch(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    let errors: { id: string; error: string }[];
+    try {
+      errors = await this.api.start(ids);
+    } catch (e) {
+      this.notify(errorText(e), true);
+      return;
+    }
+    if (errors.length === 0) return;
+    // Group identical reasons ("All 4 license keys are in use") instead of repeating them per profile.
+    const byReason: { reason: string; names: string[] }[] = [];
+    for (const { id, error } of errors) {
+      const hit = byReason.find((r) => r.reason === error);
+      if (hit) hit.names.push(this.name(id));
+      else byReason.push({ reason: error, names: [this.name(id)] });
+    }
+    const started = ids.length - errors.length;
+    const lines = byReason.map((r) => (r.names.length === 1 ? `${r.names[0]}: ${r.reason}` : `${r.names.length} profiles didn't launch: ${r.reason}`));
+    this.notify((started > 0 && ids.length > 1 ? `Launched ${started} of ${ids.length}.\n` : "") + lines.join("\n"), true);
+    if (errors.some((e) => e.error.includes("license key"))) await this.loadInfo();
+  }
+
+  /** Saves the open profile first if it has edits, then launches it. */
+  async launchSelected(): Promise<void> {
+    const p = this.selected;
+    if (!p) return;
+    if (this.draft?.isDirty === true && !(await this.save())) return;
+    await this.launch([p.id]);
+  }
+
+  stop(ids: string[]): void {
+    this.run(() => this.api.stop(ids));
+  }
+  stopAll(): void {
+    this.run(() => this.api.stopAll());
+  }
+
+  // MARK: Making and removing profiles
+
+  createProfile(): void {
+    this.guarded(() => {
+      this.run(async () => {
+        const fields = await this.api.defaultProfile();
+        fields.name = `Profile ${this.profiles.length + 1}`;
+        if (this.sidebar.kind === "group") fields.group_id = this.sidebar.id;
+        const p = await this.api.createProfile(fields);
+        this.profiles = [...this.profiles, p];
+        const k = this.sidebar.kind;
+        if (k === "running" || k === "warming" || k === "settings" || this.inAutomations) this.sidebar = { kind: "all" };
+        this.flows.leave();
+        this.search = "";
+        this.open = p.id;
+        this.syncDraft();
+        this.tab = "identity";
+        this.focusName = true;
+      });
+    });
+  }
+
+  clone(id: string): void {
+    this.guarded(() => {
+      this.run(async () => {
+        const p = await this.api.cloneProfile(id);
+        this.profiles = [...this.profiles, p];
+        if (this.inAutomations || this.settingsInFront) this.sidebar = { kind: "all" };
+        this.flows.leave();
+        this.open = p.id;
+        this.tab = "identity";
+        this.syncDraft();
+        this.notify(`Created “${p.name}” with a new fingerprint`);
+      });
+    });
+  }
+
+  delete(ids: string[]): void {
+    this.run(async () => {
+      // They are deleted one by one, so one that fails may come after others already gone: the list shows what is
+      // left either way (reload also lets go of the open page and ticks of deleted ones).
+      let failure: unknown;
+      try {
+        await this.api.deleteProfiles(ids);
+      } catch (e) {
+        failure = e;
+      }
+      await this.reload();
+      if (failure !== undefined) throw failure;
+      this.notify(ids.length === 1 ? "Profile deleted" : `${ids.length} profiles deleted`);
+    });
+  }
+
+  /** Swift `move(_:toGroup:)`. */
+  move(ids: string[], groupId: string | undefined): void {
+    this.run(async () => {
+      await this.api.setGroup(ids, groupId);
+      await this.reload();
+      this.notify(`Moved ${plural(ids.length, "profile")}`);
+    });
+  }
+
+  /** Gives profiles new proxies, saved at once, and says `done`. Only offered from the list, where no profile has
+   *  unsaved edits open. */
+  async setProxies(proxies: { id: string; proxy: string }[], done: string): Promise<void> {
+    await this.api.setProxies(proxies);
+    await this.reload();
+    // A browser already open was started with the old proxy.
+    this.notify(proxies.some((p) => this.isActive(p.id)) ? `${done}. Open browsers use it from their next launch.` : done);
+  }
+
+  /** The profiles among these whose proxy login names a session, which is what a new session ID can be made for. */
+  withProxySession(ids: string[]): Profile[] {
+    return this.profilesWith(ids).filter((p) => hasProxySession(p.proxy));
+  }
+
+  /** A fresh session ID in the proxy of each of these profiles that has one, so its provider gives it a new exit IP. */
+  newProxySessions(ids: string[]): void {
+    const changed = this.withProxySession(ids).map((p) => ({ id: p.id, proxy: withNewProxySession(p.proxy) }));
+    if (changed.length === 0) {
+      this.notify(`No session ID to change: ${ids.length === 1 ? "this profile's proxy has" : "these profiles' proxies have"} none.`, true);
+      return;
+    }
+    const skipped = ids.length - changed.length;
+    this.run(() => this.setProxies(changed, `New session ID for ${plural(changed.length, "profile")}` + (skipped > 0 ? `; ${skipped} had none` : "")));
+  }
+
+  /** Gives each of these profiles a new fingerprint seed, saved at once. Only offered from the list, where no profile
+   *  has unsaved edits open. */
+  reseed(ids: string[]): void {
+    this.run(async () => {
+      await this.api.reseed(ids);
+      await this.reload();
+      this.notify(ids.length === 1 ? `“${this.name(ids[0])}” has a new seed` : `${ids.length} profiles have new seeds`);
+    });
+  }
+
+  /** Opens the sync sheet for these profiles, or says why it can't. */
+  startSync(ids: string[]): void {
+    if (ids.length < 2) this.notify("Select at least two profiles to synchronize.", true);
+    else if (this.sync !== undefined) this.notify("A sync is already running. Stop it first.", true);
+    else this.sheet = { kind: "sync", ids };
+  }
+}
+
+/** Builds the app's model over a backend, observable by the views, with its FlowModel (`app.flows`) in the same
+ *  observable tree. Call `app.start()` (without awaiting) once the first screen is up, as Swift's Launch did, and give
+ *  `guardClose` from native.ts `(closeAnyway) => app.shouldClose(closeAnyway)`. */
+export function createApp(backend: Backend): AppModel {
+  const app = observable(new AppModel(new API(backend)));
+  app.flows.connect(app);
+  return app;
+}

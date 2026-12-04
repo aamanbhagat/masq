@@ -1,0 +1,71 @@
+/* Warmup.swift: a profile's Warm-up tab and the sheet for several profiles. */
+
+.warmup-callout {
+  font-size: var(--font-callout);
+  color: var(--text2);
+}
+.warmup-oneline {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+/* The state, its controls, the day, the persona and the progress, one row of the panel. */
+.warmup-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.warmup-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.warmup-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.warmup-progress {
+  position: relative;
+  height: 5px;
+  margin-top: 2px;
+  border-radius: 3px;
+  background: var(--hover);
+  overflow: hidden;
+}
+.warmup-progress-fill {
+  height: 100%;
+  border-radius: 3px;
+}
+
+.warmup-session {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.warmup-session > span {
+  flex: none;
+}
+.warmup-session > span:last-child {
+  flex: 0 1 auto;
+}
+
+.warmup-entry {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+.warmup-entry > span {
+  flex: none;
+}
+.warmup-entry-what {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+}

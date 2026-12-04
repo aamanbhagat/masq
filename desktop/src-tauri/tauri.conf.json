@@ -1,0 +1,58 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Masq",
+  "mainBinaryName": "Masq",
+  "version": "0.4.0",
+  "identifier": "app.masq.manager",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Masq",
+        "width": 1400,
+        "height": 880,
+        "minWidth": 1100,
+        "minHeight": 640,
+        "center": true,
+        "dragDropEnabled": false,
+        "browserAcceleratorKeys": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "plugins": {
+    "opener": { "requireLiteralLeadingDot": false }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Productivity",
+    "shortDescription": "Browser profiles with their own fingerprints",
+    "copyright": "",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "externalBin": ["binaries/masq-core"],
+    "resources": { "../../build/sidecar-bundle/masq-runner/": "masq-runner/" },
+    "macOS": { "minimumSystemVersion": "13.0" },
+    "windows": { "nsis": { "installMode": "currentUser" } },
+    "linux": {
+      "deb": {
+        "depends": ["unzip", "zstd", "libnss3", "libgbm1", "libxkbcommon0", "libxcomposite1", "libxdamage1", "libxrandr2",
+                    "libasound2t64 | libasound2", "libatk-bridge2.0-0t64 | libatk-bridge2.0-0", "libcups2t64 | libcups2"]
+      },
+      "rpm": {
+        "depends": ["unzip", "zstd", "nss", "mesa-libgbm", "libxkbcommon", "libXcomposite", "libXdamage", "libXrandr",
+                    "alsa-lib", "at-spi2-atk", "cups-libs"]
+      },
+      "appimage": { "bundleMediaFramework": false }
+    }
+  }
+}

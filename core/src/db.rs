@@ -1,0 +1,107 @@
+//! SQLite store. Profile settings live in a JSON `data` column so new fields only
+//! need a serde default, not a schema migration.
+use anyhow::Result;
+use rusqlite::Connection;
+use std::path::Path;
+
+const MIGRATIONS: &[&str] = &[r#"
+    CREATE TABLE profiles (
+        id TEXT PRIMARY KEY,
+        data TEXT NOT NULL,
+        user_data_dir TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_launched_at TEXT
+    );
+    CREATE TABLE groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        color TEXT NOT NULL
+    );
+    CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+"#, r#"
+    CREATE TABLE warmups (
+        profile_id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+    );
+"#, r#"
+    CREATE TABLE flows (
+        id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+    );
+    CREATE TABLE flow_data (
+        flow_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (flow_id, profile_id)
+    );
+    CREATE TABLE schedules (
+        id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+    );
+    CREATE TABLE runs (
+        id TEXT PRIMARY KEY,
+        flow_id TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX runs_by_time ON runs (started_at);
+"#];
+
+/// Something asked for by id that isn't in the store (a profile, group, flow or run). Its text is what the person
+/// reads; the type is how the Automation API knows to answer 404.
+#[derive(Debug)]
+pub struct Missing(pub &'static str);
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Missing {}
+
+pub fn open(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    #[cfg(unix)]
+    {
+        // Holds proxy credentials and the license key.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+pub fn migrate(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    let version: usize = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", i + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn memory() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    migrate(&conn).unwrap();
+    conn
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn migrations_are_idempotent() {
+        let conn = super::memory();
+        super::migrate(&conn).unwrap();
+        let v: usize = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, super::MIGRATIONS.len());
+    }
+}

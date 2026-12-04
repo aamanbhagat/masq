@@ -1,0 +1,608 @@
+// Port of MasqKit/Models.swift: the core's data, as it travels between the core and the app. Field names are the
+// wire's own (snake_case), so what the core sends is used as it is. Swift's computed properties are functions next
+// to their type (`engineName(e)`, `browserStateIsActive(s)`). Swift nil is `undefined` (or `null` where the core
+// sends null; check with `== null`).
+import { decodeStep, type Flow, type FlowVar, type Step } from "./flowTree.ts";
+import { asString, isJSONObject, member, type JSONObject, type JSONValue } from "./json.ts";
+
+/** The browser a profile runs on. CloakBrowser and Clearcote need license keys; the AliasMode engines are free.
+ *  Swift's cases: .cloak, .aliasChromium, .aliasFirefox, .clearcote; here their raw values. */
+export type Engine = "cloak" | "aliasmode-chromium" | "aliasmode-firefox" | "clearcote";
+/** Swift `Engine.allCases`. */
+export const engineCases: Engine[] = ["cloak", "aliasmode-chromium", "aliasmode-firefox", "clearcote"];
+
+export function engineName(e: Engine): string {
+  switch (e) {
+    case "cloak": return "CloakBrowser";
+    case "aliasmode-chromium": return "AliasMode Chromium";
+    case "aliasmode-firefox": return "AliasMode Firefox";
+    case "clearcote": return "Clearcote";
+  }
+}
+export function engineShort(e: Engine): string {
+  switch (e) {
+    case "cloak": return "CloakBrowser";
+    case "aliasmode-chromium": return "AM Chromium";
+    case "aliasmode-firefox": return "AM Firefox";
+    case "clearcote": return "Clearcote";
+  }
+}
+export function engineFamily(e: Engine): string {
+  return e === "aliasmode-firefox" ? "Firefox" : "Chromium";
+}
+/** Masq downloads this engine itself (Settings, Browsers). */
+export function engineIsAliasMode(e: Engine): boolean {
+  return e === "aliasmode-chromium" || e === "aliasmode-firefox";
+}
+/** Sync, recording and element picking drive the browser over CDP, which Firefox doesn't have. */
+export function engineHasCDP(e: Engine): boolean {
+  return e !== "aliasmode-firefox";
+}
+/** Clearcote takes the screen from the seed, so a profile's own screen size does nothing there. */
+export function engineScreenFromSeed(e: Engine): boolean {
+  return e === "clearcote";
+}
+
+export interface Tag {
+  tag: string;
+  color: string;
+}
+
+export type GPUMode = "auto" | "custom";
+/** Swift's cases .normal ("default") and .careful. */
+export type HumanPreset = "default" | "careful";
+
+/** What a profile is set to. `Profile` adds what the core keeps about it. */
+export interface ProfileFields {
+  name: string;
+  engine: Engine;
+  /** No group: no key (or null, as the core sends it). */
+  group_id?: string | null;
+  fingerprint_seed: number;
+  proxy: string;
+  timezone: string;
+  locale: string;
+  geoip: boolean;
+  screen_w: number;
+  screen_h: number;
+  gpu_mode: GPUMode;
+  gpu_vendor: string;
+  gpu_renderer: string;
+  humanize: boolean;
+  human_preset: HumanPreset;
+  auto_launch: boolean;
+  capture_preview: boolean;
+  restore_tabs: boolean;
+  allow_3p_cookies: boolean;
+  transparent_proxy: boolean;
+  portable_cookies: boolean;
+  search_engine: string;
+  tags: Tag[];
+  extension_paths: string[];
+  launch_args: string[];
+  start_urls: string[];
+  notes: string;
+}
+
+/** Every key of ProfileFields, as Swift's CodingKeys listed them. */
+export const profileFieldKeys: (keyof ProfileFields)[] = [
+  "name", "engine", "group_id", "fingerprint_seed", "proxy", "timezone", "locale", "geoip", "screen_w", "screen_h", "gpu_mode",
+  "gpu_vendor", "gpu_renderer", "humanize", "human_preset", "auto_launch", "capture_preview", "restore_tabs", "allow_3p_cookies",
+  "transparent_proxy", "portable_cookies", "search_engine", "tags", "extension_paths", "launch_args", "start_urls", "notes",
+];
+
+export function seedValid(f: ProfileFields): boolean {
+  return f.fingerprint_seed >= 10000 && f.fingerprint_seed <= 99999;
+}
+/** CloakBrowser's transparent proxy mode only works through an http:// proxy with a login. */
+export function transparentProxyValid(f: ProfileFields): boolean {
+  return f.engine !== "cloak" || !f.transparent_proxy || (f.proxy.trim().toLowerCase().startsWith("http://") && f.proxy.includes("@"));
+}
+
+/** A profile as the core sends it: its fields at the top level (Swift reached them through `profile.fields` or
+ *  directly: `p.name` works the same here), and what the core keeps about it. */
+export interface Profile extends ProfileFields {
+  id: string;
+  user_data_dir: string;
+  last_launched_at?: string | null;
+}
+
+/** Swift `profile.fields`, and `JSONValue(encoding: fields)`: just the fields, a fresh copy, with no group as no key
+ *  at all (which the core reads as none). Use it for anything sent to the core or kept as a draft. */
+export function profileFields(p: ProfileFields): ProfileFields {
+  const out: Record<string, unknown> = {};
+  for (const k of profileFieldKeys) {
+    const v = (p as unknown as Record<string, unknown>)[k];
+    if (v === undefined || v === null) continue;
+    out[k] = JSON.parse(JSON.stringify(v));
+  }
+  return out as unknown as ProfileFields;
+}
+
+/** A group of profiles (Swift `Group`, which the screens called ProfileGroup). */
+export interface Group {
+  id: string;
+  name: string;
+  color: string;
+}
+export type ProfileGroup = Group;
+
+export type BrowserState = "starting" | "running" | "stopping" | "stopped" | "error";
+/** Open, or on its way to or from being open. */
+export function browserStateIsActive(s: BrowserState): boolean {
+  return s === "starting" || s === "running" || s === "stopping";
+}
+export function browserStateLabel(s: BrowserState): string {
+  switch (s) {
+    case "starting": return "Starting";
+    case "running": return "Running";
+    case "stopping": return "Stopping";
+    case "stopped": return "Not running";
+    case "error": return "Failed to start";
+  }
+}
+
+export interface StatusInfo {
+  id: string;
+  status: BrowserState;
+  cdp_ws?: string | null;
+  error?: string | null;
+  /** The masked license key the running browser holds. */
+  license_key?: string | null;
+  /** What a starting browser is doing, such as downloading its engine. */
+  progress?: string | null;
+}
+
+export interface AppSettings {
+  /** Each open CloakBrowser profile uses one key, so this is also how many can run at once. */
+  license_keys: string[];
+  release_channel: string;
+  clearcote_keys: string[];
+  python_path: string;
+  api_enabled: boolean;
+  api_port: number;
+  api_token: string;
+  /** Values every flow can read as `globals.name`. */
+  global_vars: Record<string, string>;
+}
+
+/** One license key's check. `valid` is null when it couldn't be checked; `used` and `limit` are a Clearcote key's seats. */
+export interface KeyStatus {
+  plan?: string | null;
+  valid?: boolean | null;
+  used?: number | null;
+  limit?: number | null;
+  reason?: string | null;
+}
+
+export interface RuntimeInfo {
+  wrapper_version?: string | null;
+  binary_version?: string | null;
+  license_plan?: string | null;
+  license_valid?: boolean | null;
+  /** One entry per saved CloakBrowser key, in Settings order. Absent when none are saved. */
+  licenses?: KeyStatus[] | null;
+  clearcote_licenses?: KeyStatus[] | null;
+}
+
+/** An AliasMode engine's install state on this computer. */
+export interface EngineInfo {
+  version: string;
+  size: number;
+  supported: boolean;
+  installed: boolean;
+  /** The only screen sizes this engine can show to sites, as [width, height]; null when it takes any size. */
+  screens?: number[][] | null;
+}
+
+export interface ProxyResult {
+  ip: string;
+  timezone?: string | null;
+  locale?: string | null;
+  latency_ms: number;
+}
+
+export type ClearCategory = "history" | "cookies" | "cache" | "passwords" | "session" | "everything";
+/** Swift `ClearCategory.allCases`. */
+export const clearCategoryCases: ClearCategory[] = ["history", "cookies", "cache", "passwords", "session", "everything"];
+
+export interface BulkSpec {
+  count: number;
+  name_prefix: string;
+  proxies: string[];
+  group_id?: string;
+  template_id?: string;
+}
+
+// MARK: Warm-up
+
+export type WarmupState = "active" | "paused" | "done" | "stopped";
+export function warmupStateLabel(s: WarmupState): string {
+  switch (s) {
+    case "active": return "Warming up";
+    case "paused": return "Paused";
+    case "done": return "Finished";
+    case "stopped": return "Stopped";
+  }
+}
+
+/** Swift `WarmupSession.State`. */
+export type WarmupSessionState = "pending" | "running" | "done" | "missed" | "failed";
+export function warmupSessionStateLabel(s: WarmupSessionState): string {
+  switch (s) {
+    case "pending": return "Planned";
+    case "running": return "Running now";
+    case "done": return "Done";
+    case "missed": return "Skipped";
+    case "failed": return "Didn't finish";
+  }
+}
+
+export interface WarmupSession {
+  at: string;
+  minutes: number;
+  day: number;
+  state: WarmupSessionState;
+  note?: string | null;
+}
+
+export interface WarmupLogEntry {
+  t: string;
+  kind: string;
+  url?: string | null;
+  title?: string | null;
+  detail?: string | null;
+}
+
+/** Swift `Warmup.Persona`. */
+export interface WarmupPersona {
+  chronotype?: string | null;
+  wpm?: number | null;
+}
+
+export interface Warmup {
+  profile_id: string;
+  state: WarmupState;
+  days: number;
+  timezone: string;
+  locale: string;
+  ip?: string | null;
+  persona: WarmupPersona;
+  sessions: WarmupSession[];
+  log: WarmupLogEntry[];
+  reason?: string | null;
+}
+/** Still has sessions to run. */
+export function warmupIsOpen(w: Warmup): boolean {
+  return w.state === "active" || w.state === "paused";
+}
+/** The session that is running, or the next one planned. */
+export function warmupNext(w: Warmup): WarmupSession | undefined {
+  return w.sessions.find((s) => s.state === "pending" || s.state === "running");
+}
+
+// MARK: Sync
+
+/** Swift `SyncState.Follower`. */
+export interface SyncFollower {
+  id: string;
+  active: boolean;
+}
+export interface SyncState {
+  leader: string;
+  followers: SyncFollower[];
+}
+
+// MARK: Runs and schedules
+
+export type ItemStatus = "queued" | "starting" | "running" | "paused" | "ok" | "failed" | "stopped";
+export function itemStatusLabel(s: ItemStatus): string {
+  switch (s) {
+    case "queued": return "Waiting";
+    case "starting": return "Opening";
+    case "running": return "Running";
+    case "paused": return "Paused";
+    case "ok": return "Done";
+    case "failed": return "Failed";
+    case "stopped": return "Stopped";
+  }
+}
+export function itemStatusIsOver(s: ItemStatus): boolean {
+  return s === "ok" || s === "failed" || s === "stopped";
+}
+
+export type RunStatus = "running" | "done" | "stopped" | "interrupted";
+
+export interface RunError {
+  message: string;
+  step?: string | null;
+}
+
+export interface RunLogLine {
+  at: string;
+  level: string;
+  message: string;
+  step?: string | null;
+}
+
+export interface RunItem {
+  profile_id: string;
+  profile_name: string;
+  status: ItemStatus;
+  note?: string | null;
+  error?: RunError | null;
+  started_at?: string | null;
+  step?: string | null;
+  steps_run: number;
+  log: RunLogLine[];
+  outputs?: JSONObject | null;
+  screenshot?: string | null;
+}
+
+export interface Run {
+  id: string;
+  status: RunStatus;
+  items: RunItem[];
+}
+
+/** What looking for a step's element in an open browser found. */
+export interface ElementTest {
+  found: boolean;
+  matches?: number | null;
+  hidden?: boolean | null;
+  /** Which way of finding it worked, from 1, out of `ways`. */
+  way?: number | null;
+  ways?: number | null;
+  title?: string | null;
+  url?: string | null;
+  reason?: string | null;
+  /** Found (or looked for) by a picture: every place it matched as [x, y, w, h] in the window's CSS pixels, in reading
+   *  order, which of them a run uses (from 1), and a small copy of the window (`shot`, JPEG) `view` wide. */
+  picture?: boolean | null;
+  boxes?: number[][] | null;
+  chosen?: number | null;
+  shot?: string | null;
+  view?: number[] | null;
+  message?: string | null;
+}
+
+/** Swift `ElementTest.Level`. */
+export type ElementTestLevel = "good" | "caution" | "bad";
+
+/** Swift `test.verdict`: the result in a sentence or two, and how good the news is. */
+export function elementTestVerdict(t: ElementTest): { text: string; level: ElementTestLevel } {
+  if (!t.found) {
+    switch (t.reason) {
+      case "variable": return { text: "This element uses a variable, which has a value only while the flow runs.", level: "caution" };
+      case "no_page": return { text: "That browser has no page open.", level: "bad" };
+      case "empty": return { text: "Say how to find the element first.", level: "caution" };
+      case "picture": return { text: t.message ?? "The picture can't be used.", level: "bad" };
+      case "nth": {
+        const m = t.matches ?? 0;
+        return { text: `Only ${m} ${t.matches === 1 ? "place looks" : "places look"} like the picture, but number ${t.chosen ?? 1} is chosen. Choose one below.`, level: "bad" };
+      }
+      default: {
+        const page = [t.title, t.url].find((x): x is string => typeof x === "string" && x !== "") ?? "the page in front";
+        const chars = Array.from(page);
+        return { text: `Not found on ${chars.length > 60 ? chars.slice(0, 57).join("") + "…" : page}.`, level: "bad" };
+      }
+    }
+  }
+  const n = t.matches ?? 1, first = t.way ?? 1;
+  if (t.picture === true) {
+    let text = n === 1 ? "Found by its picture. It is outlined in the browser for a few seconds."
+      : `${n} places look like the picture; a run uses number ${t.chosen ?? 1}, outlined in the browser. Click another below to use it instead.`;
+    if (first > 1) text += " The ways before it found nothing.";
+    return { text, level: n > 1 || first > 1 ? "caution" : "good" };
+  }
+  let text = t.hidden === true ? "It is in the page, but it isn't showing right now."
+    : n === 1 ? "Found. It is outlined in the browser for a few seconds."
+    : `${n} elements match, and a run uses the first. That one is outlined in the browser.`;
+  if (first > 1) text += ` Way ${first} of finding it worked; ${first === 2 ? "the first found" : "the ones before it found"} nothing.`;
+  return { text, level: t.hidden === true || n > 1 || first > 1 ? "caution" : "good" };
+}
+
+/** Something to tell the person about a run while they are elsewhere. */
+export interface RunNews {
+  id: string;
+  title: string;
+  body: string;
+}
+
+/** Works out the news from one look at the runs to the next: a run seen in progress that has since ended by itself,
+ *  and a profile's part of a run that has stopped for the person (a bot check, or a Pause step with a message).
+ *  A run the person stopped, a pause they pressed, and runs that had ended before the first look are not news. */
+export class RunWatch {
+  private running = new Set<string>();
+  private told = new Set<string>(); // ended runs and waiting parts already reported
+
+  news(runs: RunSummary[]): RunNews[] {
+    const out: RunNews[] = [];
+    for (const run of runs) {
+      const name = run.flow_name ? run.flow_name : "A flow";
+      if (run.status === "running") {
+        if (!this.told.has(run.id)) this.running.add(run.id);
+        for (const item of run.items) {
+          const key = `${run.id}:${item.profile_id}`, note = item.note ?? "";
+          if (item.status === "paused" && (note.startsWith("A bot check") || note.startsWith("Paused: "))) {
+            if (!this.told.has(key)) {
+              this.told.add(key);
+              out.push({ id: key, title: `${name} is waiting for you`, body: `${item.profile_name}: ${note}` });
+            }
+          } else {
+            this.told.delete(key);
+          }
+        }
+      } else if (this.running.delete(run.id) && run.status === "done" && !this.told.has(run.id)) {
+        this.told.add(run.id);
+        const failed = run.items.filter((i) => i.status === "failed"), done = run.items.filter((i) => i.status === "ok").length;
+        if (failed.length === 0) {
+          out.push({ id: run.id, title: `${name} finished`, body: run.items.length === 1 ? `${run.items[0].profile_name}: done.` : `All ${run.items.length} profiles done.` });
+        } else {
+          const first = `${failed[0].profile_name}: ${failed[0].error ?? "it failed."}`;
+          out.push({
+            id: run.id,
+            title: `${name} finished with ${failed.length === 1 ? "a failure" : `${failed.length} failures`}`,
+            body: run.items.length === 1 ? first : `${done} of ${run.items.length} done. ${first}`,
+          });
+        }
+      }
+    }
+    return out;
+  }
+}
+
+/** Swift `RunSummary.Item`. */
+export interface RunSummaryItem {
+  profile_id: string;
+  profile_name: string;
+  status: ItemStatus;
+  note?: string | null;
+  error?: string | null;
+}
+
+export interface RunSummary {
+  id: string;
+  flow_name?: string | null;
+  trigger: string;
+  started_at: string;
+  status: RunStatus;
+  items: RunSummaryItem[];
+}
+
+/** When a schedule starts its flow (Swift `enum Rule`; this is also its shape on the wire). `days` are 0 (Monday) to
+ *  6; none means every day. */
+export type Rule =
+  | { kind: "once"; at: string }
+  | { kind: "every"; minutes: number }
+  | { kind: "daily"; time: string; days: number[] };
+
+export function decodeRule(raw: unknown): Rule {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  if (r.kind === "once") return { kind: "once", at: String(r.at ?? "") };
+  if (r.kind === "every") return { kind: "every", minutes: Number(r.minutes ?? 0) };
+  return { kind: "daily", time: String(r.time ?? ""), days: Array.isArray(r.days) ? (r.days as number[]) : [] };
+}
+
+export interface Schedule {
+  id: string;
+  flow_id: string;
+  profile_ids: string[];
+  rule: Rule;
+  enabled: boolean;
+  concurrency: number;
+  last_run?: string | null;
+  next?: string | null;
+  note?: string | null;
+}
+
+/** Swift `Schedule(flowId:)`. */
+export function newSchedule(flowId: string): Schedule {
+  return { id: "", flow_id: flowId, profile_ids: [], rule: { kind: "daily", time: "09:00", days: [] }, enabled: true, concurrency: 3 };
+}
+
+export function decodeSchedule(raw: unknown): Schedule {
+  const s = raw as Schedule;
+  return { ...s, rule: decodeRule(s.rule) };
+}
+
+/** Swift `FlowEvent.Body`. */
+export interface FlowEventBody {
+  t: string;
+  step?: string;
+  status?: string;
+  /** What went wrong: a step's message, or for a whole run (`done`) its error's message (the runner sends that one as
+   *  an object with a type, a message and a step). */
+  error?: string;
+  level?: string;
+  message?: string;
+  reason?: string;
+  changed?: JSONObject;
+}
+
+/** One thing a running flow reported, for one profile of one run. */
+export interface FlowEvent {
+  run: string;
+  profile: string;
+  event: FlowEventBody;
+}
+
+export function decodeFlowEvent(raw: unknown): FlowEvent {
+  const r = raw as Record<string, unknown>;
+  const e = r?.event as Record<string, unknown> | undefined;
+  if (!e || typeof e.t !== "string" || typeof r.run !== "string" || typeof r.profile !== "string") throw new Error("Not a flow event.");
+  const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+  const body: FlowEventBody = { t: e.t };
+  const step = str(e.step), status = str(e.status), level = str(e.level), message = str(e.message), reason = str(e.reason);
+  const error = str(e.error) ?? asString(member(e.error as JSONValue, "message"));
+  if (step !== undefined) body.step = step;
+  if (status !== undefined) body.status = status;
+  if (error !== undefined) body.error = error;
+  if (level !== undefined) body.level = level;
+  if (message !== undefined) body.message = message;
+  if (reason !== undefined) body.reason = reason;
+  if (isJSONObject(e.changed)) body.changed = e.changed;
+  return { run: r.run, profile: r.profile, event: body };
+}
+
+/** Swift `RecordedEdit.Body`. */
+export interface RecordedEditBody {
+  op: string;
+  step?: Step;
+  id?: string;
+  p?: JSONObject;
+  var?: FlowVar;
+}
+
+/** One edit the recorder made to the steps being recorded. */
+export interface RecordedEdit {
+  profile: string;
+  event: RecordedEditBody;
+}
+
+export function decodeRecordedEdit(raw: unknown): RecordedEdit {
+  const r = raw as Record<string, unknown>;
+  const e = r?.event as Record<string, unknown> | undefined;
+  if (!e || typeof e.op !== "string" || typeof r.profile !== "string") throw new Error("Not a recorded edit.");
+  const body: RecordedEditBody = { op: e.op };
+  if (e.step !== undefined && e.step !== null) body.step = decodeStep(e.step);
+  if (typeof e.id === "string") body.id = e.id;
+  if (isJSONObject(e.p)) body.p = e.p;
+  if (isJSONObject(e.var)) {
+    const v = e.var as unknown as FlowVar;
+    body.var = { name: v.name, type: v.type };
+    if (v.default !== undefined && v.default !== null) body.var.default = v.default;
+  }
+  return { profile: r.profile, event: body };
+}
+
+export interface RunRequest {
+  flow: Flow;
+  profile_ids: string[];
+  concurrency: number;
+  from_step?: string;
+  mode?: string;
+  keep_open: boolean;
+}
+
+/** Swift `RunRequest(flow:profileIds:concurrency:fromStep:stepMode:keepOpen:)`. */
+export function runRequest(flow: Flow, profileIds: string[], concurrency: number, fromStep: string | undefined, stepMode: boolean, keepOpen: boolean): RunRequest {
+  const r: RunRequest = { flow, profile_ids: profileIds, concurrency, keep_open: keepOpen };
+  if (fromStep !== undefined) r.from_step = fromStep;
+  if (stepMode) r.mode = "step";
+  return r;
+}
+
+export interface FlowProblem {
+  step?: string | null;
+  message: string;
+}
+
+/** What one profile holds for a flow: its row on the Data tab, and values the flow stored on earlier runs. */
+export interface ProfileFlowData {
+  vars: JSONObject;
+  store: JSONObject;
+}
+
+export const tagColors = ["#7c6cf6", "#5fb85f", "#d9a63a", "#d0624f", "#6aaed6", "#9b5de5", "#e08a3c", "#d3649b"];
+

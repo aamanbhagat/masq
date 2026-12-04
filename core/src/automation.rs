@@ -1,0 +1,701 @@
+//! Saved flows, each profile's data for them, schedules, and the history of runs.
+//!
+//! A flow is a JSON document the runner understands (steps, variables, settings); here it is stored
+//! and passed along as is. What this file knows about is everything around it: who gets which
+//! values, when it runs, and what happened.
+use anyhow::{anyhow, bail, Result};
+use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+/// Finished runs kept in the history.
+pub const RUNS_KEPT: usize = 200;
+/// Log lines kept per profile in a run.
+pub const LOG_CAP: usize = 300;
+
+// ---------------------------------------------------------------------------
+// Flows
+// ---------------------------------------------------------------------------
+
+pub fn list_flows(conn: &Connection) -> Result<Vec<Value>> {
+    let mut st = conn.prepare("SELECT data FROM flows")?;
+    let mut flows: Vec<Value> = st
+        .query_map([], |r| r.get::<_, String>(0))?
+        .filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok()))
+        .collect();
+    flows.sort_by_key(|f| f["name"].as_str().unwrap_or("").to_lowercase());
+    Ok(flows)
+}
+
+pub fn get_flow(conn: &Connection, id: &str) -> Result<Value> {
+    let data: Option<String> = conn.query_row("SELECT data FROM flows WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+    Ok(serde_json::from_str(&data.ok_or(crate::db::Missing("That flow no longer exists"))?)?)
+}
+
+/// Stores a flow, giving a new one its id. Returns it as stored.
+pub fn save_flow(conn: &Connection, mut flow: Value) -> Result<Value> {
+    let obj = flow.as_object_mut().ok_or_else(|| anyhow!("A flow must be an object"))?;
+    if obj.get("id").and_then(Value::as_str).unwrap_or("").is_empty() {
+        obj.insert("id".into(), json!(uuid::Uuid::new_v4().to_string()));
+    }
+    let name = obj.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if name.is_empty() {
+        bail!("Give the flow a name.");
+    }
+    obj.insert("name".into(), json!(name));
+    if !obj.get("steps").map(Value::is_array).unwrap_or(false) {
+        obj.insert("steps".into(), json!([]));
+    }
+    obj.insert("updated_at".into(), json!(Utc::now()));
+    let id = obj["id"].as_str().unwrap().to_string();
+    conn.execute(
+        "INSERT INTO flows (id, data) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        params![id, flow.to_string()],
+    )?;
+    Ok(flow)
+}
+
+/// Deletes a flow with its per-profile data and schedules. Past runs stay in the history.
+pub fn delete_flow(conn: &Connection, id: &str) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM flows WHERE id = ?1", [id])?;
+    tx.execute("DELETE FROM flow_data WHERE flow_id = ?1", [id])?;
+    let ids: Vec<String> = list_schedules(&tx)?.into_iter().filter(|s| s.flow_id == id).map(|s| s.id).collect();
+    for sid in ids {
+        tx.execute("DELETE FROM schedules WHERE id = ?1", [sid])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// A flow as the API may show it: secret values are left out.
+pub fn public_flow(flow: &Value) -> Value {
+    let mut out = flow.clone();
+    if let Some(vars) = out.get_mut("vars").and_then(Value::as_array_mut) {
+        for v in vars.iter_mut().filter(|v| v["type"] == "secret") {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("default");
+            }
+        }
+    }
+    out
+}
+
+fn secret_names(flow: &Value) -> Vec<String> {
+    flow["vars"].as_array().into_iter().flatten().filter(|v| v["type"] == "secret")
+        .filter_map(|v| v["name"].as_str().map(String::from)).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Each profile's values for a flow
+// ---------------------------------------------------------------------------
+
+/// What one profile brings to a flow: its own values for the flow's variables (the Data tab), and
+/// what the flow stored there on earlier runs (a counter, the last item handled).
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct ProfileData {
+    #[serde(default)]
+    pub vars: Map<String, Value>,
+    #[serde(default)]
+    pub store: Map<String, Value>,
+}
+
+pub fn flow_data(conn: &Connection, flow_id: &str) -> Result<HashMap<String, ProfileData>> {
+    let mut st = conn.prepare("SELECT profile_id, data FROM flow_data WHERE flow_id = ?1")?;
+    let rows = st.query_map([flow_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    Ok(rows.filter_map(|r| r.ok()).filter_map(|(id, d)| serde_json::from_str(&d).ok().map(|d| (id, d))).collect())
+}
+
+fn put_data(conn: &Connection, flow_id: &str, profile_id: &str, f: impl FnOnce(&mut ProfileData)) -> Result<()> {
+    let mut data = flow_data(conn, flow_id)?.remove(profile_id).unwrap_or_default();
+    f(&mut data);
+    if data.vars.is_empty() && data.store.is_empty() {
+        conn.execute("DELETE FROM flow_data WHERE flow_id = ?1 AND profile_id = ?2", [flow_id, profile_id])?;
+    } else {
+        conn.execute(
+            "INSERT INTO flow_data (flow_id, profile_id, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT(flow_id, profile_id) DO UPDATE SET data = excluded.data",
+            params![flow_id, profile_id, serde_json::to_string(&data)?],
+        )?;
+    }
+    Ok(())
+}
+
+/// Replaces the Data tab's rows: one set of values per profile. Stored values are kept.
+pub fn save_inputs(conn: &Connection, flow_id: &str, rows: &HashMap<String, Map<String, Value>>) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for id in flow_data(&tx, flow_id)?.keys().filter(|id| !rows.contains_key(*id)) {
+        put_data(&tx, flow_id, id, |d| d.vars.clear())?;
+    }
+    for (id, vars) in rows {
+        let vars: Map<String, Value> = vars.iter().filter(|(_, v)| !v.is_null() && v.as_str() != Some("")).map(|(k, v)| (k.clone(), v.clone())).collect();
+        put_data(&tx, flow_id, id, |d| d.vars = vars)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn save_store(conn: &Connection, flow_id: &str, profile_id: &str, store: Map<String, Value>) -> Result<()> {
+    put_data(conn, flow_id, profile_id, |d| d.store = store)
+}
+
+/// A deleted profile leaves every flow's data and every schedule. A schedule left with no profile is turned off,
+/// since it can't run, and says why.
+pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
+    conn.execute("DELETE FROM flow_data WHERE profile_id = ?1", [profile_id])?;
+    for mut s in list_schedules(conn)?.into_iter().filter(|s| s.profile_ids.iter().any(|p| p == profile_id)) {
+        s.profile_ids.retain(|p| p != profile_id);
+        if s.profile_ids.is_empty() {
+            s.enabled = false;
+            s.next = None;
+            s.note = Some("Turned off: its profiles were deleted.".into());
+        }
+        conn.execute("UPDATE schedules SET data = ?2 WHERE id = ?1", params![s.id, serde_json::to_string(&s)?])?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Schedules
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Rule {
+    /// One run at a moment.
+    Once { at: DateTime<Utc> },
+    /// Again and again, this many minutes after the last run started.
+    Every { minutes: u32 },
+    /// At a time of day (HH:MM, this computer's clock) on some weekdays (0 is Monday); none listed means every day.
+    Daily {
+        time: String,
+        #[serde(default)]
+        days: Vec<u8>,
+    },
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn three() -> usize {
+    3
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Schedule {
+    #[serde(default)]
+    pub id: String,
+    pub flow_id: String,
+    #[serde(default)]
+    pub profile_ids: Vec<String>,
+    pub rule: Rule,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default = "three")]
+    pub concurrency: usize,
+    #[serde(default)]
+    pub last_run: Option<DateTime<Utc>>,
+    /// When it runs next; None when it has nothing left to do.
+    #[serde(default)]
+    pub next: Option<DateTime<Utc>>,
+    /// Why the last attempt didn't run (the profiles were busy, the flow has a problem).
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// The first time after `after` the rule asks for, or None when a one-off is past.
+pub fn next_due<Tz: TimeZone>(rule: &Rule, after: DateTime<Tz>) -> Option<DateTime<Utc>> {
+    match rule {
+        Rule::Once { at } => (*at > after.with_timezone(&Utc)).then_some(*at),
+        Rule::Every { minutes } => Some(after.with_timezone(&Utc) + Duration::minutes((*minutes).max(1) as i64)),
+        Rule::Daily { time, days } => {
+            let time = NaiveTime::parse_from_str(time.trim(), "%H:%M").ok()?;
+            let tz = after.timezone();
+            (0..9).find_map(|d| {
+                let date = after.date_naive() + Duration::days(d);
+                if !days.is_empty() && !days.contains(&(date.weekday().num_days_from_monday() as u8)) {
+                    return None;
+                }
+                // A time the clocks skip in spring doesn't exist that day: use the first moment after the gap.
+                let local = tz.from_local_datetime(&date.and_time(time)).earliest()
+                    .or_else(|| tz.from_local_datetime(&(date.and_time(time) + Duration::hours(1))).earliest())?;
+                (local > after).then(|| local.with_timezone(&Utc))
+            })
+        }
+    }
+}
+
+pub fn list_schedules(conn: &Connection) -> Result<Vec<Schedule>> {
+    let mut st = conn.prepare("SELECT data FROM schedules")?;
+    let mut out: Vec<Schedule> = st.query_map([], |r| r.get::<_, String>(0))?
+        .filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok())).collect();
+    out.sort_by(|a, b| a.next.cmp(&b.next).then(a.id.cmp(&b.id)));
+    Ok(out)
+}
+
+/// What is wrong with a rule as the person wrote it, if anything.
+pub fn check_rule(rule: &Rule) -> Result<()> {
+    if let Rule::Daily { time, days } = rule {
+        if NaiveTime::parse_from_str(time.trim(), "%H:%M").is_err() {
+            bail!("Give the time as HH:MM, for example 09:30.");
+        }
+        if days.iter().any(|d| *d > 6) {
+            bail!("Weekdays go from 0 (Monday) to 6 (Sunday).");
+        }
+    }
+    Ok(())
+}
+
+pub fn save_schedule(conn: &Connection, mut s: Schedule) -> Result<Schedule> {
+    if s.id.is_empty() {
+        s.id = uuid::Uuid::new_v4().to_string();
+    }
+    if s.profile_ids.is_empty() {
+        bail!("Choose at least one profile for the schedule.");
+    }
+    check_rule(&s.rule)?;
+    s.concurrency = s.concurrency.clamp(1, 20);
+    conn.execute(
+        "INSERT INTO schedules (id, data) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        params![s.id, serde_json::to_string(&s)?],
+    )?;
+    Ok(s)
+}
+
+pub fn delete_schedule(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM schedules WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Runs
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemStatus {
+    Queued,
+    Starting,
+    Running,
+    Paused,
+    Ok,
+    Failed,
+    Stopped,
+}
+
+impl ItemStatus {
+    pub fn finished(self) -> bool {
+        matches!(self, ItemStatus::Ok | ItemStatus::Failed | ItemStatus::Stopped)
+    }
+}
+
+/// One profile's part of a run.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct RunItem {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub status: ItemStatus,
+    /// Why it is waiting or paused, in a few words.
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub error: Option<Value>,
+    #[serde(default)]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub ended_at: Option<DateTime<Utc>>,
+    /// The step it is on.
+    #[serde(default)]
+    pub step: Option<String>,
+    #[serde(default)]
+    pub steps_run: u64,
+    #[serde(default)]
+    pub log: Vec<Value>,
+    #[serde(default)]
+    pub outputs: Value,
+    #[serde(default)]
+    pub screenshot: Option<String>,
+}
+
+impl RunItem {
+    pub fn new(profile_id: &str, profile_name: &str) -> Self {
+        RunItem {
+            profile_id: profile_id.into(), profile_name: profile_name.into(), status: ItemStatus::Queued, note: None, error: None,
+            started_at: None, ended_at: None, step: None, steps_run: 0, log: Vec::new(), outputs: Value::Null, screenshot: None,
+        }
+    }
+
+    fn line(&mut self, level: &str, message: &str, step: Option<&str>) {
+        self.log.push(json!({ "at": Utc::now(), "level": level, "message": message, "step": step }));
+        if self.log.len() > LOG_CAP {
+            let extra = self.log.len() - LOG_CAP;
+            self.log.drain(..extra);
+        }
+    }
+
+    /// Takes in one event the runner streamed for this profile's run.
+    pub fn apply(&mut self, ev: &Value) {
+        let step = ev["step"].as_str();
+        // The runner's last events can arrive after its final word (they come by another way). They may still add
+        // their lines to the log, but a part that has ended is never shown running or paused again.
+        let over = self.status.finished();
+        match ev["t"].as_str() {
+            Some("step_start") if !over => {
+                self.step = step.map(String::from);
+                self.steps_run += 1;
+                if self.status != ItemStatus::Paused {
+                    self.status = ItemStatus::Running;
+                }
+            }
+            Some("step_end") => match ev["status"].as_str() {
+                Some("failed") => self.line("error", ev["error"].as_str().unwrap_or("The step failed."), step),
+                Some("retry") => self.line("warn", &format!("{} Trying again.", ev["error"].as_str().unwrap_or("The step failed.")), step),
+                _ => {}
+            },
+            Some("log") => self.line(ev["level"].as_str().unwrap_or("info"), ev["message"].as_str().unwrap_or(""), step),
+            Some("paused") if !over => {
+                self.status = ItemStatus::Paused;
+                let reason = match ev["reason"].as_str() {
+                    Some("challenge") => "A bot check needs you",
+                    Some("breakpoint") => "At a breakpoint",
+                    Some("step") => "Stepping",
+                    _ => "Paused",
+                };
+                self.note = Some(match ev["message"].as_str().filter(|m| !m.is_empty()) {
+                    Some(m) => format!("{reason}: {m}"),
+                    None => reason.to_string(),
+                });
+            }
+            Some("resumed") if !over => {
+                self.status = ItemStatus::Running;
+                self.note = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// The runner's final word on this profile's run.
+    pub fn finish(&mut self, result: &Value) {
+        self.status = match result["status"].as_str() {
+            Some("ok") => ItemStatus::Ok,
+            Some("stopped") => ItemStatus::Stopped,
+            _ => ItemStatus::Failed,
+        };
+        self.error = (!result["error"].is_null()).then(|| result["error"].clone());
+        self.outputs = result["outputs"].clone();
+        self.screenshot = result["screenshot"].as_str().map(String::from);
+        self.steps_run = result["steps_run"].as_u64().unwrap_or(self.steps_run);
+        self.note = None;
+        self.ended_at = Some(Utc::now());
+    }
+
+    pub fn fail(&mut self, message: &str) {
+        self.status = ItemStatus::Failed;
+        self.error = Some(json!({ "type": "launch", "message": message, "step": null }));
+        self.line("error", message, None);
+        self.note = None;
+        self.ended_at = Some(Utc::now());
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Run {
+    pub id: String,
+    pub flow_id: String,
+    pub flow_name: String,
+    /// manual, schedule or api.
+    pub trigger: String,
+    pub started_at: DateTime<Utc>,
+    #[serde(default)]
+    pub ended_at: Option<DateTime<Utc>>,
+    pub concurrency: usize,
+    /// running, done, stopped or interrupted.
+    pub status: String,
+    pub items: Vec<RunItem>,
+    /// The flow exactly as it was run.
+    #[serde(default)]
+    pub flow: Value,
+    /// The schedule that started it, if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_id: Option<String>,
+}
+
+impl Run {
+    pub fn item_mut(&mut self, profile_id: &str) -> Option<&mut RunItem> {
+        self.items.iter_mut().find(|i| i.profile_id == profile_id)
+    }
+
+    pub fn active(&self) -> bool {
+        self.status == "running"
+    }
+
+    /// Without the flow copy and the logs: what a list of runs shows.
+    pub fn summary(&self) -> Value {
+        json!({
+            "id": self.id, "flow_id": self.flow_id, "flow_name": self.flow_name, "trigger": self.trigger, "started_at": self.started_at,
+            "ended_at": self.ended_at, "status": self.status, "concurrency": self.concurrency,
+            "items": self.items.iter().map(|i| json!({
+                "profile_id": i.profile_id, "profile_name": i.profile_name, "status": i.status, "note": i.note, "step": i.step,
+                "error": i.error.as_ref().map(|e| e["message"].clone()),
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// For the API: no secret values, in the flow copy or in what profiles returned.
+    pub fn public(&self) -> Value {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        v["flow"] = public_flow(&self.flow);
+        let secrets = secret_names(&self.flow);
+        for item in v["items"].as_array_mut().into_iter().flatten() {
+            if let Some(out) = item["outputs"].as_object_mut() {
+                for name in &secrets {
+                    out.remove(name);
+                }
+            }
+        }
+        v
+    }
+}
+
+pub fn save_run(conn: &Connection, run: &Run) -> Result<()> {
+    conn.execute(
+        "INSERT INTO runs (id, flow_id, started_at, data) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        params![run.id, run.flow_id, run.started_at.to_rfc3339(), serde_json::to_string(run)?],
+    )?;
+    Ok(())
+}
+
+pub fn get_run(conn: &Connection, id: &str) -> Result<Run> {
+    let data: Option<String> = conn.query_row("SELECT data FROM runs WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+    Ok(serde_json::from_str(&data.ok_or(crate::db::Missing("That run isn't in the history any more"))?)?)
+}
+
+/// Newest first; one flow's runs, or all.
+pub fn list_runs(conn: &Connection, flow_id: Option<&str>, limit: usize) -> Result<Vec<Run>> {
+    let mut st = conn.prepare("SELECT data FROM runs WHERE (?1 IS NULL OR flow_id = ?1) ORDER BY started_at DESC LIMIT ?2")?;
+    let rows = st.query_map(params![flow_id, limit as i64], |r| r.get::<_, String>(0))?;
+    Ok(rows.filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok())).collect())
+}
+
+/// Forgets the runs past the number kept, and answers the failure screenshots they leave behind (files the caller
+/// deletes: they are kept only for a run that can still be looked at).
+pub fn prune_runs(conn: &Connection) -> Result<Vec<String>> {
+    // A run still going is never pruned, however old it is.
+    const OLD: &str = "id NOT IN (SELECT id FROM runs ORDER BY started_at DESC LIMIT ?1) AND json_extract(data, '$.status') != 'running'";
+    let shots = conn
+        .prepare(&format!("SELECT data FROM runs WHERE {OLD}"))?
+        .query_map([RUNS_KEPT as i64], |r| r.get::<_, String>(0))?
+        .filter_map(|s| s.ok().and_then(|s| serde_json::from_str::<Run>(&s).ok()))
+        .flat_map(|run| run.items.into_iter().filter_map(|i| i.screenshot))
+        .collect();
+    conn.execute(&format!("DELETE FROM runs WHERE {OLD}"), [RUNS_KEPT as i64])?;
+    Ok(shots)
+}
+
+/// At startup nothing is running: a run still marked so was cut off when Masq closed.
+pub fn interrupt_stale(conn: &Connection) -> Result<()> {
+    let mut st = conn.prepare("SELECT data FROM runs WHERE json_extract(data, '$.status') = 'running'")?;
+    let stale: Vec<Run> = st.query_map([], |r| r.get::<_, String>(0))?.filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok())).collect();
+    for mut run in stale.into_iter().filter(|r| r.active()) {
+        run.status = "interrupted".into();
+        run.ended_at = Some(Utc::now());
+        for item in run.items.iter_mut().filter(|i| !i.status.finished()) {
+            item.status = ItemStatus::Stopped;
+            item.note = Some("Masq closed during the run".into());
+        }
+        save_run(conn, &run)?;
+    }
+    Ok(())
+}
+
+/// The values a profile's run starts with: its own row from the Data tab, then anything given for this run.
+pub fn run_vars(data: Option<&ProfileData>, given: &Map<String, Value>, row: Option<&Map<String, Value>>) -> Map<String, Value> {
+    let mut vars = data.map(|d| d.vars.clone()).unwrap_or_default();
+    vars.extend(given.iter().map(|(k, v)| (k.clone(), v.clone())));
+    if let Some(row) = row {
+        vars.extend(row.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    vars
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::FixedOffset;
+
+    fn flow(name: &str) -> Value {
+        json!({ "name": name, "vars": [{ "name": "q" }, { "name": "pw", "type": "secret", "default": "hunter2" }], "steps": [{ "id": "s1", "type": "goto", "p": { "url": "https://example.com" } }] })
+    }
+
+    #[test]
+    fn a_deleted_profile_leaves_its_schedules_and_one_left_empty_turns_off() {
+        let conn = crate::db::memory();
+        let id = save_flow(&conn, flow("Search")).unwrap()["id"].as_str().unwrap().to_string();
+        let mk = |ids: &[&str]| Schedule { id: String::new(), flow_id: id.clone(), profile_ids: ids.iter().map(|s| s.to_string()).collect(),
+                                           rule: Rule::Every { minutes: 30 }, enabled: true, concurrency: 3, last_run: None, next: Some(Utc::now()), note: None };
+        let both = save_schedule(&conn, mk(&["p1", "p2"])).unwrap();
+        let alone = save_schedule(&conn, mk(&["p2"])).unwrap();
+        forget_profile(&conn, "p2").unwrap();
+        let after: HashMap<String, Schedule> = list_schedules(&conn).unwrap().into_iter().map(|s| (s.id.clone(), s)).collect();
+        assert_eq!(after[&both.id].profile_ids, ["p1"]);
+        assert!(after[&both.id].enabled);
+        assert!(after[&alone.id].profile_ids.is_empty() && !after[&alone.id].enabled && after[&alone.id].next.is_none());
+        assert!(after[&alone.id].note.as_deref().unwrap_or("").contains("deleted"));
+        let bad_day = Rule::Daily { time: "09:30".into(), days: vec![7] };
+        assert!(check_rule(&bad_day).unwrap_err().to_string().contains("Weekdays"), "a bad weekday isn't called a bad time");
+        assert!(check_rule(&Rule::Daily { time: "9am".into(), days: vec![] }).unwrap_err().to_string().contains("HH:MM"));
+    }
+
+    #[test]
+    fn flows_roundtrip_and_delete_takes_their_data_and_schedules() {
+        let conn = crate::db::memory();
+        let a = save_flow(&conn, flow("Search")).unwrap();
+        let id = a["id"].as_str().unwrap().to_string();
+        assert!(!id.is_empty() && a["updated_at"].is_string());
+        let mut edited = a.clone();
+        edited["name"] = json!("  Search v2 ");
+        save_flow(&conn, edited).unwrap();
+        save_flow(&conn, flow("alpha")).unwrap();
+        let names: Vec<String> = list_flows(&conn).unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["alpha", "Search v2"], "one row per id, sorted by name whatever the case");
+        assert!(save_flow(&conn, json!({ "name": "  " })).unwrap_err().to_string().contains("name"));
+
+        save_inputs(&conn, &id, &HashMap::from([("p1".to_string(), json!({ "q": "shoes" }).as_object().unwrap().clone())])).unwrap();
+        save_schedule(&conn, Schedule { id: String::new(), flow_id: id.clone(), profile_ids: vec!["p1".into()], rule: Rule::Every { minutes: 30 },
+                                        enabled: true, concurrency: 3, last_run: None, next: None, note: None }).unwrap();
+        delete_flow(&conn, &id).unwrap();
+        assert!(get_flow(&conn, &id).is_err() && flow_data(&conn, &id).unwrap().is_empty() && list_schedules(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_profiles_rows_and_stored_values_are_kept_apart() {
+        let conn = crate::db::memory();
+        let row = |v: Value| v.as_object().unwrap().clone();
+        save_inputs(&conn, "f", &HashMap::from([("p1".to_string(), row(json!({ "q": "shoes", "empty": "" }))), ("p2".to_string(), row(json!({ "q": "hats" })))])).unwrap();
+        save_store(&conn, "f", "p1", row(json!({ "last": 7 }))).unwrap();
+        // The Data tab is saved again without p2 and with a new value for p1: p1's stored counter survives.
+        save_inputs(&conn, "f", &HashMap::from([("p1".to_string(), row(json!({ "q": "boots" })))])).unwrap();
+        let data = flow_data(&conn, "f").unwrap();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data["p1"], ProfileData { vars: row(json!({ "q": "boots" })), store: row(json!({ "last": 7 })) });
+        let vars = run_vars(data.get("p1"), &row(json!({ "q": "given", "n": 2 })), Some(&row(json!({ "n": 3 }))));
+        assert_eq!(Value::Object(vars), json!({ "q": "given", "n": 3 }), "this run's values win over the saved row");
+        forget_profile(&conn, "p1").unwrap();
+        assert!(flow_data(&conn, "f").unwrap().is_empty());
+    }
+
+    #[test]
+    fn next_due_follows_each_rule() {
+        let tz = FixedOffset::east_opt(3600).unwrap();
+        let at = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&tz);
+        let utc = |s: &str| Some(DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc));
+        // 2026-11-30 is a Monday.
+        let monday_ten = at("2026-11-30T10:00:00+01:00");
+        assert_eq!(next_due(&Rule::Every { minutes: 45 }, monday_ten), utc("2026-11-30T10:45:00+01:00"));
+        let once = Rule::Once { at: utc("2026-12-01T08:00:00+01:00").unwrap() };
+        assert_eq!(next_due(&once, monday_ten), utc("2026-12-01T08:00:00+01:00"));
+        assert_eq!(next_due(&once, at("2026-12-01T08:00:01+01:00")), None, "a one-off that has passed has nothing left");
+        let daily = |time: &str, days: &[u8]| Rule::Daily { time: time.into(), days: days.to_vec() };
+        assert_eq!(next_due(&daily("09:30", &[]), monday_ten), utc("2026-12-01T09:30:00+01:00"), "today's time has passed");
+        assert_eq!(next_due(&daily("18:05", &[]), monday_ten), utc("2026-11-30T18:05:00+01:00"));
+        assert_eq!(next_due(&daily("09:30", &[2, 4]), monday_ten), utc("2026-12-02T09:30:00+01:00"), "Wednesday and Friday only");
+        assert_eq!(next_due(&daily("10:00", &[0]), monday_ten), utc("2026-12-07T10:00:00+01:00"), "exactly now doesn't count: next Monday");
+        assert_eq!(next_due(&daily("25:99", &[]), monday_ten), None);
+    }
+
+    #[test]
+    fn schedules_are_checked_and_listed_by_what_runs_next() {
+        let conn = crate::db::memory();
+        let mk = |minutes, next: Option<&str>| Schedule {
+            id: String::new(), flow_id: "f".into(), profile_ids: vec!["p".into()], rule: Rule::Every { minutes }, enabled: true, concurrency: 99,
+            last_run: None, next: next.map(|s| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)), note: None,
+        };
+        let later = save_schedule(&conn, mk(60, Some("2026-12-02T00:00:00Z"))).unwrap();
+        let sooner = save_schedule(&conn, mk(5, Some("2026-12-01T00:00:00Z"))).unwrap();
+        assert_eq!(later.concurrency, 20);
+        assert_eq!(list_schedules(&conn).unwrap().iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [sooner.id.clone(), later.id.clone()]);
+        let mut none = mk(5, None);
+        none.profile_ids.clear();
+        assert!(save_schedule(&conn, none).is_err());
+        let mut bad = mk(5, None);
+        bad.rule = Rule::Daily { time: "9am".into(), days: vec![] };
+        assert!(save_schedule(&conn, bad).unwrap_err().to_string().contains("HH:MM"));
+        delete_schedule(&conn, &sooner.id).unwrap();
+        assert_eq!(list_schedules(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_run_item_follows_the_runners_events() {
+        let mut item = RunItem::new("p1", "Profile 1");
+        item.apply(&json!({ "t": "step_start", "step": "s1", "kind": "goto" }));
+        assert_eq!((item.status, item.step.as_deref(), item.steps_run), (ItemStatus::Running, Some("s1"), 1));
+        item.apply(&json!({ "t": "log", "level": "warn", "message": "Found it by a fallback", "step": "s1" }));
+        item.apply(&json!({ "t": "step_end", "step": "s1", "status": "retry", "error": "Not yet." }));
+        item.apply(&json!({ "t": "paused", "reason": "challenge", "message": "Cloudflare" }));
+        assert_eq!((item.status, item.note.as_deref()), (ItemStatus::Paused, Some("A bot check needs you: Cloudflare")));
+        item.apply(&json!({ "t": "step_start", "step": "s2" }));
+        assert_eq!(item.status, ItemStatus::Paused, "a step starting doesn't end a pause; resuming does");
+        item.apply(&json!({ "t": "resumed" }));
+        assert_eq!((item.status, item.note.clone()), (ItemStatus::Running, None));
+        assert_eq!(item.log.iter().map(|l| l["message"].as_str().unwrap()).collect::<Vec<_>>(), ["Found it by a fallback", "Not yet. Trying again."]);
+        for n in 0..LOG_CAP + 40 {
+            item.apply(&json!({ "t": "log", "message": format!("line {n}") }));
+        }
+        assert_eq!(item.log.len(), LOG_CAP);
+        item.finish(&json!({ "status": "failed", "error": { "type": "not_found", "message": "Waited 30 seconds for Buy to appear.", "step": "s2" },
+                             "outputs": { "total": 3 }, "steps_run": 9, "screenshot": "/tmp/x.png" }));
+        assert_eq!((item.status, item.steps_run, item.screenshot.as_deref()), (ItemStatus::Failed, 9, Some("/tmp/x.png")));
+        assert!(item.ended_at.is_some() && item.status.finished());
+        // The runner's last events can arrive after its final word: they add to the log and change nothing else.
+        for late in [json!({ "t": "step_start", "step": "s3" }), json!({ "t": "paused", "reason": "pause" }), json!({ "t": "resumed" }),
+                     json!({ "t": "log", "message": "late line" })] {
+            item.apply(&late);
+        }
+        assert_eq!((item.status, item.step.as_deref()), (ItemStatus::Failed, Some("s2")));
+        assert_eq!(item.log.last().unwrap()["message"], "late line");
+    }
+
+    #[test]
+    fn runs_are_stored_listed_pruned_and_interrupted_ones_marked() {
+        let conn = crate::db::memory();
+        let mk = |n: i64, flow_id: &str, status: &str| Run {
+            id: format!("r{n}"), flow_id: flow_id.into(), flow_name: "Search".into(), trigger: "manual".into(),
+            started_at: DateTime::parse_from_rfc3339("2026-11-29T00:00:00Z").unwrap().with_timezone(&Utc) + Duration::minutes(n), ended_at: None,
+            concurrency: 3, status: status.into(), items: vec![RunItem::new("p1", "One")], flow: flow("Search"), schedule_id: None,
+        };
+        for n in 0..(RUNS_KEPT as i64 + 5) {
+            save_run(&conn, &mk(n, if n % 2 == 0 { "f" } else { "g" }, "done")).unwrap();
+        }
+        save_run(&conn, &mk(900, "f", "running")).unwrap();
+        save_run(&conn, &mk(-1, "f", "running")).unwrap();
+        let mut failed = mk(1, "g", "done");
+        failed.items[0].screenshot = Some("/state/p1/runs/r1.png".into());
+        save_run(&conn, &failed).unwrap();
+        assert_eq!(prune_runs(&conn).unwrap(), ["/state/p1/runs/r1.png"], "a forgotten run's screenshot is handed back to be deleted");
+        assert!(prune_runs(&conn).unwrap().is_empty());
+        assert_eq!(list_runs(&conn, None, 1000).unwrap().len(), RUNS_KEPT + 1);
+        assert!(get_run(&conn, "r0").is_err(), "the oldest are dropped");
+        assert!(get_run(&conn, "r-1").is_ok(), "but never one still going, however old");
+        let mine = list_runs(&conn, Some("g"), 3).unwrap();
+        assert_eq!(mine.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r203", "r201", "r199"], "newest first, one flow's only");
+        interrupt_stale(&conn).unwrap();
+        let cut = get_run(&conn, "r900").unwrap();
+        assert_eq!((cut.status.as_str(), cut.items[0].status), ("interrupted", ItemStatus::Stopped));
+        assert_eq!(get_run(&conn, "r-1").unwrap().status, "interrupted", "an old one cut off is found too");
+        assert!(cut.ended_at.is_some());
+    }
+
+    #[test]
+    fn the_api_never_shows_secret_values() {
+        let mut run = Run { id: "r".into(), flow_id: "f".into(), flow_name: "S".into(), trigger: "api".into(), started_at: Utc::now(), ended_at: None,
+                            concurrency: 1, status: "done".into(), items: vec![RunItem::new("p1", "One")], flow: flow("S"), schedule_id: None };
+        run.items[0].outputs = json!({ "pw": "hunter2", "total": 3 });
+        let shown = run.public().to_string();
+        assert!(!shown.contains("hunter2") && shown.contains("\"total\":3"));
+        assert!(!run.summary().to_string().contains("hunter2"));
+        assert_eq!(public_flow(&flow("S"))["vars"][0]["name"], "q");
+    }
+}

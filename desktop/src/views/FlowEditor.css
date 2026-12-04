@@ -1,0 +1,432 @@
+/* FlowEditor.swift: the table of flows, one flow's editor, and its step list. */
+
+.fe-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.fe-center {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.fe-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.fe-callout {
+  font-size: var(--font-callout);
+}
+.fe-text2 {
+  color: var(--text2);
+}
+.fe-text3 {
+  color: var(--text3);
+}
+.fe-medium {
+  font-weight: 500;
+}
+.fe-nowrap {
+  white-space: nowrap;
+  flex: none;
+}
+.fe-oneline {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fe-stepicon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+/* ---------- The table of flows ---------- */
+
+.fe-title {
+  font-size: 19px;
+  font-weight: 600;
+}
+.fe-count {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 11px;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text2);
+  background: var(--hover);
+}
+.fe-table {
+  margin: 0 24px 24px;
+  background: var(--surface);
+  border-radius: 11px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+.fe-table-head {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text2);
+  background: var(--sunken);
+  border-bottom: 1px solid var(--line);
+}
+.fe-table-head > span,
+.fe-flowrow > span {
+  flex: none;
+}
+.fe-col-name {
+  flex: 1 1 0 !important;
+  min-width: 0;
+  padding-left: 16px;
+}
+.fe-flowrow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 56px;
+  font-size: 12.5px;
+}
+.fe-flowrow:hover {
+  background: var(--hover);
+}
+.fe-flowrow::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--line);
+}
+.fe-flowrow-last::after {
+  display: none;
+}
+.fe-flowrow-name {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding-right: 12px;
+}
+.fe-flowrow-words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.fe-flowrow-title {
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fe-flowrow-about {
+  font-size: 11.5px;
+  color: var(--text2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fe-flowrow-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+  padding-right: 14px;
+  box-sizing: content-box;
+}
+.fe-more.m-btn {
+  width: 26px;
+  height: 26px;
+  justify-content: center;
+  font-size: 13px;
+  color: var(--text2);
+}
+.fe-more .m-icon {
+  stroke-width: 2.3;
+}
+
+/* ---------- One flow ---------- */
+
+.fe-name.m-field {
+  flex: 1 1 auto;
+  max-width: 380px;
+  height: 24px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+}
+.fe-tabbar {
+  display: flex;
+  align-items: flex-end;
+  flex: none;
+  padding: 0 18px 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+.fe-tabbar > .m-btn-icon {
+  align-self: center;
+}
+.fe-runstrip {
+  flex: none;
+  padding: 12px 24px 0;
+}
+.fe-body {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+.fe-tab {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+.fe-vline {
+  width: 1px;
+  flex: none;
+  background: var(--line);
+}
+.fe-inspector {
+  width: 348px;
+  flex: none;
+  min-height: 0;
+  background: var(--surface);
+}
+
+/* ---------- Steps ---------- */
+
+.fe-stepspane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+.fe-problems {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+  padding: 12px 24px 0;
+}
+.fe-steplist {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  outline: none;
+}
+/* With the keyboard on the list (arrows move through the steps), a quiet line inside its edge says so. */
+.fe-steplist:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--accent-line);
+}
+.fe-rows {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin: 14px 24px 14px 12px;
+}
+.fe-rowbox {
+  flex: none;
+}
+.fe-row {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+}
+.fe-number {
+  flex: none;
+  align-self: center;
+  width: 26px;
+  margin-right: 10px;
+  text-align: right;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text3);
+}
+.fe-guides {
+  display: flex;
+  flex: none;
+}
+.fe-guide {
+  width: 22px;
+  flex: none;
+  display: flex;
+  justify-content: center;
+}
+.fe-guide::before {
+  content: "";
+  width: 1px;
+  background: var(--line-strong);
+}
+.fe-stepbox {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding-right: 11px;
+  border-radius: 8px;
+}
+.fe-chevron::after,
+.fe-removebranch.m-btn::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.fe-chevron {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text2);
+}
+.fe-summary {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fe-part {
+  color: var(--text2);
+}
+.fe-part-value {
+  font-weight: 500;
+}
+.fe-comment {
+  font-style: italic;
+  color: var(--text2);
+}
+.fe-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fe-mark {
+  display: inline-flex;
+  flex: none;
+}
+.fe-branchline,
+.fe-endline {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-left: 4px;
+}
+.fe-branchline {
+  gap: 6px;
+}
+.fe-endline {
+  gap: 8px;
+}
+.fe-branchname {
+  flex: none;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+.fe-removebranch.m-btn {
+  position: relative;
+  flex: none;
+  color: var(--text3);
+}
+.fe-dropzone {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+  color: var(--text3);
+}
+.fe-dropline {
+  position: absolute;
+  right: 0;
+  height: 3px;
+  border-radius: 1.5px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.fe-emptylist-pad {
+  padding: 24px;
+}
+.fe-emptylist {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 200px;
+  padding: 16px;
+  border: 1px dashed;
+  border-radius: 12px;
+  text-align: center;
+}
+.fe-emptylist-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.fe-emptylist-text {
+  max-width: 420px;
+}
+.fe-recording {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 24px 12px;
+  color: var(--bad);
+}
+.fe-recording .m-icon {
+  animation: fe-pulse 1.4s ease-in-out infinite;
+}
+@keyframes fe-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* One line where it fits; in a narrow window (the inspector open beside it) its buttons go on to a second line,
+   and its words stay whole. */
+.fe-wrapbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  flex: none;
+  min-height: 44px;
+  padding: 7px 24px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.fe-wrapbar > span {
+  flex: none;
+  white-space: nowrap;
+}

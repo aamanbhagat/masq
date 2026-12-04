@@ -1,0 +1,20 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Masq",
+        "width": 1400,
+        "height": 880,
+        "minWidth": 1100,
+        "minHeight": 640,
+        "center": true,
+        "dragDropEnabled": false,
+        "browserAcceleratorKeys": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 18, "y": 22 }
+      }
+    ]
+  }
+}

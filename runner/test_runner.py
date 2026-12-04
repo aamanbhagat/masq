@@ -1,0 +1,177 @@
+import json
+import time
+
+import pytest
+
+import runner
+
+BASE = {
+    "fingerprint_seed": 85126, "user_data_dir": "/tmp/x", "screen_w": 2560, "screen_h": 1440,
+    "gpu_mode": "auto", "geoip": True, "timezone": "America/New_York", "locale": "en-US",
+    "humanize": True, "human_preset": "careful", "allow_3p_cookies": True, "transparent_proxy": False,
+    "portable_cookies": False, "search_engine": "google", "launch_args": ["--foo=1", " "],
+    "extension_paths": ["/ext/a"], "proxy": " socks5://u:p@h:1 ",
+}
+
+
+def test_build_launch_maps_profile():
+    kwargs, args = runner.build_launch(BASE, {"license_key": "k"}, cdp=True)
+    assert args[0] == "--fingerprint=85126"
+    assert "--fingerprint-screen-width=2560" in args and "--fingerprint-screen-height=1440" in args
+    assert "--fingerprint-allow-3p-cookies" in args
+    assert "--fingerprint-search-engine=google" in args
+    assert "--foo=1" in args and " " not in args
+    assert args[-1] == "--remote-debugging-port=0"
+    assert not any(a.startswith("--fingerprint-gpu") for a in args)
+    assert kwargs["proxy"] == "socks5://u:p@h:1"
+    assert kwargs["geoip"] is True and "timezone" not in kwargs  # geoip wins over manual values
+    assert kwargs["humanize"] and kwargs["human_preset"] == "careful"
+    assert kwargs["extension_paths"] == ["/ext/a"] and kwargs["license_key"] == "k"
+    assert kwargs["headless"] is False
+
+
+def test_build_launch_manual_geo_and_custom_gpu():
+    p = {**BASE, "geoip": False, "gpu_mode": "custom", "gpu_vendor": "V", "gpu_renderer": "R", "proxy": ""}
+    kwargs, args = runner.build_launch(p, {})
+    assert kwargs["timezone"] == "America/New_York" and kwargs["locale"] == "en-US"
+    assert "geoip" not in kwargs and kwargs["proxy"] is None
+    assert "--fingerprint-gpu-vendor=V" in args and "--fingerprint-gpu-renderer=R" in args
+    assert "--remote-debugging-port=0" not in args
+
+
+def test_transparent_proxy_requires_http_auth():
+    with pytest.raises(ValueError):
+        runner.validate_profile({**BASE, "transparent_proxy": True})
+    runner.validate_profile({**BASE, "transparent_proxy": True, "proxy": "http://u:p@h:8080"})
+
+
+SOON = int(time.time()) + 30 * 86400  # inside the 400-day cookie limit
+
+
+def test_parse_editthiscookie_json():
+    data = json.dumps([{"name": "a", "value": "1", "domain": ".x.com", "path": "/", "expirationDate": SOON + 0.5,
+                        "sameSite": "no_restriction", "secure": True, "httpOnly": True},
+                       {"name": "b", "value": "2", "domain": "x.com", "session": True, "sameSite": "no_restriction"},
+                       {"value": "nameless"}])
+    a, b = runner.parse_cookies(data)
+    assert a["expires"] == SOON + 0.5 and a["sameSite"] == "None" and a["httpOnly"]
+    assert b["expires"] == -1 and b["sameSite"] == "Lax"  # None without Secure is downgraded
+
+
+def test_netscape_round_trip():
+    cookies = [{"name": "sid", "value": "abc", "domain": ".x.com", "path": "/", "expires": SOON,
+                "httpOnly": True, "secure": True, "sameSite": "Lax"},
+               {"name": "t", "value": "v", "domain": "y.com", "path": "/p", "expires": -1,
+                "httpOnly": False, "secure": False, "sameSite": "Lax"}]
+    text = runner.format_cookies(cookies, "netscape")
+    back = runner.parse_cookies(text)
+    assert [(c["name"], c["domain"], c["path"], c["httpOnly"], c["secure"], c["expires"]) for c in back] == [
+        ("sid", ".x.com", "/", True, True, float(SOON)), ("t", "y.com", "/p", False, False, -1)]
+
+
+def test_json_round_trip():
+    cookies = [{"name": "a", "value": "1", "domain": "x.com", "path": "/", "expires": -1,
+                "httpOnly": False, "secure": True, "sameSite": "Strict"}]
+    assert runner.parse_cookies(runner.format_cookies(cookies, "json")) == cookies
+
+
+def test_unreachable_proxy_fails_fast():
+    import socket
+    import time
+    import pytest
+    from runner import check_proxy_reachable
+
+    # A port nothing listens on: refused well before the time allowed (at once on a Mac or Linux, after about
+    # two seconds on Windows, which tries a refused connection three times), with a readable message.
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match=f"127.0.0.1:{port}"):
+        check_proxy_reachable(f"socks5://u:p@127.0.0.1:{port}", timeout=6)
+    assert time.monotonic() - started < 5
+
+    with pytest.raises(RuntimeError, match="no host"):
+        check_proxy_reachable("socks5://")
+
+
+def test_cloak_launch_uses_installed_build(monkeypatch, tmp_path):
+    # A new CloakBrowser release must not be downloaded inside a launch (the profile sat at "Starting" for minutes);
+    # the background updater installs it.
+    import asyncio
+    import cloakbrowser
+
+    seen = {}
+
+    async def fake_launch(udd, args=None, **kwargs):
+        seen["auto_update"] = runner.os.environ.get("CLOAKBROWSER_AUTO_UPDATE")
+        return "ctx"
+
+    monkeypatch.delenv("CLOAKBROWSER_AUTO_UPDATE", raising=False)
+    monkeypatch.setattr(cloakbrowser, "launch_persistent_context_async", fake_launch)
+    profile = {"id": "p", "name": "p", "engine": "cloak", "user_data_dir": str(tmp_path), "fingerprint_seed": 7}
+    assert asyncio.run(runner.open_context(profile, {}, {}, tmp_path, headless=True)) == "ctx"
+    assert seen["auto_update"] == "false"
+
+
+def test_cookie_access_on_a_stopped_profile_can_reach_nothing(monkeypatch, tmp_path):
+    # Without a proxy the headless browser would use the Mac's own connection, extensions and all.
+    import asyncio
+    import cloakbrowser
+
+    seen = {}
+
+    async def fake_launch(udd, args=None, **kwargs):
+        seen.update(kwargs, args=args)
+        return "ctx"
+
+    monkeypatch.setattr(cloakbrowser, "launch_persistent_context_async", fake_launch)
+    profile = {"id": "p", "engine": "cloak", "user_data_dir": str(tmp_path), "fingerprint_seed": 7, "proxy": "http://u:p@proxy:8080",
+               "geoip": True, "extension_paths": ["/Users/x/wallet"], "start_urls": ["https://example.com"]}
+    asyncio.run(runner.open_context(profile, {}, {}, tmp_path, headless=True, offline=True))
+    assert seen["proxy"] == runner.OFFLINE_PROXY and "geoip" not in seen and "extension_paths" not in seen
+
+
+def test_replies_hide_proxy_logins_and_never_carry_nan(capsys):
+    import io
+    assert runner.redact("--proxy-server=http://user:pa:ss@1.2.3.4:8080 socks5://u:@h:1") == "--proxy-server=http://•••@1.2.3.4:8080 socks5://•••@h:1"
+    assert runner.redact("https://example.com/a@b and mailto:x@y.z") == "https://example.com/a@b and mailto:x@y.z"
+    out = io.StringIO()
+    monkey = runner._PROTO
+    runner._PROTO = out
+    try:
+        runner.emit({"event": "reply", "data": {"n": float("nan"), "list": [1.5, float("-inf")]}})
+    finally:
+        runner._PROTO = monkey
+    assert json.loads(out.getvalue()) == {"event": "reply", "data": {"n": None, "list": [1.5, None]}}
+
+
+def _cloak(monkeypatch, installed=False, valid=("good",)):
+    import tempfile
+
+    import cloakbrowser
+    import cloakbrowser.download as dl
+    got = {}
+    monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)  # cloak_download points it at its own folder
+    monkeypatch.setattr(dl, "binary_info", lambda release_channel=None: {"installed": installed, "version": "158" if installed else None})
+    monkeypatch.setattr(cloakbrowser, "validate_license", lambda key: type("I", (), {"valid": key in valid})())
+    monkeypatch.setattr(dl, "ensure_binary", lambda license_key, release_channel: got.setdefault("key", license_key) and "/chrome")
+    return got
+
+
+def test_cloakbrowser_downloads_at_setup_only_with_an_accepted_key_from_settings(tmp_path, monkeypatch):
+    got = _cloak(monkeypatch)
+    assert runner.cloak_download({}, str(tmp_path)) == [], "no key file of another app is used"
+    assert runner.cloak_download({"license_keys": ["bad"]}, str(tmp_path)) == []
+    (job,) = runner.cloak_download({"license_keys": ["bad", "good"]}, str(tmp_path))
+    assert (job.label, job.estimated) == ("CloakBrowser", True)
+    job.run()
+    assert got["key"] == "good"
+
+
+def test_cloakbrowser_already_downloaded_is_left_to_its_update(tmp_path, monkeypatch):
+    _cloak(monkeypatch, installed=True)
+    assert runner.cloak_download({"license_keys": ["good"]}, str(tmp_path)) == []
+
+
+def test_cloakbrowser_update_leaves_the_first_download_to_setup(monkeypatch):
+    _cloak(monkeypatch, installed=False)
+    assert runner.update_cloakbrowser({"license_keys": ["good"]})["message"] == "Not downloaded yet"

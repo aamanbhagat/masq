@@ -1,0 +1,1228 @@
+// Port of MasqUI/FlowRun.swift: starting a run or a recording, the strip and log while it runs, and the flow's
+// Variables, Data, Schedule and Runs tabs.
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useStore } from "../store";
+import { useApp } from "./context";
+import {
+  Button, Check, Chip, ControlSize, Dropdown, EmptyState, Explained, FormPage, Icon, InlineNotice, Input, Knob, Panel, Paint, Pill,
+  ProfilePicker, Row, Segmented, Sheet, SheetLayout, Spacer, Switch, TextArea, numbered,
+} from "../ui";
+import { errorText, isoString, parseDate, parseTable, plural, ruleText, timeAgo, weekdayNames, whenText } from "../kit/format";
+import { textOf, type JSONValue } from "../kit/json";
+import {
+  engineHasCDP, engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, type ItemStatus, type Profile, type Run, type RunSummary,
+  type Schedule,
+} from "../kit/models";
+import { flowIsScraper, scrapeSummary } from "../kit/scraper";
+import type { Flow, FlowVar } from "../kit/flowTree";
+import type { FlowModel } from "../app/FlowModel";
+import type { AppModel } from "../app/AppModel";
+import { ScrapeFiles } from "./ScraperEditor";
+import { FlowLayout } from "./ProfileEditor";
+import "./FlowRun.css";
+import { ProgressView } from "../ui";
+
+// MARK: ItemStatus (Swift's extension)
+
+/** Swift `ItemStatus.symbol`. */
+export function itemStatusSymbol(s: ItemStatus): string {
+  switch (s) {
+    case "ok": return "checkmark.circle.fill";
+    case "failed": return "xmark.circle.fill";
+    case "paused": return "pause.circle.fill";
+    case "running":
+    case "starting": return "circle.dotted";
+    case "queued": return "clock";
+    case "stopped": return "stop.circle";
+  }
+}
+
+/** Swift `ItemStatus.color`. */
+export function itemStatusColor(s: ItemStatus): string {
+  switch (s) {
+    case "ok": return Paint.good;
+    case "failed": return Paint.bad;
+    case "paused":
+    case "starting": return Paint.warn;
+    case "running": return Paint.accentText;
+    case "queued":
+    case "stopped": return Paint.text2;
+  }
+}
+
+export function logColor(level: string): string {
+  return level === "error" ? Paint.bad : level === "warn" ? Paint.warn : Paint.text;
+}
+
+/** Hours, minutes and seconds, two digits each, without AM or PM (Swift's `.hour(.twoDigits(amPM: .omitted))`). */
+export function clock(date: Date): string {
+  const parts = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(date);
+  return parts
+    .filter((p) => p.type !== "dayPeriod")
+    .map((p) => p.value)
+    .join("")
+    .trim();
+}
+
+// MARK: Small pieces SwiftUI had built in
+
+/** A whole-number field (`TextField(value:, format: .number)`): what is typed counts once it reads as a number,
+ *  kept between `min` and `max`; leaving the field shows the number it took. */
+function NumberField({ value, onChange, min, max, width, label, prompt }: { value: number; onChange: (n: number) => void; min?: number; max?: number; width?: number; label: string; prompt?: string }) {
+  const [text, setText] = useState<string | undefined>(undefined);
+  const clamp = (n: number) => Math.min(max ?? Infinity, Math.max(min ?? -Infinity, n));
+  return (
+    <Input
+      value={text ?? String(value)}
+      width={width}
+      prompt={prompt}
+      aria-label={label}
+      inputMode="numeric"
+      onChange={(t) => {
+        setText(t);
+        const n = Number(t.trim().replace(/[,\s]/g, ""));
+        if (t.trim() !== "" && Number.isFinite(n)) onChange(clamp(Math.trunc(n)));
+      }}
+      // Return shows the number it took and is left to the sheet, whose default button it presses (as from any
+      // other field).
+      onKeyDown={(e) => {
+        if (e.key === "Enter") setText(undefined);
+      }}
+      onBlur={() => setText(undefined)}
+    />
+  );
+}
+
+/** What `.labelsHidden()` fields of a row share: a line of controls. */
+function HStack({ gap = 8, children, style, className }: { gap?: number; children: ReactNode; style?: CSSProperties; className?: string }) {
+  return (
+    <div className={className ? `m-hstack ${className}` : "m-hstack"} style={{ gap, ...style }}>
+      {children}
+    </div>
+  );
+}
+
+const isRunningIn = (app: AppModel) => (id: string) => app.statuses[id]?.status === "running";
+const shortOf = (p: Profile) => engineShort(p.engine);
+
+function storedIds(key: string): string[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+// MARK: Starting a run or a recording
+
+/** Chooses the profiles a flow runs in. */
+export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; stepMode: boolean }) {
+  useStore();
+  const app = useApp();
+  const memory = `masq.flow.profiles.${flow.id}`;
+  const [ids, setIds] = useState<string[]>(() => {
+    const known = new Set(app.profiles.map((p) => p.id));
+    const got = storedIds(memory).filter((id) => known.has(id));
+    return stepMode && got.length > 1 ? [got[0]] : got;
+  });
+  const [limit, setLimit] = useState(3);
+  const [keepOpen, setKeepOpen] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const dismiss = () => {
+    app.flows.sheet = undefined;
+  };
+
+  const start = () => {
+    setBusy(true);
+    setError(undefined);
+    localStorage.setItem(memory, JSON.stringify(ids));
+    void (async () => {
+      try {
+        await app.flows.startRun(flow, ids, { concurrency: limit, keepOpen: ids.length <= 1 && keepOpen, from, stepMode });
+        dismiss();
+      } catch (e) {
+        setError(errorText(e));
+        setBusy(false);
+      }
+    })();
+  };
+
+  const name = flow.name;
+  return (
+    <SheetLayout
+      title={stepMode ? `Step through “${name}”` : from !== undefined ? `Run “${name}” from the chosen step` : `Run “${name}”`}
+      message={
+        stepMode
+          ? "Runs one step, then waits for you. Use it to see where a flow goes wrong."
+          : flowIsScraper(flow)
+            ? "Each profile runs it in its own browser."
+            : "Each profile runs it in its own browser, with its own row from the Data tab."
+      }
+      width={500}
+      actions={
+        <>
+          <Spacer />
+          <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
+            Cancel
+          </Button>
+          <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || ids.length === 0}>
+            {busy ? "Starting…" : ids.length > 1 ? `Run in ${ids.length} Profiles` : "Run"}
+          </Button>
+        </>
+      }
+    >
+      <ProfilePicker profiles={app.profiles} chosen={ids} onChange={setIds} single={stepMode} isRunning={isRunningIn(app)} engineShort={shortOf} />
+      {ids.length > 1 ? (
+        <Row label={<Explained title="At the same time" hint="The rest wait their turn. Fewer at once is gentler on this computer and looks less alike." />}>
+          <NumberField label="At the same time" value={limit} onChange={setLimit} min={1} max={20} width={64} />
+        </Row>
+      ) : (
+        <Switch checked={keepOpen} onChange={setKeepOpen}>
+          <Explained title="Leave the browser open afterwards" hint="So you can look at where it ended up. A browser that was already open always stays open." />
+        </Switch>
+      )}
+      {error !== undefined && <InlineNotice tone="error" text={error} />}
+    </SheetLayout>
+  );
+}
+
+/** Chooses the open browser to record in, and which recorder. */
+export function RecordSheet() {
+  useStore();
+  const app = useApp();
+  const flows = app.flows;
+  const [recorder, setRecorderState] = useState(() => localStorage.getItem("masq.recorder") ?? "adaptive");
+  const setRecorder = (v: string) => {
+    localStorage.setItem("masq.recorder", v);
+    setRecorderState(v);
+  };
+  const [ids, setIds] = useState<string[]>(() => (flows.pickers[0] ? [flows.pickers[0].id] : []));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const dismiss = () => {
+    flows.sheet = undefined;
+  };
+
+  const about =
+    recorder === "adaptive"
+      ? "Keeps what you meant, not what the site made up for this visit: addresses without bot-check tokens or session ids, buttons found by the row they're in, a one-time code left for you to type."
+      : "Keeps everything exactly as it happened, including the full address of every page the browser lands on.";
+
+  const start = () => {
+    const id = ids[0];
+    if (id === undefined) return;
+    setBusy(true);
+    setError(undefined);
+    void (async () => {
+      try {
+        await flows.startRecording(id, recorder === "adaptive");
+        dismiss();
+      } catch (e) {
+        setError(errorText(e));
+        setBusy(false);
+      }
+    })();
+  };
+
+  return (
+    <SheetLayout
+      title="Record in a browser"
+      message="Do the task once. Each thing you do becomes a step, added after the selected step."
+      width={500}
+      actions={
+        <>
+          <Spacer />
+          <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
+            Cancel
+          </Button>
+          <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || ids.length === 0}>
+            {busy ? "Opening…" : "Start Recording"}
+          </Button>
+        </>
+      }
+    >
+      <ProfilePicker
+        profiles={app.profiles}
+        chosen={ids}
+        onChange={setIds}
+        single
+        unavailable={(p) => (engineHasCDP(p.engine) ? null : "Firefox can't record")}
+        isRunning={isRunningIn(app)}
+        engineShort={shortOf}
+      />
+      <Panel>
+        <Row label={<Explained title="Recorder" hint={about} />}>
+          <Segmented
+            aria-label="Recorder"
+            value={recorder}
+            onChange={setRecorder}
+            options={[
+              { value: "adaptive", label: "Adaptive" },
+              { value: "standard", label: "Standard" },
+            ]}
+            width={200}
+          />
+        </Row>
+      </Panel>
+      <div className="fr-callout" style={{ color: Paint.text2 }}>
+        Passwords you type are kept as secret variables, never shown in the steps. Scrolling isn't recorded: when the flow runs it scrolls to each element by itself. Hovering to open a menu isn't recorded either; add a Hover step where a menu needs one.
+      </div>
+      {error !== undefined && <InlineNotice tone="error" text={error} />}
+    </SheetLayout>
+  );
+}
+
+// MARK: While it runs
+
+/** The strip under the toolbar while this flow runs: one chip per profile, and the controls. */
+export function RunStrip({ run }: { run: RunSummary }) {
+  useStore();
+  const flows = useApp().flows;
+  const done = run.items.filter((i) => itemStatusIsOver(i.status)).length;
+  const watched = run.items.find((i) => flows.watching?.run === run.id && i.profile_id === flows.watching?.profile) ?? run.items[0];
+  return (
+    <ControlSize small>
+      <div className="fr-strip" role="group" aria-label="Run in progress">
+        {run.status === "running" && <ProgressView size={11} label="Running" />}
+        <span className="fr-strip-title">
+          {run.status === "running"
+            ? `Running, ${done} of ${run.items.length} done`
+            : run.status === "done"
+              ? "Last run finished"
+              : run.status === "stopped"
+                ? "Last run was stopped"
+                : "Last run was cut off"}
+        </span>
+        <div className="fr-strip-chips">
+          {run.items.map((item) => (
+            <Chip
+              key={item.profile_id}
+              checked={watched?.profile_id === item.profile_id}
+              onChange={() => flows.watch(run.id, item.profile_id)}
+              title={item.note ?? item.error ?? itemStatusLabel(item.status)}
+            >
+              <span className="fr-label">
+                <Icon name={itemStatusSymbol(item.status)} />
+                {item.profile_name}
+              </span>
+            </Chip>
+          ))}
+        </div>
+        {watched && run.status === "running" && (
+          <>
+            {watched.status === "paused" ? (
+              <>
+                {watched.note != null && (
+                  <span className="fr-strip-note" style={{ color: Paint.warn }}>
+                    {watched.note}
+                  </span>
+                )}
+                <Button kind="primary" icon="play.fill" onClick={() => flows.control("resume", run.id, watched.profile_id)}>
+                  Resume
+                </Button>
+                <Button icon="forward.frame" title="Run one step, then pause again" onClick={() => flows.control("step", run.id, watched.profile_id)}>
+                  Step
+                </Button>
+              </>
+            ) : (
+              watched.status === "running" && (
+                <Button icon="pause.fill" onClick={() => flows.control("pause", run.id, watched.profile_id)}>
+                  Pause
+                </Button>
+              )
+            )}
+            <Button icon="stop.fill" destructive onClick={() => flows.stopRun(run.id)}>
+              Stop
+            </Button>
+          </>
+        )}
+        {run.status !== "running" && <Button kind="icon" icon="xmark" title="Hide this" aria-label="Hide this" onClick={() => flows.hideRun()} />}
+      </div>
+    </ControlSize>
+  );
+}
+
+/** What the watched profile's run is saying, and its variables right now. */
+export function RunLog() {
+  useStore();
+  const flows = useApp().flows;
+  const lines = flows.live.lines;
+  const lastId = lines.length > 0 ? lines[lines.length - 1].id : undefined;
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (lastId === undefined) return;
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [lastId]);
+  return (
+    <div className="fr-log" aria-label="Run log">
+      <div className="fr-log-lines" ref={scroller}>
+        <div className="fr-log-column">
+          {lines.length === 0 && <span style={{ color: Paint.text2 }}>The run's log appears here.</span>}
+          {lines.map((line) => (
+            <div key={line.id} className="fr-logline">
+              <span className="fr-time">{clock(line.at)}</span>
+              <span className="fr-logline-text selectable" style={{ color: logColor(line.level) }}>
+                {line.message}
+              </span>
+              {line.step !== undefined && (
+                <Button kind="icon" icon="arrow.up.forward.circle" title="Show the step" aria-label="Show the step" onClick={() => flows.jump(line.step!)} />
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="fr-vline" />
+      <div className="fr-log-vars">
+        <div className="m-hstack">
+          <span className="fr-callout fr-semibold" style={{ color: Paint.text2 }}>
+            Variables
+          </span>
+          <Spacer />
+          <Button
+            kind="icon"
+            icon="xmark"
+            title="Hide the log"
+            aria-label="Hide the log"
+            onClick={() => {
+              flows.showLog = false;
+            }}
+          />
+        </div>
+        <div className="fr-log-varlist">
+          {flows.live.vars.length === 0 && <span style={{ color: Paint.text3 }}>None set yet.</span>}
+          {flows.live.vars.map((v) => (
+            <div key={v.name} className="fr-logvar">
+              <span className="mono" style={{ color: Paint.text2 }}>
+                {v.name}
+              </span>
+              <span className="fr-oneline selectable" title={v.value}>
+                {v.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// MARK: Variables
+
+const varTypes: [string, string][] = [["text", "Text"], ["number", "Number"], ["bool", "True or false"], ["list", "List"], ["object", "Object"], ["secret", "Secret"]];
+
+function clean(name: string): string {
+  return name.replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+/** The flow's variables, how it runs, and the values every flow shares. */
+export function VariablesTab({ flow }: { flow: Flow }) {
+  useStore();
+  const flows = useApp().flows;
+
+  useEffect(() => {
+    void flows.loadGlobals();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const flag = (list: "inputs" | "outputs", name: string) => ({
+    checked: flow[list].includes(name),
+    onChange: (on: boolean) =>
+      flows.edit((f) => {
+        f[list] = f[list].filter((x) => x !== name);
+        if (on) f[list].push(name);
+      }),
+  });
+
+  const paces: [string, string][] = [["careful", "Careful (slower)"], ["normal", "Normal"], ["quick", "Quick"]];
+  const pace = flow.settings.pace ?? "normal";
+
+  return (
+    <FormPage width={860}>
+      <Panel title="Variables" note="Values the steps read as {{ name }} and change as they go. A step can also make a variable just by saving into a new name.">
+        {flow.vars.length === 0 && <span style={{ color: Paint.text2 }}>No variables yet.</span>}
+        {numbered(flow.vars).map(({ id, index: i, value: v }) => {
+          const value = textOf(v.default);
+          const setValue = (text: string) =>
+            flows.edit((f) => {
+              f.vars[i].default = text;
+            }, `var${i}.default`);
+          return (
+            <div key={id} className="fr-var">
+              <HStack gap={6}>
+                <Input
+                  mono
+                  width={150}
+                  value={v.name}
+                  aria-label="Name"
+                  prompt="Name"
+                  onChange={(name) => {
+                    const next = clean(name);
+                    flows.edit((f) => {
+                      f.vars[i].name = next;
+                      f.inputs = f.inputs.map((x) => (x === v.name ? next : x));
+                      f.outputs = f.outputs.map((x) => (x === v.name ? next : x));
+                    }, `var${i}.name`);
+                  }}
+                />
+                <Dropdown
+                  title="Kind"
+                  value={v.type}
+                  onChange={(t) =>
+                    flows.edit((f) => {
+                      f.vars[i].type = t;
+                    })
+                  }
+                  current={varTypes.find((t) => t[0] === v.type)?.[1] ?? v.type}
+                  options={varTypes.map(([value, label]) => ({ value, label }))}
+                  width={140}
+                />
+                {v.type === "secret" ? (
+                  <Input className="fr-grow" type="password" value={value} onChange={setValue} aria-label="Starting value" prompt="Starting value" />
+                ) : (
+                  <Input className="fr-grow" value={value} onChange={setValue} aria-label="Starting value" prompt={v.type === "list" ? '["a", "b"] or {{ expression }}' : "Starting value"} />
+                )}
+                <Button
+                  kind="icon"
+                  icon="minus.circle"
+                  aria-label={`Remove ${v.name}`}
+                  title={`Remove ${v.name}`}
+                  onClick={() =>
+                    flows.edit((f) => {
+                      f.vars.splice(i, 1);
+                      f.inputs = f.inputs.filter((x) => x !== v.name);
+                      f.outputs = f.outputs.filter((x) => x !== v.name);
+                    })
+                  }
+                />
+              </HStack>
+              <HStack gap={16} className="fr-callout">
+                <Check
+                  checked={v.per_profile === true}
+                  onChange={(on) =>
+                    flows.edit((f) => {
+                      if (on) f.vars[i].per_profile = true;
+                      else delete f.vars[i].per_profile;
+                    })
+                  }
+                  title="Each profile can have its own value, on the Data tab."
+                >
+                  Per profile
+                </Check>
+                <Check {...flag("inputs", v.name)} title="Another flow that runs this one must give it a value.">
+                  Input
+                </Check>
+                <Check {...flag("outputs", v.name)} title="Handed back when the flow ends, to a flow that ran it and to the API.">
+                  Output
+                </Check>
+              </HStack>
+            </div>
+          );
+        })}
+        <Button
+          small
+          icon="plus"
+          onClick={() =>
+            flows.edit((f) => {
+              let n = f.vars.length + 1; // a name no variable has (after a delete, a count repeats one)
+              while (f.vars.some((x) => x.name === `var${n}`)) n += 1;
+              const added: FlowVar = { name: `var${n}`, type: "text", default: "" };
+              f.vars.push(added);
+            })
+          }
+        >
+          Add Variable
+        </Button>
+      </Panel>
+
+      <Panel title="How it runs">
+        <Row label={<Explained title="Pace" hint="How long it pauses between steps, as a person does. Mouse, typing and scrolling stay human-like at every pace." />}>
+          <Dropdown
+            title="Pace"
+            value={pace}
+            onChange={(p) =>
+              flows.edit((f) => {
+                f.settings.pace = p;
+              })
+            }
+            current={paces.find((x) => x[0] === pace)?.[1] ?? "Normal"}
+            options={paces.map(([value, label]) => ({ value, label }))}
+            width={180}
+          />
+        </Row>
+        <Row label={<Explained title="Wait for the page up to" hint="How long a step waits for its element before it fails. A step can set its own." />}>
+          <NumberField
+            label="Seconds"
+            value={flow.settings.step_timeout ?? 30}
+            onChange={(t) =>
+              flows.edit((f) => {
+                f.settings.step_timeout = Math.min(600, Math.max(1, t));
+              }, "timeout")
+            }
+            width={80}
+          />
+          <span style={{ color: Paint.text2 }}>seconds</span>
+        </Row>
+        <Row label={<Explained title="When a step fails" hint="A step can set its own, and Try and Retry blocks handle failures inside them." />}>
+          <Dropdown
+            title="When a step fails"
+            value={flow.settings.on_error ?? "stop"}
+            onChange={(e) =>
+              flows.edit((f) => {
+                f.settings.on_error = e;
+              })
+            }
+            current={flow.settings.on_error === "continue" ? "Carry on" : "Stop the flow"}
+            options={[
+              { value: "stop", label: "Stop the flow" },
+              { value: "continue", label: "Carry on" },
+            ]}
+            width={180}
+          />
+        </Row>
+        <Switch
+          checked={flow.settings.keep_open === true}
+          onChange={(on) =>
+            flows.edit((f) => {
+              f.settings.keep_open = on;
+            })
+          }
+        >
+          <Explained title="Leave browsers open when it ends" hint="Only browsers the run opened itself are ever closed." />
+        </Switch>
+      </Panel>
+
+      <Panel title="Shared with every flow" note="Read as {{ globals.name }} in any flow. Saved separately from this flow.">
+        {flows.globalRows.map((row) => {
+          const id = row.id;
+          const at = () => flows.globalRows.findIndex((r) => r.id === id);
+          return (
+            <HStack key={id} gap={6}>
+              <Input
+                mono
+                width={180}
+                value={row.name}
+                aria-label="Name"
+                prompt="name"
+                onChange={(v) => {
+                  const i = at();
+                  if (i >= 0) flows.globalRows[i].name = clean(v);
+                }}
+              />
+              <Input
+                className="fr-grow"
+                value={row.value}
+                aria-label="Value"
+                prompt="Value"
+                onChange={(v) => {
+                  const i = at();
+                  if (i >= 0) flows.globalRows[i].value = v;
+                }}
+              />
+              <Button
+                kind="icon"
+                icon="minus.circle"
+                aria-label={`Remove ${row.name}`}
+                title="Remove this shared value"
+                onClick={() => {
+                  flows.globalRows = flows.globalRows.filter((r) => r.id !== id);
+                }}
+              />
+            </HStack>
+          );
+        })}
+        <ControlSize small>
+          <HStack>
+            <Button icon="plus" onClick={() => flows.globalRows.push({ id: crypto.randomUUID(), name: "", value: "" })}>
+              Add a Shared Value
+            </Button>
+            <Spacer />
+            <Button onClick={() => void flows.saveGlobals()} disabled={flows.globalsSaved === undefined || !flows.globalsDirty}>
+              Save Shared Values
+            </Button>
+          </HStack>
+        </ControlSize>
+      </Panel>
+    </FormPage>
+  );
+}
+
+// MARK: Data
+
+/** One row per profile: the values that replace the flow's "per profile" variables when it runs there. */
+export function FlowDataTab({ flow }: { flow: Flow }) {
+  useStore();
+  const app = useApp();
+  const flows = app.flows;
+  const [pasting, setPasting] = useState(false);
+  const [pasted, setPasted] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const cols = flow.vars.filter((v) => v.per_profile === true);
+  const editing = flow.id !== "" && cols.length > 0;
+
+  useEffect(() => {
+    if (editing) void flows.loadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing]);
+
+  /** The rows being edited, kept by the flow's model: another tab and back keeps them, and leaving asks. */
+  const rows = flows.dataRows;
+  const setCell = (pid: string, name: string, value: string) => {
+    const row = flows.dataRows[pid];
+    if (row) row[name] = value;
+    else flows.dataRows[pid] = { [name]: value };
+  };
+
+  const save = () => {
+    setBusy(true);
+    void (async () => {
+      await flows.saveData();
+      setBusy(false);
+    })();
+  };
+
+  /** Fills rows from pasted spreadsheet cells: the first column names the profile. */
+  const fill = (cols: FlowVar[]) => {
+    const table = parseTable(pasted);
+    const header = (table[0] ?? []).map((c) => c.trim().toLowerCase());
+    const hasHeader = cols.some((c) => header.includes(c.name.toLowerCase()));
+    let matched = 0;
+    for (const cells of hasHeader ? table.slice(1) : table) {
+      const name = cells[0]?.trim().toLowerCase();
+      if (name === undefined) continue;
+      const p = app.profiles.find((x) => x.name.trim().toLowerCase() === name);
+      if (!p) continue;
+      matched += 1;
+      cols.forEach((c, i) => {
+        const found = header.indexOf(c.name.toLowerCase());
+        const at = hasHeader ? (found >= 0 ? found : 0) : i + 1;
+        if (at > 0 && at < cells.length) setCell(p.id, c.name, cells[at].trim());
+      });
+      if (flows.dataRows[p.id] === undefined) flows.dataRows[p.id] = {};
+    }
+    setPasting(false);
+    setPasted("");
+    app.notify(matched > 0 ? `Filled ${plural(matched, "profile")}. Save to keep it.` : "No row's first column matched a profile's name.", matched === 0);
+  };
+
+  if (flow.id === "") return <EmptyState symbol="tablecells" title="Save the flow first" text="Then each profile can have its own values here." />;
+  if (cols.length === 0) {
+    return (
+      <EmptyState
+        symbol="tablecells"
+        title="No per-profile variables"
+        text="On the Variables tab, tick “Per profile” for the values that differ between profiles (a search term, a message, an account name), and fill them in here."
+      />
+    );
+  }
+
+  const shown = app.profiles.filter((p) => rows[p.id] !== undefined);
+  const rest = app.profiles.filter((p) => rows[p.id] === undefined);
+  return (
+    <div className="fr-scroll">
+      <div className="fr-data">
+        <HStack>
+          <span style={{ color: Paint.text2 }}>One row per profile. When the flow runs in a profile, these values replace the variables' starting values.</span>
+          <Spacer />
+          <Button onClick={() => setPasting(true)}>Paste from a Spreadsheet…</Button>
+          <Button kind="primary" onClick={save} disabled={busy || !flows.dataDirty}>
+            {busy ? "Saving…" : "Save Data"}
+          </Button>
+        </HStack>
+        <div className="fr-grid" style={{ gridTemplateColumns: `auto repeat(${cols.length}, minmax(120px, 1fr)) auto` }}>
+          <span className="fr-grid-head">Profile</span>
+          {cols.map((c) => (
+            <span key={c.name} className="fr-grid-head mono">
+              {c.name}
+            </span>
+          ))}
+          <span style={{ width: 20, height: 1 }} />
+          <div className="fr-grid-line" />
+          {shown.map((p) => {
+            const stored = Object.keys(flows.dataStored[p.id]?.store ?? {}).length;
+            return [
+              <div key={`${p.id}-name`} className="m-hstack" style={{ gap: 6 }}>
+                <span className="fr-oneline">{p.name}</span>
+                {stored > 0 && (
+                  <span className="fr-caption" style={{ color: Paint.text3 }} title="Values the flow stored in this profile on earlier runs">
+                    {plural(stored, "stored value")}
+                  </span>
+                )}
+              </div>,
+              ...cols.map((c) => (
+                <Input
+                  key={`${p.id}-${c.name}`}
+                  type={c.type === "secret" ? "password" : "text"}
+                  value={rows[p.id]?.[c.name] ?? ""}
+                  onChange={(v) => setCell(p.id, c.name, v)}
+                  aria-label={`${c.name} for ${p.name}`}
+                  prompt={c.type === "secret" ? undefined : textOf(c.default)}
+                  boxStyle={{ minWidth: 120 }}
+                />
+              )),
+              <Button
+                key={`${p.id}-remove`}
+                kind="icon"
+                icon="minus.circle"
+                aria-label={`Remove ${p.name}'s row`}
+                title={`Remove ${p.name}'s row`}
+                onClick={() => {
+                  delete flows.dataRows[p.id];
+                }}
+              />,
+            ];
+          })}
+          {shown.length === 0 && (
+            <span style={{ color: Paint.text2, gridColumn: "1 / -1" }}>No rows yet. Add the profiles this flow runs in.</span>
+          )}
+        </div>
+        {rest.length > 0 && (
+          <ControlSize small>
+            <FlowLayout>
+              <span style={{ color: Paint.text2 }}>Add a row for</span>
+              {rest.slice(0, 12).map((p) => (
+                <Button
+                  key={p.id}
+                  onClick={() => {
+                    flows.dataRows[p.id] = {};
+                  }}
+                >
+                  {p.name}
+                </Button>
+              ))}
+              {rest.length > 1 && (
+                <Button
+                  kind="textLink"
+                  onClick={() => {
+                    for (const p of rest) flows.dataRows[p.id] = {};
+                  }}
+                >
+                  {`All ${rest.length}`}
+                </Button>
+              )}
+            </FlowLayout>
+          </ControlSize>
+        )}
+      </div>
+      <Sheet open={pasting} onCancel={() => setPasting(false)}>
+        <SheetLayout
+          title="Paste from a spreadsheet"
+          message={`First column: the profile's name. Then ${cols.map((c) => c.name).join(", ")}. A header row with those names is fine.`}
+          width={520}
+          actions={
+            <>
+              <Spacer />
+              <Button keyboardShortcut="cancelAction" onClick={() => setPasting(false)}>
+                Cancel
+              </Button>
+              <Button kind="primary" keyboardShortcut="defaultAction" onClick={() => fill(cols)} disabled={pasted.trim() === ""}>
+                Fill In
+              </Button>
+            </>
+          }
+        >
+          <TextArea mono height={170} value={pasted} onChange={setPasted} aria-label="Pasted rows" />
+        </SheetLayout>
+      </Sheet>
+    </div>
+  );
+}
+
+// MARK: Schedule
+
+/** When Masq starts this flow by itself. */
+export function ScheduleTab({ flow }: { flow: Flow }) {
+  useStore();
+  const app = useApp();
+  const [all, setAll] = useState<Schedule[]>([]);
+  const [editing, setEditing] = useState<Schedule | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  const load = async () => {
+    try {
+      const list = await app.api.listSchedules();
+      if (alive.current) setAll(list);
+    } catch {
+      // (Swift's `try?`: the list stays as it was.)
+    }
+  };
+
+  const save = (schedule: Schedule) => {
+    setBusy(true);
+    void (async () => {
+      if (await app.attempt(() => app.api.saveSchedule(schedule))) {
+        setEditing(undefined);
+        app.notify("Schedule saved");
+        await load();
+      }
+      setBusy(false);
+    })();
+  };
+
+  const tick = app.flows.scheduleTick;
+  useEffect(() => {
+    if (flow.id !== "") void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flow.id, tick]);
+
+  if (flow.id === "") return <EmptyState symbol="calendar.badge.clock" title="Save the flow first" text="Then it can run on a schedule." />;
+
+  const mine = all.filter((s) => s.flow_id === flow.id);
+  return (
+    <>
+      <FormPage width={860}>
+        <Panel title="Schedules" note="Masq starts the flow at these times while it is open. A run is skipped if the one before it is still going.">
+          {mine.length === 0 && <span style={{ color: Paint.text2 }}>This flow has no schedule.</span>}
+          {mine.map((s) => {
+            const last = timeAgo(s.last_run);
+            return (
+              <HStack key={s.id} gap={10}>
+                <Knob
+                  checked={s.enabled}
+                  aria-label={s.enabled ? "On" : "Off"}
+                  onChange={(on) => {
+                    const next: Schedule = { ...s, enabled: on };
+                    app.run(async () => {
+                      await app.api.saveSchedule(next);
+                      await load();
+                    });
+                  }}
+                />
+                <div className="fr-vstack" style={{ gap: 1 }}>
+                  <span>
+                    {ruleText(s.rule)} <span style={{ color: Paint.text2 }}>{`in ${plural(s.profile_ids.length, "profile")}`}</span>
+                  </span>
+                  <span className="fr-callout" style={{ color: Paint.text2 }}>
+                    {`${s.enabled && s.next != null ? `Next: ${whenText(s.next) ?? ""}` : "Off"}${last !== undefined ? `. Last ran ${last}` : ""}${s.note != null ? `. ${s.note}` : ""}`}
+                  </span>
+                </div>
+                <Spacer />
+                <Button small onClick={() => setEditing(s)}>
+                  Edit…
+                </Button>
+                <Button
+                  kind="icon"
+                  icon="trash"
+                  title="Delete schedule"
+                  aria-label="Delete schedule"
+                  onClick={() =>
+                    app.run(async () => {
+                      await app.api.deleteSchedule(s.id);
+                      await load();
+                    })
+                  }
+                />
+              </HStack>
+            );
+          })}
+          <Button small icon="plus" onClick={() => setEditing(newSchedule(flow.id))}>
+            Add Schedule…
+          </Button>
+        </Panel>
+      </FormPage>
+      <Sheet open={editing !== undefined} onCancel={() => !busy && setEditing(undefined)}>
+        {editing && <ScheduleSheet key={editing.id || "new"} schedule={editing} busy={busy} onSave={save} dismiss={() => setEditing(undefined)} />}
+      </Sheet>
+    </>
+  );
+}
+
+/** A time of day as `HH:mm`, read back with 9:00 for what can't be read (Swift's `time(_:)` and `text(_:)`). */
+function timeOfDay(text: string): string {
+  const parts = text
+    .split(":")
+    .map((x) => parseInt(x, 10))
+    .filter((n) => !Number.isNaN(n));
+  const h = parts[0] ?? 9, m = parts.length > 1 ? parts[1] : 0;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+/** A date as `<input type="datetime-local">` wants it, in this computer's time. */
+function localInput(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** `dismiss` stands in for SwiftUI's environment dismiss: the sheet's owner closes it. */
+export function ScheduleSheet({ schedule: start, busy, onSave, dismiss }: { schedule: Schedule; busy: boolean; onSave: (s: Schedule) => void; dismiss: () => void }) {
+  useStore();
+  const app = useApp();
+  const [schedule, setSchedule] = useState<Schedule>(start);
+  const rule = schedule.rule;
+  const kind = rule.kind;
+  const setRule = (r: Schedule["rule"]) => setSchedule((s) => ({ ...s, rule: r }));
+
+  return (
+    <SheetLayout
+      title={schedule.id === "" ? "New Schedule" : "Edit Schedule"}
+      width={520}
+      actions={
+        <>
+          <Spacer />
+          <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
+            Cancel
+          </Button>
+          <Button kind="primary" keyboardShortcut="defaultAction" onClick={() => onSave(schedule)} disabled={busy || schedule.profile_ids.length === 0}>
+            {busy ? "Saving…" : "Save Schedule"}
+          </Button>
+        </>
+      }
+    >
+      <HStack>
+        <Dropdown
+          title="How often"
+          value={kind}
+          onChange={(k) =>
+            setRule(
+              k === "once"
+                ? { kind: "once", at: isoString(new Date(Date.now() + 3600 * 1000)) }
+                : k === "every"
+                  ? { kind: "every", minutes: 60 }
+                  : { kind: "daily", time: "09:00", days: [] },
+            )
+          }
+          current={kind === "once" ? "Once" : kind === "every" ? "Again and again" : "On days, at a time"}
+          options={[
+            { value: "daily", label: "On days, at a time" },
+            { value: "every", label: "Again and again" },
+            { value: "once", label: "Once" },
+          ]}
+        />
+        {rule.kind === "daily" && (
+          <Input
+            type="time"
+            aria-label="Time"
+            value={timeOfDay(rule.time)}
+            onChange={(v) => {
+              if (v !== "") setRule({ kind: "daily", time: timeOfDay(v), days: rule.days });
+            }}
+          />
+        )}
+        {rule.kind === "every" && (
+          <>
+            <span>every</span>
+            <NumberField label="Minutes" value={rule.minutes} min={1} width={70} onChange={(n) => setRule({ kind: "every", minutes: Math.max(1, n) })} />
+            <span>minutes</span>
+          </>
+        )}
+        {rule.kind === "once" && (
+          <Input
+            type="datetime-local"
+            aria-label="When"
+            value={localInput(parseDate(rule.at) ?? new Date())}
+            onChange={(v) => {
+              const d = new Date(v);
+              if (v !== "" && !Number.isNaN(d.getTime())) setRule({ kind: "once", at: isoString(d) });
+            }}
+          />
+        )}
+        <Spacer />
+      </HStack>
+      {rule.kind === "daily" && (
+        <div className="m-hstack" style={{ gap: 5 }} role="group" aria-label="Days">
+          {weekdayNames.map((name, i) => {
+            const days = rule.days;
+            return (
+              <Chip
+                key={name}
+                checked={days.length === 0 || days.includes(i)}
+                onChange={(on) => {
+                  const next = new Set(days.length === 0 ? [0, 1, 2, 3, 4, 5, 6] : days);
+                  if (on) next.add(i);
+                  else next.delete(i);
+                  if (next.size === 0) return; // no day at all is stored as "every day": the last one stays ticked
+                  setRule({ kind: "daily", time: rule.time, days: next.size === 7 ? [] : [...next].sort((a, b) => a - b) });
+                }}
+              >
+                {name}
+              </Chip>
+            );
+          })}
+        </div>
+      )}
+      <ProfilePicker
+        profiles={app.profiles}
+        chosen={schedule.profile_ids}
+        onChange={(ids) => setSchedule((s) => ({ ...s, profile_ids: ids }))}
+        isRunning={isRunningIn(app)}
+        engineShort={shortOf}
+      />
+      <Row label="At the same time">
+        <NumberField label="At the same time" value={schedule.concurrency} min={1} max={20} width={64} onChange={(n) => setSchedule((s) => ({ ...s, concurrency: n }))} />
+      </Row>
+    </SheetLayout>
+  );
+}
+
+// MARK: Runs
+
+function runTitle(r: RunSummary): string {
+  const failed = r.items.filter((i) => i.status === "failed").length;
+  switch (r.status) {
+    case "done": return failed > 0 ? `${failed} failed` : "Finished";
+    case "running": return "Running";
+    case "stopped": return "Stopped";
+    case "interrupted": return "Cut off";
+  }
+}
+
+function runColor(r: RunSummary): string {
+  switch (r.status) {
+    case "running": return Paint.accentText;
+    case "done": return r.items.some((i) => i.status === "failed") ? Paint.bad : Paint.good;
+    case "stopped": return Paint.text2;
+    case "interrupted": return Paint.warn;
+  }
+}
+
+/** What happened each time this flow ran. */
+export function RunsTab() {
+  useStore();
+  const app = useApp();
+  const flows = app.flows;
+  const runs = flows.runs;
+  const [openID, setOpenID] = useState<string | undefined>(undefined);
+  const [run, setRun] = useState<Run | undefined>(undefined);
+  const [who, setWho] = useState<string | undefined>(undefined);
+
+  // The newest run shows until another is chosen.
+  const shownID = (openID !== undefined && runs.some((r) => r.id === openID) ? openID : undefined) ?? runs[0]?.id;
+  const summary = runs.find((r) => r.id === shownID);
+  const taskId = `${shownID ?? ""}|${summary?.status ?? ""}|${summary?.items.map((i) => i.status).join("") ?? ""}`;
+  useEffect(() => {
+    if (shownID === undefined) return;
+    let live = true;
+    app.api.getRun(shownID).then(
+      (r) => live && setRun(r),
+      () => live && setRun(undefined),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taskId]);
+
+  if (runs.length === 0) return <EmptyState symbol="clock.arrow.circlepath" title="No runs yet" text="Each time this flow runs, what happened is kept here." />;
+
+  return (
+    <div className="fr-runs">
+      <div className="fr-runs-list">
+        {runs.map((r) => {
+          const good = r.items.filter((i) => i.status === "ok").length, on = r.id === shownID;
+          return (
+            <button
+              key={r.id}
+              type="button"
+              className={on ? "fr-runrow fr-runrow-on" : "fr-runrow"}
+              aria-pressed={on}
+              onClick={() => {
+                setOpenID(r.id);
+                setWho(undefined);
+              }}
+            >
+              <div className="m-hstack" style={{ gap: 6 }}>
+                <span className="fr-dot" style={{ background: runColor(r) }} />
+                <span className="fr-medium">{runTitle(r)}</span>
+                <Spacer />
+                <span className="fr-callout" style={{ color: Paint.text2 }}>
+                  {timeAgo(r.started_at) ?? ""}
+                </span>
+              </div>
+              <span className="fr-callout fr-oneline" style={{ color: Paint.text2 }}>
+                {`${plural(r.items.length, "profile")}${good > 0 ? `, ${good} done` : ""}, ${r.trigger === "schedule" ? "by schedule" : r.trigger === "api" ? "from the API" : "started by you"}`}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="fr-vline" />
+      <div className="fr-runs-detail">
+        <RunDetail run={run} who={who} setWho={setWho} flows={flows} />
+      </div>
+    </div>
+  );
+}
+
+function RunDetail({ run, who, setWho, flows }: { run: Run | undefined; who: string | undefined; setWho: (id: string) => void; flows: FlowModel }) {
+  const item = run ? (run.items.find((i) => i.profile_id === who) ?? run.items[0]) : undefined;
+  if (!run || !item) return <span style={{ color: Paint.text2 }}>Choose a run to see what happened.</span>;
+  const started = parseDate(item.started_at);
+  const scraped = scrapeSummary(item.outputs?.["scrape"]);
+  const pairs = Object.entries(item.outputs ?? {}).filter(([k, v]) => k !== "scrape" || scrapeSummary(v as JSONValue) === undefined);
+  const error = item.error;
+  return (
+    <div className="fr-vstack" style={{ gap: 12 }}>
+      {run.items.length > 1 && (
+        <FlowLayout>
+          {run.items.map((i) => (
+            <Chip key={i.profile_id} checked={item.profile_id === i.profile_id} onChange={() => setWho(i.profile_id)}>
+              <span className="fr-label">
+                <Icon name={itemStatusSymbol(i.status)} />
+                {i.profile_name}
+              </span>
+            </Chip>
+          ))}
+        </FlowLayout>
+      )}
+      <div className="fr-vstack" style={{ gap: 4 }}>
+        <div className="m-hstack" style={{ gap: 8 }}>
+          <span style={{ fontSize: 15, fontWeight: 600 }}>{item.profile_name}</span>
+          <Pill text={itemStatusLabel(item.status)} color={itemStatusColor(item.status)} fill={Paint.hover} symbol={itemStatusSymbol(item.status)} />
+        </div>
+        <span className="fr-callout" style={{ color: Paint.text2 }}>
+          {`${plural(item.steps_run, "step")} run${started ? `, started ${started.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : ""}${item.note != null ? `. ${item.note}` : ""}`}
+        </span>
+      </div>
+      {error != null && (
+        <InlineNotice tone="error" text={error.message + (item.screenshot != null ? `\nPicture of the page: ${item.screenshot}` : "")} style={{ whiteSpace: "pre-wrap" }}>
+          {error.step != null ? <Button onClick={() => flows.jump(error.step!)}>Show Step</Button> : undefined}
+        </InlineNotice>
+      )}
+      {scraped && <ScrapeFiles summary={scraped} title="Saved" />}
+      {pairs.length > 0 && (
+        <>
+          <span className="fr-callout fr-semibold" style={{ color: Paint.text2 }}>
+            Outputs
+          </span>
+          <div className="fr-outputs">
+            {pairs.map(([k, v]) => [
+              <span key={`${k}-k`} className="mono" style={{ color: Paint.text2 }}>
+                {k}
+              </span>,
+              <span key={`${k}-v`} className="fr-logline-text selectable">
+                {textOf(v as JSONValue)}
+              </span>,
+            ])}
+          </div>
+        </>
+      )}
+      <span className="fr-callout fr-semibold" style={{ color: Paint.text2 }}>
+        Log
+      </span>
+      {item.log.length === 0 && <span style={{ color: Paint.text3 }}>Nothing was logged.</span>}
+      <div className="fr-vstack fr-callout" style={{ gap: 3 }}>
+        {item.log.map((line, i) => {
+          const at = parseDate(line.at);
+          return (
+            <div key={i} className="fr-logline">
+              <span className="fr-time">{at ? clock(at) : ""}</span>
+              <span className="fr-logline-text selectable" style={{ color: logColor(line.level) }}>
+                {line.message}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

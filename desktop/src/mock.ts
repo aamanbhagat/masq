@@ -1,0 +1,954 @@
+// A stand-in core with made-up data, so every screen can be drawn in a plain browser without the core (MasqShots's
+// MockBackend and its data, app/Sources/MasqShots/main.swift). It keeps what it is told (a saved profile, a new
+// flow, a started browser), so the screens can be used, not only looked at.
+//
+// `#screen=<name>` in the address sets up one of MasqShots's named screens once the app has loaded:
+//   profiles                  the list (the default)
+//   profiles-several          three rows ticked, sorted by name
+//   profiles-narrow           a group, one row ticked
+//   profiles-nomatch          a search that finds nothing
+//   profiles-none             no profiles, groups or flows at all
+//   profiles-sync             a sync running, and an error notice
+//   profile-<tab>             a profile's settings on a tab: identity, network, hardware, behavior, compatibility,
+//                             extensions, warmup, data
+//   profile-hardware-firefox, profile-hardware-clearcote   a screen size the browser can't show / the seed decides
+//   first-setup, first-setup-keys, first-setup-failed      the download screen
+//   sheet-clear, sheet-bulk, sheet-group, sheet-group-new, sheet-warmup, sheet-proxy-one, sheet-proxy-several, sheet-sync
+//   alert-delete, alert-delete-several, alert-reseed, alert-unsaved, alert-settings, alert-core-stopped
+//   settings, settings-licenses, settings-browsers, settings-browsers-unsupported, settings-api, settings-unsaved
+//   flows                     the list of flows
+//   flow-steps                a flow open on its steps
+//   flow-step                 a step with a problem chosen, the flow edited
+//   flow-condition, flow-call, flow-browse, flow-scroll, flow-loop     a step of each kind chosen
+//   flow-running              a run being followed: step marks, the log, variables, a drag over the list
+//   flow-variables, flow-data, flow-schedule, flow-runs              the flow's other tabs
+//   flow-run, flow-record     the Run and Record sheets
+//   flows-import, flow-variety                                       blocks that make runs differ
+//   flow-random-1 … flow-random-7                                    counting, random values, lists
+//   flow-scraper-1 … flow-scraper-3, flow-scraper-sheet              the Scraper action in a flow
+//   flow-hold-1 … flow-hold-3                                        click and hold
+//   flow-picture-1 … flow-picture-3                                  pictures
+//   flow-blocks-1 … flow-blocks-4                                    named blocks
+//   scrapers, scraper, scraper-runs, scrapers-none, scraper-pages
+import type { AppModel } from "./app/AppModel";
+import type { Backend, CoreEvent } from "./backend";
+import { Catalog } from "./kit/catalog";
+import { isoString } from "./kit/format";
+import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
+import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
+import {
+  tagColors, type AppSettings, type EngineInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
+  type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup,
+} from "./kit/models";
+import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
+import { StepPicture } from "./kit/picture";
+import { openSettingsAt } from "./views/SettingsView";
+
+/** The screen the address asks for (`#screen=<name>`), or "profiles". */
+export function screenName(): string {
+  const m = /(?:^#|&)screen=([^&]+)/.exec(location.hash);
+  return m ? decodeURIComponent(m[1]) : "profiles";
+}
+
+const ago = (seconds: number) => isoString(new Date(Date.now() - seconds * 1000));
+const at = (seconds: number) => isoString(new Date(Date.now() + seconds * 1000));
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// MARK: Profiles and the rest of the core's state
+
+function profile(
+  id: string,
+  name: string,
+  o: { engine?: ProfileFields["engine"]; group?: string; proxy?: string; tags?: [string, number][]; seed: number; launched?: string; notes?: string },
+): Profile {
+  return {
+    id, user_data_dir: `/Users/you/Library/Application Support/Masq/profiles/${id}`, last_launched_at: o.launched ?? null,
+    name, engine: o.engine ?? "cloak", group_id: o.group ?? null, fingerprint_seed: o.seed, proxy: o.proxy ?? "", timezone: "",
+    locale: "", geoip: true, screen_w: 1512, screen_h: 982, gpu_mode: "auto", gpu_vendor: "", gpu_renderer: "", humanize: true,
+    human_preset: "default", auto_launch: false, capture_preview: true, restore_tabs: true, allow_3p_cookies: true,
+    transparent_proxy: false, portable_cookies: false, search_engine: "google",
+    tags: (o.tags ?? []).map(([tag, c]) => ({ tag, color: tagColors[c] })), extension_paths: [], launch_args: [],
+    start_urls: ["https://example.com"], notes: o.notes ?? "",
+  };
+}
+
+function profiles(): Profile[] {
+  return [
+    profile("p1", "Shop A", { group: "g1", proxy: "socks5://user:pass@gate.example.net:1080", tags: [["Warmed", 1], ["VIP", 0]], seed: 48213, launched: ago(7200), notes: "Main storefront account." }),
+    profile("p2", "Shop B", { engine: "aliasmode-chromium", group: "g1", proxy: "http://user:pass@pr.example.com:7777", tags: [["New", 4]], seed: 71590, launched: ago(86400 * 3) }),
+    profile("p3", "Research", { engine: "aliasmode-firefox", seed: 30377 }),
+    profile("p4", "Client Northwind", { engine: "clearcote", group: "g2", proxy: "http://user:pass@res.example.org:8000", seed: 55210, launched: ago(600) }),
+    profile("p5", "Client Contoso", { group: "g2", proxy: "socks5://user:pass@gate.example.net:1081", tags: [["Paused", 3]], seed: 19384, launched: ago(86400 * 9) }),
+    profile("p6", "Scratch", { engine: "aliasmode-chromium", seed: 90215 }),
+  ];
+}
+
+function statuses(): Record<string, StatusInfo> {
+  return {
+    p1: { id: "p1", status: "running", cdp_ws: "ws://127.0.0.1:52144/devtools/browser/0d6b8e0e-7a9c-4a50-9a55-1d2f3c4b5a69", error: null, license_key: "cb_demo…a1b2", progress: null },
+    p4: { id: "p4", status: "starting", cdp_ws: null, error: null, license_key: "cc_lic_…9xk2", progress: "Checking the proxy…" },
+    p5: { id: "p5", status: "error", cdp_ws: null, error: "The proxy didn't connect: the exit node went offline (session ended).", license_key: null, progress: null },
+  };
+}
+
+const runtimeInfo: RuntimeInfo = {
+  wrapper_version: "0.9.4", binary_version: "146.0.7680.80", license_plan: "pro", license_valid: true,
+  licenses: [{ plan: "pro", valid: true }, { plan: "pro", valid: true }, { plan: null, valid: false }],
+  clearcote_licenses: [{ plan: "free", valid: true, used: 1, limit: 1 }],
+};
+
+function settings(): AppSettings {
+  return {
+    license_keys: ["cb_demo0000000000000000a1b2", "cb_demo0000000000000000c3d4", "cb_demo0000000000000000e5f6"], release_channel: "stable",
+    clearcote_keys: ["cc_lic_demo00000000000009xk2"], python_path: "python3", api_enabled: true, api_port: 18200,
+    api_token: "demo-token-7f3a9c1e5b2d4f6a8c0e", global_vars: { site: "https://shop.example.com", team: "growth" },
+  };
+}
+
+/** AliasMode builds for Windows x64, Linux x64 and Macs; the core reports others (Arm Windows or Linux) as not supported. */
+function engines(supported = true): Record<string, EngineInfo> {
+  return {
+    "aliasmode-chromium": { version: "155.0.1", size: 182_000_000, supported, installed: supported },
+    "aliasmode-firefox": {
+      version: "135.0.1", size: 96_000_000, supported, installed: false,
+      screens: [[1440, 900], [1512, 982], [1728, 1117], [1920, 1080], [2560, 1440], [3440, 1440]],
+    },
+  };
+}
+
+function warmups(): Warmup[] {
+  return [{
+    profile_id: "p2", state: "active", days: 5, timezone: "America/Chicago", locale: "en-US", ip: "203.0.113.24",
+    persona: { chronotype: "evening", wpm: 238 }, reason: null,
+    sessions: [
+      { at: ago(80000), minutes: 14, day: 1, state: "done", note: null }, { at: ago(60000), minutes: 9, day: 1, state: "done", note: null },
+      { at: ago(20000), minutes: 12, day: 2, state: "missed", note: "masq was closed" }, { at: at(5400), minutes: 11, day: 2, state: "pending", note: "evening session" },
+      { at: at(90000), minutes: 16, day: 3, state: "pending", note: null }, { at: at(180000), minutes: 8, day: 4, state: "pending", note: null },
+    ],
+    log: [
+      { t: ago(80000), kind: "start" }, { t: ago(79900), kind: "search", detail: "weather this weekend" },
+      { t: ago(79700), kind: "visit", url: "https://www.example.com/news/local", title: "Local news roundup" },
+      { t: ago(79300), kind: "read", url: "https://www.example.com/news/local/markets", title: "Markets open higher", detail: "2 min" },
+      { t: ago(79000), kind: "challenge", url: "https://tickets.example.org", title: "tickets.example.org" }, { t: ago(78800), kind: "done" },
+    ],
+  }];
+}
+
+// MARK: Flows
+
+const c = Catalog.shared;
+const step = (type: string, p: JSONObject = {}, id?: string): Step => {
+  const s = c.newStep(type, p);
+  if (id !== undefined) s.id = id;
+  return s;
+};
+const by = (...ways: JSONObject[]): JSONObject => ({ by: ways });
+const branch = (k: string, steps: Step[]): Branch => ({ k, steps });
+function flowOf(id: string, name: string, steps: Step[]): Flow {
+  const f = newFlow(name);
+  f.id = id;
+  f.steps = steps;
+  return f;
+}
+
+function restockFlows(): Flow[] {
+  const login = flowOf("f2", "Log in", [step("goto", { url: "https://shop.example.com/login" }), step("type", { target: by({ label: "Email" }), text: "{{ user }}" })]);
+  login.vars = [{ name: "user", type: "text", default: "" }, { name: "password", type: "secret", default: "" }];
+  login.inputs = ["user", "password"];
+
+  const check = step("if", {}, "sIf");
+  check.branches![0].cond = { rows: [{ left: "{{ price }}", op: "lt", right: "{{ limit }}" }] };
+  const buy = step("click", { target: { ...by({ role: "button", name: "Add to cart" }), name: "Add to cart" } }, "sBuy");
+  check.branches![0].steps = [buy, step("wait_element", { target: by({ text: "Added to your cart" }) })];
+  check.branches!.push(branch("else", [step("log", { message: "{{ item.name }} is over the limit" })]));
+  const loop = step("loop", { mode: "each", list: "{{ products }}", as: "item" }, "sLoop");
+  loop.branches![0].steps = [step("goto", { url: "{{ globals.site }}/p/{{ item.id }}" }, "sOpen"), step("read_text", { target: by({ css: ".price" }), into: "price" }, "sRead"), check];
+  const retry = step("retry", { attempts: 3 });
+  retry.branches![0].steps = [step("click", { target: by({ text: "Checkout" }), expects_nav: true })];
+  const attempt = step("try");
+  attempt.branches![0].steps = [retry];
+  attempt.branches!.push(branch("catch", [step("screenshot"), step("fail", { message: "Checkout didn't open: {{ error.message }}" })]));
+  const first = step("call", { flow: "f2", args: { user: "{{ account }}", password: "{{ secret }}" } }, "sCall");
+  const noted = step("wait", { seconds: "2-5" });
+  noted.note = "let the page settle";
+  const missing = step("type", { target: by({ placeholder: "Search" }) }, "sMissing");
+  const look = step("browse", { site: "article", seconds: "60-120", do: ["scroll", "select"] }, "sBrowse");
+  const down = step("scroll", { mode: "end", limit: "40" }, "sScroll");
+
+  const flow = flowOf("f1", "Restock check", [first, noted, missing, loop, attempt, look, step("mouse_move"), down]);
+  flow.vars = [
+    { name: "products", type: "list", default: "[]" }, { name: "limit", type: "number", default: "40" },
+    { name: "account", type: "text", default: "", per_profile: true }, { name: "secret", type: "secret", default: "hunter2", per_profile: true },
+  ];
+  flow.outputs = ["limit"];
+  return [flow, login];
+}
+
+function varietyFlows(): Flow[] {
+  const some = step("sometimes", { percent: "30" });
+  some.branches![0].steps = [step("consent")];
+  const pick = step("one_of");
+  pick.branches![0].steps = [step("mouse_move")];
+  pick.branches![1].steps = [step("close_tab", { which: "others" })];
+  const timed = step("loop", { mode: "time", seconds: "45-90" });
+  timed.branches![0].steps = [step("browse", { site: "feed" })];
+  return [flowOf("f9", "Evening visit", [step("goto", { url: "https://example.com" }), some, pick, timed, step("close_browser")])];
+}
+
+function scraperFlows(): Flow[] {
+  const shop = newScraperFlow("Furniture prices");
+  shop.id = "sc1";
+  const spec = flowScraper(shop);
+  spec.urls = "https://shop.example.com/catalog?page={1-12}\nhttps://shop.example.com/sale";
+  spec.items = "#grid > li.card";
+  const price = newScrapeField("price", ".price", "text");
+  price.number = true;
+  const stock = newScrapeField("stock", "#stock");
+  stock.number = true;
+  spec.fields = [newScrapeField("title", "h3"), price, newScrapeField("link", "a.title", "link"), newScrapeField("image", "img", "image")];
+  spec.next.how = "click";
+  spec.next.sel = "a.next";
+  spec.follow.field = "link";
+  spec.follow.fields = [stock];
+  spec.output.formats = ["csv", "xlsx", "json"];
+  spec.output.images = true;
+  spec.dedupe = "link";
+  setFlowScraper(shop, spec);
+
+  const blog = newScraperFlow("Blog archive");
+  blog.id = "sc2";
+  const b2 = flowScraper(blog);
+  b2.urls = "https://blog.example.org";
+  b2.collect = "page";
+  b2.page = ["meta", "markdown", "links"];
+  b2.crawl.on = true;
+  b2.output.formats = ["jsonl", "md"];
+  setFlowScraper(blog, b2);
+  return [shop, blog];
+}
+
+/** A made-up picture of a 110 × 44 badge at 2x, as Take would give. */
+function badge(colour: string): JSONObject {
+  const canvas = document.createElement("canvas");
+  canvas.width = 220;
+  canvas.height = 88;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    ctx.roundRect(0, 0, 220, 88, 18);
+    ctx.fill();
+    ctx.fillStyle = "rgb(255, 209, 74)";
+    ctx.fillRect(16, 16, 20, 56);
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(90, 30, 60, 28);
+  }
+  const url = canvas.toDataURL("image/png");
+  return { png: url.slice(url.indexOf(",") + 1), scale: 2, w: 110, h: 44 };
+}
+
+// MARK: Runs
+
+interface MockRun {
+  flowId: string;
+  summary: RunSummary;
+  run?: Run;
+}
+
+function restockRuns(): MockRun[] {
+  const log = [
+    { at: ago(85990), level: "info", message: "Opened https://shop.example.com/p/118", step: "sOpen" },
+    { at: ago(85980), level: "warn", message: "Used the second way of finding “Price”.", step: "sRead" },
+    { at: ago(85970), level: "error", message: "The element “Add to cart” wasn't found.", step: "sBuy" },
+  ];
+  return [
+    {
+      flowId: "f1",
+      summary: {
+        id: "r2", flow_name: "Restock check", trigger: "manual", started_at: ago(90), status: "running",
+        items: [
+          { profile_id: "p1", profile_name: "Shop A", status: "running", note: null, error: null },
+          { profile_id: "p2", profile_name: "Shop B", status: "paused", note: "A bot check is showing", error: null },
+          { profile_id: "p6", profile_name: "Scratch", status: "queued", note: null, error: null },
+        ],
+      },
+      run: {
+        id: "r2", status: "running",
+        items: [{ profile_id: "p1", profile_name: "Shop A", status: "running", note: null, error: null, started_at: ago(90), step: "sRead", steps_run: 6, log: [], outputs: null, screenshot: null }],
+      },
+    },
+    {
+      flowId: "f1",
+      summary: {
+        id: "r1", flow_name: "Restock check", trigger: "schedule", started_at: ago(86400), status: "done",
+        items: [
+          { profile_id: "p1", profile_name: "Shop A", status: "ok", note: null, error: null },
+          { profile_id: "p5", profile_name: "Client Contoso", status: "failed", note: null, error: "The element “Add to cart” wasn't found." },
+        ],
+      },
+      run: {
+        id: "r1", status: "done",
+        items: [
+          { profile_id: "p1", profile_name: "Shop A", status: "ok", note: null, error: null, started_at: ago(86400), step: null, steps_run: 23, log, outputs: { limit: 40 }, screenshot: null },
+          {
+            profile_id: "p5", profile_name: "Client Contoso", status: "failed", note: null, error: { message: "The element “Add to cart” wasn't found.", step: "sBuy" },
+            started_at: ago(86300), step: "sBuy", steps_run: 11, log, outputs: null, screenshot: "/Users/you/Library/Application Support/Masq/runs/r1-p5.png",
+          },
+        ],
+      },
+    },
+  ];
+}
+
+function scraperRuns(): MockRun[] {
+  const summary: JSONObject = {
+    rows: 214, new: 214, total: 214, pages: 12, failed: 1, folder: "/Users/you/Documents/Masq Scrapes",
+    files: ["/Users/you/Documents/Masq Scrapes/Furniture prices 2026-11-30 09-00-04.csv", "/Users/you/Documents/Masq Scrapes/Furniture prices 2026-11-30 09-00-04.xlsx"],
+  };
+  return [{
+    flowId: "sc1",
+    summary: { id: "r9", flow_name: "Furniture prices", trigger: "schedule", started_at: ago(4000), status: "done", items: [{ profile_id: "p1", profile_name: "Shop A", status: "ok", note: null, error: null }] },
+    run: {
+      id: "r9", status: "done",
+      items: [{
+        profile_id: "p1", profile_name: "Shop A", status: "ok", note: null, error: null, started_at: ago(4000), step: null, steps_run: 1,
+        log: [{ at: ago(3990), level: "info", message: "Page 1 of shop.example.com: 24 new rows (24 in all).", step: null }], outputs: { scrape: summary }, screenshot: null,
+      }],
+    },
+  }];
+}
+
+function schedules(): Schedule[] {
+  return [
+    { id: "s1", flow_id: "f1", profile_ids: ["p1", "p2", "p5"], rule: { kind: "daily", time: "09:00", days: [0, 1, 2, 3, 4] }, enabled: true, concurrency: 2, last_run: ago(86400), next: at(40000), note: null },
+    { id: "s2", flow_id: "f1", profile_ids: ["p1"], rule: { kind: "every", minutes: 180 }, enabled: false, concurrency: 3, last_run: null, next: null, note: null },
+  ];
+}
+
+// MARK: The stand-in
+
+/** Answers the app's requests from made-up data, and keeps what it is told. */
+export class MockBackend implements Backend {
+  profiles: Profile[] = profiles();
+  groups: Group[] = [{ id: "g1", name: "Shops", color: tagColors[1] }, { id: "g2", name: "Clients", color: tagColors[4] }];
+  statuses: Record<string, StatusInfo> = statuses();
+  info: RuntimeInfo = cloneJSON(runtimeInfo);
+  settings: AppSettings = settings();
+  engines: Record<string, EngineInfo> = engines();
+  warmups: Warmup[] = warmups();
+  sync: SyncState | null = null;
+  flows: Flow[] = restockFlows();
+  runs: MockRun[] = restockRuns();
+  schedules: Schedule[] = schedules();
+  inputs: Record<string, ProfileFlowData> = {
+    p1: { vars: { account: "shop-a@example.com", secret: "x" }, store: { last_id: 118 } },
+    p2: { vars: { account: "shop-b@example.com" }, store: {} },
+  };
+  /** Step ids a screen chooses, by name, for flows whose steps get new ids each time. */
+  marks: Record<string, string[]> = {};
+  private handlers = new Set<(e: CoreEvent) => void>();
+  private made = 0;
+
+  constructor(screen = "profiles") {
+    this.prepare(screen);
+  }
+
+  /** The data a screen needs before the app loads (MasqShots's `loaded { … }`). */
+  private prepare(screen: string): void {
+    if (screen === "profiles-none") {
+      this.profiles = [];
+      this.groups = [];
+      this.statuses = {};
+      this.warmups = [];
+      this.flows = [];
+      this.runs = [];
+    } else if (screen.startsWith("first-setup")) {
+      this.profiles = [];
+      this.statuses = {};
+    } else if (screen === "profiles-sync") {
+      this.sync = { leader: "p1", followers: [{ id: "p2", active: true }, { id: "p6", active: false }] };
+    } else if (screen === "settings-browsers-unsupported") {
+      this.engines = engines(false);
+    } else if (screen === "flows-import" || screen === "flow-variety") {
+      this.flows = varietyFlows();
+    } else if (screen.startsWith("scraper") || screen === "scrapers-none") {
+      this.flows = screen === "scrapers-none" ? [] : screen === "scraper-pages" ? scraperFlows().slice(1) : scraperFlows();
+      this.runs = scraperRuns();
+    } else if (screen.startsWith("flow-random")) {
+      const steps = [
+        step("change", { name: "tries", dir: "down", by: "2" }), step("random_number", { into: "age", min: "21", max: "60" }),
+        step("random_number", { into: "qty", pick: "list", numbers: "1, 2, 5" }),
+        step("random_text", { into: "password", length: "16", use: ["lower", "upper", "digits", "special"] }),
+        step("list_create", { name: "colors", items: "red\ngreen\nblue" }),
+        step("file_read", { path: "~/Desktop/urls.txt", format: "lines", into: "urls" }),
+        step("goto", { url: "{{ urls[0] }}" }),
+      ];
+      this.flows = [flowOf("f10", "Sign-up data", steps)];
+      this.marks.steps = steps.map((s) => s.id);
+    } else if (screen.startsWith("flow-scraper")) {
+      const rows = step("scrape", { rows_into: "products" });
+      const setup = stepScraperSpec(rows);
+      setup.items = "li.product";
+      setup.fields = [newScrapeField("title", "h3"), newScrapeField("price", ".price"), newScrapeField("link", "a", "link")];
+      setup.next.how = "click";
+      setup.next.sel = "a.next";
+      setStepScraperSpec(rows, setup);
+      const steps = [
+        step("goto", { url: "https://shop.example/search?q=lamps" }), rows,
+        step("scrape", { mode: "value", find: "code", look: "60", reload: "15", into: "otp" }),
+        step("scrape", { mode: "value", from: "element", target: by({ css: "#order-id" }), find: "pattern", pattern: "ORD-(\\d+)", into: "order" }),
+        step("type", { target: by({ label: "Code" }), text: "{{ otp }}" }),
+      ];
+      this.flows = [flowOf("f30", "Sign in with an emailed code", steps)];
+      this.marks.steps = steps.map((s) => s.id);
+    } else if (screen.startsWith("flow-hold")) {
+      const button: JSONObject = { ...by({ role: "button", name: "Hold to confirm" }), name: "Hold to confirm" };
+      const steps = [step("hold", { target: button, seconds: "3" }), step("hold", { target: button, until: "change" }), step("dblhold", { on: "point", x: "480", y: "345", seconds: "1-2" })];
+      this.flows = [flowOf("f11", "Hold to confirm", steps)];
+      this.marks.steps = steps.map((s) => s.id);
+    } else if (screen.startsWith("flow-picture")) {
+      const blue = badge("rgb(92, 102, 242)"), green = badge("rgb(31, 168, 122)");
+      const pic = new StepPicture(blue);
+      pic.point = { x: 0.8, y: 0.5 };
+      const steps = [
+        step("image", { image: pic.json, do: "click" }),
+        step("click", { target: { by: [{ role: "button", name: "Go" }, { image: green }], name: "Go button" } }),
+        step("image", { image: blue, do: "drag", dest: green }),
+      ];
+      this.flows = [flowOf("f12", "Pictures", steps)];
+      this.marks.steps = steps.map((s) => s.id);
+    } else if (screen.startsWith("flow-blocks")) {
+      const blue = badge("rgb(92, 102, 242)"), green = badge("rgb(31, 168, 122)");
+      const login = step("define", { name: "Log in", inputs: "user, password" });
+      login.branches![0].steps = [
+        step("type", { target: by({ label: "Email" }), text: "{{ user }}" }), step("type", { target: by({ label: "Password" }), text: "{{ password }}" }),
+        step("click", { target: by({ role: "button", name: "Sign in" }) }), step("return", { values: { ok: "{{ url_contains('/account') }}" } }),
+      ];
+      const check = step("if_picture", { image: green, state: "hidden" });
+      const call = step("run_block", { block: "Log in", args: { user: "{{ email }}", password: "{{ pw }}" }, into: { ok: "signed_in" } });
+      check.branches![0].steps = [call];
+      const wait = step("wait_picture", { image: blue });
+      this.flows = [flowOf("f13", "Blocks", [login, step("goto", { url: "https://shop.example.com" }), wait, check])];
+      this.marks.steps = [login.id, wait.id, check.id, call.id];
+    }
+  }
+
+  onEvent(handler: (e: CoreEvent) => void): () => void {
+    this.handlers.add(handler);
+    return () => this.handlers.delete(handler);
+  }
+
+  /** Announces something, as the core does on its own. */
+  emit(name: string, payload: unknown): void {
+    for (const h of this.handlers) h({ name, payload });
+  }
+
+  private id(prefix: string): string {
+    this.made += 1;
+    return `${prefix}${Date.now().toString(36)}${this.made}`;
+  }
+
+  private setStatus(id: string, status: StatusInfo["status"], extra: Partial<StatusInfo> = {}): void {
+    const s: StatusInfo = { id, status, cdp_ws: null, error: null, license_key: null, progress: null, ...extra };
+    this.statuses[id] = s;
+    this.emit("profile-status", cloneJSON(s));
+  }
+
+  async call(method: string, params: Record<string, unknown> = {}): Promise<any> {
+    const answer = await this.answer(method, params as Record<string, any>); // some take their time (a download)
+    // A plain copy, as from the wire: the app never holds the stand-in's own objects.
+    return answer === undefined ? null : cloneJSON(answer);
+  }
+
+  private answer(method: string, a: Record<string, any>): unknown {
+    switch (method) {
+      // Profiles and groups
+      case "list_profiles":
+        return this.profiles;
+      case "default_profile": {
+        const { id: _id, user_data_dir: _dir, last_launched_at: _at, ...fields } = profile("new", "", { seed: 10000 + Math.floor(Math.random() * 90000) });
+        return { ...fields, start_urls: [] };
+      }
+      case "create_profile": {
+        const id = this.id("p");
+        const p: Profile = { ...(a.fields as ProfileFields), id, user_data_dir: `/Users/you/Library/Application Support/Masq/profiles/${id}`, last_launched_at: null };
+        this.profiles.push(p);
+        return p;
+      }
+      case "update_profile": {
+        const i = this.profiles.findIndex((p) => p.id === a.id);
+        if (i < 0) throw new Error("No such profile.");
+        const old = this.profiles[i];
+        const p: Profile = { ...(a.fields as ProfileFields), id: old.id, user_data_dir: old.user_data_dir, last_launched_at: old.last_launched_at };
+        this.profiles[i] = p;
+        return p;
+      }
+      case "clone_profile": {
+        const from = this.profiles.find((p) => p.id === a.id);
+        if (!from) throw new Error("No such profile.");
+        const id = this.id("p");
+        const p: Profile = { ...cloneJSON(from), id, name: `${from.name} copy`, fingerprint_seed: 10000 + Math.floor(Math.random() * 90000), last_launched_at: null };
+        this.profiles.push(p);
+        return p;
+      }
+      case "bulk_create": {
+        const spec = a.spec as { count: number; name_prefix: string; proxies: string[]; group_id?: string; template_id?: string };
+        const template = this.profiles.find((p) => p.id === spec.template_id);
+        const made: Profile[] = [];
+        for (let n = 0; n < spec.count; n++) {
+          const id = this.id("p");
+          const base = template ? cloneJSON(template) : profile(id, "", { seed: 0 });
+          const p: Profile = {
+            ...base, id, name: `${spec.name_prefix}${n + 1}`, group_id: spec.group_id ?? base.group_id ?? null, proxy: spec.proxies[n % Math.max(1, spec.proxies.length)] ?? "",
+            fingerprint_seed: 10000 + Math.floor(Math.random() * 90000), last_launched_at: null,
+          };
+          made.push(p);
+        }
+        this.profiles.push(...made);
+        return made;
+      }
+      case "delete_profiles": {
+        const ids: string[] = a.ids;
+        this.profiles = this.profiles.filter((p) => !ids.includes(p.id));
+        for (const id of ids) delete this.statuses[id];
+        return null;
+      }
+      case "new_seed":
+        return 10000 + Math.floor(Math.random() * 90000);
+      case "set_proxies":
+        for (const [id, proxy] of a.proxies as [string, string][]) {
+          const p = this.profiles.find((x) => x.id === id);
+          if (p) p.proxy = proxy;
+        }
+        return null;
+      case "reseed_profiles":
+        for (const p of this.profiles) if ((a.ids as string[]).includes(p.id)) p.fingerprint_seed = 10000 + Math.floor(Math.random() * 90000);
+        return null;
+      case "list_groups":
+        return this.groups;
+      case "save_group": {
+        const g = this.groups.find((x) => x.id === a.id);
+        if (g) {
+          g.name = a.name;
+          g.color = a.color;
+          return g;
+        }
+        const made: Group = { id: this.id("g"), name: a.name, color: a.color };
+        this.groups.push(made);
+        return made;
+      }
+      case "delete_group":
+        this.groups = this.groups.filter((g) => g.id !== a.id);
+        for (const p of this.profiles) if (p.group_id === a.id) p.group_id = null;
+        return null;
+      case "set_group":
+        for (const p of this.profiles) if ((a.ids as string[]).includes(p.id)) p.group_id = a.group_id ?? null;
+        return null;
+
+      // Browsers and their data
+      case "statuses":
+        return Object.values(this.statuses);
+      case "start_profiles":
+        for (const id of a.ids as string[]) {
+          this.setStatus(id, "starting", { progress: "Checking the proxy…" });
+          setTimeout(() => {
+            const p = this.profiles.find((x) => x.id === id);
+            if (p) p.last_launched_at = ago(0);
+            this.setStatus(id, "running", { cdp_ws: `ws://127.0.0.1:52144/devtools/browser/${id}` });
+          }, 900);
+        }
+        return [];
+      case "stop_profiles":
+        for (const id of a.ids as string[]) this.setStatus(id, "stopped");
+        return null;
+      case "stop_all":
+        for (const s of Object.values(this.statuses)) if (s.status !== "stopped") this.setStatus(s.id, "stopped");
+        return null;
+      case "clear_data":
+        return (a.ids as string[]).length;
+      case "export_cookies":
+        return null;
+      case "import_cookies":
+        return { imported: 12, session: 2 };
+      case "test_proxy":
+        return { ip: "203.0.113.24", timezone: "America/Chicago", locale: "en-US", latency_ms: 182 };
+      case "get_preview":
+        return null;
+
+      // Runtime and settings
+      case "runtime_info":
+        return this.info;
+      case "browser_updates":
+      case "setup":
+        return null;
+      case "list_engines":
+        return this.engines;
+      case "install_engine":
+        return sleep(1500).then(() => {
+          const e = this.engines[a.engine];
+          if (e) e.installed = true;
+          return null;
+        });
+      case "get_settings":
+        return this.settings;
+      case "save_settings":
+        this.settings = cloneJSON(a.settings as AppSettings);
+        return this.settings;
+      case "regenerate_token":
+        return `demo-token-${Math.random().toString(16).slice(2, 22)}`;
+
+      // Warm-up
+      case "list_warmups":
+        return this.warmups;
+      case "warmup_start":
+        return [];
+      case "warmup_pause":
+      case "warmup_resume":
+      case "warmup_stop": {
+        const w = this.warmups.find((x) => x.profile_id === a.id);
+        if (w) w.state = method === "warmup_pause" ? "paused" : method === "warmup_resume" ? "active" : "stopped";
+        this.emit("warmup-changed", null);
+        return null;
+      }
+      case "warmup_delete":
+        this.warmups = this.warmups.filter((x) => x.profile_id !== a.id);
+        this.emit("warmup-changed", null);
+        return null;
+      case "warmup_run_now":
+        return null;
+
+      // Sync
+      case "sync_state":
+        return this.sync;
+      case "sync_start":
+        this.sync = { leader: a.leader, followers: (a.followers as string[]).map((id) => ({ id, active: true })) };
+        this.emit("sync-changed", cloneJSON(this.sync));
+        return [];
+      case "sync_stop":
+        this.sync = null;
+        this.emit("sync-changed", null);
+        return null;
+      case "sync_set_follower": {
+        const f = this.sync?.followers.find((x) => x.id === a.id);
+        if (f) f.active = a.active;
+        this.emit("sync-changed", cloneJSON(this.sync));
+        return null;
+      }
+      case "sync_align":
+        return [];
+
+      // Automations
+      case "list_flows":
+        return this.flows;
+      case "save_flow": {
+        const flow = cloneJSON(a.flow as Flow);
+        if (flow.id === "") flow.id = this.id("f");
+        const i = this.flows.findIndex((f) => f.id === flow.id);
+        if (i >= 0) this.flows[i] = flow;
+        else this.flows.push(flow);
+        return flow;
+      }
+      case "delete_flow":
+        this.flows = this.flows.filter((f) => f.id !== a.id);
+        return null;
+      case "check_flow":
+        return [];
+      case "flow_inputs":
+        return this.inputs;
+      case "save_flow_inputs":
+        for (const [id, vars] of Object.entries(a.rows as Record<string, JSONObject>)) this.inputs[id] = { vars, store: this.inputs[id]?.store ?? {} };
+        return null;
+      case "run_flow": {
+        const req = a.request as { flow: Flow; profile_ids: string[] };
+        const id = this.id("r");
+        const names = (pid: string) => this.profiles.find((p) => p.id === pid)?.name ?? pid;
+        this.runs.unshift({
+          flowId: req.flow.id,
+          summary: {
+            id, flow_name: req.flow.name, trigger: "manual", started_at: ago(0), status: "done",
+            items: req.profile_ids.map((pid) => ({ profile_id: pid, profile_name: names(pid), status: "ok", note: null, error: null })),
+          },
+          run: {
+            id, status: "done",
+            items: req.profile_ids.map((pid) => ({ profile_id: pid, profile_name: names(pid), status: "ok", note: null, error: null, started_at: ago(0), step: null, steps_run: 0, log: [], outputs: null, screenshot: null })),
+          },
+        });
+        return id;
+      }
+      case "control_run":
+      case "stop_run":
+        return null;
+      case "list_runs":
+        return this.runs.filter((r) => a.flow_id == null || r.flowId === a.flow_id).map((r) => r.summary);
+      case "get_run": {
+        const r = this.runs.find((x) => x.summary.id === a.id);
+        if (!r?.run) throw new Error("No such run.");
+        return r.run;
+      }
+      case "list_schedules":
+        return this.schedules;
+      case "save_schedule": {
+        const s = cloneJSON(a.schedule as Schedule);
+        if (s.id === "") s.id = this.id("s");
+        const i = this.schedules.findIndex((x) => x.id === s.id);
+        if (i >= 0) this.schedules[i] = s;
+        else this.schedules.push(s);
+        return null;
+      }
+      case "delete_schedule":
+        this.schedules = this.schedules.filter((s) => s.id !== a.id);
+        return null;
+      case "record_start":
+      case "record_stop":
+      case "pick_cancel":
+        return null;
+      case "pick_element":
+      case "scrape_pick":
+        return null; // picking is cancelled: there is no browser to click in
+      case "scrape_preview":
+        return previewRows;
+      case "scrape_detect":
+        return { url: "https://shop.example.com/catalog?page=1", title: "Catalog page 1 - Shop", found: [] };
+      case "test_element":
+        return { found: true, matches: 1, way: 1, ways: 1, title: "Catalog page 1 - Shop", url: "https://shop.example.com/catalog?page=1" };
+      default:
+        return null; // as MasqShots: anything else is answered with nothing
+    }
+  }
+}
+
+const previewRows: JSONValue = {
+  url: "https://shop.example.com/catalog?page=1", title: "Catalog page 1 - Shop", items: 24, kept: 24,
+  found: { title: 24, price: 24, link: 24, image: 0 },
+  rows: [
+    { title: "Lamp", price: 1010.5, link: "https://shop.example.com/item/1", image: "" },
+    { title: "Desk", price: 14.99, link: "https://shop.example.com/item/2", image: "" },
+  ],
+};
+
+// MARK: Named screens
+
+const editorTabs = ["identity", "network", "hardware", "behavior", "compatibility", "extensions", "warmup", "data"] as const;
+
+/** Sets up a named screen once the app has loaded (MasqShots's screens). */
+export async function applyScreen(app: AppModel, name: string): Promise<void> {
+  const backend = app.api.backend as MockBackend;
+  const flows = app.flows;
+  const open = async (id: string) => {
+    flows.select(id);
+    await sleep(300);
+  };
+  const pickNth = (n: number) => {
+    const id = backend.marks.steps?.[n - 1];
+    if (id) flows.pick(id);
+  };
+  const nth = (prefix: string) => Number(name.slice(prefix.length)) || 1;
+
+  if (name.startsWith("profile-")) {
+    const rest = name.slice("profile-".length);
+    if (rest === "hardware-firefox" || rest === "hardware-clearcote") {
+      app.openProfile(rest === "hardware-firefox" ? "p3" : "p4");
+      app.tab = "hardware";
+      app.setField("screen_w", 1680);
+      app.setField("screen_h", 1050);
+      return;
+    }
+    const tab = editorTabs.find((t) => t === rest) ?? "identity";
+    app.openProfile(tab === "warmup" ? "p2" : tab === "compatibility" || tab === "identity" ? "p1" : "p5");
+    app.tab = tab;
+    if (tab === "network") {
+      app.setField("proxy", "http://customer-me-sessid-0123456789:pw@pr.example.com:7777");
+      app.setField("geoip", false);
+    }
+    if (tab === "hardware") app.setField("gpu_mode", "custom");
+    return;
+  }
+  if (name.startsWith("flow-random-") || name.startsWith("flow-hold-") || name.startsWith("flow-picture-") || name.startsWith("flow-blocks-")) {
+    app.show({ kind: "flows" });
+    await open(flows.flows[0]?.id ?? "");
+    pickNth(nth(name.slice(0, name.lastIndexOf("-") + 1)));
+    return;
+  }
+  if (name.startsWith("flow-scraper-")) {
+    app.show({ kind: "flows" });
+    await open("f30");
+    if (name === "flow-scraper-sheet") {
+      const rows = backend.marks.steps?.[1];
+      if (rows) {
+        flows.pick(rows);
+        flows.setUpScraper(rows);
+      }
+    } else {
+      pickNth(nth("flow-scraper-") + 1);
+    }
+    return;
+  }
+  if (name.startsWith("settings") && name !== "settings-unsaved") {
+    const tab = name.includes("browsers") ? "browsers" : name.includes("api") ? "api" : "licenses";
+    openSettingsAt(tab);
+    app.show({ kind: "settings" });
+    return;
+  }
+
+  switch (name) {
+    case "profiles":
+    case "profiles-none":
+      return;
+    case "profiles-several":
+      app.selection = new Set(["p1", "p2", "p5"]);
+      app.sortBy("name");
+      return;
+    case "profiles-narrow":
+      app.show({ kind: "group", id: "g1" });
+      app.selection = new Set(["p1"]);
+      return;
+    case "profiles-nomatch":
+      app.search = "zzz";
+      return;
+    case "profiles-sync":
+      app.notify("Launched 2 of 3.\nShop B: All 2 license keys are in use. Stop a profile to launch another.", true);
+      return;
+    case "first-setup":
+      app.firstSetup = { done: 141_000_000, total: 305_000_000, estimated: false, labels: ["AliasMode Chromium", "AliasMode Firefox"] };
+      return;
+    case "first-setup-keys":
+      app.firstSetup = { done: 412_000_000, total: 1_305_000_000, estimated: true, labels: ["AliasMode Chromium", "AliasMode Firefox", "CloakBrowser", "Clearcote"] };
+      return;
+    case "first-setup-failed":
+      app.firstSetup = {
+        done: 412_000_000, total: 1_305_000_000, estimated: true, labels: ["AliasMode Chromium", "AliasMode Firefox", "CloakBrowser", "Clearcote"],
+        error: "Couldn't download AliasMode Firefox: [Errno 51] Network is unreachable",
+      };
+      return;
+    case "sheet-clear":
+      app.selection = new Set(["p1"]);
+      app.sheet = { kind: "clear", ids: ["p1", "p3"] };
+      return;
+    case "sheet-bulk":
+      app.sheet = { kind: "bulkCreate" };
+      return;
+    case "sheet-group":
+      app.sheet = { kind: "group", group: app.groups[0] };
+      return;
+    case "sheet-group-new":
+      app.sheet = { kind: "group" };
+      return;
+    case "sheet-warmup":
+      app.sheet = { kind: "warmup", ids: ["p1", "p3"] };
+      return;
+    case "sheet-proxy-one":
+      app.sheet = { kind: "proxy", ids: ["p1"] };
+      return;
+    case "sheet-proxy-several":
+      app.sheet = { kind: "proxy", ids: ["p1", "p2", "p3", "p5"] };
+      return;
+    case "sheet-sync":
+      app.sheet = { kind: "sync", ids: ["p1", "p2", "p3", "p6"] };
+      return;
+    case "alert-delete":
+      app.deleting = ["p1"];
+      return;
+    case "alert-delete-several":
+      app.deleting = ["p1", "p2", "p5"];
+      return;
+    case "alert-reseed":
+      app.reseeding = ["p1"];
+      return;
+    case "alert-unsaved":
+      app.openProfile("p1");
+      app.setField("name", "Shop A (edited)");
+      app.pending = () => app.closeProfile();
+      return;
+    case "settings-unsaved":
+    case "alert-settings":
+      openSettingsAt("api");
+      app.show({ kind: "settings" });
+      await sleep(100);
+      if (app.settingsDraft) app.settingsDraft.api_port = 18300;
+      if (name === "alert-settings") app.settingsPending = () => app.show({ kind: "all" });
+      return;
+    case "alert-core-stopped":
+      app.coreStopped = true;
+      return;
+    case "flows":
+    case "flows-import":
+      app.show({ kind: "flows" });
+      return;
+    case "flow-steps":
+      app.show({ kind: "flows" });
+      await open("f1");
+      return;
+    case "flow-step":
+      app.show({ kind: "flows" });
+      await open("f1");
+      flows.pick("sMissing");
+      flows.edit((f) => (f.name = "Restock check (edited)"), "name");
+      return;
+    case "flow-condition":
+    case "flow-call":
+    case "flow-browse":
+    case "flow-scroll":
+    case "flow-loop": {
+      const ids: Record<string, string> = { "flow-condition": "sIf", "flow-call": "sCall", "flow-browse": "sBrowse", "flow-scroll": "sScroll", "flow-loop": "sLoop" };
+      app.show({ kind: "flows" });
+      await open("f1");
+      flows.pick(ids[name]);
+      return;
+    }
+    case "flow-running":
+      app.show({ kind: "flows" });
+      await open("f1");
+      flows.selected = ["sOpen", "sRead"];
+      flows.watch("r2", "p1");
+      await sleep(200);
+      flows.live.states = { sCall: "ok", sOpen: "ok", sRead: "running", sMissing: "failed" };
+      flows.live.current = "sRead";
+      flows.live.lines = [
+        { id: "l1", at: new Date(), level: "info", message: "Opened https://shop.example.com/p/118", step: "sOpen" },
+        { id: "l2", at: new Date(), level: "warn", message: "The element “Search” wasn't found. Trying again.", step: "sMissing" },
+        { id: "l3", at: new Date(), level: "error", message: "The element “Search” wasn't found.", step: "sMissing" },
+      ];
+      flows.live.vars = [{ name: "item", value: "{\"id\":118,\"name\":\"Canvas tote\"}" }, { name: "price", value: "32.50" }];
+      flows.problems = [{ step: "sMissing", message: "Step 3, Type text: the text is empty." }];
+      flows.dropLine = 5;
+      flows.drag = { kind: "steps", ids: ["sCall"] };
+      return;
+    case "flow-variables":
+    case "flow-data":
+    case "flow-schedule":
+    case "flow-runs":
+      app.show({ kind: "flows" });
+      await open("f1");
+      flows.tab = name.slice("flow-".length) as "variables" | "data" | "schedule" | "runs";
+      return;
+    case "flow-run":
+      app.show({ kind: "flows" });
+      await open("f1");
+      if (flows.draft) flows.sheet = { kind: "run", flow: flows.draft, stepMode: false };
+      return;
+    case "flow-record":
+      app.show({ kind: "flows" });
+      await open("f1");
+      flows.sheet = { kind: "record" };
+      return;
+    case "flow-variety":
+      app.show({ kind: "flows" });
+      await open("f9");
+      return;
+    case "scrapers":
+    case "scrapers-none":
+      app.show({ kind: "scrapers" });
+      return;
+    case "scraper":
+    case "scraper-runs":
+      app.show({ kind: "scrapers" });
+      await open("sc1");
+      flows.preview = cloneJSON(previewRows) as unknown as NonNullable<typeof flows.preview>;
+      if (name === "scraper-runs") flows.tab = "runs";
+      return;
+    case "scraper-pages":
+      app.show({ kind: "scrapers" });
+      await open("sc2");
+      return;
+  }
+}

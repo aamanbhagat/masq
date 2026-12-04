@@ -1,0 +1,153 @@
+/* Masq's colours (Theme.swift's Paint). Each has a light and a dark value.
+   The appearance follows the system unless <html data-appearance="light|dark"> says otherwise
+   (Settings' system/light/dark switch, kept in localStorage "masq.appearance"; see theme.ts).
+   Any element with data-appearance draws its part of the page in that appearance (the review gallery uses it). */
+
+:root {
+  /* The same in both appearances (the sidebar is dark in both). */
+  --sidebar-text: rgba(255, 255, 255, 0.88);
+  --sidebar-muted: rgba(255, 255, 255, 0.52);
+  --sidebar-hover: rgba(255, 255, 255, 0.06);
+  --sidebar-active: rgba(255, 255, 255, 0.11);
+  --sidebar-line: rgba(255, 255, 255, 0.08);
+  --corner: 7px;
+  --font: system-ui, -apple-system, "Segoe UI", Ubuntu, Cantarell, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Cascadia Mono", "DejaVu Sans Mono", monospace;
+  /* .callout on a Mac is 12pt, .body 13pt. */
+  --font-body: 13px;
+  --font-callout: 12px;
+}
+
+:root,
+[data-appearance="light"] {
+  /* Behind everything. */
+  --canvas: #F4F5F7;
+  /* Cards, tables, sheets. */
+  --surface: #FFFFFF;
+  /* Fields and quiet buttons, a step above the surface. */
+  --raised: #FFFFFF;
+  /* Table headings and blocks of code, a step below it. */
+  --sunken: #F1F2F5;
+  --hover: rgba(16, 24, 40, 0.05);
+  --line: #E4E6EB;
+  --line-strong: #CDD1D9;
+  --text: #15171C;
+  --text2: #5B6271;
+  /* The quietest text that is still read: 4.6:1 or more on every background it is put on. */
+  --text3: #666D7C;
+  --accent: #4F5BEA;
+  --accent-text: #3F4BD6;
+  --accent-soft: rgba(79, 91, 234, 0.1);
+  /* Good, warn and bad as text: 4.5:1 or more on the page and on their own soft fills. */
+  --good: #0E764E;
+  --good-soft: rgba(22, 163, 107, 0.13);
+  --warn: #955706;
+  --warn-soft: rgba(224, 138, 11, 0.15);
+  --bad: #BF3028;
+  --bad-soft: rgba(224, 69, 60, 0.11);
+  /* The sidebar is dark in both appearances. */
+  --sidebar: #17181C;
+  /* Things that float over the page: the bar for several selected profiles, short messages. */
+  --float: #1D1F25;
+  /* Paint.bad at 45%: a destructive secondary button's border. */
+  --bad-line: rgba(191, 48, 40, 0.45);
+  /* Paint.accent at 55%: a chosen chip's border. */
+  --accent-line: rgba(79, 91, 234, 0.55);
+  /* Paint.lineStrong at 70%: the chosen segment's border. */
+  --line-strong-70: rgba(205, 209, 217, 0.7);
+  --icon-cutout: var(--surface);
+  /* Words on a fill of --bad. */
+  --on-bad: #FFFFFF;
+  /* Which appearance this is, for a rule that must choose between two values of its own:
+     `color: var(--in-light, A) var(--in-dark, B)` is A here and B in the dark (the one set to `initial` gives its
+     fallback, the empty one gives nothing). */
+  --in-light: initial;
+  --in-dark: ;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-appearance="light"]) {
+    /* Behind everything. */
+    --canvas: #121317;
+    /* Cards, tables, sheets. */
+    --surface: #191B20;
+    /* Fields and quiet buttons, a step above the surface. */
+    --raised: #21242A;
+    /* Table headings and blocks of code, a step below it. */
+    --sunken: #15171B;
+    --hover: rgba(255, 255, 255, 0.055);
+    --line: #272A31;
+    --line-strong: #393D47;
+    --text: #EFF0F3;
+    --text2: #A1A7B3;
+    --text3: #858B99;
+    --accent: #5B67F1;
+    --accent-text: #9BA4FF;
+    --accent-soft: rgba(116, 128, 255, 0.17);
+    --good: #40CB8E;
+    --good-soft: rgba(64, 203, 142, 0.14);
+    --warn: #E8AE4C;
+    --warn-soft: rgba(232, 174, 76, 0.14);
+    --bad: #F27069;
+    --bad-soft: rgba(242, 112, 105, 0.15);
+    /* The sidebar is dark in both appearances. */
+    --sidebar: #0C0D10;
+    /* Things that float over the page: the bar for several selected profiles, short messages. */
+    --float: #2B2E36;
+    /* Paint.bad at 45%: a destructive secondary button's border. */
+    --bad-line: rgba(242, 112, 105, 0.45);
+    /* Paint.accent at 55%: a chosen chip's border. */
+    --accent-line: rgba(91, 103, 241, 0.55);
+    /* Paint.lineStrong at 70%: the chosen segment's border. */
+    --line-strong-70: rgba(57, 61, 71, 0.7);
+    --icon-cutout: var(--surface);
+    /* Words on a fill of --bad: the dark red is too pale here for white (2.9:1). */
+    --on-bad: #1B0D0C;
+    --in-light: ;
+    --in-dark: initial;
+    color-scheme: dark;
+  }
+}
+
+[data-appearance="dark"] {
+  /* Behind everything. */
+  --canvas: #121317;
+  /* Cards, tables, sheets. */
+  --surface: #191B20;
+  /* Fields and quiet buttons, a step above the surface. */
+  --raised: #21242A;
+  /* Table headings and blocks of code, a step below it. */
+  --sunken: #15171B;
+  --hover: rgba(255, 255, 255, 0.055);
+  --line: #272A31;
+  --line-strong: #393D47;
+  --text: #EFF0F3;
+  --text2: #A1A7B3;
+  --text3: #858B99;
+  --accent: #5B67F1;
+  --accent-text: #9BA4FF;
+  --accent-soft: rgba(116, 128, 255, 0.17);
+  --good: #40CB8E;
+  --good-soft: rgba(64, 203, 142, 0.14);
+  --warn: #E8AE4C;
+  --warn-soft: rgba(232, 174, 76, 0.14);
+  --bad: #F27069;
+  --bad-soft: rgba(242, 112, 105, 0.15);
+  /* The sidebar is dark in both appearances. */
+  --sidebar: #0C0D10;
+  /* Things that float over the page: the bar for several selected profiles, short messages. */
+  --float: #2B2E36;
+  /* Paint.bad at 45%: a destructive secondary button's border. */
+  --bad-line: rgba(242, 112, 105, 0.45);
+  /* Paint.accent at 55%: a chosen chip's border. */
+  --accent-line: rgba(91, 103, 241, 0.55);
+  /* Paint.lineStrong at 70%: the chosen segment's border. */
+  --line-strong-70: rgba(57, 61, 71, 0.7);
+  --icon-cutout: var(--surface);
+  /* Words on a fill of --bad: the dark red is too pale here for white (2.9:1). */
+  --on-bad: #1B0D0C;
+  --in-light: ;
+  --in-dark: initial;
+  color-scheme: dark;
+}

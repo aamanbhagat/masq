@@ -1,0 +1,3 @@
+import MasqUI
+
+MasqApp.main()

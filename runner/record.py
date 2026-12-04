@@ -1,0 +1,776 @@
+"""Recording what a person does in a profile as flow steps, and picking an element for a step.
+
+Capture follows the synchronizer (sync.py): a script in an isolated world of every page and frame
+reports real input through a CDP binding that exists only in that world, so pages can't see it.
+Here it reports what was done to which element, described in several ways (test id, role and name,
+label, text, CSS) so replay can still find it when the page changes a little.
+
+`Steps` turns those reports into steps and is pure: typing becomes one Type step, a click that
+loads a page is marked as such, a password becomes a secret variable. Chromium engines only.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import string
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+WORLD = "masq-record"
+BINDING = "masqRecord"
+
+# Names a build tool or the site made up (hashes, counters, framework prefixes): they change with each release or
+# visit, so a way of finding an element never rests on one. Shared by both recorders, Pick and the scraper's picker.
+# Words aren't made up: "feedback" (hex letters), "remember" and "screen" (start like a prefix), "card__title" (BEM).
+MADE_JS = r"""const made = (s) => { s = String(s || '');
+    const mixed = (t) => /\d/.test(t) || (/[a-z]/.test(t) && /[A-Z]/.test(t));
+    if (/\d{4,}|^:r|^[a-z]{1,3}[0-9][a-z0-9]{3,}$|^ember\d+$|^(css|sc|jsx|svelte|emotion)-[a-z0-9]{4,}$/i.test(s)) return true;
+    if ((s.match(/[0-9a-f]{6,}/gi) || []).some((h) => /\d/.test(h))) return true;
+    const m = s.match(/^(?:chakra|mui|ng|r)-([a-z0-9]{4,})$/i) || s.match(/__([a-zA-Z0-9]{5,})$/);
+    return !!(m && mixed(m[1])); };"""
+
+# Describes an element in the ways a flow can find it again. Runs in our isolated world.
+DESCRIBE_JS = r"""(el) => {
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  // An element's text as a run's finders read it: as written. innerText gives it as drawn, which a style may have
+  // put in capitals; where the two differ by more than case (text that isn't shown) the drawn one is kept.
+  const shown = (e) => { const drawn = clean(e.innerText), written = clean(e.textContent); return drawn.toLowerCase() === written.toLowerCase() ? written : drawn; };
+  const esc = (s) => window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+  """ + MADE_JS + r"""
+  const root = (e) => e.getRootNode();
+  const one = (sel, scope) => { try { return scope.querySelectorAll(sel).length === 1; } catch (x) { return false; } };
+  const tag = el.localName, type = (el.getAttribute('type') || '').toLowerCase();
+  const field = tag === 'textarea' || (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color'].includes(type)) || el.isContentEditable;
+  const label = (el.labels && el.labels[0] ? shown(el.labels[0]) : '') || clean(el.getAttribute('aria-label'))
+    || clean((el.getAttribute('aria-labelledby') || '').split(/\s+/).map((id) => { const l = id && document.getElementById(id); return l ? shown(l) : ''; }).join(' '));
+  const text = (tag === 'input' ? clean(['button', 'submit', 'reset'].includes(type) ? el.value : '') : shown(el)).slice(0, 80);
+  const role = el.getAttribute('role') || (tag === 'button' || (tag === 'input' && ['button', 'submit', 'reset'].includes(type)) ? 'button'
+    : tag === 'a' && el.hasAttribute('href') ? 'link' : tag === 'select' ? 'combobox' : tag === 'input' && type === 'checkbox' ? 'checkbox'
+    : tag === 'input' && type === 'radio' ? 'radio' : field && !el.isContentEditable ? 'textbox' : /^h[1-6]$/.test(tag) ? 'heading' : tag === 'img' ? 'img' : '');
+  const name = label || (role === 'img' ? clean(el.getAttribute('alt')) : '') || (['button', 'link', 'heading', 'tab', 'menuitem', 'option'].includes(role) ? text : '') || clean(el.getAttribute('title'));
+  const by = [];
+  for (const a of ['data-testid', 'data-test-id', 'data-test', 'data-qa', 'data-cy']) {
+    const v = el.getAttribute(a);
+    if (v) { by.push(a === 'data-testid' ? { testid: v } : { css: '[' + a + '="' + v.replace(/"/g, '\\"') + '"]' }); break; }
+  }
+  if (role && name && name.length <= 60) by.push({ role, name, exact: true });
+  if (field && label && label.length <= 60) by.push({ label, exact: true });
+  const ph = clean(el.getAttribute('placeholder'));
+  if (ph) by.push({ placeholder: ph, exact: true });
+  if (!field && text && text.length <= 60 && !el.querySelector('button, a, input, select, textarea') && (role || el.children.length === 0)) by.push({ text, exact: true });
+  // A CSS path within the element's own tree (document or shadow root), then out through shadow hosts.
+  const within = (e) => {
+    const scope = root(e), parts = [];
+    for (let n = e, depth = 0; n && n.nodeType === 1 && depth < 6; n = n.parentElement, depth++) {
+      if (n.id && !made(n.id) && one('#' + esc(n.id), scope)) { parts.unshift('#' + esc(n.id)); break; }
+      let s = n.localName;
+      const nm = n.getAttribute('name');
+      const cls = [...n.classList].filter((c) => !made(c) && c.length < 30).slice(0, 2);
+      if (nm && !made(nm)) s += '[name="' + nm.replace(/"/g, '\\"') + '"]';
+      else if (cls.length) s += '.' + cls.map(esc).join('.');
+      if (parts.length === 0 && one(s, scope)) { parts.unshift(s); break; }
+      const p = n.parentElement || (n.parentNode && n.parentNode.children ? n.parentNode : null);   // the top of a shadow tree has siblings too
+      if (p) { const same = [...p.children].filter((c) => c.localName === n.localName); if (same.length > 1) s += ':nth-of-type(' + (same.indexOf(n) + 1) + ')'; }
+      parts.unshift(s);
+      if (one(parts.join(' > '), scope)) break;
+    }
+    return parts.join(' > ');
+  };
+  const segments = [];
+  for (let e = el, k = 0; e && k < 6; k++) { segments.unshift(within(e)); const r = root(e); e = r && r.host ? r.host : null; }
+  by.push({ css: segments.join(' ') });
+  const kind = role === 'button' ? 'button' : role === 'link' ? 'link' : role === 'combobox' ? 'dropdown' : role === 'checkbox' ? 'checkbox' : role === 'radio' ? 'option'
+    : field ? 'field' : tag === 'img' ? 'image' : '';
+  const short = (name || text || ph || el.getAttribute('name') || el.id || tag).slice(0, 40);
+  const target = { by, name: kind ? (kind === 'field' || kind === 'dropdown' || kind === 'checkbox' ? short + ' ' + kind : '"' + short + '" ' + kind) : (name || text ? '"' + short + '"' : short) };
+  // A frame by the name it was given, unless that was made up for this visit; else by its address (one without a
+  // site of its own, about:srcdoc or a blob, has no origin to speak of).
+  if (window !== window.top) target.frame = [window.name && !made(window.name) ? { name: window.name }
+    : { url: /^https?:$/.test(location.protocol) ? location.origin + location.pathname : location.href.split(/[?#]/)[0] }];
+  // A password stays one after "show password" turns its field into a text field.
+  const secrets = window.__masqSecrets || (window.__masqSecrets = new WeakSet());
+  const secret = tag === 'input' && (type === 'password' || /^cc-|one-time-code|current-password|new-password/.test((el.getAttribute('autocomplete') || '').toLowerCase())
+    || secrets.has(el) || (field && /passw|pwd/i.test((el.getAttribute('name') || '') + ' ' + el.id)));
+  if (secret) secrets.add(el);
+  return { target, tag, type, field, secret, role, checked: !!el.checked, value: 'value' in el ? String(el.value) : el.isContentEditable ? clean(el.innerText) : '',
+           option: tag === 'select' && el.selectedOptions[0] ? clean(el.selectedOptions[0].textContent) : '', files: tag === 'input' && type === 'file' ? [...el.files].map((f) => f.name) : [] };
+}"""
+
+def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BINDING) -> str:
+    """The script that reports what the person does through `binding`. `describe(el)` says how to find an element again;
+    `finish(d, el)`, if given, adds to a description once per report sent (not on every key), and if it fails the
+    report goes as `describe` made it."""
+    return r"""(() => {
+  // One recording at a time in this world: a later one takes over, and what an earlier one left here goes quiet.
+  const BIND = """ + json.dumps(binding) + r""";
+  if (window.__masqRec === BIND) return;
+  window.__masqRec = BIND;
+  const on = (type, fn) => addEventListener(type, (e) => { if (window.__masqRec === BIND) fn(e); }, true);
+  const base = """ + describe + r""";
+  const finish = """ + (finish or "null") + r""";
+  const describe = (el) => { const d = base(el); Object.defineProperty(d, 'node', { value: el }); return d; };
+  const done = (d) => { if (!finish || !d || !d.node) return d; try { return finish(d, d.node) || d; } catch (e) { return d; } };
+  const send = (o) => { try { if (o.el) o.el = done(o.el); if (o.to) o.to = done(o.to); window[BIND](JSON.stringify(o)); } catch (e) {} };
+  const top = (e) => { const p = e.composedPath && e.composedPath()[0]; return p && p.nodeType === 1 ? p : e.target; };
+  // The thing a person meant to press: the button or link around the icon or text they hit.
+  const pressed = (el) => { for (let e = el, k = 0; e && e.nodeType === 1 && k < 5; e = e.parentElement || (e.getRootNode().host || null), k++) {
+    if (e.matches && e.matches('button, a[href], input, select, textarea, label, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=option], [role=checkbox], [role=radio], [onclick]')) return e; }
+    return el; };
+  // Shift is named with a mouse press, a named key or a letter (Shift+Tab, Control+Shift+K); a character that needs
+  // it ("?") already says so.
+  const mods = (e) => (e.metaKey ? 'Meta+' : '') + (e.ctrlKey ? 'Control+' : '') + (e.altKey ? 'Alt+' : '')
+    + (e.shiftKey && (e.key === undefined || e.key.length > 1 || /^[a-z]$/i.test(e.key)) ? 'Shift+' : '');
+  let down = null, dragged = false;
+  on('mousedown', (e) => { if (e.isTrusted && e.button === 0) down = { x: e.clientX, y: e.clientY, el: top(e), d: describe(pressed(top(e))) }; });
+  on('mouseup', (e) => {
+    if (!e.isTrusted || e.button !== 0 || !down) return;
+    const dx = e.clientX - down.x, dy = e.clientY - down.y;
+    if (Math.hypot(dx, dy) > 8) { const under = document.elementFromPoint(e.clientX, e.clientY); send({ t: 'drag', el: down.d, dx: Math.round(dx), dy: Math.round(dy), to: under && under !== down.el ? describe(pressed(under)) : null });
+      dragged = true; setTimeout(() => { dragged = false; }, 0); }     // the click the browser fires after it is part of the drag
+    down = null; });
+  // A click with no mouse press behind it (detail 0) is a key's doing: Enter on a button, Enter in a form's field.
+  // The key is recorded, so the click would happen twice when played back. A double click's second press is the
+  // double click; a third press on top of it adds nothing a run can do.
+  on('click', (e) => { if (dragged) { dragged = false; return; } if (e.isTrusted && e.button === 0 && e.detail > 0 && e.detail < 3) send({ t: e.detail === 2 ? 'dbl' : 'click', el: describe(pressed(top(e))), m: mods(e).split('+').filter(Boolean) }); });
+  on('contextmenu', (e) => { if (e.isTrusted) send({ t: 'right', el: describe(pressed(top(e))) }); });
+  on('input', (e) => { const d = describe(top(e)); if (e.isTrusted && d.field) send({ t: 'input', el: d }); });   // text only: boxes and dropdowns report a change
+  on('change', (e) => { const el = top(e); if (e.isTrusted) send({ t: 'change', el: describe(el) }); });
+  on('keydown', (e) => {
+    if (!e.isTrusted || e.repeat || e.isComposing || ['Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Dead', 'Process'].includes(e.key)) return;
+    const el = top(e), d = describe(el), combo = mods(e);
+    // Arrows move within the text, except up and down in a one-line field: there they walk a list of suggestions,
+    // and the Enter that follows chooses whichever they stopped on.
+    const walks = (e.key === 'ArrowUp' || e.key === 'ArrowDown') && d.tag === 'input' && ['', 'text', 'search', 'email', 'url', 'tel'].includes(d.type);
+    const typing = d.field && !e.metaKey && !e.ctrlKey && (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete' || (e.key === 'Enter' && d.tag === 'textarea') || (e.key.startsWith('Arrow') && !walks));
+    // Paste, cut, copy, undo and select-all in a field: what they do to its text is recorded as typing. Pressed again
+    // on playback, Paste would put that computer's clipboard in the page.
+    const editing = d.field && (e.metaKey || e.ctrlKey) && ['v', 'x', 'c', 'z', 'a', 'y'].includes(e.key.toLowerCase());
+    const name = e.key === ' ' ? 'Space' : e.key === ',' ? 'Comma' : e.key === '+' ? 'Plus' : e.key.length === 1 ? e.key.toUpperCase() : e.key;   // "," and "+" join keys in a step
+    if (!typing && !editing && d.tag !== 'select') send({ t: 'key', key: combo + name, el: d });
+  });
+})()"""
+
+
+CAPTURE_JS = capture_js()
+
+
+# ---------------------------------------------------------------------------
+# Reports -> steps (pure)
+# ---------------------------------------------------------------------------
+
+def same_target(a: dict | None, b: dict | None) -> bool:
+    return bool(a and b) and a.get("by") == b.get("by") and a.get("frame") == b.get("frame")
+
+
+def literal(v: Any) -> Any:
+    """Text from a page, written so that a run reads it as that text. A step's fields are templates: `{{` in a
+    button's name, an address or what the person typed would start an expression there."""
+    if isinstance(v, str):
+        return v.replace("{{", '{{ "{{" }}') if "{{" in v else v
+    if isinstance(v, list):
+        return [literal(x) for x in v]
+    if isinstance(v, dict):
+        return {k: literal(x) for k, x in v.items()}
+    return v
+
+
+# The browser's own shortcuts, and what each does. The page hears them, but a run's key presses never reach the
+# browser itself, so the step that does the same is recorded in their place.
+BROWSER_KEYS = {"Meta+R": "reload", "Control+R": "reload", "Meta+Shift+R": "reload", "Control+Shift+R": "reload", "F5": "reload",
+                "Shift+F5": "reload", "Control+F5": "reload", "Meta+[": "back", "Alt+ArrowLeft": "back", "Meta+]": "forward",
+                "Alt+ArrowRight": "forward", "Meta+L": "goto", "Control+L": "goto", "Alt+D": "goto", "F6": "goto"}
+
+
+def browser_key(step: dict | None) -> str | None:
+    """What a Press step did when every key in it is one of the browser's own shortcuts: "reload", "back",
+    "forward" or "goto" (the address bar). None for any other step."""
+    if not step or step["type"] != "press" or step["p"].get("target"):
+        return None
+    keys = [k.strip() for k in str(step["p"].get("keys", "")).split(",")]
+    return BROWSER_KEYS[keys[-1]] if keys and all(k in BROWSER_KEYS for k in keys) else None
+
+
+class Steps:
+    """Turns capture reports into flow steps. `out` receives edits to the step list being built:
+    {"op": "add", "step"}, {"op": "update", "id", "p"}, {"op": "remove", "id"}, {"op": "var", "var"}."""
+
+    def __init__(self, out: Callable[[dict], None]):
+        self.out = out
+        self.steps: list[dict] = []
+        self.vars: dict[str, str] = {}       # secret variable name -> the field it belongs to (by its css)
+        self.taken: set[str] = set()         # names the flow being recorded into already has
+        self.acted_at = -1e9                 # when the last step was made, to tell a click's page load from a typed address
+        self.tab = 0
+        self.clock = 0.0
+        self.made: dict[str, float] = {}     # step id -> when it was recorded
+        self.tags: dict[str, str] = {}       # a Click step's id -> the tag of what was clicked
+        self.fresh: int | None = None        # a tab a press just opened, until its first address
+
+    def add(self, kind: str, **p: Any) -> dict:
+        # An id no other step has, in this recording or any other: a flow can be recorded into many times, and the
+        # editor takes steps that share an id for one step. Same form as the ids the app gives its own new steps.
+        step = {"id": "s" + "".join(random.choices(string.ascii_lowercase + string.digits, k=7)), "type": kind,
+                "p": {k: v for k, v in p.items() if v not in (None, "", [], False)}}
+        self.made[step["id"]] = self.clock
+        self.steps.append(step)
+        self.out({"op": "add", "step": step})
+        return step
+
+    def update(self, step: dict, **p: Any) -> None:
+        step["p"].update(p)
+        self.out({"op": "update", "id": step["id"], "p": step["p"]})
+
+    def remove(self, step: dict) -> None:
+        self.steps.remove(step)
+        self.out({"op": "remove", "id": step["id"]})
+
+    @property
+    def last(self) -> dict | None:
+        return self.steps[-1] if self.steps else None
+
+    def same(self, step: dict | None, el: dict) -> bool:
+        """`step` was done to the element the report `el` describes."""
+        return bool(step) and same_target(step["p"].get("target"), el.get("target"))
+
+    def follow_tab(self, ev: dict, tab: int) -> None:
+        """A report from another tab than the last one: the person switched to it (a page moving in a tab they
+        aren't on is the page's own doing, unless the report says it is in front)."""
+        if tab != self.tab and (ev.get("t") != "nav" or ev.get("front")):
+            self.tab = tab
+            self.add("switch_tab", by="index", value=str(tab + 1))
+
+    def secret_for(self, el: dict) -> str:
+        key = json.dumps(el["target"].get("by"))
+        for name, owner in self.vars.items():
+            if owner == key:
+                return name
+        base = "card" if "card" in json.dumps(el["target"]).lower() or "cc-" in key else "password"
+        # A name of its own: one the flow has (an earlier recording's password, a text variable) would be overwritten.
+        name, n = base, 2
+        while name in self.vars or name in self.taken:
+            name, n = f"{base}{n}", n + 1
+        self.vars[name] = key
+        return name
+
+    def secret_of(self, el: dict) -> bool:
+        """This field already has a secret variable: what is typed in it stays secret whatever the field says of
+        itself now ("show password" makes it a plain text field)."""
+        return json.dumps((el.get("target") or {}).get("by")) in self.vars.values()
+
+    def feed(self, ev: dict, now: float, tab: int = 0) -> None:
+        """One report from the page (`ev`), at time `now` (seconds), from tab number `tab`."""
+        typed = (ev.get("el") or {}).get("value")
+        ev = literal(ev)
+        if typed is not None:
+            ev["el"]["typed"] = typed        # as it was typed, for a secret variable's value (which is no template)
+        self.turn(ev, now, tab)
+
+    def turn(self, ev: dict, now: float, tab: int) -> None:
+        """A report into steps."""
+        self.clock = now
+        kind = ev.get("t")
+        if tab == self.fresh and kind != "tab_open":
+            self.fresh = None
+            if kind == "nav":
+                return                       # the first address of a tab a press opened: Wait for new tab covers it
+        self.follow_tab(ev, tab)
+        el, last = ev.get("el") or {}, self.last
+        target = el.get("target")
+        if kind in ("click", "right"):
+            if kind == "click" and el.get("tag") == "select":
+                return                       # opening a dropdown: the choice that follows is the step
+            step = self.add("rclick" if kind == "right" else "click", target=target, modifiers=ev.get("m"))
+            self.tags[step["id"]] = el.get("tag") or ""
+            self.acted_at = now
+        elif kind == "dbl":
+            # The page reports a double click's first press as a click and its second as this. A click made on
+            # the same thing before that is a step of its own and stays.
+            if last and last["type"] == "click" and self.same(last, el):
+                self.remove(last)
+            self.add("dblclick", target=target)
+            self.acted_at = now
+        elif kind == "input" and el.get("field"):
+            text = el.get("value", "")
+            if el.get("secret") or self.secret_of(el):
+                name = self.secret_for(el)
+                self.out({"op": "var", "var": {"name": name, "type": "secret", "default": el.get("typed", text)}})
+                text = "{{ " + name + " }}"
+            if last and last["type"] == "wait_load" and len(self.steps) > 1 and self.steps[-2]["type"] == "type" and self.same(self.steps[-2], el):
+                self.remove(last)            # a page that rewrites its address while it is typed in: one Type step, one wait after it
+                last = self.last
+            if last and last["type"] == "type" and self.same(last, el):
+                self.update(last, text=text)
+            else:
+                if last and last["type"] == "click" and self.same(last, el):
+                    self.remove(last)        # Type text clicks the field itself
+                self.add("type", target=target, text=text, clear=True)
+            self.acted_at = now
+        elif kind == "change":               # a text field's change (on leaving it) is no step: its typing was
+            if el.get("tag") == "select":
+                self.add("select", target=target, by="label", option=el.get("option"))
+                self.acted_at = now
+            elif el.get("type") in ("checkbox", "radio"):
+                # The click that ticked it is the step: on the box, or on its label (which the browser follows with
+                # one on the box). A click on anything else just before it is a step of its own.
+                for _ in range(2):
+                    c = self.last
+                    if c and c["type"] == "click" and now - self.made.get(c["id"], -1e9) < 0.6 and (self.same(c, el) or self.tags.get(c["id"]) == "label"):
+                        self.remove(c)
+                self.add("check", target=target, state="on" if el.get("checked") else "off")
+                self.acted_at = now
+            elif el.get("type") == "file":
+                if last and last["type"] == "click":
+                    self.remove(last)        # the button that opened the file dialog
+                self.add("upload", target=target, files=el.get("files") or [])
+                self.acted_at = now
+        elif kind == "key":
+            key = ev.get("key") or ""
+            if last and last["type"] == "press" and now - self.acted_at < 1.5 and not last["p"].get("target"):
+                self.update(last, keys=f"{last['p']['keys']}, {key}")
+            else:
+                self.add("press", keys=key)
+            self.acted_at = now
+        elif kind == "drag":
+            if last and last["type"] == "click" and self.same(last, el):
+                self.remove(last)
+            to = ev.get("to")
+            if to and to.get("target") and not same_target(to["target"], target):
+                self.add("drag", target=target, to="element", dest=to["target"])
+            else:
+                self.add("drag", target=target, to="offset", dx=ev.get("dx") or 0, dy=ev.get("dy") or 0)
+            self.acted_at = now
+        elif kind == "nav":
+            url = ev.get("url") or ""
+            caused = now - self.acted_at < 2.5 and last is not None
+            did = browser_key(last)
+            if did:
+                self.remove(last)            # ⌘R, ⌘[, ⌘L: the step below does what the keys did
+                last = self.last
+            if did and did != "goto" and caused:
+                self.add(did)
+            elif did:
+                if not (last and last["type"] == "goto" and last["p"].get("url") == url):
+                    self.add("goto", url=url)
+            elif caused and last["type"] in ("click", "dblclick"):
+                self.update(last, expects_nav=True)
+            elif caused and last["type"] in ("press", "type", "select", "check"):
+                self.add("wait_load", state="load")
+            elif not (last and last["type"] == "goto" and last["p"].get("url") == url):
+                self.add("goto", url=url)
+        elif kind == "tab_open":
+            opened = now - self.acted_at < 3.0 and last is not None
+            if opened:
+                self.add("wait_tab", switch=True)
+            else:
+                self.add("new_tab", url=ev.get("url") if recordable(ev.get("url") or "") else None)
+            self.tab = int(ev.get("tab", self.tab))
+            self.fresh = self.tab if opened else None
+        elif kind == "tab_close":
+            closed = ev.get("closed")
+            if closed is not None and int(closed) != self.tab:
+                # A tab closed from the tab strip while on another one. A run closes the tab it is on, so it goes there first.
+                self.add("switch_tab", by="index", value=str(int(closed) + 1))
+            self.add("close_tab")
+            self.tab = int(ev.get("tab", 0))
+
+
+def recordable(url: str) -> bool:
+    return urlparse(url).scheme in ("http", "https", "file")
+
+
+# ---------------------------------------------------------------------------
+# Capture
+# ---------------------------------------------------------------------------
+
+class Recorder:
+    """Records the person's actions in a browser as steps, streamed through `emit` as `record` events."""
+
+    steps_class: type[Steps] = Steps
+    world, binding, describe, finish = WORLD, BINDING, DESCRIBE_JS, ""
+
+    def __init__(self, ctx: Any, emit: Callable[[dict], None]):
+        self.ctx, self.emit = ctx, emit
+        self.pages: list[Any] = []
+        self.sessions: dict[Any, Any] = {}
+        self.listening: list[tuple[Any, str, Any]] = []    # what this recording listens to on each tab, taken off at stop
+        self.on = False
+        # A binding of this recording's own. A document recorded before keeps that recording's script (its world
+        # outlives the session that made it), and a binding of the same name would wake it: every press would be
+        # reported twice.
+        self.binding = f"{type(self).binding}_{''.join(random.choices(string.ascii_lowercase + string.digits, k=8))}"
+        self.script = capture_js(self.describe, self.finish, self.binding)
+        self.steps = self.steps_class(lambda op: self.emit({"event": "record", **op}))
+        self.loop = asyncio.get_event_loop()
+
+    def now(self) -> float:
+        return self.loop.time()
+
+    async def start(self) -> dict:
+        if self.on:
+            return {"recording": True}
+        self.pages = [p for p in self.ctx.pages if not p.is_closed()]
+        for page in self.pages:             # one that fails leaves this off, so the next start tries them all again
+            await self.attach(page)
+        self.ctx.on("page", self.on_page)
+        self.on = True
+        current = self.pages[-1] if self.pages else None
+        self.steps.tab = len(self.pages) - 1 if self.pages else 0
+        if current and recordable(current.url):
+            self.steps.add("goto", url=literal(current.url))     # so the flow can be replayed from a fresh browser
+        return {"recording": True, "url": current.url if current else None}
+
+    async def stop(self) -> dict:
+        self.on = False
+        try:
+            self.ctx.remove_listener("page", self.on_page)
+        except Exception:
+            pass
+        for cdp in list(self.sessions.values()):
+            try:
+                await cdp.detach()                       # takes the binding and the per-document script with it
+            except Exception:
+                pass
+        self.sessions.clear()
+        for page, event, handler in self.listening:
+            try:
+                page.remove_listener(event, handler)
+            except Exception:
+                pass
+        self.listening.clear()
+        return {"recording": False, "steps": len(self.steps.steps)}
+
+    def index(self, page: Any) -> int:
+        live = [p for p in self.pages if not p.is_closed()]
+        return live.index(page) if page in live else 0
+
+    async def attach(self, page: Any) -> None:
+        if page in self.sessions:           # attached by an earlier start that didn't finish: once is enough
+            return
+        cdp = await self.ctx.new_cdp_session(page)
+        self.sessions[page] = cdp
+        cdp.on("Runtime.bindingCalled", lambda ev: ev.get("name") == self.binding and self.on and self.take(page, ev.get("payload")))
+        self.watch(page, cdp)
+        await cdp.send("Page.enable")                    # needed for the per-document script to apply
+        await cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": self.script, "worldName": self.world})
+        tree = await cdp.send("Page.getFrameTree")
+        stack = [tree["frameTree"]]
+        while stack:                                     # the documents already open
+            node = stack.pop()
+            stack.extend(node.get("childFrames") or [])
+            try:
+                w = await cdp.send("Page.createIsolatedWorld", {"frameId": node["frame"]["id"], "worldName": self.world})
+                await cdp.send("Runtime.evaluate", {"expression": self.script, "contextId": w["executionContextId"]})
+            except Exception:
+                pass
+        await self.bind(page)
+
+    def take(self, page: Any, payload: Any) -> None:
+        """A report the page's script sent."""
+        try:
+            report = json.loads(payload)
+        except (ValueError, TypeError):
+            return
+        self.report(report, self.index(page))
+
+    def report(self, ev: dict, tab: int) -> None:
+        """Something that happened, from tab number `tab`, handed on in the order it happened."""
+        self.steps.feed(ev, self.now(), tab)
+
+    def listen(self, page: Any, event: str, handler: Any) -> None:
+        page.on(event, handler)
+        self.listening.append((page, event, handler))
+
+    def watch(self, page: Any, cdp: Any) -> None:
+        """The tab's own events the recording follows. Set up before the tab's CDP events are turned on."""
+        self.listen(page, "domcontentloaded", lambda _p: asyncio.ensure_future(self.bind(page)))   # a new document is a new world
+        self.listen(page, "close", lambda _p: self.on_close(page))
+        self.follow(page, cdp)
+
+    def follow(self, page: Any, cdp: Any) -> None:
+        """Where the tab goes."""
+        self.listen(page, "framenavigated", lambda f: self.on and f == page.main_frame and recordable(f.url)
+                    and asyncio.ensure_future(self.navigated(page, f.url)))
+
+    async def navigated(self, page: Any, url: str) -> None:
+        """A tab went to an address. In a tab the person isn't on, that is the page's own doing (a refresh, a
+        redirect), not a step; in one they are looking at, they went there (and so switched to it)."""
+        tab = self.index(page)
+        front = tab == self.steps.tab or await _showing(self.ctx, page)
+        if front and self.on:
+            self.report({"t": "nav", "url": url, "front": tab != self.steps.tab}, tab)
+
+    async def bind(self, page: Any) -> None:
+        cdp = self.sessions.get(page)
+        if cdp:
+            try:
+                await cdp.send("Runtime.addBinding", {"name": self.binding, "executionContextName": self.world})
+            except Exception:
+                pass
+
+    def on_page(self, page: Any) -> None:
+        if not self.on:
+            return
+        self.pages.append(page)
+        self.report({"t": "tab_open", "tab": self.index(page), "url": page.url}, self.steps.tab)
+        asyncio.ensure_future(self.attach(page))
+
+    def on_close(self, page: Any) -> None:
+        if not self.on or page not in self.pages:
+            return
+        closed = [p for p in self.pages if p is page or not p.is_closed()].index(page)    # which tab it was
+        self.pages.remove(page)
+        self.sessions.pop(page, None)
+        live = [p for p in self.pages if not p.is_closed()]
+        self.report({"t": "tab_close", "tab": max(0, len(live) - 1), "closed": closed}, self.steps.tab)
+
+
+# ---------------------------------------------------------------------------
+# Picking one element
+# ---------------------------------------------------------------------------
+
+HIGHLIGHT = {"showInfo": False, "contentColor": {"r": 226, "g": 187, "b": 107, "a": 0.35}, "borderColor": {"r": 226, "g": 187, "b": 107, "a": 0.9}}
+
+
+async def pick(ctx: Any, page: Any, timeout: float = 120.0, *, function: str | None = None, arg: Any = None, image: bool = False,
+               front: bool = True) -> dict | None:
+    """Lets the person click one element in `page` and returns how a flow can find it. The highlight is the
+    browser's own inspect mode, drawn outside the page; the click it takes never reaches the page.
+    `function` (a `function(arg)` called with the element as `this`, in our world) describes it another way.
+    `image`: a picture of the element instead (picture.py's spec), cut from the browser's own capture of the window."""
+    cdp = await ctx.new_cdp_session(page)
+    chosen: asyncio.Future = asyncio.get_event_loop().create_future()
+    cdp.on("Overlay.inspectNodeRequested", lambda ev: chosen.done() or chosen.set_result(ev.get("backendNodeId")))
+    try:
+        await cdp.send("DOM.enable")
+        await cdp.send("Overlay.enable")
+        await cdp.send("Overlay.setInspectMode", {"mode": "searchForNode", "highlightConfig": HIGHLIGHT})
+        if front:
+            await page.bring_to_front()
+        try:
+            node = await asyncio.wait_for(chosen, timeout)
+        except asyncio.TimeoutError:
+            return None
+        await cdp.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": HIGHLIGHT})
+        if image:
+            return await _picture_of(cdp, node)
+        described = await cdp.send("DOM.describeNode", {"backendNodeId": node})
+        frame_id = described["node"].get("frameId") or (await cdp.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+        world = await cdp.send("Page.createIsolatedWorld", {"frameId": frame_id, "worldName": WORLD})
+        obj = await cdp.send("DOM.resolveNode", {"backendNodeId": node, "executionContextId": world["executionContextId"]})
+        got = await cdp.send("Runtime.callFunctionOn", {
+            "objectId": obj["object"]["objectId"], "returnByValue": True, "arguments": [{"value": arg}],
+            "functionDeclaration": function or "function() { const el = this.nodeType === 1 ? this : this.parentElement; return (" + DESCRIBE_JS + ")(el).target; }"})
+        if got.get("exceptionDetails"):
+            raise RuntimeError(((got["exceptionDetails"].get("exception") or {}).get("description") or "script error").splitlines()[0])
+        return (got.get("result") or {}).get("value")
+    finally:
+        try:
+            await cdp.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": HIGHLIGHT})
+        except Exception:
+            pass
+        try:
+            await cdp.detach()
+        except Exception:
+            pass
+
+
+async def _picture_of(cdp: Any, node: int) -> dict:
+    """A picture of a picked element as the window shows it (after the inspect highlight is gone)."""
+    import picture
+
+    model = (await cdp.send("DOM.getBoxModel", {"backendNodeId": node}))["model"]
+    xs, ys = model["border"][0::2], model["border"][1::2]
+    box = {"x": min(xs), "y": min(ys), "width": max(xs) - min(xs), "height": max(ys) - min(ys)}
+    await cdp.send("Overlay.hideHighlight")
+    await asyncio.sleep(0.15)               # let the window repaint without the highlight
+    view_w, _view_h = await _window_size(cdp)
+    shot = await picture.capture(None, cdp)
+    return await asyncio.to_thread(picture.crop, shot, view_w, box)
+
+
+async def _window_size(cdp: Any) -> tuple[float, float]:
+    """The window's size in CSS pixels with its scroll bars, which is what the browser's capture of it covers (a
+    viewport's clientWidth leaves out a classic scroll bar, and the scale would be off by its width). Asked from
+    our own world."""
+    tree = await cdp.send("Page.getFrameTree")
+    world = await cdp.send("Page.createIsolatedWorld", {"frameId": tree["frameTree"]["frame"]["id"], "worldName": WORLD})
+    got = await cdp.send("Runtime.evaluate", {"expression": "[innerWidth, innerHeight]", "contextId": world["executionContextId"], "returnByValue": True})
+    w, h = (got.get("result") or {}).get("value") or (0, 0)
+    return float(w), float(h)
+
+
+# ---------------------------------------------------------------------------
+# Trying a step's element before a run
+# ---------------------------------------------------------------------------
+
+FOUND = {"color": {"r": 91, "g": 103, "b": 241, "a": 0.22}, "outlineColor": {"r": 91, "g": 103, "b": 241, "a": 0.95}}
+_outlines: set = set()
+
+
+async def _showing(ctx: Any, page: Any) -> bool:
+    """Whether a tab's page is the one showing in its window. Asked from a script world of our own."""
+    cdp = None
+    try:
+        cdp = await ctx.new_cdp_session(page)
+        tree = await cdp.send("Page.getFrameTree")
+        world = await cdp.send("Page.createIsolatedWorld", {"frameId": tree["frameTree"]["frame"]["id"], "worldName": WORLD})
+        got = await cdp.send("Runtime.evaluate", {"expression": "document.visibilityState", "contextId": world["executionContextId"], "returnByValue": True})
+        return (got.get("result") or {}).get("value") == "visible"
+    except Exception:
+        return False
+    finally:
+        if cdp is not None:
+            try:
+                await cdp.detach()
+            except Exception:
+                pass
+
+
+async def _front(ctx: Any, pages: list) -> Any:
+    """The tab the person has in front: the one whose page is showing, or the newest when none says it is."""
+    for page in reversed(pages):
+        if await _showing(ctx, page):
+            return page
+    return pages[-1]
+
+
+async def _outline(ctx: Any, page: Any, box: dict, seconds: float) -> None:
+    """Outlines a place on the page for a while. The browser draws it, as it does for its own inspector: the page
+    gets no element and no event for it."""
+    cdp = None
+    try:
+        cdp = await ctx.new_cdp_session(page)
+        await cdp.send("DOM.enable")
+        await cdp.send("Overlay.enable")
+        await cdp.send("Overlay.highlightRect", {"x": int(box["x"]), "y": int(box["y"]), "width": max(1, round(box["width"])), "height": max(1, round(box["height"])), **FOUND})
+        await asyncio.sleep(seconds)
+        await cdp.send("Overlay.hideHighlight")
+    except Exception:
+        pass
+    finally:
+        if cdp is not None:
+            try:
+                await cdp.detach()
+            except Exception:
+                pass
+
+
+def _has_variable(v: Any) -> bool:
+    if isinstance(v, str):
+        return "{{" in v
+    if isinstance(v, dict):
+        return any(_has_variable(x) for x in v.values())
+    return isinstance(v, list) and any(_has_variable(x) for x in v)
+
+
+async def find(ctx: Any, target: Any, show: float = 6.0) -> dict:
+    """Looks for a step's element the way a run would, in the tab the person has in front, and outlines it there for
+    a few seconds. Nothing is pressed or typed. Returns {"found", "matches", "hidden", "way", "ways", "title", "url"}
+    ("way" is which way of finding it worked, from 1), or {"found": False, "reason"}."""
+    import dom as domlib
+
+    pages = [p for p in ctx.pages if not p.is_closed()]
+    if not pages:
+        return {"found": False, "reason": "no_page"}
+    if _has_variable(target):
+        return {"found": False, "reason": "variable"}
+    page = await _front(ctx, pages)
+    t = domlib.normalize(target)
+    about = {"title": await page.title(), "url": page.url, "ways": len(t.get("by") or [])}
+    pictures = domlib.pictures(t)
+    loc, info = None, {}
+    if len(pictures) < len(t.get("by") or []):
+        try:
+            loc, info = await domlib.resolve(page, target)
+        except ValueError:
+            return {"found": False, "reason": "empty", **about}
+    elif not pictures:
+        return {"found": False, "reason": "empty", **about}
+    if loc is None and pictures:
+        return await _find_picture(ctx, page, t, show, about)
+    if loc is None:
+        return {"found": False, **about}
+    hidden = bool(info.get("hidden"))
+    if not hidden:
+        try:
+            await domlib.RAW["scroll_into_view_if_needed"](loc, timeout=1500)
+            box = await domlib.RAW["bounding_box"](loc)
+        except Exception:
+            box = None
+        if box:
+            task = asyncio.ensure_future(_outline(ctx, page, box, show))
+            _outlines.add(task)
+            task.add_done_callback(_outlines.discard)
+    return {"found": True, "matches": int(info.get("matches") or 1), "hidden": hidden, "way": int(info.get("used") or 0) + 1, **about}
+
+
+async def _find_picture(ctx: Any, page: Any, t: dict, show: float, about: dict) -> dict:
+    """Test for a target's pictures: every place each one matches in the window, a small copy of the window to show
+    them on (so the person can choose which one a run uses), and the chosen one outlined in the browser."""
+    import dom as domlib
+    import picture
+
+    cdp = None
+    try:
+        cdp = await ctx.new_cdp_session(page)
+    except Exception:
+        pass                                 # Firefox: Playwright's screenshot instead
+    try:
+        if cdp is not None:
+            view = await _window_size(cdp)
+        else:
+            size = await page.evaluate("[innerWidth, innerHeight]")
+            view = (float(size[0]), float(size[1]))
+        shot = await picture.capture(page, cdp)
+    finally:
+        if cdp is not None:
+            try:
+                await cdp.detach()
+            except Exception:
+                pass
+    seen = {"shot": await asyncio.to_thread(picture.preview, shot, *view), "view": list(view), "picture": True}
+    ways = t.get("by") or []
+    for spec in domlib.pictures(t):
+        way = next(i for i, c in enumerate(ways) if isinstance(c, dict) and c.get("image") is spec) + 1
+        try:
+            hits = await asyncio.to_thread(picture.look, shot, view[0], view[1], spec)
+        except ValueError as e:
+            return {"found": False, "reason": "picture", "message": str(e), **about}
+        if not hits:
+            continue
+        n = max(1, int(spec.get("nth") or 1))
+        boxes = [[round(h["x"], 1), round(h["y"], 1), h["width"], h["height"]] for h in hits]
+        if n > len(hits):
+            return {"found": False, "reason": "nth", "matches": len(hits), "chosen": n, "boxes": boxes, "way": way, **seen, **about}
+        task = asyncio.ensure_future(_outline(ctx, page, hits[n - 1], show))
+        _outlines.add(task)
+        task.add_done_callback(_outlines.discard)
+        return {"found": True, "matches": len(hits), "chosen": n, "boxes": boxes, "way": way, "hidden": False, **seen, **about}
+    return {"found": False, **seen, **about}
+
+
+async def pick_any(ctx: Any, timeout: float = 120.0, *, function: str | None = None, arg: Any = None, image: bool = False) -> dict | None:
+    """Pick in whichever tab the person clicks."""
+    pages = [p for p in ctx.pages if not p.is_closed()]
+    if not pages:
+        return None
+    # Every tab can be picked in; only the one the person has in front is brought forward (each in turn would leave
+    # whichever came last in front).
+    shown = await _front(ctx, pages) or pages[-1]
+    tasks = [asyncio.ensure_future(pick(ctx, p, timeout, function=function, arg=arg, image=image, front=p is shown)) for p in pages]
+    try:
+        pending = set(tasks)
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                if not t.cancelled() and t.exception() is None:
+                    return t.result()        # what was picked, or None when the time ran out
+            # The tabs that finished failed (closed, or went to another page): the others can still be picked in.
+        failed = [t.exception() for t in tasks if not t.cancelled() and t.exception() is not None]
+        if failed:
+            raise failed[0]
+        return None
+    finally:
+        for t in tasks:
+            t.cancel()

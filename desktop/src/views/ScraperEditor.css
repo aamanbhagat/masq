@@ -1,0 +1,374 @@
+/* ScraperEditor.swift's views: the list of scrapers, one scraper's page, and a Scraper step's sheet. */
+
+.se-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.se-title {
+  font-size: 19px;
+  font-weight: 600;
+}
+.se-count {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 11px;
+  background: var(--hover);
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.se-center {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+}
+.se-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.se-callout {
+  font-size: var(--font-callout);
+}
+.se-caption {
+  font-size: 10px;
+}
+.se-vstack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+.se-full {
+  width: 100%;
+  align-self: stretch;
+}
+.se-grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.se-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.se-oneline {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+/* One line, cut short in the middle in Swift; here at the end, the most a line of CSS can do. */
+.se-middle {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
+}
+.se-hline {
+  flex: none;
+  height: 1px;
+  background: var(--line);
+}
+.se-vline {
+  flex: none;
+  width: 1px;
+  align-self: stretch;
+  background: var(--line);
+}
+
+/* ---------- The table of scrapers ---------- */
+
+.se-table {
+  margin: 0 24px 24px;
+  background: var(--surface);
+  border-radius: 11px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: hidden;
+}
+.se-head {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  background: var(--sunken);
+  box-shadow: inset 0 -1px 0 var(--line);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text2);
+}
+.se-head > span,
+.se-row > span {
+  flex: none;
+}
+.se-col-name {
+  flex: 1 1 auto !important;
+  min-width: 0;
+}
+.se-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 56px;
+  font-size: 12.5px;
+}
+.se-row:hover {
+  background: var(--hover);
+}
+.se-row-line::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--line);
+}
+.se-row-name {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 12px 0 16px;
+}
+.se-row-words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.se-row-title {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.se-row-address {
+  font-size: 11.5px;
+  color: var(--text2);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.se-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+  padding-right: 14px;
+  box-sizing: content-box;
+}
+.se-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  color: var(--text2);
+}
+
+/* ---------- One scraper ---------- */
+
+.se-name {
+  font-size: 17px !important;
+  font-weight: 600;
+  max-width: 380px;
+  width: 100%;
+  flex: 1 1 auto;
+}
+.se-tabs {
+  display: flex;
+  align-items: flex-end;
+  padding: 0 18px 0 14px;
+  box-shadow: inset 0 -1px 0 var(--line);
+  flex: none;
+}
+.se-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.se-body > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.se-setup {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.se-split {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.se-form {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+.se-lab {
+  flex: none;
+  min-height: 0;
+  background: var(--surface);
+  overflow: hidden;
+}
+.se-labcol {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+/* A Scraper step's sheet: as big as the window allows, up to Swift's ideal size. */
+.se-stepsheet {
+  display: flex;
+  flex-direction: column;
+  width: min(1180px, calc(100vw - 40px));
+  height: min(780px, calc(100vh - 40px));
+  background: var(--canvas);
+}
+.se-stepsheet-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 20px;
+  flex: none;
+}
+
+/* ---------- Selectors and fields ---------- */
+
+.se-selector {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.se-selector-field {
+  flex: 0 1 auto;
+  width: 300px;
+  min-width: 180px;
+}
+/* A row whose control is a selector. The selector gives way first (300 wide down to 180, as in Swift); when even
+   that doesn't leave the label a readable width, the row becomes two lines, the label over its control, instead
+   of a label one word wide. */
+.se-selrow {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.se-selrow > .m-rowlabel {
+  flex: 1 1 200px;
+}
+.se-selrow > .m-row-content {
+  flex: 100 1 224px;
+  min-width: 0;
+  max-width: max-content;
+}
+.se-fieldrow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  width: 100%;
+  background: var(--sunken);
+  border-radius: 8px;
+  container-type: inline-size;
+}
+/* In a narrow column the name, what to take and Remove share the first line, and the selector has the second
+   to itself (side by side they ran over each other). */
+@container (max-width: 500px) {
+  .se-fieldrow-main {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .se-fieldrow-main > .se-selector {
+    order: 5;
+    flex: 1 1 100%;
+  }
+  .se-fieldrow-main > .se-selector > .se-selector-field {
+    flex: 1 1 auto;
+    width: auto;
+  }
+}
+.se-disclose::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.se-disclose {
+  position: relative;
+  width: 14px;
+  justify-content: center;
+  color: var(--text2);
+  flex: none;
+}
+.se-growing {
+  height: auto;
+  resize: none;
+  line-height: 18px;
+  overflow: auto;
+}
+
+/* ---------- Trying it on a page ---------- */
+
+.se-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+.se-table-scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-width: 100%;
+  overflow: auto;
+  background: var(--raised);
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.se-ptable {
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.se-ptable th,
+.se-ptable td {
+  width: 170px;
+  min-width: 170px;
+  max-width: 170px;
+  text-align: left;
+  vertical-align: top;
+  font-size: 11.5px;
+}
+.se-ptable th {
+  position: sticky;
+  top: 0;
+  padding: 6px 8px;
+  font-weight: 600;
+  color: var(--text2);
+  background: var(--sunken);
+}
+.se-ptable td {
+  padding: 5px 8px;
+  box-shadow: inset 0 -1px 0 var(--line);
+}
+.se-cell {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}

@@ -1,0 +1,562 @@
+{
+ "version": 1,
+ "note": "Limits for humanscore.py. lo/hi are inclusive; null means no limit on that side.",
+ "checks": {
+  "trusted": {
+   "area": "integrity",
+   "label": "Events the browser marks as real",
+   "lo": 1,
+   "hi": null,
+   "unit": "share",
+   "basis": "browser"
+  },
+  "whole_pixels": {
+   "area": "integrity",
+   "label": "Pointer positions on whole pixels",
+   "lo": 1,
+   "hi": null,
+   "unit": "share",
+   "basis": "real capture on this Mac"
+  },
+  "screen_offset_steady": {
+   "area": "integrity",
+   "label": "Screen and page positions agree",
+   "lo": 0.99,
+   "hi": null,
+   "unit": "share",
+   "basis": "real capture on this Mac"
+  },
+  "movement_consistent": {
+   "area": "integrity",
+   "label": "Reported movement matches positions",
+   "lo": 0.97,
+   "hi": null,
+   "unit": "share",
+   "basis": "real capture on this Mac"
+  },
+  "zero_steps": {
+   "area": "integrity",
+   "label": "Sub-pixel moves (same pixel twice)",
+   "lo": 0.005,
+   "hi": 0.15,
+   "unit": "share",
+   "basis": "real capture on this Mac (2x display)"
+  },
+  "teleports": {
+   "area": "integrity",
+   "label": "Pointer jumps",
+   "lo": null,
+   "hi": 0,
+   "unit": "count",
+   "basis": "a pointer can't jump"
+  },
+  "one_per_frame": {
+   "area": "integrity",
+   "label": "One pointer event per screen frame",
+   "lo": 0.985,
+   "hi": null,
+   "unit": "share",
+   "basis": "real capture on this Mac: 0.998"
+  },
+  "frame_phase_ms": {
+   "area": "integrity",
+   "label": "Pointer events handled at frame start",
+   "lo": null,
+   "hi": 3,
+   "unit": "ms",
+   "basis": "real capture on this Mac: 0.3"
+  },
+  "every_frame_while_moving": {
+   "area": "integrity",
+   "label": "Frames with an event while moving",
+   "lo": 0.75,
+   "hi": 0.995,
+   "unit": "share",
+   "basis": "real capture on this Mac: 0.94"
+  },
+  "event_lag_ms": {
+   "area": "integrity",
+   "label": "Delay from device to page",
+   "lo": 14,
+   "hi": 32,
+   "unit": "ms",
+   "basis": "real capture on this Mac: 24.5"
+  },
+  "press_lag_ms": {
+   "area": "integrity",
+   "label": "Delay from a press to the page",
+   "lo": 1.2,
+   "hi": 9,
+   "unit": "ms",
+   "basis": "real captures on this Mac: 2.9 (Chromium), 4 (Firefox); a press sent with no device time: 0.45"
+  },
+  "key_lag_ms": {
+   "area": "integrity",
+   "label": "Delay from a key to the page",
+   "lo": 1.2,
+   "hi": 9,
+   "unit": "ms",
+   "basis": "real captures on this Mac: 2.2 (Chromium), 3 (Firefox); a key sent with no device time: 0.3"
+  },
+  "wheel_lag_ms": {
+   "area": "integrity",
+   "label": "Delay from a wheel step to the page",
+   "lo": 0.5,
+   "hi": 16,
+   "unit": "ms",
+   "basis": "real captures on this Mac: 4.8 (Chromium), 2 (Firefox)"
+  },
+  "press_pressure": {
+   "area": "integrity",
+   "label": "A held button reports a mouse's pressure",
+   "lo": 1,
+   "hi": null,
+   "unit": "share",
+   "basis": "every real press reports 0.5 (both browsers); a press sent without it reports 0"
+  },
+  "fine_positions": {
+   "area": "integrity",
+   "label": "Pointer positions between half pixels",
+   "lo": 0.5,
+   "hi": null,
+   "unit": "share",
+   "basis": "real capture on this Mac (Chromium): every move; a mouse moves in counts of about a quarter pixel"
+  },
+  "input_while_hidden": {
+   "area": "integrity",
+   "label": "Input while the page is hidden",
+   "lo": null,
+   "hi": 0,
+   "unit": "count",
+   "basis": "nobody uses a hidden page"
+  },
+  "moves_with_a_path": {
+   "area": "pointer",
+   "label": "Moves that travel to the target",
+   "lo": 1,
+   "hi": null,
+   "unit": "share",
+   "basis": "a pointer can't jump"
+  },
+  "fitts_slope": {
+   "area": "pointer",
+   "label": "Time added per bit of difficulty",
+   "lo": 70,
+   "hi": 300,
+   "unit": "ms/bit",
+   "basis": "Fitts 1954; mouse studies 100-250; real capture on this Mac: 163"
+  },
+  "fitts_r2": {
+   "area": "pointer",
+   "label": "Harder targets take longer",
+   "lo": 0.2,
+   "hi": null,
+   "unit": "r2",
+   "basis": "Fitts' law; real capture on this Mac: 0.48"
+  },
+  "throughput": {
+   "area": "pointer",
+   "label": "Pointing throughput",
+   "lo": 2.0,
+   "hi": 7.0,
+   "unit": "bits/s",
+   "basis": "ISO 9241-9 mouse 3-5.5; real capture on this Mac: 3.9"
+  },
+  "peak_speed_at": {
+   "area": "pointer",
+   "label": "Where in the move speed peaks",
+   "lo": 0.1,
+   "hi": 0.5,
+   "unit": "0-1",
+   "basis": "aimed moves peak early; real capture on this Mac: 0.23"
+  },
+  "speed_peaks": {
+   "area": "pointer",
+   "label": "Corrective sub-moves on hard targets",
+   "lo": 2,
+   "hi": 8,
+   "unit": "peaks",
+   "basis": "Meyer 1988: aimed moves are a big push plus corrections; real capture on this Mac: 3"
+  },
+  "speed_variation": {
+   "area": "pointer",
+   "label": "Speed changes within a move",
+   "lo": 0.7,
+   "hi": 2.2,
+   "unit": "cv",
+   "basis": "one smooth curve is 0.65; real capture on this Mac: 1.1"
+  },
+  "straightness": {
+   "area": "pointer",
+   "label": "Path straightness",
+   "lo": 0.6,
+   "hi": 0.985,
+   "unit": "0-1",
+   "basis": "real capture on this Mac: 0.87"
+  },
+  "ruler_straight": {
+   "area": "pointer",
+   "label": "Moves that are ruler-straight",
+   "lo": null,
+   "hi": 0.2,
+   "unit": "share",
+   "basis": "real capture on this Mac: 0.04"
+  },
+  "move_time_variation": {
+   "area": "pointer",
+   "label": "Move time varies between moves",
+   "lo": 0.15,
+   "hi": 0.7,
+   "unit": "cv",
+   "basis": "real capture on this Mac: 0.35"
+  },
+  "repeated_paths": {
+   "area": "pointer",
+   "label": "Moves that repeat an earlier one exactly",
+   "lo": null,
+   "hi": 0,
+   "unit": "count",
+   "basis": "no two human moves match"
+  },
+  "reaction_ms": {
+   "area": "pointer",
+   "label": "Time to start moving",
+   "lo": 100,
+   "hi": 700,
+   "unit": "ms",
+   "basis": "simple reaction about 200; real capture on this Mac: 168"
+  },
+  "reaction_fastest_ms": {
+   "area": "pointer",
+   "label": "Fastest starts",
+   "lo": 40,
+   "hi": null,
+   "unit": "ms",
+   "basis": "real capture on this Mac: 90"
+  },
+  "end_spread_along": {
+   "area": "click",
+   "label": "Landing spread along the approach",
+   "lo": 0.06,
+   "hi": 0.4,
+   "unit": "target widths",
+   "basis": "effective width model; real capture on this Mac: 0.15"
+  },
+  "end_spread_across": {
+   "area": "click",
+   "label": "Landing spread across the approach",
+   "lo": 0.05,
+   "hi": 0.35,
+   "unit": "target widths",
+   "basis": "real capture on this Mac: 0.13"
+  },
+  "dead_centre": {
+   "area": "click",
+   "label": "Clicks within 1 px of the centre",
+   "lo": null,
+   "hi": 0.12,
+   "unit": "share",
+   "basis": "real capture on this Mac: 0.02"
+  },
+  "on_target": {
+   "area": "click",
+   "label": "Clicks that hit the target",
+   "lo": 0.9,
+   "hi": null,
+   "unit": "share",
+   "basis": "real capture on this Mac: 0.96"
+  },
+  "dwell_ms": {
+   "area": "click",
+   "label": "Pause on the target before pressing",
+   "lo": 60,
+   "hi": 450,
+   "unit": "ms",
+   "basis": "real capture on this Mac: 172"
+  },
+  "dwell_shortest_ms": {
+   "area": "click",
+   "label": "Shortest pause before pressing",
+   "lo": 15,
+   "hi": 125,
+   "unit": "ms",
+   "basis": "real capture on this Mac: 48; the pause counts from when the pointer arrives, so a short one is short"
+  },
+  "click_hold_ms": {
+   "area": "click",
+   "label": "How long the button is held",
+   "lo": 60,
+   "hi": 160,
+   "unit": "ms",
+   "basis": "click studies 70-140; real capture on this Mac: 100"
+  },
+  "click_hold_variation": {
+   "area": "click",
+   "label": "Hold time varies",
+   "lo": 0.1,
+   "hi": 0.5,
+   "unit": "cv",
+   "basis": "real capture on this Mac: 0.20"
+  },
+  "click_hold_shortest_ms": {
+   "area": "click",
+   "label": "Shortest hold",
+   "lo": 35,
+   "hi": null,
+   "unit": "ms",
+   "basis": "real capture on this Mac: 70"
+  },
+  "hold_drift_px": {
+   "area": "click",
+   "label": "Pointer drift while held",
+   "lo": null,
+   "hi": 3,
+   "unit": "px",
+   "basis": "real capture on this Mac: 1"
+  },
+  "hold_moves": {
+   "area": "click",
+   "label": "Presses during which the pointer creeps",
+   "lo": 0.02,
+   "hi": 0.4,
+   "unit": "share",
+   "basis": "real captures on this Mac: 0.12 (both browsers)"
+  },
+  "click_order": {
+   "area": "click",
+   "label": "Press and release events in order",
+   "lo": 1,
+   "hi": null,
+   "unit": "share",
+   "basis": "browser"
+  },
+  "arrives_before_press": {
+   "area": "click",
+   "label": "Pointer is on the spot before pressing",
+   "lo": 0.98,
+   "hi": null,
+   "unit": "share",
+   "basis": "real capture on this Mac: 1.0"
+  },
+  "double_click_gap_ms": {
+   "area": "click",
+   "label": "Gap inside a double click",
+   "lo": 120,
+   "hi": 450,
+   "unit": "ms",
+   "basis": "real capture on this Mac: 195"
+  },
+  "key_gap_ms": {
+   "area": "typing",
+   "label": "Time between keys",
+   "lo": 90,
+   "hi": 420,
+   "unit": "ms",
+   "basis": "Dhakal 2018: mean 239; real capture on this Mac: 208"
+  },
+  "key_gap_variation": {
+   "area": "typing",
+   "label": "Key timing varies",
+   "lo": 0.4,
+   "hi": 1.5,
+   "unit": "cv",
+   "basis": "real capture on this Mac: 0.98"
+  },
+  "key_gap_skew": {
+   "area": "typing",
+   "label": "Mostly quick keys with some long pauses",
+   "lo": 0.6,
+   "hi": null,
+   "unit": "skew",
+   "basis": "real capture on this Mac: 2.0"
+  },
+  "key_gap_shortest_ms": {
+   "area": "typing",
+   "label": "Fastest two keys",
+   "lo": 8,
+   "hi": null,
+   "unit": "ms",
+   "basis": "real capture on this Mac: 13"
+  },
+  "key_hold_ms": {
+   "area": "typing",
+   "label": "How long a key is held",
+   "lo": 55,
+   "hi": 160,
+   "unit": "ms",
+   "basis": "Dhakal 2018: 116; real capture on this Mac: 87"
+  },
+  "key_hold_spread": {
+   "area": "typing",
+   "label": "Key hold varies",
+   "lo": 0.15,
+   "hi": 0.8,
+   "unit": "iqr/median",
+   "basis": "real capture on this Mac: 0.37"
+  },
+  "key_hold_shortest_ms": {
+   "area": "typing",
+   "label": "Shortest key hold",
+   "lo": 20,
+   "hi": null,
+   "unit": "ms",
+   "basis": "real capture on this Mac: 33"
+  },
+  "keys_left_down": {
+   "area": "typing",
+   "label": "Keys never released",
+   "lo": null,
+   "hi": 0,
+   "unit": "count",
+   "basis": "browser"
+  },
+  "rollover": {
+   "area": "typing",
+   "label": "Next key down before the last is up",
+   "lo": 0.01,
+   "hi": 0.6,
+   "unit": "share",
+   "basis": "Dhakal 2018: 0.25 average; real capture on this Mac: 0.08"
+  },
+  "same_hand_slower": {
+   "area": "typing",
+   "label": "Same-hand pairs slower than alternating",
+   "lo": 1.05,
+   "hi": null,
+   "unit": "ratio",
+   "basis": "Salthouse 1986; real capture on this Mac: 1.26"
+  },
+  "pause_at_words": {
+   "area": "typing",
+   "label": "Longer gap after a space",
+   "lo": 1.1,
+   "hi": null,
+   "unit": "ratio",
+   "basis": "real capture on this Mac: 4.0"
+  },
+  "corrections": {
+   "area": "typing",
+   "label": "Mistakes fixed with Backspace",
+   "lo": 0.003,
+   "hi": 0.09,
+   "unit": "share",
+   "basis": "Dhakal 2018; real capture on this Mac: 0.05"
+  },
+  "shift_held_for_capitals": {
+   "area": "typing",
+   "label": "Shift is down for capitals and symbols",
+   "lo": 1,
+   "hi": null,
+   "unit": "share",
+   "basis": "keyboard"
+  },
+  "input_per_key": {
+   "area": "typing",
+   "label": "One text change per key",
+   "lo": 0.98,
+   "hi": 1.02,
+   "unit": "ratio",
+   "basis": "real capture on this Mac: 1.0"
+  },
+  "text_exact": {
+   "area": "typing",
+   "label": "Final text is what was meant",
+   "lo": 1,
+   "hi": null,
+   "unit": "share",
+   "basis": "the job"
+  },
+  "wheel_mode_pixels": {
+   "area": "scroll",
+   "label": "Wheel reports pixels",
+   "lo": 1,
+   "hi": null,
+   "unit": "share",
+   "basis": "real capture on this Mac"
+  },
+  "wheel_shape": {
+   "area": "scroll",
+   "label": "Wheel steps shaped like this Mac's",
+   "lo": 1,
+   "hi": null,
+   "unit": "share",
+   "basis": "real capture on this Mac"
+  },
+  "wheel_burst_start": {
+   "area": "scroll",
+   "label": "A scroll starts with a small step",
+   "lo": 0.9,
+   "hi": null,
+   "unit": "share",
+   "basis": "real capture on this Mac: 0.96"
+  },
+  "wheel_gap_ms": {
+   "area": "scroll",
+   "label": "Time between wheel steps",
+   "lo": 15,
+   "hi": 90,
+   "unit": "ms",
+   "basis": "real capture on this Mac: 30"
+  },
+  "wheel_gap_variation": {
+   "area": "scroll",
+   "label": "Wheel timing varies",
+   "lo": 0.25,
+   "hi": null,
+   "unit": "cv",
+   "basis": "real capture on this Mac: 0.59"
+  },
+  "wheel_same_instant": {
+   "area": "scroll",
+   "label": "Wheel steps at the same instant",
+   "lo": null,
+   "hi": 0,
+   "unit": "count",
+   "basis": "real capture on this Mac"
+  },
+  "scroll_without_cause": {
+   "area": "scroll",
+   "label": "Scrolling with no wheel, key or click",
+   "lo": null,
+   "hi": 0,
+   "unit": "count",
+   "basis": "scripts scroll without input"
+  },
+  "select_trusted": {
+   "area": "controls",
+   "label": "Dropdown choice counts as real",
+   "lo": 1,
+   "hi": null,
+   "unit": "share",
+   "basis": "real capture on this Mac"
+  },
+  "drags_done": {
+   "area": "controls",
+   "label": "Drags that land",
+   "lo": 1,
+   "hi": null,
+   "unit": "share",
+   "basis": "the job"
+  },
+  "drag_hold_ms": {
+   "area": "controls",
+   "label": "A drag takes time",
+   "lo": 250,
+   "hi": null,
+   "unit": "ms",
+   "basis": "real capture on this Mac: 2170"
+  }
+ },
+ "known_limits": {
+  "firefox": {
+   "event_lag_ms": "Firefox input sent through Playwright carries the time it was sent, not a device time a little earlier, and that can't be set.",
+   "zero_steps": "Firefox drops an injected move that stays on the same pixel, so the few repeated-pixel moves a real mouse makes can't be produced.",
+   "press_lag_ms": "Firefox input sent through Playwright carries the time it was sent, not a device time a little earlier, and that can't be set.",
+   "key_lag_ms": "Firefox input sent through Playwright carries the time it was sent, not a device time a little earlier, and that can't be set.",
+   "wheel_lag_ms": "Firefox input sent through Playwright carries the time it was sent, not a device time a little earlier, and that can't be set."
+  },
+  "chromium": {
+   "wheel_lag_ms": "The browser holds an injected wheel step about one screen frame longer than a real one before the page gets it. Its time can't be moved later to hide that: some steps are handled sooner and would seem to come from the future."
+  }
+ }
+}

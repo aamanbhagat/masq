@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Masq input bench</title>
+<style>
+  :root { color-scheme: dark; --ink:#141b2b; --slate:#19213a; --raised:#222c46; --rule:#2e3a57; --text:#e6eaf2; --soft:#b9c2d6; --muted:#8591ab; --foil:#e2bb6b; --go:#55c995; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--ink); color: var(--text); font: 15px/1.5 -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 16px; height: 48px; padding: 0 20px; background: var(--slate); border-bottom: 1px solid var(--rule); }
+  header b { font-weight: 600; }
+  #step { color: var(--muted); }
+  #hint { margin-left: auto; color: var(--soft); }
+  section { display: none; padding: 24px 20px 60px; max-width: 760px; margin: 0 auto; }
+  section.on { display: block; }
+  section.wide { max-width: none; padding: 0; }
+  h1 { font-size: 22px; margin: 8px 0 6px; }
+  p.lead { color: var(--soft); margin: 0 0 18px; max-width: 60ch; }
+  button, .btn { font: inherit; color: #2a1f08; background: var(--foil); border: 0; border-radius: 7px; padding: 8px 16px; cursor: pointer; }
+  button.plain { background: var(--raised); color: var(--text); border: 1px solid var(--rule); }
+  label { display: block; margin: 16px 0 6px; color: var(--soft); }
+  .copy { display: block; margin: 0 0 6px; padding: 8px 10px; border-radius: 7px; background: var(--slate); border: 1px dashed var(--rule); font-family: ui-monospace, Menlo, monospace; font-size: 14px; user-select: none; }
+  input[type=text], input[type=email], input[type=password], textarea, select { width: 100%; font: inherit; color: var(--text); background: #0f1524; border: 1px solid var(--rule); border-radius: 7px; padding: 8px 10px; }
+  textarea { height: 76px; resize: none; }
+  #arena { position: relative; height: calc(100vh - 48px); overflow: hidden; }
+  #target { position: absolute; border-radius: 999px; background: var(--foil); border: 0; padding: 0; }
+  #arena .count { position: absolute; left: 20px; bottom: 14px; color: var(--muted); }
+  article p { color: var(--soft); max-width: 62ch; margin: 0 0 16px; }
+  #track { position: relative; height: 10px; width: 460px; border-radius: 99px; background: var(--raised); margin: 36px 0 44px; }
+  #zone { position: absolute; top: -8px; height: 26px; left: 68%; width: 12%; border-radius: 6px; background: rgba(85,201,149,.25); border: 1px solid var(--go); }
+  #handle { position: absolute; top: -9px; left: 0; width: 28px; height: 28px; border-radius: 99px; background: var(--foil); touch-action: none; cursor: grab; }
+  #yard { position: relative; height: 220px; border: 1px solid var(--rule); border-radius: 10px; background: var(--slate); }
+  #card { position: absolute; left: 24px; top: 70px; width: 110px; height: 70px; border-radius: 8px; background: var(--raised); border: 1px solid var(--rule); display: grid; place-items: center; touch-action: none; cursor: grab; user-select: none; }
+  #bin { position: absolute; right: 24px; top: 40px; width: 180px; height: 130px; border-radius: 8px; border: 2px dashed var(--go); display: grid; place-items: center; color: var(--muted); }
+  nav { position: relative; display: inline-block; margin: 20px 0 150px; }
+  nav > span { display: inline-block; padding: 8px 14px; border-radius: 7px; background: var(--raised); border: 1px solid var(--rule); }
+  #sub { display: none; position: absolute; left: 0; top: 100%; padding-top: 4px; width: 200px; }
+  nav:hover #sub { display: block; }
+  #sub a { display: block; padding: 8px 14px; background: var(--slate); border: 1px solid var(--rule); color: var(--text); text-decoration: none; }
+  #sub a:hover { background: var(--raised); }
+  #dbl { width: 150px; height: 90px; border-radius: 10px; background: var(--raised); border: 1px solid var(--rule); display: grid; place-items: center; user-select: none; margin: 20px 0; }
+  .row { display: flex; align-items: center; gap: 10px; margin: 18px 0; }
+  .ok { color: var(--go); }
+  h2 { font-size: 17px; margin: 26px 0 8px; }
+  button:disabled { opacity: .45; cursor: default; }
+  .note { color: var(--muted); }
+  .ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+  .ask span { min-width: 210px; color: var(--soft); }
+  .ask button { background: var(--raised); color: var(--text); border: 1px solid var(--rule); }
+  .ask button.sel { background: var(--foil); color: #2a1f08; border-color: var(--foil); }
+  textarea.tall { height: 110px; }
+  .scroller { height: 190px; overflow: auto; border: 1px solid var(--rule); border-radius: 8px; padding: 10px 14px; background: var(--slate); }
+  .scroller p { margin: 0 0 12px; color: var(--soft); }
+  fieldset { border: 1px solid var(--rule); border-radius: 8px; margin: 16px 0; padding: 10px 14px; }
+  fieldset label { display: inline-block; margin: 6px 18px 6px 0; color: var(--text); }
+  #cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .card { padding: 14px; border-radius: 10px; background: var(--slate); border: 1px solid var(--rule); cursor: pointer; }
+  .card:hover { background: var(--raised); }
+  .card b { display: block; }
+  .card small { color: var(--muted); }
+  .task { margin: 0 0 22px; padding: 0 0 18px; border-bottom: 1px solid var(--rule); }
+  .task.did > p.lead::after { content: "  \2713"; color: var(--go); }
+  a.cant { color: var(--muted); font-size: 13px; cursor: pointer; text-decoration: underline; }
+  #fine { position: relative; height: 10px; width: 460px; border-radius: 99px; background: var(--raised); margin: 30px 0 14px; }
+  #fine-h { position: absolute; top: -9px; left: 0; width: 28px; height: 28px; border-radius: 99px; background: var(--foil); touch-action: none; cursor: grab; }
+  #rows { width: 260px; }
+  .rowi { padding: 9px 12px; margin: 0 0 6px; border-radius: 7px; background: var(--raised); border: 1px solid var(--rule); user-select: none; }
+  #row-c { touch-action: none; cursor: grab; position: relative; z-index: 2; border-color: var(--foil); }
+  .tiles { display: flex; gap: 14px; margin: 0 0 10px; }
+  .tile { width: 110px; height: 70px; border-radius: 10px; background: var(--raised); border: 1px solid var(--rule); display: grid; place-items: center; user-select: none; }
+  #ctx { position: fixed; z-index: 9; width: 150px; background: var(--slate); border: 1px solid var(--rule); border-radius: 8px; padding: 4px; }
+  #ctx a { display: block; padding: 7px 10px; border-radius: 5px; color: var(--text); text-decoration: none; cursor: default; }
+  #ctx a:hover { background: var(--raised); }
+  #holder { position: relative; overflow: hidden; width: 240px; }
+  #holder i { position: absolute; left: 0; bottom: 0; height: 4px; width: 0; background: #1d6b48; }
+  #phrase { font-size: 17px; user-select: text; color: var(--text); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header><b>Masq input bench</b><span id="step"></span><span id="hint"></span></header>
+
+<section id="s-intro" class="on">
+  <h1>Do these tasks the way you normally would</h1>
+  <p class="lead" id="lead">This page records how real mouse, trackpad and keyboard input looks on this Mac: timing and positions only. Nothing leaves this computer. It takes about three minutes. Don't rush and don't try to be precise; ordinary is what we want.</p>
+  <div id="who" hidden>
+    <p class="lead">This page records how you move the pointer, scroll and type <b>on this page only</b>: timing, positions and the keys you press here. Everything you type here is made up, so please don't type a real name, password or anything private. <span id="where"></span> It takes <span id="mins">about ten minutes</span> and you only do it once. Don't rush and don't try to be precise; ordinary is what we want.</p>
+    <p class="lead" id="browser-note" hidden>Please open this page in Chrome, Edge or Firefox on a computer. Other browsers and phones can't be used for this.</p>
+    <div class="ask" data-q="device"><span>What are you pointing with?</span><button data-v="mouse">Mouse</button><button data-v="trackpad">Trackpad</button><button data-v="touch">Touchscreen</button><button data-v="other">Something else</button></div>
+    <div class="ask" data-q="hand"><span>Which hand moves it?</span><button data-v="right">Right</button><button data-v="left">Left</button></div>
+    <div class="ask" data-q="keyboard"><span>Which keyboard is this?</span><button data-v="laptop">The laptop's own</button><button data-v="separate">A separate one</button></div>
+    <div class="ask" data-q="typing"><span>How do you type?</span><button data-v="touch">All fingers, without looking</button><button data-v="some">A few fingers</button><button data-v="look">I look at the keys</button></div>
+    <div class="row"><button id="go" disabled>Start</button><span class="note" id="go-note">Answer the four questions to start.</span></div>
+  </div>
+  <button id="start">Start</button>
+</section>
+
+<section id="s-point" class="wide">
+  <div id="arena"><button id="target" aria-label="Target"></button><span class="count" id="count"></span></div>
+</section>
+
+<section id="s-type">
+  <h1>Type what you see</h1>
+  <p class="lead">Copy each line into the box under it. Fix mistakes the way you usually do, or leave them.</p>
+  <label for="f-name">Type this first name: Marina</label>
+  <input id="f-name" type="text" autocomplete="off">
+  <label for="f-a">Line 1</label>
+  <span class="copy" id="c-a">the quick brown fox jumps over the lazy dog near the quiet river bank</span>
+  <textarea id="f-a" spellcheck="false" autocomplete="off"></textarea>
+  <label for="f-b">Line 2</label>
+  <span class="copy" id="c-b">On Tuesday, Maria paid $45.90 for 3 tickets to Lisbon. Isn't that great?</span>
+  <textarea id="f-b" spellcheck="false" autocomplete="off"></textarea>
+  <label for="f-mail">An email address (made up)</label>
+  <input id="f-mail" type="email" autocomplete="off">
+  <label for="f-pass">A made-up password</label>
+  <input id="f-pass" type="password" autocomplete="new-password">
+  <div class="row"><button id="type-next">Next</button></div>
+</section>
+
+<section id="s-words">
+  <h1>A little more typing</h1>
+  <p class="lead">Copy the three lines, then answer two questions in your own words. Please type everything; pasting is switched off here.</p>
+  <label for="w-1">Line 3</label>
+  <span class="copy" id="cw-1"></span>
+  <textarea id="w-1" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+  <label for="w-2">Line 4</label>
+  <span class="copy" id="cw-2"></span>
+  <textarea id="w-2" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+  <label for="w-3">Line 5</label>
+  <span class="copy" id="cw-3"></span>
+  <textarea id="w-3" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+  <label for="w-4">In your own words, two or three sentences: how do you make a cup of tea or coffee?</label>
+  <textarea id="w-4" class="tall" spellcheck="false" autocomplete="off"></textarea>
+  <label for="w-5">And how would you explain rain to a small child? Two or three sentences.</label>
+  <textarea id="w-5" class="tall" spellcheck="false" autocomplete="off"></textarea>
+  <div class="row"><button id="words-next" disabled>Next</button><span class="note" id="words-note"></span></div>
+</section>
+
+<section id="s-read">
+  <h1>Read and find</h1>
+  <p class="lead">Read down this page at your own pace. Three questions wait at the bottom; the answers are in the text and in the box of comments. When you have answered them, come back up here and press Continue.</p>
+  <div class="row"><button id="read-next" disabled>Continue</button><span class="note" id="read-note">The three questions are at the bottom.</span></div>
+  <article id="story"></article>
+  <h2>Comments</h2>
+  <div id="comments" class="scroller"></div>
+  <div id="quiz">
+    <fieldset><legend>What does the green lamp cost?</legend><label><input type="radio" name="q-lamp" value="28"> 28 dollars</label><label><input type="radio" name="q-lamp" value="48"> 48 dollars</label><label><input type="radio" name="q-lamp" value="84"> 84 dollars</label></fieldset>
+    <fieldset><legend>When does the shop open?</legend><label><input type="radio" name="q-open" value="7"> At seven</label><label><input type="radio" name="q-open" value="9"> At nine</label><label><input type="radio" name="q-open" value="11"> At eleven</label></fieldset>
+    <fieldset><legend>In the comments, how long did Priya's delivery take?</legend><label><input type="radio" name="q-days" value="2"> Two days</label><label><input type="radio" name="q-days" value="4"> Four days</label><label><input type="radio" name="q-days" value="6"> Six days</label></fieldset>
+  </div>
+</section>
+
+<section id="s-shop">
+  <h1>Pick from a list</h1>
+  <p class="lead" id="shop-ask"></p>
+  <div id="cards"></div>
+  <div id="detail" hidden>
+    <h2 id="d-name"></h2>
+    <p class="lead" id="d-info"></p>
+    <div class="row"><button id="d-add">Add to my list</button><button class="plain" id="d-back">Back to the list</button><span class="note" id="d-note"></span></div>
+  </div>
+</section>
+
+<section id="s-more">
+  <h1>Six small things</h1>
+  <div class="task" data-task="slider"><p class="lead">Drag the handle until the number says 70.</p>
+    <div id="fine"><div id="fine-h"></div></div><span id="fine-v">0</span> &nbsp; <a class="cant" data-skip="slider">I can't do this one</a></div>
+  <div class="task" data-task="order"><p class="lead">Drag Cherry to the top of the list.</p>
+    <div id="rows"><div class="rowi">Apple</div><div class="rowi">Banana</div><div class="rowi" id="row-c">Cherry</div><div class="rowi">Damson</div></div><a class="cant" data-skip="order">I can't do this one</a></div>
+  <div class="task" data-task="tiles"><p class="lead">Double-click each of the three tiles.</p>
+    <div class="tiles"><div class="tile" data-t="1">One</div><div class="tile" data-t="2">Two</div><div class="tile" data-t="3">Three</div></div><a class="cant" data-skip="tiles">I can't do this one</a></div>
+  <div class="task" data-task="menu"><p class="lead" id="rc-ask">Right-click the tile and choose Rename.</p>
+    <div class="tiles"><div class="tile" id="rc">Report</div></div><a class="cant" data-skip="menu">I can't do this one</a></div>
+  <div class="task" data-task="hold"><p class="lead" id="hold-ask">Press the button and keep it down until the bar is full. Twice.</p>
+    <button id="holder" class="plain">Press and hold<i></i></button> &nbsp; <a class="cant" data-skip="hold">I can't do this one</a></div>
+  <div class="task" data-task="paste"><p class="lead">Select the word river below (double-click it), copy it, and paste it into the box.</p>
+    <p id="phrase">The boat drifted down the quiet river at dusk.</p>
+    <input id="paste-box" type="text" autocomplete="off" style="width:260px"> &nbsp; <a class="cant" data-skip="paste">I can't do this one</a></div>
+  <div class="row"><button id="more-finish" disabled>Finish</button><span class="note" id="more-note">Six things to do above.</span></div>
+</section>
+<div id="ctx" hidden><a data-i="open">Open</a><a data-i="rename">Rename</a><a data-i="delete">Delete</a></div>
+
+<section id="s-scroll">
+  <h1>Scroll to the end</h1>
+  <p class="lead">Skim down the text and press the gold button at the bottom.</p>
+  <article id="article"></article>
+  <button id="scroll-goal">I reached the end</button>
+</section>
+
+<section id="s-drag">
+  <h1>Drag</h1>
+  <p class="lead">Drag the gold handle into the green zone.</p>
+  <div id="track"><div id="zone"></div><div id="handle"></div></div>
+  <p class="lead">Then drag the card into the dashed box.</p>
+  <div id="yard"><div id="card">Card</div><div id="bin">Drop here</div></div>
+</section>
+
+<section id="s-misc">
+  <h1>A few last things</h1>
+  <p class="lead">Open the menu and choose Pricing.</p>
+  <nav id="menu"><span>Products</span><div id="sub"><a href="#" data-i="docs">Docs</a><a href="#" id="menu-item" data-i="pricing">Pricing</a><a href="#" data-i="blog">Blog</a></div></nav>
+  <p class="lead">Double-click the tile.</p>
+  <div id="dbl">Double-click me</div>
+  <label for="sel">Choose Portugal</label>
+  <select id="sel"><option value="">Select a country</option><option>Argentina</option><option>Brazil</option><option>Canada</option><option>Denmark</option><option>Egypt</option><option>France</option><option>Germany</option><option>India</option><option>Japan</option><option>Mexico</option><option>Norway</option><option>Portugal</option><option>Spain</option><option>Sweden</option></select>
+  <div class="row"><input id="chk" type="checkbox"><label for="chk" style="margin:0">I'm done</label></div>
+  <div class="row"><button id="finish" disabled>Finish</button></div>
+</section>
+
+<section id="s-done">
+  <h1 class="ok">Done. Thank you.</h1>
+  <p class="lead" id="saved">Saving…</p>
+  <p class="lead" id="file-row" hidden><a class="btn" id="file" href="#">Save the recording again</a></p>
+</section>
+
+<script>
+(() => {
+  const qs = new URLSearchParams(location.search);
+  const E = [], M = [], F = [];           // events, marks, animation frames
+  const now = () => performance.now();
+  const mark = (n, d) => M.push(Object.assign({}, d || {}, { t: now(), n }));     // its time and name always win over what it carries
+  const id = (e) => { const t = e.target; return t && t.nodeType === 1 ? (t.id || t.localName) : ''; };
+  const r1 = (v) => Math.round(v * 1000) / 1000;
+
+  // ---- what a page can observe -------------------------------------------------------------
+  const held = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
+  const mouse = (e, k) => {
+    const o = { t: r1(now()), ts: r1(e.timeStamp), k, x: e.clientX, y: e.clientY, sx: e.screenX, sy: e.screenY,
+                mx: e.movementX, my: e.movementY, b: e.button, bs: e.buttons, tr: e.isTrusted ? 1 : 0, g: id(e) };
+    if (e.detail) o.d = e.detail;
+    if (held(e)) o.mo = held(e);             // keys held with the mouse: Shift 1, Control 2, Alt 4, Command 8
+    if (k[0] === 'p') {
+      o.pt = e.pointerType; o.pr = e.pressure;
+      if (e.getCoalescedEvents) {
+        const c = e.getCoalescedEvents(); o.ce = c.length;
+        if (c.length > 1) o.cs = c.map((q) => [r1(q.timeStamp), q.clientX, q.clientY]);   // each reading the frame merged
+      }
+      if (e.pointerType !== 'mouse') { o.pid = e.pointerId; o.w = e.width; o.h = e.height; }
+    }
+    E.push(o);
+  };
+  for (const [type, k] of [['pointermove','pm'],['pointerrawupdate','pr'],['mousemove','mm'],['pointerdown','pd'],['mousedown','md'],
+      ['pointerup','pu'],['mouseup','mu'],['click','cl'],['dblclick','dc'],['contextmenu','cm'],['mouseover','ov'],['mouseout','ou'],
+      ['pointerover','po'],['pointerout','px']])
+    window.addEventListener(type, (e) => mouse(e, k), { capture: true, passive: true });
+  window.addEventListener('wheel', (e) => E.push({ t: r1(now()), ts: r1(e.timeStamp), k: 'wh', x: e.clientX, y: e.clientY,
+    dx: e.deltaX, dy: e.deltaY, dm: e.deltaMode, wy: e.wheelDeltaY, wx: e.wheelDeltaX, ck: e.ctrlKey ? 1 : 0, sh: e.shiftKey ? 1 : 0, tr: e.isTrusted ? 1 : 0, g: id(e) }),
+    { capture: true, passive: true });
+  window.addEventListener('scroll', (e) => {
+    const el = e.target && e.target.nodeType === 1 ? e.target : null;      // a box with its own scrolling, or the page
+    E.push(el ? { t: r1(now()), k: 'sc', y: el.scrollTop, x: el.scrollLeft, el: el.id || el.localName } : { t: r1(now()), k: 'sc', y: window.scrollY, x: window.scrollX });
+  }, { capture: true, passive: true });
+  for (const [type, k] of [['keydown','kd'],['keyup','ku'],['keypress','kp']])
+    window.addEventListener(type, (e) => {
+      const secret = e.target && e.target.type === 'password';
+      E.push({ t: r1(now()), ts: r1(e.timeStamp), k, key: secret && e.key.length === 1 ? '*' : e.key, code: secret && e.key.length === 1 ? '*' : e.code,
+        loc: e.location, rep: e.repeat ? 1 : 0, sh: e.shiftKey ? 1 : 0, al: e.altKey ? 1 : 0, ct: e.ctrlKey ? 1 : 0, me: e.metaKey ? 1 : 0,
+        kc: secret ? 0 : e.keyCode, ic: e.isComposing ? 1 : 0, cap: e.getModifierState && e.getModifierState('CapsLock') ? 1 : 0, tr: e.isTrusted ? 1 : 0, g: id(e) });
+    }, { capture: true });
+  for (const [type, k] of [['beforeinput','bi'],['input','in']])
+    window.addEventListener(type, (e) => {
+      const secret = e.target && e.target.type === 'password';
+      E.push({ t: r1(now()), ts: r1(e.timeStamp), k, it: e.inputType, data: secret ? (e.data ? '*' : null) : e.data, tr: e.isTrusted ? 1 : 0, g: id(e) });
+    }, { capture: true });
+  for (const [type, k] of [['change','ch'],['focusin','fi'],['focusout','fo']])
+    window.addEventListener(type, (e) => E.push({ t: r1(now()), ts: r1(e.timeStamp), k, tr: e.isTrusted ? 1 : 0, g: id(e) }), { capture: true });
+  document.addEventListener('selectionchange', () => E.push({ t: r1(now()), k: 'se', n: String(getSelection()).length }));
+  for (const op of ['copy', 'cut', 'paste'])       // that it happened and how much, never what
+    window.addEventListener(op, (e) => E.push({ t: r1(now()), ts: r1(e.timeStamp), k: 'cb', op, n: op === 'paste' && e.clipboardData ? e.clipboardData.getData('text').length : String(getSelection()).length, g: id(e) }), { capture: true });
+  for (const op of ['compositionstart', 'compositionend'])
+    window.addEventListener(op, (e) => E.push({ t: r1(now()), ts: r1(e.timeStamp), k: 'co', op: op.slice(11), g: id(e) }), { capture: true });
+  document.documentElement.addEventListener('mouseleave', (e) => E.push({ t: r1(now()), ts: r1(e.timeStamp), k: 'dl', x: e.clientX, y: e.clientY }));
+  document.documentElement.addEventListener('mouseenter', (e) => E.push({ t: r1(now()), ts: r1(e.timeStamp), k: 'de', x: e.clientX, y: e.clientY }));
+  window.addEventListener('resize', () => E.push({ t: r1(now()), k: 'rs', w: innerWidth, h: innerHeight, dpr: devicePixelRatio }));
+  document.addEventListener('visibilitychange', () => E.push({ t: r1(now()), k: 'vis', v: document.visibilityState }));
+  window.addEventListener('blur', () => E.push({ t: r1(now()), k: 'wblur' }));
+  window.addEventListener('focus', () => E.push({ t: r1(now()), k: 'wfocus' }));
+  const tick = (t) => { F.push(r1(t)); requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+
+  // ---- tasks -------------------------------------------------------------------------------
+  const $ = (s) => document.querySelector(s);
+  const short = qs.get('short') === '1';       // a one-minute version: pointing, one typed line, scrolling
+  // A person's session: asked for, or the page opened bare (the file sent to someone, or the address with nothing after it).
+  const human = qs.get('mode') === 'human' || !(qs.has('mode') || qs.has('run') || qs.has('only'));
+  const mode = human ? 'human' : qs.get('mode') || 'auto';
+  const full = human && !short;                // the long one a person does once: four more parts than an automated run
+  const served = location.protocol.startsWith('http') && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);   // only the bench's own server takes recordings; anywhere else the page hands over a file
+  const sid = Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+  const code = qs.get('label') || 'P' + sid.slice(-5).toUpperCase();     // files a recording without naming anyone
+  const order = short ? ['intro', 'point', 'type', 'scroll', 'done']
+    : full ? ['intro', 'point', 'type', 'words', 'scroll', 'read', 'shop', 'drag', 'misc', 'more', 'done']
+    : ['intro', 'point', 'type', 'scroll', 'drag', 'misc', 'done'];
+  const hints = { point: 'Click each gold dot as it appears', type: 'Typing', scroll: 'Scrolling', drag: 'Dragging', misc: 'Menu, double click, dropdown',
+                  words: 'More typing', read: 'Reading', shop: 'Choosing', more: 'Six small things' };
+  let current = 'intro';
+  const show = (name) => {
+    $('#s-' + current).classList.remove('on');
+    current = name;
+    $('#s-' + name).classList.add('on');
+    mark('auto_scroll');
+    window.scrollTo(0, 0);
+    const i = order.indexOf(name);
+    $('#step').textContent = i > 0 && i < order.length - 1 ? `Part ${i} of ${order.length - 2}` : '';
+    $('#hint').textContent = hints[name] || '';
+    mark('task', { name });
+    document.documentElement.dataset.task = name;
+    if (human && served && name !== 'done') post(true).catch(() => {});     // what there is so far, in case the tab is closed early
+    if (name === 'done') finish();
+  };
+  const only = qs.get('only');             // run a single task (used by automated runs)
+  const next = () => show(only ? 'done' : order[order.indexOf(current) + 1]);
+
+  // Pointing: one target at a time; sizes and distances cover easy to hard.
+  const rng = (() => { let a = 20261128; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; })();
+  const combos = [];
+  for (let rep = 0; rep < (+qs.get('reps') || (short ? 1 : 4)); rep++) for (const w of [14, 28, 56, 110]) for (const d of [130, 320, 620]) combos.push([w, d]);
+  for (let i = combos.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [combos[i], combos[j]] = [combos[j], combos[i]]; }
+  let trial = -1, last = null;
+  const place = () => {
+    trial++;
+    if (trial >= combos.length) return next();
+    const [w, d] = combos[trial], a = $('#arena').getBoundingClientRect(), pad = w / 2 + 12;
+    const from = last || { x: a.width / 2, y: a.height / 2 };
+    let cx = 0, cy = 0;
+    for (let k = 0; k < 40; k++) {           // a point `d` away that fits; shrink the distance if the window is small
+      const ang = rng() * Math.PI * 2, dd = d * (k < 30 ? 1 : 0.6);
+      cx = from.x + Math.cos(ang) * dd; cy = from.y + Math.sin(ang) * dd;
+      if (cx > pad && cy > pad && cx < a.width - pad && cy < a.height - pad - 30) break;
+      cx = Math.min(a.width - pad, Math.max(pad, cx)); cy = Math.min(a.height - pad - 30, Math.max(pad, cy));
+    }
+    last = { x: cx, y: cy };
+    const t = $('#target');
+    t.style.width = t.style.height = w + 'px';
+    t.style.left = (cx - w / 2) + 'px'; t.style.top = (cy - w / 2) + 'px';
+    $('#count').textContent = `${trial + 1} of ${combos.length}`;
+    mark('shown', { i: trial, cx: a.left + cx, cy: a.top + cy, w });
+  };
+  $('#target').addEventListener('click', (e) => { mark('hit', { i: trial, x: e.clientX, y: e.clientY }); place(); });
+  $('#arena').addEventListener('mousedown', (e) => { if (e.target.id !== 'target') mark('miss', { i: trial, x: e.clientX, y: e.clientY }); });
+  if (short) document.getElementById('mins').textContent = 'about a minute';
+  let device = '';
+  const who = {};                          // what the person said about their hands and devices
+  const begin = () => { const o = only || 'point'; show(o); if (o === 'point') place(); };
+  $('#start').addEventListener('click', begin);
+  if (human) {                             // a person says what they use, so the recording can be filed and read rightly
+    $('#start').hidden = true; $('#lead').hidden = true; $('#who').hidden = false;
+    $('#where').textContent = served ? 'The recording is saved on the computer that showed you this page.' : 'At the end the page gives you one file to send back.';
+    $('#browser-note').hidden = /Chrome\/|Firefox\//.test(navigator.userAgent) && !/Mobi|Android/.test(navigator.userAgent);
+    $('#who').addEventListener('click', (e) => {
+      const q = e.target.closest('.ask');
+      if (!q || !e.target.dataset.v) return;
+      for (const b of q.querySelectorAll('button')) b.classList.toggle('sel', b === e.target);
+      who[q.dataset.q] = e.target.dataset.v;
+      device = who.device || '';
+      const ready = ['device', 'hand', 'keyboard', 'typing'].every((k) => who[k]);
+      $('#go').disabled = !ready; $('#go-note').hidden = ready;
+    });
+    $('#go').addEventListener('click', begin);
+  }
+
+  // Typing
+  if (short) for (const id of ['f-b', 'c-b', 'f-mail', 'f-pass']) { const el = document.getElementById(id); el.hidden = true; const lab = document.querySelector(`label[for="${id}"]`); if (lab) lab.hidden = true; }
+  $('#type-next').addEventListener('click', () => {
+    mark('typed', { name: $('#f-name').value.length, a: $('#f-a').value, b: $('#f-b').value, mail: $('#f-mail').value.length, pass: $('#f-pass').value.length });
+    next();
+  });
+
+  // Scrolling
+  const words = 'time people way water light sound place year work day small large house part number long city story fact kind hand high line right move thing mean old great same tell boy follow came want show also around form three set put end does another well read need land different home us picture try again animal point mother world near build self earth father'.split(' ');
+  let html = '';
+  for (let p = 0; p < 46; p++) {
+    let s = '';
+    const n = 45 + Math.floor(rng() * 50);
+    for (let i = 0; i < n; i++) { const w = words[Math.floor(rng() * words.length)]; s += (i ? ' ' : '') + (i % 13 === 0 ? w[0].toUpperCase() + w.slice(1) : w) + (i % 13 === 12 ? '.' : ''); }
+    html += `<p>${s}.</p>`;
+  }
+  $('#article').innerHTML = html;
+  $('#scroll-goal').addEventListener('click', () => { mark('scrolled', { y: window.scrollY, h: document.documentElement.scrollHeight }); next(); });
+
+  // Dragging (pointer events, like most sliders and sortable lists)
+  const dragger = (el, onMove, onDrop) => {
+    let on = false, ox = 0, oy = 0;
+    el.addEventListener('pointerdown', (e) => { on = true; ox = e.clientX; oy = e.clientY; el.setPointerCapture(e.pointerId); mark('grab', { g: el.id, x: e.clientX, y: e.clientY }); });
+    el.addEventListener('pointermove', (e) => { if (on) onMove(e.clientX - ox, e.clientY - oy); });
+    el.addEventListener('pointerup', (e) => { if (!on) return; on = false; mark('drop', { g: el.id, x: e.clientX, y: e.clientY, ok: onDrop() ? 1 : 0 }); });
+  };
+  let hx = 0, hbase = 0, slid = false, carded = false;
+  const dragDone = () => { if (slid && carded) setTimeout(next, 350); };
+  dragger($('#handle'), (dx) => { hx = Math.max(0, Math.min(432, hbase + dx)); $('#handle').style.left = hx + 'px'; },
+    () => { hbase = hx; const z = $('#zone').getBoundingClientRect(), h = $('#handle').getBoundingClientRect(), c = h.left + h.width / 2;
+            slid = c > z.left && c < z.right; if (slid) dragDone(); return slid; });
+  let cxy = [24, 70], cbase = [24, 70];
+  dragger($('#card'), (dx, dy) => { cxy = [cbase[0] + dx, cbase[1] + dy]; $('#card').style.left = cxy[0] + 'px'; $('#card').style.top = cxy[1] + 'px'; },
+    () => { cbase = cxy; const b = $('#bin').getBoundingClientRect(), c = $('#card').getBoundingClientRect(), mx = c.left + c.width / 2, my = c.top + c.height / 2;
+            carded = mx > b.left && mx < b.right && my > b.top && my < b.bottom; if (carded) dragDone(); return carded; });
+
+  // Menu, double click, select, checkbox
+  const got = { menu: false, dbl: false, sel: false, chk: false };
+  const misc = () => { $('#finish').disabled = !(got.menu && got.dbl && got.sel && got.chk); };
+  $('#sub').addEventListener('click', (e) => { e.preventDefault(); const i = e.target.dataset.i; mark('menu', { i }); if (i === 'pricing') { got.menu = true; $('#menu > span').textContent = 'Products: Pricing'; misc(); } });
+  $('#dbl').addEventListener('dblclick', () => { got.dbl = true; $('#dbl').textContent = 'Thanks'; mark('dbl'); misc(); });
+  $('#sel').addEventListener('change', (e) => { got.sel = e.target.value === 'Portugal'; mark('select', { v: e.target.value, tr: e.isTrusted ? 1 : 0 }); misc(); });
+  $('#chk').addEventListener('change', (e) => { got.chk = e.target.checked; mark('check', { v: e.target.checked ? 1 : 0 }); misc(); });
+  $('#finish').addEventListener('click', () => next());
+
+  // ---- the four parts only a person's full session has ------------------------------------------
+  // Their own number stream, so the pointing targets above fall where they always did.
+  const rng2 = (() => { let a = 20261201; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; })();
+  const para = (n) => { let s = ''; for (let i = 0; i < n; i++) { const w = words[Math.floor(rng2() * words.length)]; s += (i ? ' ' : '') + (i % 13 === 0 ? w[0].toUpperCase() + w.slice(1) : w) + (i % 13 === 12 ? '.' : ''); } return s + '.'; };
+
+  // More typing: common letter pairs, figures and signs, capitals, then two answers in the person's own words.
+  const LINES = { 'w-1': 'She thought that the other things were there, and then they went home with him.',
+                  'w-2': 'Order #2087: 16 boxes at 9.75 each, total 156.00 (paid on 3/14).',
+                  'w-3': "Anna, Ben and Carla met Mr. O'Neil in New York on a Friday in June." };
+  for (const k in LINES) $('#c' + k).textContent = LINES[k];
+  const wordsLeft = () => {
+    const need = [];
+    for (const k in LINES) if ($('#' + k).value.trim().length < LINES[k].length * 0.85) need.push('line ' + (+k.slice(2) + 2));
+    if ($('#w-4').value.trim().length < 70) need.push('the first answer (a little longer)');
+    if ($('#w-5').value.trim().length < 70) need.push('the second answer (a little longer)');
+    $('#words-next').disabled = need.length > 0;
+    $('#words-note').textContent = need.length ? 'Still to do: ' + need.join(', ') + '.' : '';
+  };
+  $('#s-words').addEventListener('input', wordsLeft);
+  $('#s-words').addEventListener('paste', (e) => { e.preventDefault(); $('#words-note').textContent = 'Please type it; pasting is switched off here.'; });
+  $('#words-next').addEventListener('click', () => { mark('worded', { w1: $('#w-1').value, w2: $('#w-2').value, w3: $('#w-3').value, own: [$('#w-4').value.length, $('#w-5').value.length] }); next(); });
+  wordsLeft();
+
+  // Reading: a long page read at the person's own pace, answers to look for (one inside a box that scrolls by itself),
+  // and Continue back at the top, so the way up is scrolled too.
+  const heads = ['Morning', 'The street', 'The lamp', 'A visitor', 'The river', 'The shop', 'Evening', 'The letter', 'Night'];
+  const facts = { 2: ' The green lamp costs 48 dollars.', 5: ' The shop opens at nine in the morning.' };
+  let story = '';
+  for (let h = 0; h < heads.length; h++) { story += `<h2>${heads[h]}</h2>`; for (let q = 0; q < 3; q++) story += `<p>${para(42 + Math.floor(rng2() * 40))}${q === 1 && facts[h] ? facts[h] : ''}</p>`; }
+  $('#story').innerHTML = story;
+  const names = ['Tom', 'Aiko', 'Lena', 'Omar', 'Sofia', 'Jack', 'Mei', 'Priya', 'Noah', 'Ines', 'Karl', 'Zoe', 'Ravi', 'Emma'];
+  $('#comments').innerHTML = names.map((n) => `<p><b>${n}</b>: ${n === 'Priya' ? 'The delivery took four days, which was fine. ' : ''}${para(14 + Math.floor(rng2() * 16))}</p>`).join('');
+  const answers = {};
+  $('#quiz').addEventListener('change', (e) => {
+    if (!e.target.name) return;
+    answers[e.target.name] = e.target.value;
+    mark('answer', { q: e.target.name, v: e.target.value });
+    const all = ['q-lamp', 'q-open', 'q-days'].every((k) => answers[k]);
+    $('#read-next').disabled = !all;
+    $('#read-note').textContent = all ? '' : 'The three questions are at the bottom.';
+  });
+  $('#read-next').addEventListener('click', () => { mark('read', { lamp: answers['q-lamp'], open: answers['q-open'], days: answers['q-days'] }); next(); });
+
+  // Choosing: looking over a grid and opening the right card, the way a shop page is used.
+  const goods = [['Lamp', 'Brass lamp', 64, 4.1], ['Lamp', 'Green lamp', 48, 4.4], ['Lamp', 'Reading lamp', 39, 3.8], ['Lamp', 'Floor lamp', 120, 4.6],
+                 ['Desk', 'Oak desk', 310, 4.2], ['Desk', 'Folding desk', 95, 3.9], ['Desk', 'Corner desk', 240, 4.8], ['Desk', 'Standing desk', 420, 4.5],
+                 ['Chair', 'Office chair', 150, 4.0], ['Chair', 'Wooden chair', 85, 4.3], ['Chair', 'Armchair', 260, 4.7], ['Chair', 'Stool', 35, 3.6]];
+  for (let i = goods.length - 1; i > 0; i--) { const j = Math.floor(rng2() * (i + 1)); [goods[i], goods[j]] = [goods[j], goods[i]]; }
+  $('#cards').innerHTML = goods.map(([kind, name, price, stars]) => `<div class="card" data-n="${name}"><b>${name}</b><small>${kind} · $${price} · ${stars} stars</small></div>`).join('');
+  const asks = [['Open the cheapest lamp and add it to your list.', 'Reading lamp'], ['Now the desk with the best rating.', 'Corner desk'], ['And last, the chair that costs 85 dollars.', 'Wooden chair']];
+  let ask = 0, tries = 0, open = '';
+  const shopAsk = () => { $('#shop-ask').textContent = asks[ask][0]; $('#cards').hidden = false; $('#detail').hidden = true; $('#d-note').textContent = ''; };
+  shopAsk();
+  $('#cards').addEventListener('click', (e) => {
+    const c = e.target.closest('.card');
+    if (!c) return;
+    open = c.dataset.n;
+    const g = goods.find((x) => x[1] === open);
+    mark('opened', { ask, item: open });
+    $('#d-name').textContent = open; $('#d-info').textContent = `${g[0]}, ${g[2]} dollars, rated ${g[3]} out of 5.`;
+    $('#cards').hidden = true; $('#detail').hidden = false;
+  });
+  $('#d-back').addEventListener('click', shopAsk);
+  $('#d-add').addEventListener('click', () => {
+    const ok = open === asks[ask][1];
+    mark('picked', { ask, item: open, ok: ok ? 1 : 0 });
+    if (!ok && ++tries < 2) { $('#d-note').textContent = "That isn't the one asked for. Go back and look again."; return; }
+    ask++; tries = 0;
+    if (ask >= asks.length) next(); else shopAsk();
+  });
+
+  // Six small things: a careful drag, a drag up a list, double clicks, the right button, a long press, select-copy-paste.
+  const todo = { slider: 0, order: 0, tiles: 0, menu: 0, hold: 0, paste: 0 };
+  const did = (what, how) => {
+    if (todo[what]) return;
+    todo[what] = how || 'done';
+    mark('did', { what, how: todo[what] });
+    $(`.task[data-task="${what}"]`).classList.add('did');
+    const left = Object.values(todo).filter((v) => !v).length;
+    $('#more-finish').disabled = left > 0;
+    $('#more-note').textContent = left ? `${left} still to do above.` : '';
+  };
+  $('#s-more').addEventListener('click', (e) => { if (e.target.dataset.skip) did(e.target.dataset.skip, 'skipped'); });
+  let fx = 0, fbase = 0;
+  dragger($('#fine-h'), (dx) => { fx = Math.max(0, Math.min(432, fbase + dx)); $('#fine-h').style.left = fx + 'px'; $('#fine-v').textContent = Math.round(fx / 4.32); },
+    () => { fbase = fx; const v = Math.round(fx / 4.32); const ok = v >= 68 && v <= 72; if (ok) did('slider'); return ok; });
+  let ry = 0;
+  dragger($('#row-c'), (_dx, dy) => { ry = dy; $('#row-c').style.transform = `translateY(${dy}px)`; },
+    () => { const first = $('#rows').firstElementChild.getBoundingClientRect(), me = $('#row-c').getBoundingClientRect();
+            const ok = me.top + me.height / 2 < first.top + first.height / 2 + 6;
+            $('#row-c').style.transform = '';
+            if (ok) { $('#rows').prepend($('#row-c')); did('order'); }
+            return ok; });
+  const tiles = new Set();
+  for (const t of document.querySelectorAll('.tile[data-t]'))
+    t.addEventListener('dblclick', () => { tiles.add(t.dataset.t); t.textContent = 'Thanks'; mark('dbl', { tile: +t.dataset.t }); if (tiles.size === 3) did('tiles'); });
+  let wanted = 'rename';
+  $('#rc').addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    mark('menu_open', { x: e.clientX, y: e.clientY });
+    const m = $('#ctx'); m.hidden = false; m.style.left = e.clientX + 'px'; m.style.top = e.clientY + 'px';
+  });
+  $('#ctx').addEventListener('click', (e) => {
+    const i = e.target.dataset.i;
+    if (!i) return;
+    mark('menu_pick', { i, ok: i === wanted ? 1 : 0 });
+    $('#ctx').hidden = true;
+    if (i !== wanted) return;
+    if (wanted === 'rename') { wanted = 'delete'; $('#rc').textContent = 'Renamed'; $('#rc-ask').textContent = 'Once more: right-click the tile and choose Delete.'; }
+    else { $('#rc').textContent = 'Deleted'; did('menu'); }
+  });
+  document.addEventListener('pointerdown', (e) => { if (!$('#ctx').hidden && !e.target.closest('#ctx')) $('#ctx').hidden = true; }, true);
+  let holds = 0, holdT = 0, holdAt = 0;
+  const holdFor = () => (holds === 0 ? 1800 : 1200);
+  const bar = $('#holder i');
+  const letGo = (e) => {
+    if (!holdAt) return;
+    const ms = now() - holdAt; holdAt = 0; clearTimeout(holdT);
+    mark('hold_up', { i: holds, ms: Math.round(ms), full: bar.dataset.full ? 1 : 0, x: e.clientX, y: e.clientY });
+    bar.style.transition = 'none'; bar.style.width = '0'; bar.style.background = '';
+    if (bar.dataset.full) { delete bar.dataset.full; holds++; if (holds >= 2) did('hold'); else $('#hold-ask').textContent = 'Once more, a shorter one: keep it down until the bar is full.'; }
+  };
+  $('#holder').addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    holdAt = now(); mark('hold_down', { i: holds, x: e.clientX, y: e.clientY });
+    bar.style.transition = `width ${holdFor()}ms linear`; bar.style.width = '100%';
+    holdT = setTimeout(() => { bar.dataset.full = '1'; bar.style.background = '#55c995'; mark('hold_full', { i: holds }); }, holdFor());
+  });
+  $('#holder').addEventListener('pointerup', letGo);
+  $('#holder').addEventListener('pointerleave', letGo);
+  let pasted = 0;
+  $('#paste-box').addEventListener('paste', () => { pasted = 1; });
+  $('#paste-box').addEventListener('input', () => { if ($('#paste-box').value.trim().toLowerCase() === 'river') { mark('pasted', { pasted }); did('paste'); } });
+  $('#more-finish').addEventListener('click', () => next());
+
+  // ---- result ------------------------------------------------------------------------------
+  // What the computer is, as far as a page can tell: it decides which recordings can be compared with which.
+  let layout = null;                       // what a few keys print: tells a QWERTY keyboard from AZERTY or QWERTZ (Chromium only)
+  try { if (navigator.keyboard && navigator.keyboard.getLayoutMap) navigator.keyboard.getLayoutMap().then((m) => { layout = {}; for (const k of ['KeyQ', 'KeyW', 'KeyA', 'KeyZ', 'KeyY', 'KeyM', 'Semicolon']) layout[k] = m.get(k) || ''; }).catch(() => {}); } catch (e) { /* not offered here */ }
+  const env = () => {
+    const mq = (q) => (matchMedia(q).matches ? 1 : 0);
+    let step = 0, a = now();
+    for (let i = 0; i < 5000 && step === 0; i++) { const b = now(); if (b > a) step = b - a; }     // the clock's smallest tick here
+    return { platform: navigator.platform, brands: navigator.userAgentData ? { platform: navigator.userAgentData.platform, mobile: navigator.userAgentData.mobile ? 1 : 0 } : null,
+             lang: navigator.language, fine: mq('(pointer: fine)'), coarse: mq('(any-pointer: coarse)'), hover: mq('(hover: hover)'),
+             clock: r1(step), zoom: window.visualViewport ? visualViewport.scale : 1, layout };
+  };
+  const dump = (done) => ({
+    v: 2, label: human ? code : qs.get('label') || '', device, mode, ua: navigator.userAgent, dpr: devicePixelRatio,
+    screen: [screen.width, screen.height, screen.availWidth, screen.availHeight], inner: [innerWidth, innerHeight],
+    outer: [outerWidth, outerHeight, screenX, screenY], touch: navigator.maxTouchPoints, raw: 'onpointerrawupdate' in window ? 1 : 0,
+    sid, who, env: env(), parts: order.slice(1, -1), short: short ? 1 : 0, complete: done ? 1 : 0, took: Math.round(now() / 1000),
+    marks: M, events: E, frames: F,
+  });
+  // Results go to the local bench server. Automated runs ask for them with a DOM event, which works from any
+  // script world (some engines keep automation scripts apart from the page's own).
+  const post = async (part) => {
+    const q = 'label=' + encodeURIComponent(human ? [code, device].filter(Boolean).join('-') : [qs.get('label') || 'human', device].filter(Boolean).join('-'))
+      + '&mode=' + encodeURIComponent(mode) + '&run=' + encodeURIComponent(qs.get('run') || '') + '&sid=' + sid + (part ? '&part=1' : '');
+    const r = await fetch('/capture?' + q, { method: 'POST', body: JSON.stringify(dump(!part)) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+  };
+  document.addEventListener('masq-bench-dump', () => { post().catch(() => {}); });
+  document.documentElement.dataset.bench = 'ready';
+  // With no bench server behind the page (the file was sent to someone), the recording is handed over as one file.
+  let kept = !human;
+  const hand = async () => {
+    const text = JSON.stringify(dump(true));
+    let blob = new Blob([text], { type: 'application/json' }), name = `masq-input-${code}-${device || 'x'}.json`;
+    try { if (window.CompressionStream) { blob = await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob(); name += '.gz'; } } catch (e) { /* plain is fine */ }
+    const a = $('#file'); a.href = URL.createObjectURL(blob); a.download = name;
+    $('#file-row').hidden = false; a.click(); kept = true;
+    $('#saved').textContent = `Thank you, that is everything. The recording is the file ${name}, now in your Downloads folder. Please send that file to the person who asked you; then you can close this tab.`;
+  };
+  $('#file').addEventListener('click', () => { kept = true; });
+  window.addEventListener('beforeunload', (e) => { if (!kept && current !== 'intro') { e.preventDefault(); e.returnValue = ''; } });
+  async function finish() {
+    document.documentElement.dataset.bench = 'done';
+    if (!human) {
+      try { await post(); $('#saved').textContent = 'Finished.'; } catch (e) { $('#saved').textContent = 'Could not save: ' + e; }
+      return;
+    }
+    try {
+      if (!served) throw new Error('no server');
+      await post(); kept = true;
+      $('#saved').textContent = 'Saved. Thank you, that is everything; you can close this tab.';
+    } catch (e) { await hand(); }
+  }
+})();
+</script>
+</body>
+</html>

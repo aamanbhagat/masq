@@ -1,0 +1,1350 @@
+"""What each flow action does in the browser.
+
+Every click, key and scroll goes through `hands` (human-like raw input); elements are found and read
+through `dom` (never the page's own script world). flow.py runs the steps and calls the handlers here.
+"""
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import json
+import random
+import re
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+import dom as domlib
+import hands as handslib
+import picture
+from dom import RAW, Covered, describe
+from flow import MAX_ITEMS, ExprError, FlowError, Handler, Run, Stopped, lines_of, to_number, to_text, truthy
+
+PACE = {"careful": 1.5, "normal": 1.0, "quick": 0.6}
+MAX_ELEMENTS = 5000   # elements one For each element loop goes through
+FIELDS = "input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]):not([type=file]), textarea, [contenteditable=''], [contenteditable=true]"
+
+
+class World:
+    """The browser side of one run: the tabs, the hands and eyes for each, and what the run collects."""
+
+    def __init__(self, ctx: Any, profile: dict, state_dir: Path | str | None, *, engine: str, store: dict | None = None,
+                 globals_: dict | None = None, downloads: Path | str | None = None, page: Any = None, pace: str = "normal",
+                 persona: handslib.Persona | None = None):
+        self.ctx, self.profile, self.engine = ctx, profile, engine
+        self.persona = persona or handslib.load_persona(state_dir, int(profile.get("fingerprint_seed") or 0))
+        self.rng = random.Random()
+        self.kits: dict[Any, tuple[handslib.Hands, domlib.Dom]] = {}
+        self.page = page
+        self.store, self.store_changed = dict(store or {}), False
+        self.globals = dict(globals_ or {})
+        self.downloads = Path(downloads) if downloads else Path.home() / "Downloads"
+        self.pace = PACE.get(pace, 1.0)
+        self.dialog = {"action": "dismiss", "text": ""}
+        self.opened: deque = deque(maxlen=50)        # (time, page) for tabs the flow caused
+        self.responses: deque = deque(maxlen=300)    # (time, response)
+        self.saved: deque = deque(maxlen=50)         # (time, download)
+        self.used: set[int] = set()
+        self.watched: set[Any] = set()
+        self.owned: list[Any] = []                   # tabs this run opened
+        self.listeners: list[tuple[Any, str, Any]] = []
+
+    # ---- tabs ----
+    async def start(self) -> None:
+        if self.page is None or self.page.is_closed():
+            live = [p for p in self.ctx.pages if not p.is_closed()]
+            self.page = live[-1] if live else await self.ctx.new_page()
+        for p in self.ctx.pages:
+            self.watch(p)
+        self.ctx.on("page", self._on_page)
+
+    def stop(self) -> None:
+        """The run is over: stop listening, so a later run in this browser handles its own dialogs and downloads, and
+        let go of each tab's CDP session (with it goes the script it put in every new document)."""
+        for source, event, fn in [(self.ctx, "page", self._on_page), *self.listeners]:
+            try:
+                source.remove_listener(event, fn)
+            except Exception:
+                pass
+        self.listeners.clear()
+        for _hands, d in self.kits.values():
+            if d.cdp is not None:
+                asyncio.ensure_future(_quietly(d.cdp.detach()))
+        self.kits.clear()
+
+    def _on_page(self, page: Any) -> None:
+        self.opened.append((time.monotonic(), page))
+        self.watch(page)
+
+    def watch(self, page: Any) -> None:
+        if page in self.watched:
+            return
+        self.watched.add(page)
+        for event, fn in (("dialog", lambda d: asyncio.ensure_future(self._dialog(d))),
+                          ("response", lambda r: self.responses.append((time.monotonic(), r))),
+                          ("download", lambda d: self.saved.append((time.monotonic(), d)))):
+            page.on(event, fn)
+            self.listeners.append((page, event, fn))
+
+    async def _dialog(self, dialog: Any) -> None:
+        try:
+            if self.dialog["action"] == "accept":
+                await dialog.accept(self.dialog.get("text") or "")
+            else:
+                await dialog.dismiss()
+        except Exception:
+            pass
+
+    async def tools(self) -> tuple[Any, handslib.Hands, domlib.Dom]:
+        page = self.page
+        if page not in self.kits:
+            d = domlib.Dom(self.ctx, page, self.engine)
+            await d.start()
+            self.kits[page] = (handslib.Hands(page, self.persona, engine=self.engine, rng=self.rng, cdp=d.cdp, probe=d.probe), d)
+        hands, d = self.kits[page]
+        return page, hands, d
+
+    async def pointer(self, hands: handslib.Hands, d: domlib.Dom) -> dict:
+        """Before a pointer action: the window's size, and the pointer starts from where it really is."""
+        view = await d.view()
+        hands.dpr = view["dpr"]
+        real = await d.pointer()
+        if real:
+            hands.pos = real                     # the person may have moved the mouse over the window meanwhile
+        elif hands.pos is None:
+            await hands.enter((view["w"], view["h"]))
+        return view
+
+    async def breathe(self, hands: handslib.Hands, ms: float = 380.0) -> None:
+        await hands.pause(ms * self.pace, 0.4, 60.0, 4000.0)
+
+    # ---- elements ----
+    async def find(self, run: Run, target: Any, *, hidden_ok: bool = False, image_ok: bool = False) -> Any:
+        """Waits for the element (the step's time limit ends the wait) and returns its locator. With `image_ok` (a
+        step that only points and presses), a picture among its ways may stand in: then a `picture.Hit` comes back."""
+        if isinstance(target, dict) and "__loc" in target:       # an element the caller already holds (warm-up's result links)
+            return target["__loc"]
+        t = domlib.normalize(target)
+        what = describe(t)
+        pictures = domlib.pictures(t)
+        elements = len(pictures) < len(t.get("by") or [])
+        if pictures and not elements and not image_ok:
+            raise FlowError("value", "This step needs the element itself (it reads, selects or changes it), which a picture can't stand in for. "
+                                     "Add another way of finding it, or use a Mouse step.")
+        run.waiting_for, run.waiting_missing = f"{what} to appear", True
+        next_look = 0.0
+        while True:
+            loc, info = None, {}
+            if elements:
+                try:
+                    loc, info = await domlib.resolve(self.page, target)
+                except ValueError as e:
+                    raise FlowError("value", str(e))
+            if image_ok and pictures and time.monotonic() >= next_look and (loc is None or (info.get("hidden") and not hidden_ok)):
+                for spec in pictures:
+                    hit = await self.picture(run, spec)
+                    if hit:
+                        if elements:
+                            run.emit("log", level="warn", message=f"Found {what} by its picture: the other ways of finding it found nothing. The page may have changed.")
+                        run.waiting_for = None
+                        return hit
+                next_look = time.monotonic() + 0.4
+            if loc is not None and (hidden_ok or not info.get("hidden")):
+                if info.get("fallback"):
+                    run.emit("log", level="warn", message=f"Found {what} by a fallback way of finding it (number {info['used'] + 1}). The page may have changed.")
+                if info.get("matches", 1) > 1 and domlib.normalize(target).get("nth") is None:
+                    run.emit("log", level="info", message=f"{info['matches']} elements match {what}; using the first.")
+                run.waiting_for = None
+                return loc
+            await run.sleep(0.12)
+
+    async def picture(self, run: Run, spec: dict) -> picture.Hit | None:
+        """Looks for a picture in what the window shows now: the match the step chose (from 1), or None."""
+        try:
+            picture.template(spec)
+        except ValueError as e:
+            raise FlowError("value", str(e))
+        page, _hands, d = await self.tools()
+        view = await d.view()
+        try:
+            shot = await picture.capture(page, d.cdp)
+        except Exception as e:
+            raise FlowError("failed", f"Couldn't see the window to look for the picture: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+        hits = await asyncio.to_thread(picture.look, shot, view["w"], view["h"], spec)
+        n = max(1, int(to_number(spec.get("nth") or 1)))
+        if len(hits) < n:
+            return None
+        if len(hits) > 1 and not spec.get("nth"):
+            run.emit("log", level="info", message=f"{len(hits)} places look like the picture; using the first (top left). Choose another in the step's picture.")
+        return picture.Hit(hits[n - 1], len(hits), n, spec)
+
+    async def shows(self, run: Run, target: Any) -> tuple[bool, bool]:
+        """(exists, visible) for a condition or a wait: the element, or failing that its picture on screen."""
+        loc, info = (None, {})
+        t = domlib.normalize(target)
+        pictures = domlib.pictures(t)
+        if len(pictures) < len(t.get("by") or []):
+            loc, info = await domlib.resolve(self.page, t)
+        if loc is not None and not info.get("hidden"):
+            return True, True
+        for spec in pictures:
+            if await self.picture(run, spec):
+                return True, True
+        return loc is not None, False
+
+    async def steady(self, loc: Any) -> dict | None:
+        """The element's box once it has stopped moving (animations, late layout)."""
+        last = await RAW["bounding_box"](loc)
+        for _ in range(12):
+            await asyncio.sleep(0.06)
+            now = await RAW["bounding_box"](loc)
+            if now and last and all(abs(now[k] - last[k]) < 0.6 for k in ("x", "y", "width", "height")):
+                return now
+            last = now
+        return last
+
+    async def is_field(self, loc: Any) -> bool:
+        try:
+            return bool(await RAW["count"](loc.and_(self.page.locator(FIELDS))))
+        except Exception:
+            return False
+
+    async def reach(self, run: Run, target: Any, kind: str | None = None, *, image_ok: bool = True) -> tuple[Any, dict, tuple[float, float]]:
+        """Finds the element, scrolls it into view by wheel, and picks a clear point on it to press. Found by its
+        picture, it is already in view and on top (it was seen there): the locator is None."""
+        what = describe(domlib.normalize(target))
+        nudges = 0
+        while True:
+            loc = await self.find(run, target, image_ok=image_ok)
+            page, hands, d = await self.tools()
+            if isinstance(loc, picture.Hit):
+                await self.pointer(hands, d)
+                return None, loc.box, picture.point(loc, self.rng, hands.pos, kind or "button")
+            view = await self.pointer(hands, d)
+            box = await self.steady(loc)
+            if not box or box["width"] < 1 or box["height"] < 1:
+                run.waiting_for, run.waiting_missing = f"{what} to be visible", True
+                await run.sleep(0.15)
+                continue
+            if not (box["y"] >= 0 and box["y"] + min(box["height"], view["h"] * 0.6) <= view["h"]) or not (0 <= box["x"] + box["width"] / 2 <= view["w"]):
+                if hands.pos is None or not (0 < hands.pos[1] < view["h"]):
+                    await hands.move_to(view["w"] * self.rng.uniform(0.35, 0.65), view["h"] * self.rng.uniform(0.35, 0.65), 300)
+                box = await hands.bring_into_view(lambda: RAW["bounding_box"](loc), view["h"])
+                if not box:
+                    continue
+                if box["y"] + box["height"] <= 0 or box["y"] >= view["h"] or box["x"] + box["width"] <= 0 or box["x"] >= view["w"]:
+                    await RAW["scroll_into_view_if_needed"](loc)   # inside a scrolling panel the wheel didn't reach
+                    run.emit("log", level="warn", message=f"Scrolled {what} into view without the wheel (it sits in its own scrolling area).")
+                    box = await self.steady(loc)
+                    if not box:
+                        continue
+            shown = {"x": max(box["x"], 0), "y": max(box["y"], 0), "width": 0.0, "height": 0.0}
+            shown["width"] = min(box["x"] + box["width"], view["w"]) - shown["x"]
+            shown["height"] = min(box["y"] + box["height"], view["h"]) - shown["y"]
+            use = kind or ("field" if await self.is_field(loc) else "button")
+            x, y = handslib.aim(self.rng, shown, hands.pos, use)
+            try:
+                await d.check_hit(loc, x, y)
+                run.waiting_for = None
+                return loc, shown, (x, y)
+            except Covered as c:
+                run.waiting_for, run.waiting_missing = f"{what} to be clear (it is covered by {c.what})", False
+                nudges += 1
+                if nudges % 4 == 2 and view["height"] > view["h"]:          # under a sticky bar: shift the page a little
+                    await hands.wheel(-140.0 if y < view["h"] / 2 else 140.0)
+                await run.sleep(0.3)
+
+    async def press_at(self, run: Run, target: Any, *, button: str = "left", count: int = 1, modifiers: list[str] | None = None,
+                       kind: str | None = None) -> Any:
+        loc, box, (x, y) = await self.reach(run, target, kind)
+        _page, hands, _d = await self.tools()
+        mods = [m for m in (modifiers or []) if m in handslib.MOD_BITS]
+        for m in mods:
+            await hands._key("down", m)
+            await asyncio.sleep(self.rng.uniform(0.05, 0.14))
+        try:
+            await hands.click_at(x, y, min(box["width"], box["height"]) if kind != "field" else box["height"], button=button, count=count)
+        finally:
+            for m in reversed(mods):
+                await asyncio.sleep(self.rng.uniform(0.03, 0.1))
+                await hands._key("up", m)
+            await hands.flush()
+        return loc
+
+    async def landed(self, run: Run, wait: str = "load") -> None:
+        """After something that changes the page: let it load, and stop for the person if it is a bot check."""
+        if wait != "none":
+            try:
+                await self.page.wait_for_load_state("domcontentloaded" if wait == "dom" else "load", timeout=30_000)
+            except Exception:
+                pass
+        from warmup import challenged
+
+        check = await challenged(self.page)
+        while check:
+            run.log(f"A bot check is showing ({check}). Masq doesn't solve these: deal with it in the browser, then resume.", "warn")
+            await run.pause_for("challenge", f"Bot check: {check}")
+            check = await challenged(self.page)
+
+    # ---- conditions and loops over elements (called by flow.Run) ----
+    async def test(self, run: Run, op: str, row: dict) -> bool:
+        right = run.value(row.get("right"))
+        if op in ("url_contains", "url_matches"):
+            url = self.page.url
+            return to_text(right) in url if op == "url_contains" else bool(re.search(to_text(right), url))
+        if op in ("page_has", "page_lacks"):
+            has = bool(await RAW["count"](self.page.get_by_text(to_text(right)).locator("visible=true")))
+            return has if op == "page_has" else not has
+        target = run.value(row.get("target") if row.get("target") is not None else row.get("left"))
+        if op in ("exists", "missing", "visible", "hidden") and domlib.pictures(domlib.normalize(target)):
+            exists, visible = await self.shows(run, target)
+            return {"exists": exists, "missing": not exists, "visible": visible, "hidden": not visible}[op]
+        loc, info = await domlib.resolve(self.page, target)
+        exists = loc is not None
+        visible = exists and not info.get("hidden")
+        if op == "exists":
+            return exists
+        if op == "missing":
+            return not exists
+        if op == "visible":
+            return visible
+        if op == "hidden":
+            return not visible
+        if not exists:
+            return False
+        if op == "enabled":
+            return visible and await RAW["is_enabled"](loc)
+        if op == "checked":
+            return await RAW["is_checked"](loc)
+        if op == "has_text":
+            return to_text(right).lower() in (await RAW["inner_text"](loc)).lower()
+        raise FlowError("value", f"Unknown condition {op!r}.")
+
+    async def elements(self, run: Run, target: Any) -> list:
+        """Every element matching a target, as values a later step can use as its element."""
+        t = domlib.normalize(target)
+        loc, info = await domlib.resolve(self.page, t, many=True)
+        if loc is None:
+            return []
+        way = (t.get("by") or [])[info["used"]]
+        if info["matches"] > MAX_ELEMENTS:
+            run.log(f"{info['matches']} elements match {describe(t)}; the loop takes the first {MAX_ELEMENTS}.", "warn")
+        return [{"__el": {"by": [way], "frame": t.get("frame"), "nth": i, "name": f"{describe(t)} #{i + 1}"}} for i in range(min(info["matches"], MAX_ELEMENTS))]
+
+
+# ---------------------------------------------------------------------------
+# Browser
+# ---------------------------------------------------------------------------
+
+async def _quietly(work: Any) -> None:
+    try:
+        await work
+    except Exception:
+        pass
+
+
+def W(run: Run) -> World:
+    if run.world is None:
+        raise FlowError("script", "This action needs a browser.")
+    return run.world
+
+
+async def do_goto(run: Run, _step: dict, p: dict) -> None:
+    w = W(run)
+    url = to_text(p.get("url")).strip()
+    # "localhost:3000" and "example.com:8443/x" have no scheme: only "x://" and the few schemes without slashes do.
+    if not re.match(r"^[a-z][a-z0-9+.-]*://", url, re.I) and not re.match(r"^(about|data|javascript|blob|mailto|view-source):", url, re.I):
+        local = re.match(r"^(localhost|127\.|0\.0\.0\.0|\[::1\])", url, re.I)
+        url = ("http://" if local else "https://") + url
+    wait = p.get("wait") or "load"
+    try:
+        await w.page.goto(url, wait_until={"load": "load", "dom": "domcontentloaded", "none": "commit"}[wait], timeout=120_000)
+    except Exception as e:
+        raise FlowError("navigation", f"Couldn't open {url}: {str(e).splitlines()[0]}")
+    await w.landed(run, "none")
+    _page, hands, _d = await w.tools()
+    await w.breathe(hands, 700)
+
+
+async def _history(run: Run, how: str) -> None:
+    w = W(run)
+    try:
+        await getattr(w.page, how)(wait_until="load", timeout=60_000)
+    except Exception as e:
+        raise FlowError("navigation", str(e).splitlines()[0])
+    await w.landed(run, "none")
+
+
+async def do_back(run: Run, _s: dict, _p: dict) -> None:
+    await _history(run, "go_back")
+
+
+async def do_forward(run: Run, _s: dict, _p: dict) -> None:
+    await _history(run, "go_forward")
+
+
+async def do_reload(run: Run, _s: dict, _p: dict) -> None:
+    await _history(run, "reload")
+
+
+async def do_new_tab(run: Run, step: dict, p: dict) -> None:
+    w = W(run)
+    w.page = await w.ctx.new_page()
+    w.owned.append(w.page)
+    w.used.add(id(w.page))
+    if to_text(p.get("url")).strip():
+        await do_goto(run, step, {"url": p["url"], "wait": "load"})
+
+
+async def do_switch_tab(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    pages = [x for x in w.ctx.pages if not x.is_closed()]
+    by, value = p.get("by") or "newest", to_text(p.get("value"))
+    pick = None
+    if by == "newest":
+        pick = pages[-1] if pages else None
+    elif by == "index":
+        i = int(to_number(value)) - 1
+        pick = pages[i] if 0 <= i < len(pages) else None
+    else:
+        for x in pages:
+            hay = x.url if by == "url" else await x.title()
+            if value.lower() in hay.lower():
+                pick = x
+                break
+    if pick is None:
+        raise FlowError("not_found", f"No tab matches ({by} {value}).".replace("  ", " "))
+    w.page = pick
+    await pick.bring_to_front()
+
+
+async def do_close_tab(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    if (p.get("which") or "this") == "others":
+        for other in [x for x in w.ctx.pages if x is not w.page and not x.is_closed()]:
+            await other.close()
+            w.kits.pop(other, None)
+        return
+    old = w.page
+    await old.close()
+    w.kits.pop(old, None)
+    live = [x for x in w.ctx.pages if not x.is_closed()]
+    w.page = live[-1] if live else await w.ctx.new_page()
+
+
+async def do_close_browser(run: Run, _s: dict, _p: dict) -> None:
+    """Ends the flow here; the result tells whoever runs it (Masq's core) to close this profile's browser."""
+    W(run)
+    raise Stopped(True, "Closed the browser", close=True)
+
+
+async def do_consent(run: Run, _s: dict, p: dict) -> None:
+    """Presses Accept on a cookie banner if the page shows one within the wait. A page without one is not an error."""
+    from warmup import find_consent
+
+    w = W(run)
+    page, hands, d = await w.tools()
+    end = time.monotonic() + run.seconds(p.get("wait") or "3")
+    while True:
+        found = await find_consent(page)
+        box = await w.steady(found[0]) if found else None
+        if box and box["width"] > 1 and box["height"] > 1:
+            break
+        if time.monotonic() >= end:
+            run.log("No cookie banner showed.")
+            return
+        await run.sleep(0.25)
+    await w.pointer(hands, d)
+    await hands.click(box)
+    run.log(f"Accepted the cookie banner ({found[1]}).")
+    await w.breathe(hands)
+
+
+async def do_dialog(run: Run, _s: dict, p: dict) -> None:
+    W(run).dialog = {"action": p.get("action") or "accept", "text": to_text(p.get("text"))}
+
+
+async def do_download_dir(run: Run, _s: dict, p: dict) -> None:
+    path = Path(to_text(p.get("path"))).expanduser()
+    path.mkdir(parents=True, exist_ok=True)
+    W(run).downloads = path
+
+
+# ---------------------------------------------------------------------------
+# Mouse
+# ---------------------------------------------------------------------------
+
+async def _click(run: Run, p: dict, *, button: str = "left", count: int = 1) -> None:
+    w = W(run)
+    if not truthy(p.get("expects_nav")):
+        await w.press_at(run, p.get("target"), button=button, count=count, modifiers=p.get("modifiers"))
+    else:
+        # Listen before pressing: the old page is still "loaded" until the new one starts, so only its own
+        # navigation says the press took it somewhere.
+        page, gone = w.page, asyncio.get_event_loop().create_future()
+
+        def moved(frame: Any) -> None:
+            if frame == page.main_frame and not gone.done():
+                gone.set_result(True)
+        page.on("framenavigated", moved)
+        try:
+            await w.press_at(run, p.get("target"), button=button, count=count, modifiers=p.get("modifiers"))
+            try:
+                await run.until(asyncio.wait_for(asyncio.shield(gone), 15), limit=False)
+            except asyncio.TimeoutError:
+                run.log("The page didn't change after the click; carrying on.", "warn")
+        finally:
+            page.remove_listener("framenavigated", moved)
+        await w.landed(run)
+    _page, hands, _d = await w.tools()
+    await w.breathe(hands)
+
+
+async def do_click(run: Run, _s: dict, p: dict) -> None:
+    await _click(run, p)
+
+
+async def do_dblclick(run: Run, _s: dict, p: dict) -> None:
+    await _click(run, p, count=2)
+
+
+async def do_rclick(run: Run, _s: dict, p: dict) -> None:
+    await _click(run, p, button="right")
+
+
+# What "the element changed" means for Click and hold: it went away or was hidden, or its text, its own attributes
+# (class, state), its size or its place changed. Its children's attributes don't count, so a progress bar filling
+# inside a hold-to-confirm button doesn't end the hold before the button itself says it is done.
+LOOK_ATTRS = ("class", "style", "disabled", "value", "src", "aria-pressed", "aria-checked", "aria-expanded", "aria-disabled", "aria-valuenow")
+
+
+async def look(loc: Any) -> tuple:
+    """A comparable picture of an element, read through Playwright's own world (nothing runs in the page's)."""
+    try:
+        if not await RAW["count"](loc):
+            return ("gone",)
+        box, text, *attrs = await asyncio.gather(RAW["bounding_box"](loc, timeout=1000), RAW["inner_text"](loc, timeout=1000),
+                                                 *(RAW["get_attribute"](loc, a, timeout=1000) for a in LOOK_ATTRS))
+    except Exception:
+        return ("gone",)
+    if not box:
+        return ("hidden",)
+    return (tuple(round(box[k]) for k in ("x", "y", "width", "height")), text, *attrs)
+
+
+async def _hold(run: Run, p: dict, *, count: int = 1) -> None:
+    """Presses (after `count - 1` quick clicks, so 2 is a double click whose second press stays down) and lets go
+    after a time, or when an element changes. The button always comes back up, whatever ends the step."""
+    w = W(run)
+    await w.landed(run, "none")              # a "Press & Hold" bot check is the person's to deal with, never ours
+    if (p.get("on") or "element") == "point":
+        _page, hands, d = await w.tools()
+        view = await w.pointer(hands, d)
+        try:
+            x, y = to_number(p.get("x")), to_number(p.get("y"))
+        except ExprError:
+            raise FlowError("value", "The place to hold needs a number of pixels from the left and from the top.")
+        if not (0 <= x < view["w"] and 0 <= y < view["h"]):
+            raise FlowError("value", f"The place {x:g}, {y:g} is outside the window, which is {view['w']:g} × {view['h']:g} pixels.")
+        loc, width = None, 24.0
+    else:
+        loc, box, (x, y) = await w.reach(run, p.get("target"))
+        _page, hands, d = await w.tools()
+        width = min(box["width"], box["height"])
+    timed = (p.get("until") or "time") == "time"
+    await hands.move_to(x, y, width)
+    await hands.rest(hands.p.dwell, 0.38, 48.0, 700.0)
+    for n in range(1, count):                 # the clicks before the held press, timed as click_at times a double click
+        await hands.press("left", n)
+        await hands.hold(handslib._lognorm(w.rng, hands.p.hold, 0.24, 46.0, 190.0))
+        await hands.release("left", n)
+        await asyncio.sleep(max(0.045, w.rng.gauss(hands.p.dbl_gap, 22.0) - hands.p.hold) / 1000)
+    await hands.press("left", count)
+    try:
+        await hands.flush()
+        if timed:
+            await run.sleep(run.seconds(p.get("seconds"), 2.0))
+        else:
+            if p.get("watch") not in (None, "", {}):
+                watched, what = await w.find(run, p.get("watch")), describe(domlib.normalize(p.get("watch")))
+            elif loc is not None:
+                watched, what = loc, describe(domlib.normalize(p.get("target")))
+            else:
+                hit = await d.call(domlib.HIT_JS, [x, y])
+                if not hit:
+                    raise FlowError("not_found", f"There is no element at {x:g}, {y:g} to watch.")
+                watched, what = w.page.locator(hit["path"]).first, hit["what"]
+            await asyncio.sleep(0.2)          # the press's own feedback (a pressed look) isn't the change waited for
+            before = await look(watched)
+            run.waiting_for, run.waiting_missing = f"{what} to change", False
+            while await look(watched) == before:
+                await run.sleep(0.12)
+            run.waiting_for = None
+            await hands.pause(hands.p.react, 0.3, 90.0, 900.0)   # a person sees the change, then lets go
+    finally:
+        try:
+            await hands.release("left", count)
+        except Exception as e:                # don't hide why the step ended behind a failed release
+            run.emit("log", level="warn", message=f"Couldn't let go of the mouse button: {e}")
+    await w.breathe(hands)
+
+
+async def do_hold(run: Run, _s: dict, p: dict) -> None:
+    await _hold(run, p)
+
+
+async def do_dblhold(run: Run, _s: dict, p: dict) -> None:
+    await _hold(run, p, count=2)
+
+
+def _pictured(spec: Any) -> dict:
+    return {"by": [{"image": spec if isinstance(spec, dict) else {}}], "name": "the picture"}
+
+
+async def do_image(run: Run, step: dict, p: dict) -> None:
+    """Every mouse action, on a picture instead of an element: the same hands and rules as the element steps."""
+    what = p.get("do") or "click"
+    q = {**p, "target": _pictured(p.get("image"))}
+    if what in ("click", "dblclick", "rclick"):
+        await _click(run, q, button="right" if what == "rclick" else "left", count=2 if what == "dblclick" else 1)
+    elif what in ("hover", "move"):
+        await do_hover(run, step, {**q, "dwell": "0" if what == "move" else p.get("dwell")})
+    elif what in ("hold", "dblhold"):
+        await _hold(run, {**q, "on": "element"}, count=2 if what == "dblhold" else 1)
+    elif what == "drag":
+        onto = (p.get("to") or "image") == "image"
+        await do_drag(run, step, {**q, "to": "element" if onto else "offset", "dest": _pictured(p.get("dest")) if onto else None})
+    else:
+        raise FlowError("value", f"Unknown mouse action {what!r}.")
+
+
+async def do_hover(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    _loc, box, (x, y) = await w.reach(run, p.get("target"))
+    _page, hands, _d = await w.tools()
+    await hands.move_to(x, y, min(box["width"], box["height"]))
+    await run.sleep(run.seconds(p.get("dwell"), w.rng.uniform(0.4, 0.9)))
+
+
+async def do_drag(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    _loc, box, start = await w.reach(run, p.get("target"))
+    _page, hands, _d = await w.tools()
+    if (p.get("to") or "element") == "element":
+        dest_loc = await w.find(run, p.get("dest"), image_ok=True)
+        if isinstance(dest_loc, picture.Hit):
+            dest = dest_loc.box
+            end = picture.point(dest_loc, w.rng, start)
+        else:
+            dest = await w.steady(dest_loc)
+            if not dest:
+                raise FlowError("not_found", "The place to drop onto isn't visible.")
+            end = handslib.aim(w.rng, dest, start)
+        land = min(dest["width"], dest["height"])
+    else:
+        end = (start[0] + to_number(p.get("dx") or 0), start[1] + to_number(p.get("dy") or 0))
+        land = 40.0
+    await hands.drag(start, end, grip=min(box["width"], box["height"]), land=land)
+    await w.breathe(hands)
+
+
+# How far the page has scrolled where the pointer is, and how far it still can: [up, down, height]. The wheel moves
+# the innermost scrolling area under the pointer first and the page after it, so every such area there counts.
+SCROLLED_JS = """([x, y]) => { let up = 0, down = 0, full = 0;
+  const add = (el, view) => { up += el.scrollTop; down += Math.max(0, el.scrollHeight - view - el.scrollTop); full += el.scrollHeight; };
+  const root = document.scrollingElement || document.documentElement;
+  for (let el = document.elementFromPoint(x, y); el && el !== root && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+    if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll|overlay/.test(getComputedStyle(el).overflowY)) add(el, el.clientHeight); }
+  add(root, root.clientHeight || innerHeight);
+  return [up, down, full]; }"""
+
+
+async def scrolled(hands: handslib.Hands, d: domlib.Dom) -> tuple[float, float, float]:
+    up, down, full = await d.call(SCROLLED_JS, list(hands.pos or (200.0, 200.0)))
+    return float(up), float(down), float(full)
+
+
+async def wheel_to_edge(run: Run, w: World, hands: handslib.Hands, d: domlib.Dom, view: dict, *, down: bool = True,
+                        more: bool = False, seconds: float | None = None) -> bool:
+    """Wheels until the page can go no further that way, and stops there: a person doesn't keep scrolling a page
+    that has ended. `more`: at the bottom, wait a moment and carry on if the page loads more (a feed).
+    `seconds`: stop once that much time has passed, wherever the page is. True at the edge, False if time ran out."""
+    end = None if seconds is None else time.monotonic() + seconds
+    way = 1 if down else 0
+
+    def late() -> bool:
+        return end is not None and time.monotonic() >= end
+
+    def there(at: tuple[float, float, float]) -> bool:
+        # The top is exactly 0 (half a pixel short of it is not the top); a bottom may keep a fraction of a pixel for good.
+        return at[1] < 1 if down else at[0] <= 0
+
+    still = 0
+    while True:
+        await run.gate()
+        at = await scrolled(hands, d)
+        if there(at):
+            if not (more and down):
+                return True
+            patience = time.monotonic() + w.rng.uniform(2.0, 3.0)     # the end of what has loaded: more may be coming
+            while at[1] < 2 and time.monotonic() < patience and not late():
+                await run.sleep(0.2)
+                at = await scrolled(hands, d)
+            if at[1] < 2:
+                return True
+            continue
+        if late():
+            return False
+
+        async def arrived() -> bool:
+            if late() or run.stop_requested:
+                return True
+            if (await scrolled(hands, d))[way] > 160:
+                return False
+            await asyncio.sleep(w.rng.uniform(0.12, 0.2))             # the last flick is still gliding
+            return there(await scrolled(hands, d))
+
+        await hands.wheel((1 if down else -1) * min(at[way] + 40, view["h"] * w.rng.uniform(0.7, 0.95)), arrived)
+        await run.sleep(w.rng.uniform(0.1, 0.3))
+        now = await scrolled(hands, d)
+        still = still + 1 if abs(now[0] - at[0]) < 2 and abs(now[2] - at[2]) < 2 else 0
+        if still >= 2:                                                # something holds the page still (a dialog over it)
+            return True
+
+
+async def over_page(w: World, hands: handslib.Hands, view: dict) -> None:
+    """Before the wheel is used the pointer is over the page itself, not at the window's edge where it came in."""
+    x, y = hands.pos or (0.0, 0.0)
+    if not (12 < x < view["w"] - 12 and 12 < y < view["h"] - 12):
+        await hands.move_to(view["w"] * w.rng.uniform(0.35, 0.65), view["h"] * w.rng.uniform(0.35, 0.65), 300)
+
+
+async def do_scroll(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    mode = p.get("mode") or "to"
+    page, hands, d = await w.tools()
+    view = await w.pointer(hands, d)
+    await over_page(w, hands, view)
+    if mode == "to":
+        loc = await w.find(run, p.get("target"), hidden_ok=True)
+        await hands.bring_into_view(lambda: RAW["bounding_box"](loc), view["h"])
+    elif mode == "by":
+        await hands.wheel(float(to_number(p.get("amount") or 0)))
+    elif mode == "until":
+        what = describe(domlib.normalize(p.get("target")))
+        run.waiting_for, run.waiting_missing = f"{what} to appear while scrolling", True
+        stuck = 0
+        while True:
+            loc, info = await domlib.resolve(page, p.get("target"))
+            if loc is not None and not info.get("hidden"):
+                await hands.bring_into_view(lambda: RAW["bounding_box"](loc), view["h"])
+                break
+            before = (await scrolled(hands, d))[0]           # the page and any scrolling area under the pointer
+            await hands.wheel(view["h"] * w.rng.uniform(0.5, 0.8))
+            await run.sleep(w.rng.uniform(0.4, 0.9))        # content that loads as you scroll
+            stuck = stuck + 1 if abs((await scrolled(hands, d))[0] - before) < 2 else 0
+            if stuck >= 4:
+                raise FlowError("not_found", f"Reached the end of the page without finding {what}.")
+        run.waiting_for = None
+    elif mode == "time":
+        await wheel_to_edge(run, w, hands, d, view, more=True, seconds=run.seconds(p.get("seconds"), 10.0))
+    elif mode == "end":
+        await wheel_to_edge(run, w, hands, d, view, more=True, seconds=run.seconds(p.get("limit"), 60.0))
+    else:
+        await wheel_to_edge(run, w, hands, d, view, down=mode == "bottom")
+    await w.breathe(hands, 250)
+
+
+async def do_mouse_move(run: Run, _s: dict, p: dict) -> None:
+    import browse
+
+    await browse.wander(run, W(run), run.seconds(p.get("seconds") or "3-6"))
+
+
+async def do_browse(run: Run, _s: dict, p: dict) -> None:
+    import browse
+
+    await browse.browse(run, W(run), kind=p.get("site") or "any", seconds=run.seconds(p.get("seconds") or "45-90"), do=p.get("do") or [])
+
+
+# ---------------------------------------------------------------------------
+# Keyboard
+# ---------------------------------------------------------------------------
+
+async def _clear(w: World, hands: handslib.Hands) -> None:
+    await hands.shortcut(handslib.SELECT_ALL)
+    await asyncio.sleep(w.rng.uniform(0.08, 0.2))
+    await hands.shortcut("Backspace")
+
+
+async def do_type(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    text = to_text(p.get("text"))
+    loc = await w.press_at(run, p.get("target"), kind="field")
+    _page, hands, _d = await w.tools()
+    if truthy(p.get("clear")):
+        await asyncio.sleep(w.rng.uniform(0.1, 0.25))
+        await _clear(w, hands)
+    secret = any(s and s in text for s in run.secrets)
+    await hands.type(text, exact=truthy(p.get("exact")) or secret)
+    try:
+        got = await RAW["input_value"](loc, timeout=1500)
+        if truthy(p.get("clear")) and got != text and not secret:
+            run.emit("log", level="warn", message=f"The field now holds {got!r}, not exactly what was typed (the site may format it).")
+    except Exception:
+        pass                                 # not an input (a rich text editor): nothing to compare
+    await w.breathe(hands)
+
+
+async def do_press(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    if p.get("target") not in (None, "", {}) and (domlib.normalize(p.get("target")).get("by")):
+        await w.press_at(run, p.get("target"), kind="field")
+    _page, hands, _d = await w.tools()
+    combos = [k.strip() for k in to_text(p.get("keys")).split(",") if k.strip()]
+    for _ in range(max(1, int(to_number(p.get("count") or 1)))):
+        for combo in combos:
+            try:
+                await hands.shortcut(combo)
+            except Exception as e:
+                raise FlowError("value", f"Couldn't press {combo!r}: {str(e).splitlines()[0]}")
+            await asyncio.sleep(w.rng.uniform(0.09, 0.25))
+    await w.breathe(hands, 250)
+
+
+async def do_clear(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    await w.press_at(run, p.get("target"), kind="field")
+    _page, hands, _d = await w.tools()
+    await _clear(w, hands)
+    await w.breathe(hands, 250)
+
+
+async def do_select(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    loc, box, _pt = await w.reach(run, p.get("target"), image_ok=False)
+    _page, hands, _d = await w.tools()
+    options = loc.locator("option")
+    labels = [t.strip() for t in await RAW["all_inner_texts"](options)]
+    if not labels:
+        raise FlowError("not_found", "That element isn't a dropdown with options. For a custom dropdown, click it and then click the option.")
+    by, want = p.get("by") or "label", to_text(p.get("option")).strip()
+    if by == "index":
+        index = int(to_number(want)) - 1
+    elif by == "value":
+        values = [await RAW["get_attribute"](options.nth(i), "value") for i in range(len(labels))]
+        index = values.index(want) if want in values else -1
+    else:
+        low = [x.lower() for x in labels]
+        index = low.index(want.lower()) if want.lower() in low else next((i for i, x in enumerate(low) if want.lower() in x), -1)
+    if not 0 <= index < len(labels):
+        raise FlowError("not_found", f"The dropdown has no option {want!r}. It has: {', '.join(labels[:12])}.")
+    expect = await RAW["get_attribute"](options.nth(index), "value")
+    expect = labels[index] if expect is None else expect
+
+    async def chosen() -> bool:
+        try:
+            return await RAW["input_value"](loc, timeout=1500) == expect
+        except Exception:
+            return False
+
+    await hands.choose(box, labels, index, chosen)
+    await asyncio.sleep(0.15)
+    try:
+        if not await chosen():
+            await hands.shortcut("Escape")
+            await RAW["select_option"](loc, index=index)
+            run.emit("log", level="warn", message="Chose the option without the keyboard (typing its name didn't select it).")
+    except Exception:
+        pass
+    await w.breathe(hands)
+
+
+async def do_check(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    loc = await w.find(run, p.get("target"), hidden_ok=True)
+    want = p.get("state") or "on"
+    try:
+        now = await RAW["is_checked"](loc)
+    except Exception:
+        now = None
+    if want != "toggle" and now is not None and now == (want == "on"):
+        return
+    await w.press_at(run, p.get("target"))
+    _page, hands, _d = await w.tools()
+    await w.breathe(hands, 250)
+
+
+async def do_upload(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    files = p.get("files")
+    files = [files] if isinstance(files, str) else list(files or [])
+    paths = [str(Path(to_text(f)).expanduser()) for f in files if to_text(f).strip()]
+    missing = [f for f in paths if not Path(f).is_file()]
+    if missing:
+        raise FlowError("value", f"File not found: {missing[0]}")
+    loc = await w.find(run, p.get("target"), hidden_ok=True)
+    if await RAW["count"](loc.and_(w.page.locator("input[type=file]"))):
+        await RAW["set_input_files"](loc, paths)      # the file field itself: no dialog to click through
+    else:
+        async with w.page.expect_file_chooser(timeout=15_000) as chooser:
+            await w.press_at(run, p.get("target"))
+        await (await chooser.value).set_files(paths)
+    _page, hands, _d = await w.tools()
+    await w.breathe(hands)
+
+
+# ---------------------------------------------------------------------------
+# Waits
+# ---------------------------------------------------------------------------
+
+async def do_wait_element(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    state, what = p.get("state") or "visible", describe(domlib.normalize(p.get("target")))
+    words = {"visible": "to be visible", "appear": "to appear", "hidden": "to go away", "enabled": "to be usable", "stable": "to stop moving"}
+    run.waiting_for, run.waiting_missing = f"{what} {words.get(state, state)}", state in ("visible", "appear")
+    last = None
+    by_picture = bool(domlib.pictures(domlib.normalize(p.get("target")))) and state in ("visible", "appear", "hidden")
+    while True:
+        if by_picture:
+            loc = None
+            exists, visible = await w.shows(run, p.get("target"))
+        else:
+            loc, info = await domlib.resolve(w.page, p.get("target"))
+            exists, visible = loc is not None, loc is not None and not info.get("hidden")
+        if state == "appear" and exists or state == "visible" and visible or state == "hidden" and not visible:
+            break
+        if state == "enabled" and visible and await RAW["is_enabled"](loc):
+            break
+        if state == "stable" and visible:
+            box = await RAW["bounding_box"](loc)
+            if box and last and all(abs(box[k] - last[k]) < 0.6 for k in box):
+                break
+            last = box
+        await run.sleep(0.15)
+    run.waiting_for = None
+
+
+async def do_wait_picture(run: Run, step: dict, p: dict) -> None:
+    await do_wait_element(run, step, {"target": _pictured(p.get("image")), "state": "hidden" if p.get("state") == "hidden" else "visible"})
+
+
+async def do_wait_text(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    text, want = to_text(p.get("text")), (p.get("state") or "has") == "has"
+    run.waiting_for, run.waiting_missing = f'the page to {"show" if want else "stop showing"} "{text}"', False
+    while bool(await RAW["count"](w.page.get_by_text(text).locator("visible=true"))) != want:
+        await run.sleep(0.2)
+    run.waiting_for = None
+
+
+async def do_wait_url(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    op, value = p.get("op") or "contains", to_text(p.get("value"))
+    run.waiting_for, run.waiting_missing = f"the address to {'be' if op == 'is' else 'contain' if op == 'contains' else 'match'} {value}", False
+    while True:
+        url = w.page.url
+        if (op == "is" and url.rstrip("/") == value.rstrip("/")) or (op == "contains" and value in url) or (op == "matches" and re.search(value, url)):
+            break
+        await run.sleep(0.15)
+    run.waiting_for = None
+
+
+async def do_wait_load(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    state = {"load": "load", "dom": "domcontentloaded", "quiet": "networkidle"}[p.get("state") or "load"]
+    run.waiting_for, run.waiting_missing = "the page to finish loading", False
+    await run.until(w.page.wait_for_load_state(state, timeout=0))
+    run.waiting_for = None
+    await w.landed(run, "none")
+
+
+async def do_wait_cond(run: Run, step: dict, p: dict) -> None:
+    run.waiting_for, run.waiting_missing = "the condition to become true", False
+    poll = max(0.1, run.seconds((step.get("p") or {}).get("poll"), 0.5))
+    while not await run.test(p.get("cond")):
+        await run.sleep(poll)
+    run.waiting_for = None
+
+
+async def do_wait_download(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    run.waiting_for, run.waiting_missing = "a download", False
+    while True:
+        fresh = [(t, d) for t, d in w.saved if id(d) not in w.used and time.monotonic() - t < 120]
+        if fresh:
+            break
+        await run.sleep(0.2)
+    _t, download = fresh[0]
+    w.used.add(id(download))
+    run.waiting_for = "the download to finish"
+    w.downloads.mkdir(parents=True, exist_ok=True)
+    name = re.sub(r"[/\\:\0]", "_", download.suggested_filename or "download")
+    dest = w.downloads / name
+    n = 1
+    while dest.exists():
+        dest = w.downloads / f"{Path(name).stem} ({n}){Path(name).suffix}"
+        n += 1
+    await run.until(download.save_as(str(dest)), limit=False)   # a big file takes what it takes; Stop still ends it
+    run.waiting_for = None
+    if p.get("into"):
+        run.set_var(p["into"], str(dest))
+
+
+async def do_wait_tab(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    run.waiting_for, run.waiting_missing = "a new tab", False
+    while True:
+        fresh = [(t, x) for t, x in w.opened if id(x) not in w.used and not x.is_closed() and time.monotonic() - t < 60]
+        if fresh:
+            break
+        await run.sleep(0.15)
+    _t, page = fresh[-1]
+    w.used.add(id(page))
+    run.waiting_for = None
+    if p.get("switch") is None or truthy(p.get("switch")):
+        w.page = page
+        await w.landed(run, "dom")
+
+
+async def do_wait_response(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    part = to_text(p.get("url"))
+    run.waiting_for, run.waiting_missing = f"a response from {part}", False
+    since = run.step_starts[0]                 # the step before this one, which made the request
+    while True:
+        hit = next(((t, r) for t, r in w.responses if t >= since and id(r) not in w.used and part in r.url), None)
+        if hit:
+            break
+        await run.sleep(0.15)
+    response = hit[1]
+    w.used.add(id(response))
+    run.waiting_for = None
+    if p.get("status"):
+        run.set_var(p["status"], response.status)
+    if p.get("body"):
+        try:
+            text = await response.text()
+        except Exception:
+            text = ""
+        try:
+            run.set_var(p["body"], json.loads(text))
+        except ValueError:
+            run.set_var(p["body"], text[:MAX_ITEMS])
+
+
+# ---------------------------------------------------------------------------
+# Reading the page
+# ---------------------------------------------------------------------------
+
+def _clean(text: str | None) -> str:
+    return re.sub(r"[ \t\r\f\v]+", " ", text or "").strip()
+
+
+async def do_read_text(run: Run, _s: dict, p: dict) -> None:
+    loc = await W(run).find(run, p.get("target"), hidden_ok=True)
+    run.set_var(p.get("into") or "", _clean(await RAW["inner_text"](loc)))
+
+
+async def do_read_attr(run: Run, _s: dict, p: dict) -> None:
+    loc = await W(run).find(run, p.get("target"), hidden_ok=True)
+    run.set_var(p.get("into") or "", await RAW["get_attribute"](loc, to_text(p.get("name"))))
+
+
+async def do_read_value(run: Run, _s: dict, p: dict) -> None:
+    loc = await W(run).find(run, p.get("target"), hidden_ok=True)
+    try:
+        value = await RAW["input_value"](loc, timeout=3000)
+    except Exception:
+        value = _clean(await RAW["inner_text"](loc))
+    run.set_var(p.get("into") or "", value)
+
+
+async def _each(run: Run, loc: Any, count: int, cap: int = 3000):
+    if count > cap:
+        run.log(f"{count} elements match; this step reads the first {cap}.", "warn")
+    for i in range(min(count, cap)):
+        yield loc.nth(i)
+
+
+async def do_read_list(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    loc, info = await domlib.resolve(w.page, p.get("target"), many=True)
+    if loc is None:
+        run.set_var(p.get("into") or "", [])
+        return
+    what = p.get("what") or "text"
+    if what == "text":
+        out = [_clean(t) for t in await RAW["all_inner_texts"](loc)]
+    else:
+        out = []
+        async for item in _each(run, loc, info["matches"]):
+            out.append(await RAW["get_attribute"](item, to_text(p.get("name"))) if what == "attr" else await RAW["inner_html"](item))
+    run.set_var(p.get("into") or "", out)
+
+
+async def do_read_table(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    loc, info = await domlib.resolve(w.page, p.get("target"), many=True)
+    columns = [c for c in (p.get("columns") or []) if c.get("name")]
+    if not columns:
+        raise FlowError("value", "Read table needs at least one column.")
+    rows: list[dict] = []
+    if loc is not None:
+        async for row in _each(run, loc, info["matches"], 2000):
+            item = {}
+            for c in columns:
+                cell = row.locator(to_text(c.get("selector"))).first if to_text(c.get("selector")).strip() else row
+                try:
+                    if not await RAW["count"](cell):
+                        item[c["name"]] = ""
+                    elif (c.get("what") or "text") == "attr":
+                        item[c["name"]] = await RAW["get_attribute"](cell, to_text(c.get("attr")))
+                    else:
+                        item[c["name"]] = _clean(await RAW["inner_text"](cell))
+                except Exception:
+                    item[c["name"]] = ""
+            rows.append(item)
+    run.set_var(p.get("into") or "", rows)
+
+
+async def do_count(run: Run, _s: dict, p: dict) -> None:
+    loc, info = await domlib.resolve(W(run).page, p.get("target"), many=True)
+    run.set_var(p.get("into") or "", info["matches"] if loc is not None else 0)
+
+
+async def do_page_info(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    what = p.get("what") or "url"
+    value = w.page.url if what == "url" else await w.page.title() if what == "title" else await RAW["inner_text"](w.page.locator("body"))
+    run.set_var(p.get("into") or "", value)
+
+
+async def do_screenshot(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    path = to_text(p.get("path")).strip()
+    dest = Path(path).expanduser() if path else w.downloads / f"masq-{time.strftime('%Y%m%d-%H%M%S')}-{w.rng.randint(100, 999)}.png"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    target = p.get("target")
+    if target not in (None, "", {}) and domlib.normalize(target).get("by"):
+        loc = await w.find(run, target)
+        await RAW["screenshot"](loc, path=str(dest))
+    else:
+        await w.page.screenshot(path=str(dest))
+    if p.get("into"):
+        run.set_var(p["into"], str(dest))
+
+
+# ---------------------------------------------------------------------------
+# Stored values, files, web requests, site data
+# ---------------------------------------------------------------------------
+
+async def do_store(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    w.store[to_text(p.get("key"))] = p.get("value")
+    w.store_changed = True
+
+
+async def do_recall(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    run.set_var(p.get("into") or "", w.store.get(to_text(p.get("key")), p.get("default")))
+
+
+def _file(p: dict) -> Path:
+    path = to_text(p.get("path")).strip()
+    if not path:
+        raise FlowError("value", "Choose a file.")
+    found = Path(path).expanduser()
+    return found if found.is_absolute() else Path.home() / found    # not the runner's own folder, which may be /
+
+
+async def do_file_read(run: Run, _s: dict, p: dict) -> None:
+    path, fmt = _file(p), p.get("format") or "text"
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        raise FlowError("value", f"Couldn't read {path}: {e.strerror or e}")
+    if fmt == "lines":
+        value: Any = lines_of(text)
+    elif fmt == "csv":
+        value = [dict(r) for r in csv.DictReader(io.StringIO(text))][:MAX_ITEMS]
+    elif fmt == "json":
+        try:
+            value = json.loads(text)
+        except ValueError as e:
+            try:          # a file Write to file added to: one value per line (JSON Lines)
+                value = [json.loads(ln) for ln in text.splitlines() if ln.strip()][:MAX_ITEMS]
+            except ValueError:
+                raise FlowError("value", f"{path.name} isn't valid JSON: {e}")
+    else:
+        value = text
+    run.set_var(p.get("into") or "", value)
+
+
+async def do_file_write(run: Run, _s: dict, p: dict) -> None:
+    path, fmt, value = _file(p), p.get("format") or "text", p.get("value")
+    append = (p.get("mode") or "append") == "append"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if fmt == "csv":
+            rows = value if isinstance(value, list) and value and isinstance(value[0], (list, dict)) else [value]
+            fresh = not (append and path.exists() and path.stat().st_size)
+            # Rows of named values go under the file's own header, in its order, whatever order their keys are in.
+            header: list[str] = []
+            if not fresh:
+                with path.open(newline="", encoding="utf-8-sig") as f:
+                    header = next(csv.reader(f), [])
+            with path.open("a" if append else "w", newline="", encoding="utf-8") as f:
+                out = csv.writer(f)
+                for row in rows:
+                    if isinstance(row, dict):
+                        if not header:
+                            header = list(dict.fromkeys(k for r in rows if isinstance(r, dict) for k in r))
+                            out.writerow(header)
+                        left = [k for k in row if k not in header]
+                        if left:
+                            run.log(f"{path.name} has no column for {', '.join(left)}, so that was left out.", "warn")
+                        out.writerow([to_text(row.get(k)) for k in header])
+                    else:
+                        out.writerow([to_text(v) for v in (row if isinstance(row, list) else [row])])
+        elif fmt == "json" and append:
+            # Added to, a JSON file is one value per line (JSON Lines), which File read takes back as a list.
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(value, ensure_ascii=False) + "\n")
+        else:
+            text = json.dumps(value, ensure_ascii=False, indent=2) if fmt == "json" else to_text(value)
+            with path.open("a" if append else "w", encoding="utf-8") as f:
+                f.write(text + ("\n" if not text.endswith("\n") else ""))
+    except OSError as e:
+        raise FlowError("value", f"Couldn't write {path}: {e.strerror or e}")
+
+
+async def do_file_exists(run: Run, _s: dict, p: dict) -> None:
+    run.set_var(p.get("into") or "", _file(p).exists())
+
+
+async def do_http(run: Run, _s: dict, p: dict) -> None:
+    """Never Playwright's own request client: it skips the browser's proxy and would use your real IP."""
+    import httpx
+
+    w = W(run)
+    proxy = (w.profile.get("proxy") or "").strip() or None if (p.get("via") or "proxy") == "proxy" else None
+    headers = {to_text(k): to_text(v) for k, v in (p.get("headers") or {}).items() if to_text(k).strip()}
+    body = p.get("body")
+    kwargs: dict[str, Any] = {}
+    if body not in (None, ""):
+        if isinstance(body, (dict, list)):
+            kwargs["json"] = body
+        else:
+            kwargs["content"] = to_text(body).encode()
+    try:
+        async with httpx.AsyncClient(proxy=proxy, timeout=60, follow_redirects=True) as client:
+            r = await client.request(p.get("method") or "GET", to_text(p.get("url")).strip(), headers=headers, **kwargs)
+    except Exception as e:
+        raise FlowError("navigation", f"The request failed: {str(e).splitlines()[0] or type(e).__name__}")
+    if p.get("status"):
+        run.set_var(p["status"], r.status_code)
+    if p.get("body_into"):
+        try:
+            run.set_var(p["body_into"], r.json())
+        except ValueError:
+            run.set_var(p["body_into"], r.text[:MAX_ITEMS])
+
+
+async def do_scrape(run: Run, _s: dict, p: dict) -> None:
+    import scrape
+
+    await scrape.run_step(run, W(run), p)
+
+
+async def do_cookies_get(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    cookies = await w.ctx.cookies(w.page.url)
+    name = to_text(p.get("name")).strip()
+    if name:
+        run.set_var(p.get("into") or "", next((c["value"] for c in cookies if c["name"] == name), None))
+    else:
+        run.set_var(p.get("into") or "", [{"name": c["name"], "value": c["value"], "domain": c.get("domain")} for c in cookies])
+
+
+async def do_cookie_set(run: Run, _s: dict, p: dict) -> None:
+    w = W(run)
+    cookie: dict[str, Any] = {"name": to_text(p.get("name")), "value": to_text(p.get("value"))}
+    domain = to_text(p.get("domain")).strip()
+    if domain:
+        cookie.update(domain=domain, path="/")
+    else:
+        cookie["url"] = w.page.url
+    try:
+        await w.ctx.add_cookies([cookie])
+    except Exception as e:
+        raise FlowError("value", f"Couldn't set the cookie: {str(e).splitlines()[0]}")
+
+
+async def do_cookies_delete(run: Run, _s: dict, p: dict) -> None:
+    from urllib.parse import urlparse
+
+    w = W(run)
+    name = to_text(p.get("name")).strip()
+    host = urlparse(w.page.url).hostname or ""
+
+    def sent_here(domain: str) -> bool:      # the cookies this page's address is sent: its own host's and its parents'
+        d = (domain or "").lstrip(".").lower()
+        return bool(d) and (host == d or host.endswith("." + d))
+    gone = [c for c in await w.ctx.cookies() if (not name or c["name"] == name) and sent_here(c.get("domain") or "")]
+    for c in gone:                            # only these: the others are never touched, even for a moment
+        await w.ctx.clear_cookies(name=c["name"], domain=c.get("domain"), path=c.get("path") or "/")
+
+
+async def do_storage_get(run: Run, _s: dict, p: dict) -> None:
+    _page, _hands, d = await W(run).tools()
+    run.set_var(p.get("into") or "", await d.call("(k) => localStorage.getItem(k)", to_text(p.get("key"))))
+
+
+async def do_storage_set(run: Run, _s: dict, p: dict) -> None:
+    _page, _hands, d = await W(run).tools()
+    await d.call("([k, v]) => localStorage.setItem(k, v)", [to_text(p.get("key")), to_text(p.get("value"))])
+
+
+async def do_js(run: Run, _s: dict, p: dict) -> None:
+    _page, _hands, d = await W(run).tools()
+    args = {to_text(k): v for k, v in (p.get("args") or {}).items()}     # filled in already, like every field
+    try:
+        result = await run.until(d.call("async (args) => { " + to_text(p.get("code")) + "\n}", args, timeout=3600, again=False), limit=False)
+    except domlib.PageChanged:
+        run.log("The page changed while the script ran (it went to another address), so the script gives no result.", "info")
+        result = None
+    except (FlowError, Stopped):
+        raise
+    except Exception as e:
+        raise FlowError("script", f"The script failed: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+    if p.get("into"):
+        run.set_var(p["into"], result)
+
+
+HANDLERS: dict[str, Handler] = {name[3:]: fn for name, fn in list(globals().items()) if name.startswith("do_") and callable(fn)}
+
+
+async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine: str, msg: dict, emit: Any, *,
+                   persona: handslib.Persona | None = None, page: Any = None) -> tuple[Run, World]:
+    """Builds the run for a `flow_run` command. The caller awaits `run.run()` and keeps `run` for flow_ctl."""
+    from flow import CORE
+
+    flow = msg["flow"]
+    fixed = {"profile": {"name": profile.get("name"), "id": profile.get("id"), "tags": [t.get("name") if isinstance(t, dict) else t for t in profile.get("tags") or []],
+                         "notes": profile.get("notes") or ""},
+             "run": {"id": msg.get("run_id"), "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                     # this profile's place among the run's profiles, so they can share out work (a scraper's addresses)
+                     "index": int((msg.get("share") or {}).get("index") or 0), "of": int((msg.get("share") or {}).get("of") or 1)},
+             "globals": msg.get("globals") or {}}
+    world = World(ctx, profile, state_dir, engine=engine, store=msg.get("store"), globals_=msg.get("globals"),
+                  downloads=msg.get("downloads"), pace=(flow.get("settings") or {}).get("pace") or "normal", persona=persona, page=page)
+    await world.start()
+    values = {d["name"]: d.get("default") for d in flow.get("vars") or [] if d.get("name")}
+    values.update(msg.get("vars") or {})
+    secrets = [to_text(values.get(d["name"])) for d in flow.get("vars") or [] if d.get("type") == "secret" and values.get(d.get("name"))]
+    run = Run(flow, handlers={**CORE, **HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
+              step_mode=msg.get("mode") == "step", from_step=msg.get("from_step"), world=world)
+    return run, world

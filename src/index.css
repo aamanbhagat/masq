@@ -1,0 +1,107 @@
+@import "@fontsource-variable/hanken-grotesk";
+@import "tailwindcss";
+
+/*
+  Masq palette: passport navy with foil-stamp gold.
+  ink     window background
+  slate   panes
+  raised  fields, hovered rows
+  rule    borders and dividers
+  foil    primary actions, focus, the selected identity
+*/
+@theme {
+  --color-ink: #141b2b;
+  --color-slate: #19213a;
+  --color-raised: #222c46;
+  --color-raised-hi: #2a3653;
+  --color-rule: #2e3a57;
+  --color-text: #e6eaf2;
+  --color-soft: #b9c2d6;
+  --color-muted: #8591ab;
+  --color-faint: #5d6a87;
+  --color-foil: #e2bb6b;
+  --color-foil-hi: #ecc982;
+  --color-foil-ink: #2a1f08;
+  --color-go: #55c995;
+  --color-caution: #e6a540;
+  --color-stop: #ee6b6b;
+
+  --font-sans: "Hanken Grotesk Variable", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Type scale (1.2 minor third on a 13px base) */
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 19px;
+  --text-2xl: 26px;
+}
+
+html, body, #root { height: 100%; }
+body {
+  background: var(--color-ink);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.45;
+  font-feature-settings: "tnum" 1, "ss01" 1;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+input, textarea, .selectable { user-select: text; }
+button { cursor: default; }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #2c3754; border-radius: 6px; border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: #3a4768; }
+
+:focus-visible { outline: 2px solid var(--color-foil); outline-offset: 2px; border-radius: 6px; }
+input:focus-visible, textarea:focus-visible, select:focus-visible { outline: none; }
+
+select {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%238591ab' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 28px !important;
+}
+
+input[type="checkbox"].check {
+  appearance: none;
+  width: 16px; height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid var(--color-faint);
+  background: rgb(20 27 43 / 0.6);
+  display: inline-grid; place-content: center;
+  transition: background-color 120ms, border-color 120ms;
+}
+input[type="checkbox"].check:hover { border-color: var(--color-muted); }
+input[type="checkbox"].check:checked { background: var(--color-foil); border-color: var(--color-foil); }
+input[type="checkbox"].check:checked::after {
+  content: ""; width: 9px; height: 5px; margin-top: -2px;
+  border-left: 2px solid var(--color-foil-ink); border-bottom: 2px solid var(--color-foil-ink);
+  transform: rotate(-45deg);
+}
+input[type="checkbox"].check:focus-visible { outline: 2px solid var(--color-foil); outline-offset: 2px; }
+input[type="checkbox"].check:disabled { opacity: 0.5; }
+
+/* The seal turns when its seed changes. */
+@keyframes seal-in {
+  from { opacity: 0; transform: rotate(-40deg) scale(0.92); }
+  to { opacity: 1; transform: none; }
+}
+.seal-in { animation: seal-in 520ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.rise { animation: rise 180ms ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .seal-in, .rise { animation: none; }
+  * { transition-duration: 0ms !important; }
+}

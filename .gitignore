@@ -1,0 +1,12 @@
+node_modules/
+dist/
+build/
+target/
+.build/
+desktop/src-tauri/gen/
+desktop/src-tauri/binaries/
+__pycache__/
+.pytest_cache/
+.DS_Store
+# The user's own recorded mouse/trackpad input: personal data, never in the repo.
+masq-input-*.json.gz

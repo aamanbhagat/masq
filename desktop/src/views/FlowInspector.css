@@ -1,0 +1,341 @@
+/* FlowInspector.swift: the actions to add, and the selected step's settings. */
+
+.fi-inspector {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.fi-segment {
+  padding: 12px;
+  flex: none;
+}
+.fi-segment .m-segmented {
+  width: 100%;
+}
+.fi-line {
+  height: 1px;
+  flex: none;
+  background: var(--line);
+}
+.fi-empty {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.fi-empty > .m-empty {
+  flex: 1;
+}
+.fi-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.fi-callout {
+  font-size: var(--font-callout);
+}
+.fi-caption {
+  font-size: 10px;
+  line-height: 1.3;
+}
+.fi-text2 {
+  color: var(--text2);
+}
+.fi-text3 {
+  color: var(--text3);
+}
+.fi-warn {
+  color: var(--warn);
+}
+.fi-medium {
+  font-weight: 500;
+}
+.fi-hstack {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.fi-gap4 {
+  gap: 4px;
+}
+.fi-grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.fi-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.fi-flow-6 {
+  gap: 6px;
+}
+.fi-flow-5 {
+  gap: 5px;
+}
+/* FlowLayout(spacing: 10, lineSpacing: 4) of text links. */
+.fi-flow-links {
+  column-gap: 10px;
+  row-gap: 4px;
+}
+/* "Pick in <profile>": a long profile name is cut with an ellipsis instead of pushing the inspector sideways. */
+.fi-flow-links > .m-btn {
+  max-width: 100%;
+}
+.fi-picking {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* ---------- Actions ---------- */
+
+.fi-library {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.fi-search {
+  padding: 10px 12px;
+  flex: none;
+}
+.fi-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 8px 14px;
+}
+.fi-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.fi-heading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  border: none;
+  background: none;
+  padding: 12px 8px 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text2);
+  text-align: left;
+}
+.fi-heading-chevron {
+  display: inline-flex;
+  justify-content: center;
+  width: 10px;
+  flex: none;
+}
+.fi-library-hint {
+  padding: 12px 8px 0;
+}
+.fi-action {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--corner);
+  outline: none;
+}
+.fi-action:hover {
+  background: var(--hover);
+}
+.fi-action:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.fi-action-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fi-action-plus {
+  display: none;
+  color: var(--text3);
+}
+.fi-action:hover .fi-action-plus {
+  display: inline-flex;
+}
+
+/* ---------- Step settings ---------- */
+
+.fi-settings {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  padding: 16px;
+}
+.fi-settings-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.fi-settings-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.fi-settings-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.fi-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  min-width: 0;
+}
+.fi-field > .m-dropdown {
+  align-self: flex-start;
+}
+.fi-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: left;
+}
+.fi-extras {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fi-retry {
+  gap: 5px;
+}
+.fi-pauses {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.fi-pauses > .fi-field {
+  flex: 1 1 0;
+}
+.fi-unknown {
+  padding: 16px;
+}
+.fi-code .m-editor-text {
+  font-size: var(--font-callout);
+}
+
+.fi-scrapecard {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--sunken);
+}
+.fi-scrapegrid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 10px;
+  row-gap: 5px;
+}
+.fi-scrapegrid-row {
+  display: contents;
+}
+.fi-scrapegrid-value {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Fields ---------- */
+
+.fi-iconmenu.m-btn {
+  width: 24px;
+  height: 28px;
+  justify-content: center;
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text2);
+}
+.fi-iconmenu.m-btn:hover:enabled {
+  color: var(--text);
+}
+.fi-vartext {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.fi-vartext-long .m-editor {
+  min-height: 0;
+}
+
+.fi-target {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+.fi-target-picture {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--sunken);
+}
+
+.fi-cond {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+.fi-cond-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 9px;
+  border-radius: 9px;
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.fi-pairs {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  min-width: 0;
+}
+.fi-pair-key {
+  width: 104px;
+  flex: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fi-path {
+  font-size: var(--font-callout);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}

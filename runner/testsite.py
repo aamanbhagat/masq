@@ -1,0 +1,330 @@
+"""A small local website for testing flows end to end: a login form, a list with paging and late content,
+tabs, dialogs, downloads, uploads, a frame, shadow DOM, an overlay. It records whether the input it got
+was real (`isTrusted`) so tests can assert on what a site would see."""
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+STYLE = """<style>body{font:15px/1.5 -apple-system,Arial,sans-serif;margin:24px;max-width:860px}input,select,button,textarea{font:inherit;padding:6px 10px;margin:4px 0}
+label{display:block;margin-top:10px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px 12px}.row{margin:14px 0}
+#cover{position:fixed;inset:0;background:rgba(0,0,0,.5);display:grid;place-items:center;color:#fff;font-size:22px}
+nav.menu{position:relative;display:inline-block}nav.menu .sub{display:none;position:absolute;top:100%;left:0;background:#fff;border:1px solid #999;width:160px}
+nav.menu:hover .sub{display:block}nav.menu .sub a{display:block;padding:8px 12px}
+#box{width:120px;height:60px;background:#dde;display:grid;place-items:center;user-select:none;touch-action:none;position:relative}
+#bin{width:200px;height:110px;border:2px dashed #393;display:grid;place-items:center;margin-left:320px}</style>
+<script>window.seen = []; window.pageOnly = 42; const note = (k, e) => { window.seen.push(k + ':' + (e.isTrusted ? 'real' : 'fake')); const el = document.getElementById('seen'); if (el) el.textContent = window.seen.join(' '); };
+for (const t of ['click','input','change','keydown','wheel','pointermove']) addEventListener(t, (e) => { if (t !== 'pointermove' && t !== 'wheel' && t !== 'keydown') note(t, e); else if (!e.isTrusted) note(t, e); }, true);</script>"""
+
+LOGIN = STYLE + """<title>Sign in - Test Shop</title><h1>Sign in</h1>
+<form id="f"><label for="email">Email</label><input id="email" name="email" type="email" placeholder="you@example.com">
+<label for="pw">Password</label><input id="pw" name="pw" type="password">
+<label for="country">Country</label><select id="country" name="country"><option value="">Choose…</option><option value="de">Germany</option><option value="in">India</option><option value="pt">Portugal</option><option value="es">Spain</option></select>
+<div class="row"><input id="remember" type="checkbox"><label for="remember" style="display:inline">Remember me</label></div>
+<button id="go" type="submit">Sign in</button> <span id="err" role="alert"></span></form><pre id="seen"></pre>
+<script>document.getElementById('f').addEventListener('submit', (e) => { e.preventDefault();
+  const v = (id) => document.getElementById(id).value;
+  if (!v('email').includes('@') || v('pw').length < 4) { document.getElementById('err').textContent = 'Check your email and password.'; return; }
+  localStorage.setItem('user', v('email'));
+  setTimeout(() => { location.href = '/shop?user=' + encodeURIComponent(v('email')) + '&country=' + v('country') + '&remember=' + (document.getElementById('remember').checked ? 1 : 0) + '&input=' + encodeURIComponent(window.seen.join(' ')); }, 250); });</script>"""
+
+SHOP = STYLE + """<title>Shop - Test Shop</title><h1>Welcome, <span id="who"></span></h1>
+<p>Country: <b id="where"></b> · Remembered: <b id="rem"></b></p><p id="how" hidden></p>
+<div class="row"><label for="q">Search</label><input id="q" type="text" placeholder="Search products"> <span id="found"></span></div>
+<table id="items"><thead><tr><th>Product</th><th>Price</th><th></th></tr></thead><tbody></tbody></table>
+<div class="row"><button id="more">Load more</button> <a id="next" href="#">Next page</a> <span id="page">Page 1</span></div>
+<div class="row">Basket: <b id="basket">0</b> items, total <b id="total">0</b></div>
+<div class="row"><a id="terms" href="/terms" target="_blank">Terms (opens a tab)</a> · <a id="report" href="/download/report.csv" download>Download report</a>
+ · <button id="ask">Empty basket</button> · <button id="name">Rename</button> <span id="answer"></span></div>
+<div class="row"><nav class="menu" id="menu"><button type="button">Account</button><div class="sub"><a href="#" id="orders">Orders</a><a href="#" id="logout">Sign out</a></div></nav> <span id="picked"></span></div>
+<div class="row"><input id="file" type="file"> <button id="pick">Choose a file…</button><input id="hidden-file" type="file" hidden> <span id="filename"></span></div>
+<div class="row"><div id="box">Drag me</div><div id="bin">Drop here</div> <span id="dropped"></span></div>
+<div class="row"><button id="late-btn">Show details later</button> <span id="late"></span> <button id="covered-btn">Covered for a moment</button> <span id="covered-out"></span></div>
+<div class="row"><iframe id="pay" name="pay" src="/frame" width="420" height="90"></iframe></div>
+<div class="row"><shop-badge id="badge"></shop-badge> <span id="badge-out"></span></div>
+<div class="row"><button id="api">Check stock</button> <span id="stock"></span> <textarea id="note" placeholder="Leave a note"></textarea></div>
+<pre id="seen"></pre><div style="height:1400px"></div><button id="deep">Far down button</button> <span id="deep-out"></span><div style="height:200px"></div>
+<script>
+const qs = new URLSearchParams(location.search); const $ = (s) => document.querySelector(s);
+$('#who').textContent = qs.get('user') || 'guest'; $('#where').textContent = qs.get('country') || '-'; $('#rem').textContent = qs.get('remember') === '1' ? 'yes' : 'no';
+if (qs.get('input')) { $('#how').hidden = false; $('#how').textContent = qs.get('input'); }
+const all = [['Lamp', 30], ['Desk', 120], ['Chair', 85], ['Rug', 45], ['Shelf', 60], ['Clock', 25], ['Vase', 18], ['Mirror', 70], ['Stool', 35]];
+let shown = 3, page = 1, basket = 0, total = 0;
+const draw = () => { const f = $('#q').value.toLowerCase(); const rows = all.slice((page - 1) * 3, (page - 1) * 3 + shown).filter(([n]) => n.toLowerCase().includes(f));
+  $('#items tbody').innerHTML = rows.map(([n, p]) => `<tr class="item"><td class="name">${n}</td><td class="price" data-price="${p}">$${p}</td><td><button class="add" data-name="${n}" data-price="${p}">Add ${n}</button></td></tr>`).join('');
+  $('#found').textContent = rows.length + ' shown'; $('#page').textContent = 'Page ' + page; $('#next').hidden = page >= 3; };
+draw(); $('#q').addEventListener('input', draw);
+$('#items').addEventListener('click', (e) => { if (e.target.classList.contains('add')) { basket++; total += +e.target.dataset.price; $('#basket').textContent = basket; $('#total').textContent = total; e.target.disabled = true; e.target.textContent = 'Added'; } });
+$('#more').addEventListener('click', () => { $('#more').disabled = true; setTimeout(() => { shown = 6; draw(); $('#more').disabled = false; }, 700); });
+$('#next').addEventListener('click', (e) => { e.preventDefault(); page++; shown = 3; draw(); });
+$('#ask').addEventListener('click', () => { $('#answer').textContent = confirm('Empty the basket?') ? 'emptied' : 'kept'; });
+$('#name').addEventListener('click', () => { $('#answer').textContent = 'named ' + prompt('New name?', ''); });
+for (const id of ['orders', 'logout']) $('#' + id).addEventListener('click', (e) => { e.preventDefault(); $('#picked').textContent = 'picked ' + id; });
+$('#file').addEventListener('change', (e) => { $('#filename').textContent = 'got ' + [...e.target.files].map((f) => f.name + ':' + f.size).join(','); });
+$('#pick').addEventListener('click', () => $('#hidden-file').click());
+$('#hidden-file').addEventListener('change', (e) => { $('#filename').textContent = 'chose ' + e.target.files[0].name; });
+let on = false, ox = 0, oy = 0; const box = $('#box');
+box.addEventListener('pointerdown', (e) => { on = true; ox = e.clientX; oy = e.clientY; box.setPointerCapture(e.pointerId); });
+box.addEventListener('pointermove', (e) => { if (on) { box.style.left = (e.clientX - ox) + 'px'; box.style.top = (e.clientY - oy) + 'px'; } });
+box.addEventListener('pointerup', () => { on = false; const b = $('#bin').getBoundingClientRect(), c = box.getBoundingClientRect(); const mx = c.left + c.width / 2, my = c.top + c.height / 2;
+  $('#dropped').textContent = mx > b.left && mx < b.right && my > b.top && my < b.bottom ? 'dropped in the bin' : 'missed'; });
+$('#late-btn').addEventListener('click', () => setTimeout(() => { $('#late').innerHTML = '<b id="details">Details: 3 in stock</b>'; }, 900));
+$('#covered-btn').addEventListener('click', () => { $('#covered-out').textContent = 'pressed'; });
+if (qs.get('cover')) { const c = document.createElement('div'); c.id = 'cover'; c.textContent = 'Loading…'; document.body.appendChild(c); setTimeout(() => c.remove(), +qs.get('cover')); }
+customElements.define('shop-badge', class extends HTMLElement { connectedCallback() { const r = this.attachShadow({ mode: 'open' }); r.innerHTML = '<button id="inner" part="b">Badge button</button>';
+  r.querySelector('button').addEventListener('click', (e) => { document.querySelector('#badge-out').textContent = 'badge ' + (e.isTrusted ? 'real' : 'fake'); }); } });
+$('#api').addEventListener('click', async () => { const r = await fetch('/api/stock?item=lamp'); const j = await r.json(); $('#stock').textContent = 'stock ' + j.count; });
+$('#deep').addEventListener('click', () => { $('#deep-out').textContent = 'reached'; });
+addEventListener('message', (e) => { if (e.data && e.data.paid) $('#badge-out').textContent = 'paid ' + e.data.paid; });
+</script>"""
+
+FRAME = STYLE + """<title>Pay frame</title><input id="card" placeholder="Card number"> <button id="pay-btn">Pay now</button> <span id="paid"></span>
+<script>document.getElementById('pay-btn').addEventListener('click', (e) => { document.getElementById('paid').textContent = 'paid ' + (e.isTrusted ? 'real' : 'fake') + ' ' + document.getElementById('card').value; parent.postMessage({ paid: document.getElementById('card').value }, '*'); });</script>"""
+
+TERMS = STYLE + "<title>Terms - Test Shop</title><h1>Terms</h1><p id='body'>These are the terms.</p>"
+LONG = STYLE + "<title>Long page</title><h1>Feed</h1><div id='feed'></div><script>let n = 0; const add = () => { for (let i = 0; i < 6; i++) { const p = document.createElement('p'); p.className = 'post'; p.style.height = '160px'; p.textContent = 'Post ' + (++n); if (n === 20) p.id = 'twenty'; document.getElementById('feed').appendChild(p); } };" \
+       "add(); add(); addEventListener('scroll', () => { if (innerHeight + scrollY > document.documentElement.scrollHeight - 300 && n < 30) add(); });</script>"
+# A page of a set height (?h=), which counts the wheel steps it gets while already at its bottom.
+TALL = STYLE + """<title>Tall page</title><h1>Tall</h1><div id="fill"></div><p id="foot">The end</p><p>Wheel steps at the bottom: <b id="extra">0</b></p>
+<script>document.getElementById('fill').style.height = (new URLSearchParams(location.search).get('h') || 2600) + 'px';
+addEventListener('wheel', () => { if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) document.getElementById('extra').textContent = +document.getElementById('extra').textContent + 1; }, true);</script>"""
+# A feed that loads six more posts a while after its bottom is reached, up to ?max= posts (without it, for ever).
+FEED = STYLE + """<title>Feed</title><h1>Feed</h1><div id="feed"></div>
+<script>let n = 0, busy = false; const max = +(new URLSearchParams(location.search).get('max') || 1e9);
+const add = () => { for (let i = 0; i < 6; i++) { const p = document.createElement('p'); p.className = 'post'; p.style.height = '160px'; p.textContent = 'Post ' + (++n); document.getElementById('feed').appendChild(p); } };
+add(); add();
+addEventListener('scroll', () => { if (!busy && n < max && innerHeight + scrollY >= document.documentElement.scrollHeight - 2) { busy = true; setTimeout(() => { add(); busy = false; }, 1500); } });</script>"""
+# Pages for the Browse step. What a visitor must never set off (an ad, a form, a basket) reports itself to the server.
+_WORDS = ("A lamp turns electric current into light, and the way it does so has changed more than once since the first carbon filament glowed in a glass bulb. "
+          "Early lamps wasted most of their energy as heat, which is why a room lit by them was warm in winter and unpleasant in summer. "
+          "Later designs passed current through a gas, or through a small chip of semiconductor, and gave far more light for the same power. ")
+_PIC = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='260'%3E%3Crect width='100%25' height='100%25' fill='%23cde'/%3E%3C/svg%3E"
+_WATCH = """<pre id="log"></pre><script>
+const log = (t) => { document.getElementById('log').textContent += t + ' '; if (/^[A-Z]+$/.test(t)) navigator.sendBeacon('/hit/' + t); };
+document.addEventListener('selectionchange', () => { const s = String(getSelection()).trim(); if (s.length > 1) log('select:' + s.split(/\\s+/).length); });
+addEventListener('contextmenu', (e) => log('menu:' + (e.isTrusted ? 'real' : 'fake') + ':' + (e.defaultPrevented ? 'shut' : 'open')), true);
+addEventListener('click', (e) => log('click:' + e.target.localName), true);
+let moves = 0, far = 0; addEventListener('pointermove', (e) => { if (e.isTrusted) document.body.dataset.moves = ++moves; }, true);
+addEventListener('scroll', () => { far = Math.max(far, scrollY); document.body.dataset.far = Math.round(far); });
+for (const a of document.querySelectorAll('.ad a, ins a, .sponsored a')) a.addEventListener('click', () => log('AD'));
+for (const f of document.querySelectorAll('form')) f.addEventListener('submit', () => log('SUBMIT'));
+for (const c of document.querySelectorAll('.buy')) c.addEventListener('click', () => log('CART'));
+</script>"""
+ARTICLE = STYLE + f"""<title>How lamps work - Test Blog</title>
+<header><nav><a href="/long">Feed</a> · <a id="login" href="/login">Sign in</a> · <a href="/cart">Cart</a></nav></header>
+<main><article><h1>How lamps work</h1><p>{_WORDS}</p><p>{_WORDS}</p>
+<div class="ad"><a id="ad-link" href="/ad-click?from=box">Sponsored: the best lamp deals today, right here</a></div>
+<p>{_WORDS} More is in <a id="related" href="/terms">the terms of the shop</a> and on <a id="away" href="https://example.org/elsewhere">another site</a>.</p>
+<img id="pic" alt="A lamp" width="420" height="260" src="{_PIC}">
+<details id="more"><summary>Read more about bulbs</summary><p>{_WORDS}</p></details>
+<p>{_WORDS}</p><p>{_WORDS}</p>
+<ins class="adsbygoogle" style="display:block;width:300px;height:120px;background:#eee"><a href="/ad-click?from=ins">Advertisement for lamps</a></ins>
+<form id="news" action="/subscribe" method="post"><input type="email" name="email" placeholder="Email"> <button type="submit">Subscribe</button></form>
+<button class="buy" type="button">Add to cart</button>
+<p>{_WORDS}</p><p>{_WORDS}</p><p>{_WORDS}</p></article></main>
+<script>addEventListener('DOMContentLoaded', () => {{ document.getElementById('more').addEventListener('toggle', () => log('toggle')); }});</script>""" + _WATCH
+CALC = STYLE + """<title>Loan calculator - Test Tools</title><h1>Loan calculator</h1>
+<div id="calc"><label for="amount">Amount</label><input id="amount" type="number" min="1000" max="100000" step="500" value="10000">
+<label for="rate">Rate (%)</label><input id="rate" type="text" inputmode="decimal" value="7.5">
+<label for="years">Years: <b id="yv">10</b></label><input id="years" type="range" min="1" max="30" value="10" style="width:320px">
+<div class="row"><button id="go" type="button">Calculate</button> Total: <b id="result">-</b></div></div>
+<h2>Basket</h2><label for="qty">Quantity</label><input id="qty" name="qty" type="number" value="1">
+<form id="contact" action="/contact" method="post"><h2>Contact us</h2><input id="mail" name="email" type="email" placeholder="Email">
+<input id="age" name="age" type="number" placeholder="Age"><textarea id="msg" name="msg"></textarea> <button type="submit">Send</button></form>
+<script>const v = (id) => document.getElementById(id).value;
+document.getElementById('years').addEventListener('input', () => { document.getElementById('yv').textContent = v('years'); });
+document.getElementById('go').addEventListener('click', (e) => { document.getElementById('result').textContent = Math.round(v('amount') * (1 + v('rate') / 100 * v('years')));
+  log('calc:' + v('amount') + ':' + v('rate') + ':' + v('years') + ':' + (e.isTrusted ? 'real' : 'fake')); });</script>""" + _WATCH
+STORE = STYLE + """<title>Store - Test Shop</title><header><nav><a href="/cart">Cart (0)</a> · <a href="/checkout">Checkout</a> · <a href="/login">Sign in</a></nav></header>
+<main><h1>Lamps</h1><div style="display:grid;grid-template-columns:repeat(3,240px);gap:18px">""" + "".join(
+    f'<div class="product"><a class="card" href="/product?id={i}"><img alt="Lamp {i}" width="200" height="140" src="{_PIC}"><br>Lamp {i}</a><br><button class="buy" type="button">Add to cart</button></div>' for i in range(1, 7)) + f"""
+<div class="product sponsored"><a href="/ad-click?from=store"><img alt="Sponsored" width="200" height="140" src="{_PIC}"><br>Sponsored lamp</a></div></div>
+<p>{_WORDS}</p><p>{_WORDS}</p></main>""" + _WATCH
+PRODUCT = STYLE + f"""<title>Lamp - Test Shop</title><main><h1>A lamp</h1><img id="main" alt="The lamp" width="420" height="300" src="{_PIC}">
+<div>{''.join(f'<img class="thumb" alt="View {i}" width="140" height="100" src="{_PIC}"> ' for i in range(1, 4))}</div>
+<p>{_WORDS}</p><p>{_WORDS}</p><button class="buy" type="button">Buy now</button> <a href="/store">Back to the store</a> · <a href="/checkout">Checkout</a></main>""" + _WATCH
+# A page whose cookie banner shows a moment after it does.
+CONSENT = STYLE + """<title>News - Test Site</title><h1>News</h1><p>Some text to read.</p><p id="state">undecided</p>
+<script>setTimeout(() => { const d = document.createElement('div'); d.id = 'cookie-banner'; d.className = 'cookie-consent';
+  d.style.cssText = 'position:fixed;left:0;right:0;bottom:0;padding:16px;background:#223;color:#fff';
+  d.innerHTML = 'We use cookies. <button id="no">Reject all</button> <button id="settings">Settings</button> <button id="yes">Accept all</button>';
+  d.addEventListener('click', (e) => { if (e.target.id) { document.getElementById('state').textContent = (e.target.id === 'yes' ? 'accepted ' : 'other ') + (e.isTrusted ? 'real' : 'fake'); d.remove(); } });
+  document.body.appendChild(d); }, 600);</script>"""
+CHECK = "<title>Just a moment...</title><h1>Checking your browser</h1><script>setTimeout(() => { document.title = 'Passed'; document.querySelector('h1').textContent = 'Welcome back'; }, 600);</script>"
+
+# A shop listing over three pages (Next link), each card leading to the item's own page; an endless list; robots.txt.
+_PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000" "1f15c4890000000d49444154789c6360f8cf00000301010018dd8db40000000049454e44ae426082")
+_NAMES = ["Lamp", "Desk", "Chair", "Shelf", "Rug", "Clock", "Mirror", "Vase", "Stool"]
+
+
+def catalog_page(n: int) -> str:
+    cards = "".join(f'''<li class="card product-x9f3k2"><a class="title" href="/item/{i}"><h3>{_NAMES[i - 1]}</h3></a><img src="/img/{i}.png" alt="{_NAMES[i - 1]}">
+<span class="price">{"$1,{:03d}.50".format(i * 10) if i % 2 else f"€{i * 7},99"}</span><span class="tag">{"sale" if i % 3 == 0 else ""}</span></li>''' for i in range(n * 3 - 2, n * 3 + 1))
+    nav = f'<a id="next" class="next" href="/catalog?page={n + 1}">Next</a>' if n < 3 else '<span id="next" class="next disabled" aria-disabled="true">Next</span>'
+    return STYLE + f"""<title>Catalog page {n} - Test Shop</title><meta name="description" content="Every product, page {n}.">
+<header><nav><a href="/">Home</a> <a href="/private/admin">Admin</a></nav></header><main><h1>Catalog</h1><ul id="grid">{cards}</ul>{nav}</main>"""
+
+
+def item_page(i: int) -> str:
+    name = _NAMES[(i - 1) % len(_NAMES)]
+    return STYLE + f"""<title>{name} - Test Shop</title><meta name="description" content="A fine {name.lower()}."><meta property="og:image" content="/img/{i}.png">
+<script type="application/ld+json">{{"@type": "Product", "name": "{name}", "sku": "SKU-{i}"}}</script>
+<main><article><h1>{name}</h1><p class="about">Made by hand. Write to <a href="mailto:shop{i}@example.com">shop{i}@example.com</a> or call +1 415 555 01{i:02d}.</p>
+<table class="specs"><tr><th>Weight</th><td>{i} kg</td></tr><tr><th>Stock</th><td id="stock">{i * 4}</td></tr></table><p><a href="/catalog?page=1">Back to the catalog</a></p></article></main>"""
+
+
+ENDLESS = STYLE + """<title>Endless</title><h1>Endless</h1><div id="list"></div><button id="more">Load more</button>
+<script>let n = 0; const add = () => { for (let i = 0; i < 10 && n < 30; i++) { const d = document.createElement('div'); d.className = 'post'; d.style.height = '90px'; d.innerHTML = '<b class="t">Post ' + (++n) + '</b>'; document.getElementById('list').appendChild(d); }
+  if (n >= 30) document.getElementById('more').remove(); }; add(); document.getElementById('more').addEventListener('click', () => setTimeout(add, 300));</script>"""
+ROBOTS = "User-agent: *\nDisallow: /private\n"
+
+# Click and hold: a hold-to-confirm button (looks pressed at once, says Confirmed after 1.2 s held), a plain button
+# and a pad at a fixed place. #log lists each press with its click count and each release with how long it was held.
+HOLD = STYLE + """<title>Hold - Test Site</title><h1>Hold</h1><button id="confirm">Hold to confirm</button> <button id="plain">Hold me</button>
+<div id="pad" style="position:fixed;left:400px;top:300px;width:160px;height:90px;background:#ddd">Pad</div><p id="log"></p>
+<script>const log = [], put = () => { document.querySelector('#log').textContent = log.join(' '); }; let downAt = 0, timer = null;
+for (const el of document.querySelectorAll('button, #pad')) {
+  el.addEventListener('mousedown', (e) => { downAt = performance.now(); log.push(el.id + ':down' + e.detail + (e.isTrusted ? '' : ':fake')); put();
+    if (el.id === 'confirm') { el.classList.add('pressing'); timer = setTimeout(() => { el.textContent = 'Confirmed'; }, 1200); } });
+  el.addEventListener('mouseup', (e) => { log.push(el.id + ':up' + e.detail + ':' + Math.round(performance.now() - downAt)); clearTimeout(timer); el.classList.remove('pressing'); put(); });
+  el.addEventListener('dblclick', () => { log.push(el.id + ':dbl'); put(); }); }</script>"""
+# The same page behind a "Press & Hold" bot check box that goes away by itself after 0.6 s (the person dealt with it).
+PX_HOLD = HOLD + """<div id="px-captcha"><button>Press &amp; Hold</button></div><script>setTimeout(() => document.querySelector('#px-captcha').remove(), 600);</script>"""
+
+# Pictures: three badges that look the same (b1, b2 in the top row, b3 below) and a green one (b4); nothing names
+# them for a locator to find. #log lists each mouse event per badge, a click with where on the badge it landed.
+PICS = STYLE + """<title>Pictures - Test Site</title><style>.badge{position:absolute;width:110px;height:44px;border-radius:9px;background:#5b67f1;color:#fff;
+font:bold 17px/44px Arial,sans-serif;text-align:center;user-select:none}.badge i{position:absolute;left:8px;top:8px;width:10px;height:28px;background:#ffd24a;border-radius:3px}
+.badge.green{background:#1fa97a}</style><h1>Pictures</h1>
+<div class="badge" id="b1" style="left:60px;top:140px"><i></i>GO</div><div class="badge" id="b2" style="left:360px;top:146px"><i></i>GO</div>
+<div class="badge" id="b3" style="left:60px;top:330px"><i></i>GO</div><div class="badge green" id="b4" style="left:360px;top:330px"><i></i>GO</div>
+<p id="log" style="position:absolute;top:420px"></p>
+<script>const log = [], put = () => { document.querySelector('#log').textContent = log.join(' '); }; let downAt = 0;
+for (const el of document.querySelectorAll('.badge')) {
+  for (const ev of ['mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'mouseover']) el.addEventListener(ev, (e) => {
+    if (ev === 'contextmenu') e.preventDefault();
+    if (ev === 'mousedown') downAt = performance.now();
+    const at = ev === 'click' ? '@' + (e.offsetX / el.offsetWidth).toFixed(2) + ',' + (e.offsetY / el.offsetHeight).toFixed(2) : ev === 'mouseup' ? ':' + Math.round(performance.now() - downAt) : '';
+    if (ev !== 'mouseover' || log[log.length - 1] !== el.id + ':mouseover') log.push(el.id + ':' + ev + at + (e.isTrusted ? '' : ':fake')); put(); }); }</script>"""
+
+# Every way a page can move by itself or after a press, for the recorders to tell apart (test_adaptive.py).
+NAV = STYLE + """<title>Moves - Test Site</title><h1>Moves</h1><p><a id="link" href="/terms">Terms by link</a> · <a id="frag" href="#part">Down by link</a>
+ · <a id="pop" href="/terms" target="_blank">Terms in a new tab</a></p>
+<form id="gf" action="/terms"><input id="q" name="q" aria-label="Search"> <button id="gsub">Search</button></form>
+<p><button id="js" onclick="location.href='/terms'">Terms by script</button> <button id="soon" onclick="setTimeout(() => { location.href = '/terms'; }, 5000)">Terms in 5 seconds</button>
+ <button id="push" onclick="history.pushState({}, '', '/nav?tab=2')">Next tab</button> <button id="replace" onclick="history.replaceState({}, '', location.pathname + '?x=' + Math.random().toString(16).slice(2))">Rewrite</button>
+ <button id="hback" onclick="history.back()">Back by script</button> <button id="reload" onclick="location.reload()">Reload by script</button></p>
+<input id="live" aria-label="Live search" oninput="history.replaceState({}, '', '/nav?live=' + encodeURIComponent(this.value))"><p id="part">Part</p>"""
+REFRESH = STYLE + "<title>Refresh - Test Site</title><meta http-equiv='refresh' content='1;url=/terms'><h1>Moving on</h1>"
+# A bot-check stand-in shaped like Cloudflare's: a 403 page that rewrites its address with one token, moves on with another
+# that sets the pass cookie, and the real page then takes the token back out. Its title is not a bot-check title on purpose:
+# a run would stop on one for the person (World.landed).
+GUARD_CHECK = STYLE + """<title>One moment - Test Site</title><h1>Checking</h1><script>const t = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
+history.replaceState(null, '', '/guard?__cf_chl_rt_tk=' + t()); setTimeout(() => { location.href = '/guard?__cf_chl_tk=' + t(); }, 300);</script>"""
+GUARD = STYLE + """<title>Guarded - Test Site</title><h1>Past the check</h1><button id="enter">Enter</button> <span id="entered"></span>
+<script>if (location.search.includes('__cf_chl')) history.replaceState(null, '', '/guard');
+document.getElementById('enter').onclick = () => { document.getElementById('entered').textContent = 'in'; };</script>"""
+
+
+def vary_page(n: int) -> str:
+    """Rows that look alike, with made-up ids and classes and a new order on each load (`n`), a counter in a button, and
+    a field whose id is half made up. The press says which row it was in."""
+    import secrets
+    names = ["Lamp", "Desk", "Chair"]
+    names = names[n % 3:] + names[:n % 3]
+    tag = lambda: secrets.token_hex(4)
+    field = "email-" + tag()
+    rows ="".join(f'<tr class="css-{tag()}"><td>{nm}</td><td>{10 * (i + 3)} EUR</td><td><button id="b-{tag()}{i}" class="sc-{tag()}" onclick="pick(\'{nm}\')">Add to cart</button></td></tr>'
+                   for i, nm in enumerate(names))
+    return STYLE + f"""<title>Rows - Test Site</title><h1>Rows</h1><button id="c{tag()}" onclick="pick('cart')">Cart ({n % 7 + 1})</button>
+<label for="{field}">Email</label><input id="{field}" name="email" type="email">
+<table class="t-{tag()}">{rows}</table><p>Picked: <b id="picked"></b></p><script>const pick = (s) => {{ document.getElementById('picked').textContent = s; }};</script>"""
+
+
+# What a recorder has to get right: a name drawn in capitals, a password shown as text, a field with suggestions,
+# a button that sends a code, a dialog that isn't about cookies and one that is, look-alikes at the top of a shadow
+# tree, a frame with no address of its own.
+REC = STYLE + """<title>Recorder - Test Site</title><h1>Recorder</h1>
+<button id="caps" style="text-transform:uppercase">Save draft</button> <span id="count">0</span>
+<div class="row"><input id="secret" type="password" aria-label="Secret"> <button id="eye" type="button">Show</button></div>
+<div class="row"><input id="city" type="text" placeholder="City"></div>
+<div class="row"><input id="send" type="submit" value="Send verification code"></div>
+<div role="dialog" id="confirm"><p>Delete this draft?</p><button id="yes">OK</button></div>
+<div role="dialog" id="notice"><p>We use cookies to remember your basket.</p><button id="fine">OK</button></div>
+<div id="host" class="row"></div>
+<iframe id="inner" srcdoc="<button id='in'>Inside</button>" style="width:200px;height:60px"></iframe>
+<script>document.getElementById('caps').onclick = () => { const c = document.getElementById('count'); c.textContent = +c.textContent + 1; };
+document.getElementById('eye').onclick = () => { const p = document.getElementById('secret'); p.type = p.type === 'password' ? 'text' : 'password'; };
+document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>One</button> <button>Two</button>';</script>"""
+
+PAGES = {"/": LOGIN, "/rec": REC, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT}
+
+
+def serve() -> tuple[ThreadingHTTPServer, int]:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_a) -> None:
+            pass
+
+        def send(self, body: bytes, kind: str, status: int = 200, extra: dict | None = None) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            u = urlparse(self.path)
+            self.server.hits.append(u.path)
+            if u.path in PAGES:
+                self.send(("<!doctype html><meta charset=utf-8>" + PAGES[u.path]).encode(), "text/html; charset=utf-8")
+            elif u.path == "/catalog":
+                n = int((parse_qs(u.query).get("page") or ["1"])[0])
+                self.send(("<!doctype html><meta charset=utf-8>" + catalog_page(n)).encode(), "text/html; charset=utf-8")
+            elif u.path.startswith("/item/"):
+                self.send(("<!doctype html><meta charset=utf-8>" + item_page(int(u.path.rsplit("/", 1)[1]))).encode(), "text/html; charset=utf-8")
+            elif u.path == "/endless":
+                self.send(("<!doctype html><meta charset=utf-8>" + ENDLESS).encode(), "text/html; charset=utf-8")
+            elif u.path == "/hop":
+                import secrets
+                self.send(b"", "text/plain", 302, extra={"Location": "/terms?sid=" + secrets.token_hex(12)})
+            elif u.path == "/guard":
+                passed = "passed=1" in (self.headers.get("Cookie") or "")
+                if "__cf_chl_tk=" in u.query:
+                    self.send(("<!doctype html><meta charset=utf-8>" + GUARD).encode(), "text/html; charset=utf-8", extra={"Set-Cookie": "passed=1; Path=/"})
+                elif passed:
+                    self.send(("<!doctype html><meta charset=utf-8>" + GUARD).encode(), "text/html; charset=utf-8")
+                else:
+                    self.send(("<!doctype html><meta charset=utf-8>" + GUARD_CHECK).encode(), "text/html; charset=utf-8", 403)
+            elif u.path == "/vary":
+                self.server.loads = getattr(self.server, "loads", 0) + 1
+                self.send(("<!doctype html><meta charset=utf-8>" + vary_page(self.server.loads)).encode(), "text/html; charset=utf-8")
+            elif u.path == "/robots.txt":
+                self.send(ROBOTS.encode(), "text/plain")
+            elif u.path.startswith("/img/"):
+                self.send(_PNG, "image/png")
+            elif u.path == "/api/stock":
+                self.send(json.dumps({"item": parse_qs(u.query).get("item", [""])[0], "count": 7, "tags": ["new", "sale"]}).encode(), "application/json")
+            elif u.path == "/api/echo":
+                self.send(json.dumps({"method": "GET", "agent": self.headers.get("User-Agent"), "x": self.headers.get("X-Test"), "q": parse_qs(u.query)}).encode(), "application/json")
+            elif u.path == "/download/report.csv":
+                self.send(b"name,price\nLamp,30\nDesk,120\n", "text/csv", extra={"Content-Disposition": 'attachment; filename="report.csv"'})
+            else:
+                self.send(b"not found", "text/plain", 404)
+
+        def do_POST(self) -> None:
+            self.server.hits.append(urlparse(self.path).path)
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            try:
+                got = json.loads(body)
+            except ValueError:
+                got = body.decode("utf-8", "replace")
+            self.send(json.dumps({"method": "POST", "got": got, "x": self.headers.get("X-Test")}).encode(), "application/json", 201)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.hits = []                         # every path asked for, so a test can say where a flow went
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.server_address[1]

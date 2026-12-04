@@ -1,0 +1,455 @@
+/* ProfileList.swift: the profiles table, its bulk bar, the New Profile button. */
+
+.pl-page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.pl-title {
+  font-size: 19px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pl-count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-syncbar {
+  padding: 0 24px 12px;
+  flex: none;
+}
+
+.pl-fill {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pl-center {
+  align-items: center;
+  justify-content: center;
+}
+
+
+/* One line, cut in the middle. */
+.pl-mid {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  /* pre: a space where the text is split stays (a flex item's edge spaces are dropped otherwise). */
+  white-space: pre;
+  overflow: hidden;
+}
+.pl-mid-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pl-mid-tail {
+  flex: none;
+}
+
+/* ---------- Table ---------- */
+
+.pl-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.pl-table {
+  margin: 0 24px;
+  background: var(--surface);
+  border-radius: 11px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  overflow: clip;
+}
+.pl-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  height: 36px;
+  background: var(--sunken);
+  border-bottom: 1px solid var(--line);
+  border-radius: 11px 11px 0 0;
+  box-shadow: inset 1px 0 0 var(--line), inset -1px 0 0 var(--line), inset 0 1px 0 var(--line);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text2);
+}
+.pl-header > div {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+.pl-header > .pl-namecol {
+  flex: 1 1 0;
+}
+.pl-tickcell {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: none;
+}
+.pl-sortable {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--text2);
+}
+.pl-sortable-on {
+  color: var(--text);
+}
+
+.pl-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 56px;
+}
+.pl-row:hover {
+  background: var(--hover);
+}
+.pl-row-ticked,
+.pl-row-ticked:hover {
+  background: var(--accent-soft);
+  /* A pill's soft colour over the row's tint left its words too faint: here it sits on the plain surface. */
+  --pill-base: var(--surface);
+}
+.pl-row:not(.pl-row-last)::after {
+  content: "";
+  position: absolute;
+  left: 46px;
+  right: 1px;
+  bottom: 0;
+  height: 1px;
+  background: var(--line);
+}
+.pl-row > * {
+  flex: none;
+}
+
+.pl-namecol {
+  flex: 1 1 0 !important;
+  min-width: 0;
+  overflow: hidden;
+}
+.pl-namecell {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding-right: 12px;
+}
+.pl-namelines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pl-nameline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pl-name {
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pl-syncmark {
+  display: inline-flex;
+  flex: none;
+}
+.pl-subline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text2);
+}
+.pl-ellipsis {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pl-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.pl-group-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.pl-statuscell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+.pl-statusline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pl-progress {
+  font-size: 11px;
+  color: var(--text2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.pl-proxycell {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.pl-scheme {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--text2);
+  font-size: 10px;
+  font-weight: 600;
+}
+.pl-host {
+  font-size: 12px;
+}
+.pl-direct {
+  font-size: 12px;
+  color: var(--text3);
+}
+
+.pl-tagscell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+}
+.pl-tagscell > .m-tagchip {
+  flex: none;
+}
+.pl-moretags {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text2);
+}
+
+.pl-launched {
+  font-size: 12px;
+  color: var(--text2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pl-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.pl-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text2);
+}
+.pl-rowmore.m-btn-plain {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--text2);
+}
+.pl-rowmore.m-btn-plain:hover:enabled {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* ---------- New Profile ---------- */
+
+.pl-newprofile {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  border-radius: var(--corner);
+  background: var(--accent);
+  color: #fff;
+}
+/* Each half has the pill's corners on its own side (nothing is clipped, so the keyboard's ring shows whole). */
+.pl-newprofile-main {
+  border-radius: var(--corner) 0 0 var(--corner);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px 0 11px;
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.pl-newprofile-rule {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.28);
+}
+.pl-newprofile-more.m-btn-plain {
+  width: 28px;
+  height: 30px;
+  border-radius: 0 var(--corner) var(--corner) 0;
+  color: inherit;
+}
+.pl-newprofile-main:focus-visible,
+.pl-newprofile-more.m-btn-plain:focus-visible {
+  position: relative; /* over the other half */
+}
+.pl-newprofile-main:hover,
+.pl-newprofile-more.m-btn-plain:hover:enabled {
+  background: rgba(255, 255, 255, 0.1);
+}
+.pl-newprofile-main:active,
+.pl-newprofile-more.m-btn-plain:active:enabled {
+  opacity: 0.75;
+}
+
+/* ---------- Bulk bar ---------- */
+
+.pl-bulkwrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 22px;
+  padding: 0 16px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 2;
+}
+.pl-bulkmeasure {
+  position: absolute;
+  left: 0;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.pl-bulkmeasure-one {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: max-content;
+}
+.pl-bulkshown {
+  pointer-events: auto;
+  animation: pl-bulk-in 0.18s ease-out;
+}
+@keyframes pl-bulk-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+.pl-bulkbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: max-content;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--float);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1), 0 8px 18px rgba(0, 0, 0, 0.32);
+  color: #fff;
+  white-space: nowrap;
+  --icon-cutout: var(--float);
+}
+.pl-bulkcount {
+  padding: 0 8px 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.pl-barrule {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.pl-bulkbar .pl-barbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  height: 30px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--corner);
+  background: none;
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.pl-bulkbar .pl-barbtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+.pl-bulkbar .pl-barbtn:active {
+  opacity: 0.7;
+}
+.pl-bulkbar .pl-barbtn:disabled {
+  opacity: 0.4;
+}
+.pl-bulkbar .pl-barbtn-destructive {
+  color: #ff8a84;
+}

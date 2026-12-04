@@ -1,0 +1,363 @@
+// Port of MasqUI/SettingsView.swift. Settings is a page of the main window here (the sidebar's Settings row opens
+// it), not a window of its own: a top bar, the three parts, and the Save bar. Nothing is kept until Save is pressed.
+// The edits live in the app's model, so the Save shortcut and Revert reach them, and leaving the page, closing the
+// window or quitting asks (MainWindow shows that question).
+import { useEffect, useState } from "react";
+import { browserStateIsActive, engineName, type AppSettings, type Engine, type KeyStatus } from "../kit/models";
+import { maskKey, plural } from "../kit/format";
+import { platform } from "../native";
+import { useStore } from "../store";
+import {
+  Button, CopyButton, Disabled, Dropdown, Explained, FormPage, InlineNotice, Input, Panel, PanelRow, Paint, Pill, Row, SaveBar,
+  Segmented, Spacer, StackedField, Switch, TopBar,
+} from "../ui";
+import { useApp } from "./context";
+import "./SettingsView.css";
+import { ProgressView } from "../ui";
+
+type SettingsTab = "licenses" | "browsers" | "api";
+
+/** Where CloakBrowser's own tools keep a license key, as this system writes the path. */
+const keyFile = platform === "windows" ? "%USERPROFILE%\\.cloakbrowser\\license.key" : "~/.cloakbrowser/license.key";
+
+/** The part Settings opens on. Only the screens drawn for review (mock.ts) choose another. */
+let firstTab: SettingsTab = "licenses";
+export function openSettingsAt(tab: SettingsTab): void {
+  firstTab = tab;
+}
+
+/** Swift's `.capitalized`: each word with a capital first letter and the rest small. */
+function capitalized(s: string): string {
+  return s.replace(/\p{L}[\p{L}\p{N}']*/gu, (w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase());
+}
+
+export function SettingsView() {
+  useStore();
+  const model = useApp();
+  const [tab, setTab] = useState<SettingsTab>(firstTab);
+  useEffect(() => {
+    void model.loadSettings();
+  }, [model]);
+  const s = model.settingsDraft;
+
+  return (
+    <div className="m-settings">
+      <TopBar leading={<span className="m-settings-title">Settings</span>} />
+      {s ? (
+        <>
+          <div className="m-settings-tabs">
+            <Segmented
+              value={tab}
+              onChange={setTab}
+              width={400}
+              aria-label="Settings"
+              options={[
+                { value: "licenses", label: "Licenses" },
+                { value: "browsers", label: "Browsers" },
+                { value: "api", label: "Automation API" },
+              ]}
+            />
+          </div>
+          <div className="m-settings-page">
+            <FormPage>
+              {tab === "browsers" ? <BrowserSettings settings={s} /> : tab === "api" ? <APISettings settings={s} /> : <LicenseSettings settings={s} saved={model.settingsSaved} />}
+            </FormPage>
+          </div>
+          <SaveBar
+            text={model.settingsDirty ? "Unsaved changes" : "No unsaved changes"}
+            error={model.settingsError}
+            saving={model.savingSettings}
+            canSave={model.settingsDirty}
+            onRevert={() => model.revertSettings()}
+            onSave={() => void model.saveSettings()}
+          />
+        </>
+      ) : model.settingsError !== undefined ? (
+        <div className="m-settings-failed">
+          <InlineNotice tone="error" text={model.settingsError} />
+        </div>
+      ) : (
+        <div className="m-settings-loading">
+          <ProgressView size={16} label="Loading" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LicenseSettings({ settings, saved }: { settings: AppSettings; saved?: AppSettings }) {
+  const model = useApp();
+  const n = settings.license_keys.length, cc = settings.clearcote_keys.length;
+  return (
+    <>
+      <Panel
+        title="CloakBrowser keys"
+        note={
+          n > 0
+            ? `${plural(n, "key")}. Each open CloakBrowser profile uses one, so up to ${n} can run at the same time. AliasMode profiles need none.`
+            : "Add a CloakBrowser key to launch CloakBrowser profiles. Each open one uses one key. AliasMode profiles need none. Without a key here, Masq uses " + keyFile + " or the CLOAKBROWSER_LICENSE_KEY variable."
+        }
+      >
+        <KeyList
+          keys={settings.license_keys}
+          onChange={(keys) => (settings.license_keys = keys)}
+          savedKeys={saved?.license_keys ?? []}
+          licenses={model.info?.licenses ?? undefined}
+          prompt="Paste a key, or several at once"
+        />
+      </Panel>
+      <Panel
+        title="Clearcote keys"
+        note={
+          cc > 0
+            ? `${plural(cc, "key")}. Each open Clearcote profile takes a seat: one per free key, the plan's number on Pro. When a key is busy on another computer, the next one is used.`
+            : "Clearcote profiles need a key from clearcotelabs.com. A free key (sign in with GitHub) opens one Clearcote profile at a time; Pro opens up to 250."
+        }
+      >
+        <KeyList
+          keys={settings.clearcote_keys}
+          onChange={(keys) => (settings.clearcote_keys = keys)}
+          savedKeys={saved?.clearcote_keys ?? []}
+          licenses={model.info?.clearcote_licenses ?? undefined}
+          prompt="Paste a cc_lic_ key, or several at once"
+        />
+      </Panel>
+    </>
+  );
+}
+
+/** A pool of license keys: each admits one browser at a time (or its plan's seats, for Clearcote). Each key is a row
+ *  of the panel it is in, and the field to add more is the last. */
+function KeyList({ keys, onChange, savedKeys, licenses, prompt }: { keys: string[]; onChange: (keys: string[]) => void; savedKeys: string[]; licenses?: KeyStatus[]; prompt: string }) {
+  const model = useApp();
+  const [adding, setAdding] = useState("");
+  const [show, setShow] = useState(false);
+
+  // The profiles holding each key right now, by the key as the core masks it.
+  const holders: Record<string, string[]> = {};
+  for (const st of Object.values(model.statuses)) {
+    if (!browserStateIsActive(st.status) || !st.license_key) continue;
+    (holders[st.license_key] ??= []).push(model.profile(st.id)?.name ?? "a profile");
+  }
+
+  // Several keys pasted at once, separated by new lines, spaces or commas, are all added.
+  const add = () => {
+    const next = [...keys];
+    for (const key of adding.split(/[\s,;]+/).filter((k) => k !== "")) if (!next.includes(key)) next.push(key);
+    onChange(next);
+    setAdding("");
+  };
+
+  return (
+    <>
+      {keys.map((key, i) => {
+        const at = savedKeys.indexOf(key);
+        const lic = at >= 0 && licenses && at < licenses.length ? licenses[at] : undefined;
+        const holder = holders[maskKey(key)]?.join(", ");
+        const valid = lic?.valid ?? undefined;
+        const limit = lic?.limit ?? undefined;
+        const used = lic?.used ?? 0;
+        const status = holder !== undefined
+          ? `In use by ${holder}`
+          : valid === false
+            ? "Skipped"
+            : limit !== undefined && used >= limit
+              ? "In use elsewhere"
+              : "Available";
+        return (
+          <PanelRow key={key} className="m-key">
+            <span className="m-key-index">{i + 1}</span>
+            <span className="m-key-text mono selectable">{show ? key : maskKey(key)}</span>
+            <Spacer min={4} />
+            {valid !== undefined ? (
+              <Pill
+                text={valid ? capitalized(lic?.plan ?? "Valid") : "Invalid"}
+                color={valid ? Paint.good : Paint.bad}
+                fill={valid ? Paint.goodSoft : Paint.badSoft}
+              />
+            ) : (
+              <span className="m-key-note" title={lic?.reason ?? undefined}>
+                {at >= 0 ? "Not checked" : "Checked when saved"}
+              </span>
+            )}
+            {limit !== undefined && limit > 1 && (
+              <span className="m-key-note">
+                {used} of {limit} seats
+              </span>
+            )}
+            <span className="m-key-status" style={{ color: holder === undefined ? Paint.text2 : Paint.text }} title={holder}>
+              {status}
+            </span>
+            <Button
+              kind="icon"
+              icon="minus.circle"
+              aria-label={`Remove key ${i + 1}`}
+              title={`Remove key ${i + 1}`}
+              onClick={() => onChange(keys.filter((k) => k !== key))}
+            />
+          </PanelRow>
+        );
+      })}
+      <PanelRow className="m-key-add">
+        <Input
+          plain
+          mono
+          type={show ? "text" : "password"}
+          aria-label="Add license keys"
+          value={adding}
+          onChange={setAdding}
+          onCommit={add}
+          prompt={keys.length === 0 ? prompt : "Paste another key"}
+          style={{ flex: "1 1 auto", minWidth: 0 }}
+        />
+        <Button kind="icon" icon={show ? "eye.slash" : "eye"} title={show ? "Hide keys" : "Show keys"} aria-label={show ? "Hide keys" : "Show keys"} onClick={() => setShow(!show)} />
+        <Button small icon="plus" disabled={adding.trim() === ""} onClick={add}>
+          Add
+        </Button>
+      </PanelRow>
+    </>
+  );
+}
+KeyList.panelRows = true;
+
+const aliasEngines: Engine[] = ["aliasmode-chromium", "aliasmode-firefox"];
+
+function BrowserSettings({ settings }: { settings: AppSettings }) {
+  const model = useApp();
+  const info = model.info;
+  return (
+    <>
+      <Panel
+        title="Browser engines"
+        note="AliasMode engines are free and open source (github.com/aliasmode). Every browser, the CloakBrowser wrapper and the Clearcote SDK update themselves when Masq starts, and every download is checked against its published SHA-256."
+      >
+        {model.enginesError !== undefined && (
+          <InlineNotice tone="error" text={`Couldn't check which browsers are here: ${model.enginesError}`}>
+            <Button onClick={() => void model.loadEngines()}>Try Again</Button>
+          </InlineNotice>
+        )}
+        {aliasEngines.map((engine) => {
+          const e = model.engines[engine];
+          return (
+            <Row
+              key={engine}
+              label={
+                <>
+                  <span>
+                    {engineName(engine)}
+                    {"  "}
+                    <span style={{ color: Paint.text2 }}>{e?.version ?? ""}</span>
+                  </span>
+                  <span>
+                    {e === undefined
+                      ? model.enginesError !== undefined
+                        ? "Couldn't check"
+                        : "Checking…"
+                      : !e.supported
+                        ? "Not available for this computer"
+                        : e.installed
+                          ? "Installed"
+                          : `Not downloaded yet, ${Math.round(e.size / 1e6)} MB`}
+                  </span>
+                </>
+              }
+            >
+              {e?.installed === true ? (
+                <Pill text="Ready" color={Paint.good} fill={Paint.goodSoft} symbol="checkmark" />
+              ) : (
+                <Button icon="arrow.down.circle" disabled={e?.supported !== true || model.installing !== undefined} onClick={() => model.install(engine)}>
+                  {model.installing === engine ? "Downloading…" : "Download"}
+                </Button>
+              )}
+            </Row>
+          );
+        })}
+      </Panel>
+      <Panel
+        title="CloakBrowser"
+        footer={info?.binary_version ? `CloakBrowser ${info.binary_version}, wrapper ${info.wrapper_version ?? "unknown"}` : undefined}
+      >
+        <Row label={<Explained title="Release channel" hint="Preview gets new browser builds first." />}>
+          <Dropdown
+            title="Release channel"
+            value={settings.release_channel}
+            onChange={(v) => (settings.release_channel = v)}
+            current={settings.release_channel === "preview" ? "Preview" : "Stable"}
+            width={160}
+            options={[
+              { value: "stable", label: "Stable" },
+              { value: "preview", label: "Preview" },
+            ]}
+          />
+        </Row>
+        <StackedField title="Python interpreter" hint="Only used by development builds that run without the bundled runner.">
+          <Input aria-label="Python interpreter" mono value={settings.python_path} onChange={(v) => (settings.python_path = v)} />
+        </StackedField>
+      </Panel>
+    </>
+  );
+}
+
+/** A whole-number field (Swift's `TextField(value:format: .number.grouping(.never))`): what is typed counts once it
+ *  is a number; leaving the field with something else puts the number back. */
+function NumberField({ value, onChange, width, label, min, max }: { value: number; onChange: (n: number) => void; width: number; label: string; min: number; max: number }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const take = (t: string) => {
+    setText(t);
+    // Only a number that can be used: anything else is put back when the field is left.
+    const n = /^\s*\d+\s*$/.test(t) ? Number(t.trim()) : NaN;
+    if (n >= min && n <= max) onChange(n);
+  };
+  return <Input aria-label={label} value={text} onChange={take} width={width} onBlur={() => setText(String(value))} onCommit={() => setText(String(value))} />;
+}
+
+function APISettings({ settings }: { settings: AppSettings }) {
+  const model = useApp();
+  const base = `http://127.0.0.1:${settings.api_port}`;
+  return (
+    <>
+      <Panel footer="Start and stop profiles and run flows from your own scripts, then drive the browsers with Playwright or Puppeteer.">
+        <Switch checked={settings.api_enabled} onChange={(on) => (settings.api_enabled = on)}>
+          <Explained title="Turn on the local API" hint="Listens on 127.0.0.1 only. Profiles started while it's on expose a CDP endpoint." />
+        </Switch>
+        <Disabled when={!settings.api_enabled}>
+          <Row label="Port">
+            <NumberField label="Port" value={settings.api_port} onChange={(n) => (settings.api_port = n)} width={100} min={1} max={65535} />
+          </Row>
+        </Disabled>
+        <Disabled when={!settings.api_enabled}>
+          <Row label="Access token">
+            <span className="m-api-token mono selectable" style={{ opacity: settings.api_enabled ? 1 : 0.5 }}>
+              {settings.api_token}
+            </span>
+            <CopyButton text={settings.api_token} what="token" />
+            <Button
+              kind="icon"
+              icon="arrow.clockwise"
+              title="Make a new token"
+              aria-label="Make a new token"
+              onClick={() =>
+                model.run(async () => {
+                  const token = await model.api.regenerateToken();
+                  if (model.settingsDraft) model.settingsDraft.api_token = token;
+                })
+              }
+            />
+          </Row>
+        </Disabled>
+      </Panel>
+      {settings.api_enabled && (
+        <Panel title="Example">
+          <pre className="m-api-example mono selectable">
+            {`curl -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles
+curl -X POST -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles/<id>/start
+# returns {"cdp_ws": "ws://127.0.0.1:…", ...}
+# Playwright: p.chromium.connect_over_cdp(cdp_ws)
+curl -X POST -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles/<id>/stop`}
+          </pre>
+        </Panel>
+      )}
+    </>
+  );
+}

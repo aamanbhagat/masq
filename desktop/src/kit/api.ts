@@ -1,0 +1,262 @@
+// Port of the `API` struct in MasqKit/CoreClient.swift: the core's requests by name, with their arguments and answers
+// typed. (CoreProcess, the child process, is the Tauri shell's job now: see backend.ts.) Every method throws what the
+// core said went wrong (a CoreError from backend.ts); show it with `errorText(e)` from format.ts.
+import type { Backend } from "../backend.ts";
+import { decodeFlow, type Flow } from "./flowTree.ts";
+import { cloneJSON, isJSONObject, member, asInt, type JSONValue } from "./json.ts";
+import {
+  decodeSchedule, profileFields, type AppSettings, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo,
+  type FlowProblem, type Group, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
+  type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup,
+} from "./models.ts";
+import { decodeScrapeDetected, type ScrapeDetected, type ScrapePicked, type ScrapePreview, type ScraperSpec } from "./scraper.ts";
+
+/** A plain copy for the wire: no proxies, no undefined keys. */
+function wire<T>(v: T): T {
+  return cloneJSON(v);
+}
+
+export class API {
+  readonly backend: Backend;
+  constructor(backend: Backend) {
+    this.backend = backend;
+  }
+
+  private async get<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    return (await this.backend.call(method, params)) as T;
+  }
+  private async run(method: string, params: Record<string, unknown> = {}): Promise<void> {
+    await this.backend.call(method, params);
+  }
+  /** A list of `[profile id, what went wrong]` pairs, as several requests answer. */
+  private async failures(method: string, params: Record<string, unknown>): Promise<{ id: string; error: string }[]> {
+    const pairs = await this.get<string[][]>(method, params);
+    return (pairs ?? []).filter((p) => p.length === 2).map((p) => ({ id: p[0], error: p[1] }));
+  }
+
+  // Profiles and groups
+  listProfiles(): Promise<Profile[]> {
+    return this.get("list_profiles");
+  }
+  defaultProfile(): Promise<ProfileFields> {
+    return this.get("default_profile");
+  }
+  createProfile(fields: ProfileFields): Promise<Profile> {
+    return this.get("create_profile", { fields: profileFields(fields) });
+  }
+  updateProfile(id: string, fields: ProfileFields): Promise<Profile> {
+    return this.get("update_profile", { id, fields: profileFields(fields) });
+  }
+  cloneProfile(id: string): Promise<Profile> {
+    return this.get("clone_profile", { id });
+  }
+  bulkCreate(spec: BulkSpec): Promise<Profile[]> {
+    return this.get("bulk_create", { spec: wire(spec) });
+  }
+  deleteProfiles(ids: string[]): Promise<void> {
+    return this.run("delete_profiles", { ids: wire(ids) });
+  }
+  newSeed(): Promise<number> {
+    return this.get("new_seed");
+  }
+  /** Gives each profile the proxy beside its id; an empty one means a direct connection. */
+  setProxies(proxies: { id: string; proxy: string }[]): Promise<void> {
+    return this.run("set_proxies", { proxies: proxies.map((p) => [p.id, p.proxy]) });
+  }
+  /** Gives each of these profiles a new fingerprint seed. */
+  reseed(ids: string[]): Promise<void> {
+    return this.run("reseed_profiles", { ids: wire(ids) });
+  }
+  listGroups(): Promise<Group[]> {
+    return this.get("list_groups");
+  }
+  saveGroup(id: string | undefined, name: string, color: string): Promise<Group> {
+    return this.get("save_group", { id: id ?? null, name, color });
+  }
+  deleteGroup(id: string): Promise<void> {
+    return this.run("delete_group", { id });
+  }
+  setGroup(ids: string[], groupId: string | undefined): Promise<void> {
+    return this.run("set_group", { ids: wire(ids), group_id: groupId ?? null });
+  }
+
+  // Browsers and their data
+  statuses(): Promise<StatusInfo[]> {
+    return this.get("statuses");
+  }
+  start(ids: string[]): Promise<{ id: string; error: string }[]> {
+    return this.failures("start_profiles", { ids: wire(ids) });
+  }
+  stop(ids: string[]): Promise<void> {
+    return this.run("stop_profiles", { ids: wire(ids) });
+  }
+  stopAll(): Promise<void> {
+    return this.run("stop_all");
+  }
+  clearData(ids: string[], categories: ClearCategory[]): Promise<number> {
+    return this.get("clear_data", { ids: wire(ids), categories: wire(categories) });
+  }
+  exportCookies(id: string, format: string, path: string): Promise<void> {
+    return this.run("export_cookies", { id, format, path });
+  }
+  /** How many cookies went in, and how many of those last only while the browser is open (session cookies, which a
+   *  closed profile's browser forgets as it closes). */
+  async importCookies(id: string, path: string): Promise<{ imported: number; session: number }> {
+    const got = (await this.backend.call("import_cookies", { id, path })) as JSONValue;
+    return { imported: asInt(member(got, "imported")) ?? 0, session: asInt(member(got, "session")) ?? 0 };
+  }
+  testProxy(proxy: string): Promise<ProxyResult> {
+    return this.get("test_proxy", { proxy });
+  }
+  /** The last preview screenshot, as a `data:` address. */
+  async preview(id: string): Promise<string | undefined> {
+    return (await this.get<string | null>("get_preview", { id })) ?? undefined;
+  }
+
+  // Runtime and settings
+  runtimeInfo(): Promise<RuntimeInfo> {
+    return this.get("runtime_info");
+  }
+  async browserUpdates(): Promise<JSONValue> {
+    return ((await this.backend.call("browser_updates", {})) ?? null) as JSONValue;
+  }
+  /** Downloads the browsers this computer is missing, reporting `setup-progress` events; answers at once when none are. */
+  async setup(): Promise<JSONValue> {
+    return ((await this.backend.call("setup", {})) ?? null) as JSONValue;
+  }
+  listEngines(): Promise<Record<string, EngineInfo>> {
+    return this.get("list_engines");
+  }
+  installEngine(engine: Engine): Promise<void> {
+    return this.run("install_engine", { engine });
+  }
+  getSettings(): Promise<AppSettings> {
+    return this.get("get_settings");
+  }
+  saveSettings(settings: AppSettings): Promise<AppSettings> {
+    return this.get("save_settings", { settings: wire(settings) });
+  }
+  regenerateToken(): Promise<string> {
+    return this.get("regenerate_token");
+  }
+
+  // Warm-up
+  listWarmups(): Promise<Warmup[]> {
+    return this.get("list_warmups");
+  }
+  warmupStart(ids: string[], days: number, targets: string[]): Promise<{ id: string; error: string }[]> {
+    return this.failures("warmup_start", { ids: wire(ids), days, targets: wire(targets) });
+  }
+  warmupPause(id: string): Promise<void> {
+    return this.run("warmup_pause", { id });
+  }
+  warmupResume(id: string): Promise<void> {
+    return this.run("warmup_resume", { id });
+  }
+  warmupStop(id: string): Promise<void> {
+    return this.run("warmup_stop", { id });
+  }
+  warmupDelete(id: string): Promise<void> {
+    return this.run("warmup_delete", { id });
+  }
+  warmupRunNow(id: string): Promise<void> {
+    return this.run("warmup_run_now", { id });
+  }
+
+  // Sync
+  async syncState(): Promise<SyncState | undefined> {
+    return (await this.get<SyncState | null>("sync_state")) ?? undefined;
+  }
+  syncStart(leader: string, followers: string[]): Promise<{ id: string; error: string }[]> {
+    return this.failures("sync_start", { leader, followers: wire(followers) });
+  }
+  syncStop(): Promise<void> {
+    return this.run("sync_stop");
+  }
+  syncSetFollower(id: string, active: boolean): Promise<void> {
+    return this.run("sync_set_follower", { id, active });
+  }
+  syncAlign(): Promise<{ id: string; error: string }[]> {
+    return this.failures("sync_align", {});
+  }
+
+  // Automations
+  async listFlows(): Promise<Flow[]> {
+    return ((await this.get<unknown[]>("list_flows")) ?? []).map(decodeFlow);
+  }
+  async saveFlow(flow: Flow): Promise<Flow> {
+    return decodeFlow(await this.get<unknown>("save_flow", { flow: wire(flow) }));
+  }
+  deleteFlow(id: string): Promise<void> {
+    return this.run("delete_flow", { id });
+  }
+  checkFlow(flow: Flow): Promise<FlowProblem[]> {
+    return this.get("check_flow", { flow: wire(flow) });
+  }
+  flowInputs(flowId: string): Promise<Record<string, ProfileFlowData>> {
+    return this.get("flow_inputs", { flow_id: flowId });
+  }
+  saveFlowInputs(flowId: string, rows: Record<string, Record<string, string>>): Promise<void> {
+    return this.run("save_flow_inputs", { flow_id: flowId, rows: wire(rows) });
+  }
+  /** Starts a run and returns its id. */
+  runFlow(request: RunRequest): Promise<string> {
+    return this.get("run_flow", { request: wire(request) });
+  }
+  controlRun(runId: string, profileId: string, op: string): Promise<void> {
+    return this.run("control_run", { run_id: runId, profile_id: profileId, op });
+  }
+  stopRun(runId: string): Promise<void> {
+    return this.run("stop_run", { run_id: runId });
+  }
+  listRuns(flowId?: string): Promise<RunSummary[]> {
+    return this.get("list_runs", { flow_id: flowId ?? null });
+  }
+  getRun(id: string): Promise<Run> {
+    return this.get("get_run", { id });
+  }
+  async listSchedules(): Promise<Schedule[]> {
+    return ((await this.get<unknown[]>("list_schedules")) ?? []).map(decodeSchedule);
+  }
+  saveSchedule(schedule: Schedule): Promise<void> {
+    return this.run("save_schedule", { schedule: wire(schedule) });
+  }
+  deleteSchedule(id: string): Promise<void> {
+    return this.run("delete_schedule", { id });
+  }
+  /** `taken`: the flow's variable names, so a password recorded now gets a name none of them has.
+   *  `adaptive`: the Adaptive Recorder, which keeps nothing a site made up for one visit (tokens, ids, row order). */
+  recordStart(profileId: string, taken: string[] = [], adaptive = false): Promise<void> {
+    return this.run("record_start", { profile_id: profileId, taken: wire(taken), adaptive });
+  }
+  recordStop(profileId: string): Promise<void> {
+    return this.run("record_stop", { profile_id: profileId });
+  }
+  /** Waits for a click in the profile's browser and returns the element clicked (with `image`, a picture of it, as
+   *  StepPicture JSON); undefined when picking was cancelled. */
+  async pickElement(profileId: string, image = false): Promise<JSONValue | undefined> {
+    const got = (await this.backend.call("pick_element", { profile_id: profileId, image })) as JSONValue | undefined;
+    return got === null || got === undefined ? undefined : got;
+  }
+  pickCancel(profileId: string): Promise<void> {
+    return this.run("pick_cancel", { profile_id: profileId });
+  }
+  /** For a scraper: the person clicks an element; a selector for it (`items`: every element like it, `field`: the
+   *  element inside an item matching `within`, `one`: just it). undefined when cancelled. */
+  async scrapePick(profileId: string, mode: string, within = "", taken: string[] = []): Promise<ScrapePicked | undefined> {
+    const got = (await this.backend.call("scrape_pick", { profile_id: profileId, mode, within, taken: wire(taken) })) as unknown;
+    return isJSONObject(got) ? (got as ScrapePicked) : undefined;
+  }
+  /** What a scraper would collect from the page in front of an open profile. */
+  scrapePreview(profileId: string, scraper: ScraperSpec): Promise<ScrapePreview> {
+    return this.get("scrape_preview", { profile_id: profileId, scraper: wire(scraper) });
+  }
+  /** The repeating items on the page in front, with the fields inside them, best first. */
+  async scrapeDetect(profileId: string): Promise<ScrapeDetected> {
+    return decodeScrapeDetected(await this.get<unknown>("scrape_detect", { profile_id: profileId }));
+  }
+  /** Looks for a step's element in an open profile's browser and outlines it there. */
+  testElement(profileId: string, target: JSONValue): Promise<ElementTest> {
+    return this.get("test_element", { profile_id: profileId, target: wire(target) });
+  }
+}

@@ -1,0 +1,337 @@
+/* Parts.swift's pieces, and MainWindow.swift's top bar, back button and mark. */
+
+/* ---------- Tags, swatches ---------- */
+
+.m-tagchip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  white-space: nowrap;
+  max-width: 100%;
+}
+.m-tagchip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-tagchip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+/* A small glyph with a larger place to press around it. */
+.m-tagchip-remove::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+.m-tagchip-remove {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: none;
+  color: var(--text3);
+  border-radius: 3px;
+}
+
+.m-swatches {
+  display: flex;
+  gap: 6px;
+}
+.m-swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 50%;
+  color: #fff;
+}
+.m-swatch:focus-visible {
+  outline-offset: 1px;
+}
+
+/* ---------- Inline notice, save bar, toast ---------- */
+
+.m-notice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  color: var(--text);
+  --icon-cutout: var(--surface);
+}
+.m-notice-symbol {
+  flex: none;
+  display: inline-block;
+  line-height: 16px;
+}
+.m-notice-text {
+  min-width: 0;
+  line-height: 16px;
+}
+.m-notice-text b {
+  font-weight: 600;
+}
+.m-notice-actions {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: none;
+}
+
+.m-savebar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 54px;
+  padding: 0 24px;
+  background: var(--surface);
+  box-shadow: inset 0 1px 0 var(--line);
+  flex: none;
+}
+.m-savebar-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.m-savebar-text {
+  color: var(--text2);
+}
+.m-savebar-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  color: var(--bad);
+  line-height: 16px;
+}
+.m-savebar-error > .m-icon {
+  margin-top: 1px;
+}
+.m-savebar-error > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* A short message over the bottom of the window, clear of the Save bar. */
+.m-toast {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 10px 14px;
+  margin-bottom: 70px;
+  background: var(--float);
+  border-radius: 10px;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 6px 32px rgba(0, 0, 0, 0.3);
+  color: #fff;
+  --icon-cutout: var(--float);
+}
+.m-toast-text {
+  max-width: 480px;
+  white-space: pre-line;
+}
+.m-notice-text,
+.m-toast-text,
+.m-sheetlayout-title,
+.m-sheetlayout-message {
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Sheet layout ---------- */
+
+.m-sheetlayout {
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+  background: var(--surface);
+  text-align: left;
+}
+.m-sheetlayout-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 22px 22px 16px;
+}
+.m-sheetlayout-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.m-sheetlayout-message {
+  color: var(--text2);
+}
+.m-sheetlayout-content {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 0 22px;
+}
+.m-sheetlayout-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 18px 22px;
+}
+
+/* ---------- Stacked field, radio row, search ---------- */
+
+.m-stacked {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.m-stacked-error {
+  font-size: var(--font-callout);
+  color: var(--bad);
+}
+.m-stacked-hint {
+  font-size: var(--font-callout);
+  color: var(--text2);
+}
+
+.m-radiorow {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 3px 0;
+  margin: 0;
+  border: none;
+  background: none;
+  text-align: left;
+  color: var(--text);
+  border-radius: 4px;
+}
+.m-radiorow-detail {
+  color: var(--text2);
+}
+.m-radiorow:disabled {
+  opacity: 0.45;
+}
+
+.m-search-glass {
+  color: var(--text3);
+}
+.m-search-clear {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: none;
+  color: var(--text3);
+  border-radius: 50%;
+  --icon-cutout: var(--raised);
+}
+
+/* ---------- Profile picker ---------- */
+
+.m-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.m-picker-list {
+  position: relative;
+  height: 200px;
+  overflow-y: auto;
+  background: var(--sunken);
+  border-radius: 9px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.m-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 32px;
+  padding: 0 11px;
+  margin: 0;
+  border: none;
+  background: none;
+  text-align: left;
+  color: var(--text);
+}
+.m-picker-row:focus-visible {
+  outline-offset: -2px;
+}
+.m-picker-row-on {
+  background: var(--accent-soft);
+}
+.m-picker-row-off {
+  opacity: 0.5;
+}
+.m-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.m-picker-detail {
+  font-size: var(--font-callout);
+  color: var(--text2);
+  white-space: nowrap;
+  flex: none;
+}
+.m-picker-none {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text2);
+}
+
+/* ---------- Top bar, back button, mark ---------- */
+
+.m-topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 60px;
+  padding: 0 24px;
+  flex: none;
+}
+.m-topbar-gap {
+  flex: 1 1 0;
+  min-width: 12px;
+  align-self: stretch;
+}
+
+.m-back {
+  margin-left: -10px;
+}
+
+.m-brandmark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: var(--accent);
+}
+.m-brandmark svg {
+  display: block;
+}
