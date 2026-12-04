@@ -1454,6 +1454,7 @@ mod e2e {
     /// A profile check and a pool check through the whole stack, all in hidden browsers and short processes, on this
     /// computer's own connection: `MASQ_E2E_ENGINES=~/Library/Application\ Support/Masq/engines cargo test -- --ignored
     /// check_and_pool_e2e --nocapture`
+    #[cfg(unix)] // makes a symlink
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn check_and_pool_e2e() {
