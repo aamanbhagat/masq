@@ -280,7 +280,7 @@ def test_firefox_is_offered_only_screens_its_generator_really_draws(tmp_path):
     # The recordings of real computers have fewer sizes for Linux and Windows than for Macs.
     assert len(sizes) >= (5 if engines.HOST_OS == "macos" else 1) and all((w, h) in engines.SCREENS for w, h in sizes)
     for w, h in sizes:
-        for seed in (12345, 48213, 77120):
+        for seed in engines.FIREFOX_SCREEN_SEEDS:
             random.seed(seed)
             got = generate_fingerprint(screen=Screen(min_width=w, max_width=w, min_height=h, max_height=h), os=engines.HOST_OS).screen
             assert (got.width, got.height) == (w, h)

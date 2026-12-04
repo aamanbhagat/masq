@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import sys
 import zipfile
 from pathlib import Path
@@ -8,6 +9,9 @@ from pathlib import Path
 import pytest
 
 import sdkupdate
+
+# A bare environment for a fresh runner. Windows can't start Python without SYSTEMROOT.
+BASE_ENV = {k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ}
 CB = sdkupdate.PACKAGES["cloakbrowser"]
 
 
@@ -58,7 +62,7 @@ def test_newer_wrapper_is_checked_in_a_fresh_runner_then_used(tmp_path, monkeypa
     assert r["status"] == "updated" and r["version"] == "9.9.9", r
     assert json.loads((tmp_path / CB.active_file).read_text()) == {"version": "9.9.9"}
     # A new runner loads it ahead of the bundled copy.
-    out = sdkupdate.run_self(["oneshot", "sdk_check"], {"MASQ_ENGINES_DIR": str(tmp_path), "PATH": "/usr/bin:/bin"})
+    out = sdkupdate.run_self(["oneshot", "sdk_check"], {**BASE_ENV, "MASQ_ENGINES_DIR": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert out["ok"] and out["data"]["version"] == "9.9.9" and str(tmp_path) in out["data"]["path"], out
 
 
@@ -121,8 +125,8 @@ def test_clearcote_sdk_updates_the_same_way(tmp_path, monkeypatch):
     monkeypatch.setattr(httpx, "get", lambda url, **kw: Resp(index if url == cc.pypi else wheel))
     r = sdkupdate.update(str(tmp_path), "clearcote")
     assert r["status"] == "updated" and r["version"] == "9.9.9", r
-    out = sdkupdate.run_self(["oneshot", "sdk_check"], {"MASQ_ENGINES_DIR": str(tmp_path), "MASQ_SDK_CHECK": "clearcote", "PATH": "/usr/bin:/bin"})
+    out = sdkupdate.run_self(["oneshot", "sdk_check"], {**BASE_ENV, "MASQ_ENGINES_DIR": str(tmp_path), "MASQ_SDK_CHECK": "clearcote", "PATH": "/usr/bin:/bin"})
     assert out["ok"] and out["data"]["version"] == "9.9.9", out
     # The CloakBrowser wrapper isn't touched by it.
-    out = sdkupdate.run_self(["oneshot", "sdk_check"], {"MASQ_ENGINES_DIR": str(tmp_path), "PATH": "/usr/bin:/bin"})
+    out = sdkupdate.run_self(["oneshot", "sdk_check"], {**BASE_ENV, "MASQ_ENGINES_DIR": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert out["ok"] and str(tmp_path) not in out["data"]["path"], out

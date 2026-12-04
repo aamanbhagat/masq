@@ -542,7 +542,7 @@ def read_rows(path: Path, fmt: str) -> list[dict]:
         data = json.loads(path.read_text(encoding="utf-8") or "[]")
         return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
     if fmt == "csv":
-        csv.field_size_limit(sys.maxsize)         # a page's whole text in one cell is longer than csv's default limit
+        csv.field_size_limit(2**31 - 1)          # a page's whole text in one cell is longer than csv's default limit (sys.maxsize overflows a C long on Windows)
         return [dict(r) for r in csv.DictReader(io.StringIO(path.read_text(encoding="utf-8-sig")))]
     if fmt == "sqlite":
         con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)

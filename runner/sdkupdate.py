@@ -141,8 +141,8 @@ def run_self(args: list[str], env: dict | None = None, payload: dict | None = No
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"it took longer than {timeout / 60:g} minutes"}
     try:
-        return json.loads((done.stdout.strip().splitlines() or ["{}"])[-1])
-    except ValueError:
+        return json.loads(done.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
         return {"ok": False, "error": done.stderr.strip()[-300:] or "no result"}
 
 

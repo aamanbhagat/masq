@@ -227,6 +227,9 @@ SCREENS = [(1280, 720), (1280, 800), (1366, 768), (1440, 900), (1470, 956), (151
                (2560, 1440), (2560, 1600), (3440, 1440), (3840, 1600), (3840, 2160)]
 
 
+FIREFOX_SCREEN_SEEDS = (12345, 48213, 77120)
+
+
 def firefox_screens() -> list[list[int]]:
     """The sizes in SCREENS that AliasMode Firefox can show to sites.
 
@@ -241,13 +244,23 @@ def firefox_screens() -> list[list[int]]:
         return []
     out = []
     mark = {"macos": "Mac", "windows": "Win", "linux": "Linux"}[HOST_OS]
-    for w, h in SCREENS:
-        try:
-            fp = generate_fingerprint(screen=Screen(min_width=w, max_width=w, min_height=h, max_height=h), os=HOST_OS)
-        except ValueError:
-            continue
-        if (fp.screen.width, fp.screen.height) == (w, h) and mark in fp.navigator.platform:
-            out.append([w, h])
+    # The generator draws at random: a size counts only when every one of a few fixed draws gives it, so the list is the
+    # same on every call and a profile's own draw (seeded, see firefox_device) is very likely to give it too.
+    state = random.getstate()
+    try:
+        for w, h in SCREENS:
+            for seed in FIREFOX_SCREEN_SEEDS:
+                random.seed(seed)
+                try:
+                    fp = generate_fingerprint(screen=Screen(min_width=w, max_width=w, min_height=h, max_height=h), os=HOST_OS)
+                except ValueError:
+                    break
+                if (fp.screen.width, fp.screen.height) != (w, h) or mark not in fp.navigator.platform:
+                    break
+            else:
+                out.append([w, h])
+    finally:
+        random.setstate(state)
     return out
 
 

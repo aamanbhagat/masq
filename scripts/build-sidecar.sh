@@ -16,6 +16,7 @@ USER_FLAG=$("$PY" -c 'import sys; print("" if sys.prefix != sys.base_prefix else
 "$PY" -m pip install $USER_FLAG --quiet pyinstaller "cloakbrowser[geoip]" numpy
 # The --copy-metadata version records below let an updated CloakBrowser wrapper (runner/cbwrapper.py) check its
 # requirements against what the runner bundles.
+# tzdata: Windows has no time zone database of its own, and warm-up schedules read the profile's zone.
 # AliasMode Firefox profiles: Camoufox's fingerprint generator. Kept in build/pydeps, which the dev
 # runner also reads. screeninfo comes without its pyobjc dependency (no wheel for this Python;
 # Masq passes the screen size itself, so screeninfo is never asked).
@@ -23,7 +24,7 @@ PYDEPS=build/pydeps
 # From empty each time: pip --target keeps the version records of what it replaces, and the runner reads a
 # package's version from the first record it finds (an older one made a newer bundled SDK look out of date).
 rm -rf "$PYDEPS"
-"$PY" -m pip install --quiet --upgrade --target "$PYDEPS" browserforge language-tags lxml orjson ua-parser pysocks platformdirs pyyaml tqdm requests click
+"$PY" -m pip install --quiet --upgrade --target "$PYDEPS" browserforge language-tags lxml orjson ua-parser pysocks platformdirs pyyaml tqdm requests click tzdata
 "$PY" -m pip install --quiet --upgrade --target "$PYDEPS" --no-deps "camoufox==0.4.11" screeninfo
 # Clearcote profiles: its SDK (its maxminddb and playwright needs are already bundled).
 "$PY" -m pip install --quiet --upgrade --target "$PYDEPS" --no-deps clearcote
@@ -39,7 +40,7 @@ PYTHONPATH="$PYDEPS" "$PY" -m PyInstaller --noconfirm --clean --onedir --name ma
   --distpath build/sidecar --workpath build/pyinstaller --specpath build --paths "$PYDEPS" \
   --collect-all cloakbrowser --collect-all playwright --collect-all geoip2 --collect-all maxminddb \
   --collect-all camoufox --collect-all browserforge --collect-all apify_fingerprint_datapoints --collect-all language_tags \
-  --collect-all clearcote --collect-submodules packaging --copy-metadata packaging --copy-metadata maxminddb \
+  --collect-all clearcote --collect-all tzdata --collect-submodules packaging --copy-metadata packaging --copy-metadata maxminddb \
   --copy-metadata playwright --copy-metadata httpx --copy-metadata cryptography --copy-metadata geoip2 --copy-metadata socksio \
   --add-data "$PWD/runner/catalog.json:." --add-data "$PWD/runner/humanize_spec.json:." --add-data "$PWD/runner/bench.html:." \
   runner/runner.py

@@ -87,9 +87,9 @@ def test_every_format_writes_and_the_readable_ones_read_back(tmp_path, fmt):
     if fmt == "sqlite":
         assert sqlite3.connect(path).execute("select count(*) from rows").fetchone()[0] == 2
     if fmt == "html":
-        assert "<table>" in path.read_text() and "D&eacute;sk" not in path.read_text() and "Désk | wide" in path.read_text()
+        assert "<table>" in path.read_text(encoding="utf-8") and "D&eacute;sk" not in path.read_text(encoding="utf-8") and "Désk | wide" in path.read_text(encoding="utf-8")
     if fmt == "md":
-        assert "Désk \\| wide" in path.read_text()
+        assert "Désk \\| wide" in path.read_text(encoding="utf-8")
 
 
 def test_file_names_new_add_and_replace(tmp_path):
@@ -104,10 +104,10 @@ def test_file_names_new_add_and_replace(tmp_path):
     more = [{"title": "Lamp", "price": 31}, {"title": "Rug", "price": 9}]
     files, total, added, _unsaved = scrape.save_outputs(more, o, stem="run", dedupe="title", title="t")
     assert (total, added) == (3, 1)
-    assert [r["title"] for r in json.loads((tmp_path / "run.json").read_text())] == ["Lamp", "Désk | wide", "Rug"]
+    assert [r["title"] for r in json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))] == ["Lamp", "Désk | wide", "Rug"]
     o["exists"] = "replace"
     scrape.save_outputs(more, o, stem="run", dedupe="", title="t")
-    assert len(json.loads((tmp_path / "run.json").read_text())) == 2
+    assert len(json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))) == 2
 
 
 def test_unique_ignores_page_and_time_for_whole_rows():
@@ -167,7 +167,7 @@ def test_fields_over_next_pages_then_item_pages(b, out):
     assert rows[0]["link"] == f"{b.base}/item/1" and rows[4]["stock"] == 20 and rows[4]["sku"] == "5"
     assert all(Path(r["image_file"]).exists() for r in rows) and len(list(Path(summary["folder"]).glob("* images/*.png"))) == 9
     assert summary["pages"] == 3 and summary["rows"] == 9 and len(summary["files"]) == 3
-    assert [r["title"] for r in json.loads(Path(summary["files"][0]).read_text())] == scrape_names(9)
+    assert [r["title"] for r in json.loads(Path(summary["files"][0]).read_text(encoding="utf-8"))] == scrape_names(9)
     assert "/private/admin" not in b.server.hits
 
 
@@ -184,7 +184,7 @@ def test_whole_pages_across_a_site_obeying_robots(b, out):
     item = rows[1]
     assert item["title"].endswith("Test Shop") and item["description"].startswith("A fine") and item["jsonld"][0]["sku"] == "SKU-1"
     assert "shop1@example.com" in item["emails"] and item["markdown"].startswith("# Lamp")
-    assert Path(item["screenshot_file"]).stat().st_size > 1000 and "<h1>Lamp</h1>" in Path(item["html_file"]).read_text()
+    assert Path(item["screenshot_file"]).stat().st_size > 1000 and "<h1>Lamp</h1>" in Path(item["html_file"]).read_text(encoding="utf-8")
     assert any("robots.txt" in line for line in logs) and "/private/admin" not in b.server.hits
     assert len(list(Path(summary["folder"]).glob("* tables/*.csv"))) == 3
 
@@ -248,7 +248,7 @@ def test_a_file_that_cant_be_read_back_is_never_overwritten(tmp_path):
     (tmp_path / "keep.json").write_text("{ broken")
     with pytest.raises(scrape.ScrapeError, match="nothing was added"):
         scrape.save_outputs([{"a": 1}], {"formats": ["json"], "folder": str(tmp_path), "exists": "add"}, stem="keep", dedupe="", title="t")
-    assert (tmp_path / "keep.json").read_text() == "{ broken"
+    assert (tmp_path / "keep.json").read_text(encoding="utf-8") == "{ broken"
     big = tmp_path / "long.csv"
     scrape.write_rows(big, "csv", [{"text": "x" * 200_000}])
     assert scrape.read_rows(big, "csv")[0]["text"] == "x" * 200_000, "a cell longer than csv's own limit reads back"
