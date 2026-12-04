@@ -5,8 +5,8 @@ import type { Backend } from "../backend.ts";
 import { decodeFlow, type Flow } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, member, asInt, type JSONValue } from "./json.ts";
 import {
-  decodeSchedule, profileFields, type AppSettings, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo,
-  type FlowProblem, type Group, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
+  decodeSchedule, profileFields, type AppSettings, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
+  type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup,
 } from "./models.ts";
 import { decodeScrapeDetected, type ScrapeDetected, type ScrapePicked, type ScrapePreview, type ScraperSpec } from "./scraper.ts";
@@ -108,6 +108,60 @@ export class API {
   testProxy(proxy: string): Promise<ProxyResult> {
     return this.get("test_proxy", { proxy });
   }
+
+  /** Opens a hidden, throwaway copy of the profile and checks what sites see. Takes up to a minute. */
+  checkProfile(id: string): Promise<ProfileCheck> {
+    return this.get("check_profile", { id });
+  }
+
+  // The proxy pool
+  listProxyPool(): Promise<PoolProxy[]> {
+    return this.get("list_proxy_pool");
+  }
+  /** One proxy per line. Answers the ids added and how many were in the pool already. */
+  addPoolProxies(lines: string[]): Promise<{ added: string[]; duplicates: number }> {
+    return this.get("add_pool_proxies", { lines: wire(lines) });
+  }
+  deletePoolProxies(ids: string[]): Promise<void> {
+    return this.run("delete_pool_proxies", { ids: wire(ids) });
+  }
+  setProxyChangeUrl(id: string, url: string): Promise<void> {
+    return this.run("set_proxy_change_url", { id, url });
+  }
+  /** Checks them, a few at a time ("proxies-changed" comes as each is done). Answers how many answered. */
+  checkPoolProxies(ids: string[]): Promise<number> {
+    return this.get("check_pool_proxies", { ids: wire(ids) });
+  }
+  /** Opens its change-IP link and checks it again: the IP it had, and what the check found. */
+  changeProxyIp(id: string): Promise<{ before?: string | null; check: ProxyCheck }> {
+    return this.get("change_proxy_ip", { id });
+  }
+  // Backups
+  /** Writes the profiles into one password-locked file. `locked_cookies`: those whose sign-ins stay on this computer. */
+  backupProfiles(ids: string[], path: string, password: string): Promise<{ profiles: number; bytes: number; locked_cookies: string[] }> {
+    return this.get("backup_profiles", { ids: wire(ids), path, password });
+  }
+  restoreBackup(path: string, password: string): Promise<{ ids: string[]; missing_extensions: string[]; paused_warmups: number }> {
+    return this.get("restore_backup", { path, password });
+  }
+
+  // Saved logins
+  listLogins(profileId: string): Promise<Login[]> {
+    return this.get("list_logins", { profile_id: profileId });
+  }
+  saveLogin(login: LoginInput): Promise<Login> {
+    return this.get("save_login", { login: wire(login) });
+  }
+  deleteLogin(id: string): Promise<void> {
+    return this.run("delete_login", { id });
+  }
+  /** The password and the 2FA secret, for Show and Copy. */
+  revealLogin(id: string): Promise<{ password: string; totp: string | null }> {
+    return this.get("reveal_login", { id });
+  }
+  loginCode(id: string): Promise<LoginCode> {
+    return this.get("login_code", { id });
+  }
   /** The last preview screenshot, as a `data:` address. */
   async preview(id: string): Promise<string | undefined> {
     return (await this.get<string | null>("get_preview", { id })) ?? undefined;
@@ -130,6 +184,21 @@ export class API {
   installEngine(engine: Engine): Promise<void> {
     return this.run("install_engine", { engine });
   }
+  listExtensions(): Promise<ExtensionInfo[]> {
+    return this.get("list_extensions");
+  }
+  /** Puts the extension a store link (or ID) names in the library, downloading it only if it isn't there yet. */
+  addExtension(link: string): Promise<ExtensionInfo> {
+    return this.get("add_extension", { link });
+  }
+  /** Downloads the store's current build into the extension's folder, if it is newer than the one there. */
+  updateExtension(id: string): Promise<ExtensionInfo> {
+    return this.get("update_extension", { id });
+  }
+  /** Deletes it from the library and from every profile that loads it. */
+  removeExtension(id: string): Promise<void> {
+    return this.run("remove_extension", { id });
+  }
   getSettings(): Promise<AppSettings> {
     return this.get("get_settings");
   }
@@ -144,8 +213,11 @@ export class API {
   listWarmups(): Promise<Warmup[]> {
     return this.get("list_warmups");
   }
-  warmupStart(ids: string[], days: number, targets: string[]): Promise<{ id: string; error: string }[]> {
-    return this.failures("warmup_start", { ids: wire(ids), days, targets: wire(targets) });
+  warmupStart(ids: string[], days: number, upkeep: boolean, targets: string[]): Promise<{ id: string; error: string }[]> {
+    return this.failures("warmup_start", { ids: wire(ids), days, upkeep, targets: wire(targets) });
+  }
+  warmupSetUpkeep(id: string, on: boolean): Promise<void> {
+    return this.run("warmup_set_upkeep", { id, on });
   }
   warmupPause(id: string): Promise<void> {
     return this.run("warmup_pause", { id });

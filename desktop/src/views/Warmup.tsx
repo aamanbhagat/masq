@@ -1,17 +1,23 @@
-// Port of MasqUI/Warmup.swift: a profile's Warm-up tab (start one, or follow the one that's planned), the options it
-// shares with the sheet for several profiles, and that sheet.
+// A profile's Warm-up tab (start one, or follow the one that's planned: who the profile is, what it has built, its
+// schedule and what it did), the options it shares with the sheet for several profiles, and that sheet.
 import { useState } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { useDismiss } from "./Sheets";
 import { CoreError } from "../backend";
 import { errorText, parseDate, plural } from "../kit/format";
-import { warmupIsOpen, warmupNext, warmupSessionStateLabel, warmupStateLabel, type Profile, type Warmup, type WarmupSessionState } from "../kit/models";
-import { Button, ControlSize, Disabled, Explained, Icon, InlineNotice, Panel, Paint, Row, Segmented, Sheet, SheetLayout, Spacer, StringListEditor, numbered } from "../ui";
+import {
+  warmupInUpkeep, warmupIsOpen, warmupNext, warmupSessionStateLabel, warmupStateLabel,
+  type Profile, type Warmup, type WarmupGoal, type WarmupSessionState,
+} from "../kit/models";
+import {
+  Button, ControlSize, Disabled, Explained, Icon, InlineNotice, Knob, Panel, Paint, Pill, Row, Segmented, Sheet, SheetLayout, Spacer,
+  StringListEditor, numbered,
+} from "../ui";
 import "./Warmup.css";
 
 const warmupRules =
-  "Warm-up browses like a person: it searches local trending topics, reads articles at a natural pace, watches some videos and comes back to sites it saw before. It never solves CAPTCHAs or bot checks (it leaves those sites), never clicks ads, and never logs in, signs up, fills in forms or buys anything.";
+  "Warm-up browses as someone living where the profile's proxy exits does: it reads that country's news sites and keeps going back to its favourites, looks things up in the local language, watches music from the local chart, looks round local shops and reads Wikipedia, all at a natural pace. It never solves CAPTCHAs or bot checks (it leaves those sites), never clicks ads, never logs in, signs up, fills in forms or buys anything, and stays away from adult and gambling pages.";
 
 const logLabels: Record<string, string> = {
   plan: "Planned",
@@ -20,30 +26,84 @@ const logLabels: Record<string, string> = {
   done: "Session ended",
   search: "Searched",
   visit: "Visited",
+  home: "Went to a regular site",
+  link: "Followed a link",
+  tab: "Opened in a tab",
   read: "Read",
+  shop: "Looked round a shop",
   video: "Watched",
   revisit: "Returned to",
   target: "Visited (logged out)",
+  homes: "Chose regular sites",
+  thin: "No local list",
+  warmed: "Warmed",
   refused: "Refused by site",
   challenge: "Skipped a bot check",
   ip: "IP changed",
   error: "Problem",
 };
 
-/** A time in a profile's own time zone (or this computer's): `Tue 9:30 AM`. */
+const interestLabels: Record<string, string> = {
+  nation: "local news",
+  world: "world news",
+  business: "business",
+  technology: "technology",
+  entertainment: "entertainment",
+  sports: "sport",
+  science: "science",
+  health: "health",
+  cooking: "cooking",
+  travel: "travel",
+  games: "games",
+  cars: "cars",
+  fashion: "fashion",
+};
+
+const engineLabels: Record<string, string> = {
+  google: "Google",
+  bing: "Bing",
+  duckduckgo: "DuckDuckGo",
+  yandex: "Yandex",
+  naver: "Naver",
+  seznam: "Seznam",
+  yahoo_jp: "Yahoo! JAPAN",
+};
+
+const cookieLabels: Record<string, string> = {
+  search: "Search",
+  video: "Video",
+  advertising: "Advertising",
+  social: "Social",
+  shopping: "Shopping",
+};
+
+const goalLabels: Record<string, string> = {
+  days: "Days browsed",
+  span: "Days since first visit",
+  sites: "Sites",
+  returns: "Return visits",
+  searches: "Searches answered",
+};
+
+/** A time in a profile's own time zone (or this computer's): `Tue 8 Dec, 9:30 AM`. */
 function timeText(iso: string, zone?: string, day = true): string {
   const date = parseDate(iso);
   if (!date) return iso;
   const options: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
-  if (day) options.weekday = "short";
+  if (day) Object.assign(options, { weekday: "short", day: "numeric", month: "short" });
   if (zone) {
     try {
       return new Intl.DateTimeFormat(undefined, { ...options, timeZone: zone }).format(date);
     } catch {
-      // Not a time zone this computer knows: its own, as Swift does when TimeZone(identifier:) is nil.
+      // Not a time zone this computer knows: its own.
     }
   }
   return new Intl.DateTimeFormat(undefined, options).format(date);
+}
+
+function dayText(iso: string | null | undefined): string {
+  const date = parseDate(iso);
+  return date ? new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long" }).format(date) : "";
 }
 
 function host(url: string | null | undefined): string {
@@ -61,24 +121,59 @@ function capitalized(s: string): string {
   return s.slice(0, 1).toUpperCase() + s.slice(1);
 }
 
-/** How long a warm-up lasts and which sites it should visit; shared by the profile's tab and the sheet for several
- *  profiles. Swift's two bindings are a value and its setter each. */
+/** "a, b and c". */
+function listed(items: string[]): string {
+  return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/** A country's or a language's name from its code, as this computer writes it; the code where it knows none. */
+function named(kind: "region" | "language", code: string): string {
+  try {
+    return new Intl.DisplayNames(undefined, { type: kind }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** How long a warm-up's build lasts, whether it carries on afterwards, and which sites it should visit; shared by the
+ *  profile's tab and the sheet for several profiles. */
 export function WarmupOptions({
   days,
   onDaysChange,
+  upkeep,
+  onUpkeepChange,
   targets,
   onTargetsChange,
 }: {
   days: number;
   onDaysChange: (days: number) => void;
+  upkeep: boolean;
+  onUpkeepChange: (upkeep: boolean) => void;
   targets: string[];
   onTargetsChange: (targets: string[]) => void;
 }) {
   return (
     <>
       <Panel>
-        <Row label={<Explained title="Length" hint="Sessions happen at the profile's local hours, 1 to 3 a day, with the odd day off." />}>
-          <Segmented value={days} onChange={onDaysChange} options={[3, 5, 7].map((d) => ({ value: d, label: `${d} days` }))} width={220} aria-label="Length" />
+        <Row
+          label={
+            <Explained
+              title="Build"
+              hint="The first weeks: 1 to 3 sessions a day at the profile's local hours. It starts gently, takes the odd day off, and browses later and longer on days off."
+            />
+          }
+        >
+          <Segmented value={days} onChange={onDaysChange} options={[7, 14, 21].map((d) => ({ value: d, label: `${d} days` }))} width={240} aria-label="Build length" />
+        </Row>
+        <Row
+          label={
+            <Explained
+              title="Upkeep"
+              hint="After the build, 2 or 3 short sessions a week for as long as you leave it on. Each uses a license key while it runs, and Masq has to be open."
+            />
+          }
+        >
+          <Knob checked={upkeep} onChange={onUpkeepChange} aria-label="Upkeep" />
         </Row>
       </Panel>
       <Panel title="Sites to visit" note="Optional. Visited logged out from day 3, for example the platform you'll use the profile on.">
@@ -98,21 +193,12 @@ function tone(state: WarmupSessionState): string {
   }
 }
 
-function persona(w: Warmup): string {
-  let text = `${w.timezone} time, ${w.locale}${w.ip != null ? `, exit IP ${w.ip}` : ""}.`;
-  const wpm = w.persona.wpm;
-  if (wpm != null && wpm > 0) {
-    const when = w.persona.chronotype === "evening" ? "in the evening" : w.persona.chronotype === "morning" ? "in the morning" : "during the day";
-    text += ` Reads about ${Math.round(wpm)} words a minute, mostly ${when}.`;
-  }
-  return text;
-}
-
 /** A profile's Warm-up tab: start one, or follow the one that's planned. */
 export function WarmupTab({ profile, warmup }: { profile: Profile; warmup?: Warmup }) {
   useStore();
   const app = useApp();
-  const [days, setDays] = useState(5);
+  const [days, setDays] = useState(14);
+  const [upkeep, setUpkeep] = useState(true);
   const [targets, setTargets] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -127,7 +213,7 @@ export function WarmupTab({ profile, warmup }: { profile: Profile; warmup?: Warm
   const start = () => {
     act("Warm-up planned", async () => {
       if (warmup !== undefined) await app.api.warmupDelete(profile.id);
-      const failed = (await app.api.warmupStart([profile.id], days, targets))[0];
+      const failed = (await app.api.warmupStart([profile.id], days, upkeep, targets))[0];
       if (failed !== undefined) throw new CoreError(failed.error);
     });
   };
@@ -138,8 +224,8 @@ export function WarmupTab({ profile, warmup }: { profile: Profile; warmup?: Warm
   if (warmup !== undefined) return <Following w={warmup} id={profile.id} busy={busy} act={act} />;
   return (
     <>
-      <WarmupOptions days={days} onDaysChange={setDays} targets={targets} onTargetsChange={setTargets} />
-      <Panel footer={`Builds ordinary browsing history and cookies over a few days, so the profile doesn't look brand new. ${warmupRules}`}>
+      <WarmupOptions days={days} onDaysChange={setDays} upkeep={upkeep} onUpkeepChange={setUpkeep} targets={targets} onTargetsChange={setTargets} />
+      <Panel footer={`Builds the browsing history and cookies of someone who lives in the profile's country, over weeks, so the profile doesn't look brand new. ${warmupRules}`}>
         <Row
           label={
             <>
@@ -147,8 +233,8 @@ export function WarmupTab({ profile, warmup }: { profile: Profile; warmup?: Warm
               {unsaved
                 ? "Save your changes first: the warm-up uses the profile as saved."
                 : profile.proxy.trim() === ""
-                  ? "No proxy set: the warm-up uses your own IP."
-                  : "Uses this profile's proxy, time zone and language."}
+                  ? "No proxy set: the warm-up uses your own IP and the country it is in."
+                  : "Uses this profile's proxy, and the country, time zone and language it exits in."}
             </>
           }
         >
@@ -161,15 +247,192 @@ export function WarmupTab({ profile, warmup }: { profile: Profile; warmup?: Warm
   );
 }
 
-/** WarmupTab's `following(_:)`: the warm-up that's planned, its schedule and what it did. */
+/** One thing "warmed" needs: how much there is of how much, and a bar of it. */
+function Goal({ goal }: { goal: WarmupGoal }) {
+  const met = goal.has >= goal.needs;
+  const label = goalLabels[goal.key] ?? capitalized(goal.key);
+  return (
+    <div className="warmup-goal" title={met ? `${label}: enough` : `${label}: ${goal.has} of the ${goal.needs} needed`}>
+      <div className="warmup-goal-top">
+        <span className="warmup-goal-value">{goal.has}</span>
+        {met ? (
+          <span style={{ color: Paint.good }} aria-label="enough">
+            <Icon name="checkmark.circle.fill" size={13} />
+          </span>
+        ) : (
+          <span className="warmup-goal-needs">of {goal.needs}</span>
+        )}
+      </div>
+      <div className="warmup-goal-label">{label}</div>
+      <div className="warmup-goal-bar">
+        <div style={{ width: `${Math.min(100, (100 * goal.has) / Math.max(1, goal.needs))}%`, background: met ? Paint.good : Paint.warn }} />
+      </div>
+    </div>
+  );
+}
+
+/** What is still short of "warmed", in words. */
+function shortOf(goals: WarmupGoal[]): string {
+  const parts = goals
+    .filter((g) => g.has < g.needs)
+    .map((g) => {
+      const n = g.needs - g.has;
+      switch (g.key) {
+        case "days": return `${plural(n, "more day")} of browsing`;
+        case "span": return `${plural(n, "more day")} since its first visit`;
+        case "sites": return plural(n, "more site");
+        case "returns": return `${plural(n, "more visit")} back to sites it knows`;
+        case "searches": return "a search that a search engine answers";
+        default: return `${n} more ${g.key}`;
+      }
+    });
+  return listed(parts);
+}
+
+/** What the sessions have built: how far each thing "warmed" needs has got, the rest of the counts, and the verdict. */
+function Built({ w }: { w: Warmup }) {
+  const r = w.report;
+  // A warm-up that ran before reports were kept has none.
+  if (r.goals.length === 0) return null;
+  const blocked = r.challenges + r.refused;
+  return (
+    <Panel title="What it has built" note={r.sessions === 0 ? "Fills in as sessions run." : `${plural(r.sessions, "session")}, ${plural(r.pages, "page")} read.`}>
+      <div className="warmup-goals">
+        {r.goals.map((g) => (
+          <Goal key={g.key} goal={g} />
+        ))}
+      </div>
+      {r.sessions > 0 && (
+        <div className="warmup-facts">
+          <span>
+            <b>{r.videos}</b> {r.videos === 1 ? "video" : "videos"} watched
+          </span>
+          <span>
+            <b>{r.cookie_sites}</b> {r.cookie_sites === 1 ? "site has" : "sites have"} set cookies
+          </span>
+          <span style={blocked > 0 ? { color: Paint.warn } : undefined}>
+            <b>{r.challenges}</b> {r.challenges === 1 ? "bot check" : "bot checks"} met, <b>{r.refused}</b> {r.refused === 1 ? "refusal" : "refusals"}
+          </span>
+        </div>
+      )}
+      {r.cookies.length > 0 && (
+        <div className="warmup-fact">
+          <span className="warmup-fact-label">Kinds of cookie</span>
+          <div className="warmup-pills">
+            {r.cookies.map((c) => (
+              <Pill key={c} text={cookieLabels[c] ?? capitalized(c)} />
+            ))}
+          </div>
+        </div>
+      )}
+      {r.warning != null && <InlineNotice tone="caution" text={r.warning} />}
+      {r.warmed_at != null ? (
+        <InlineNotice tone="success" text={`Warmed since ${dayText(r.warmed_at)}. The profile is tagged “Warmed”.`} />
+      ) : (
+        r.sessions > 0 && <InlineNotice tone="info" text={`Not warmed yet. Still to come: ${shortOf(r.goals)}.`} />
+      )}
+    </Panel>
+  );
+}
+
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="warmup-fact">
+      <span className="warmup-fact-label">{label}</span>
+      <div className="warmup-fact-value selectable">{children}</div>
+    </div>
+  );
+}
+
+/** Who the profile is while it warms up: where it lives, what it reads, follows and goes back to. */
+function Person({ w }: { w: Warmup }) {
+  const p = w.persona;
+  const langs = (p.langs ?? []).map((l) => named("language", l));
+  const interests = (p.interests ?? []).map((i) => interestLabels[i] ?? i);
+  const when = p.chronotype === "evening" ? "in the evening" : p.chronotype === "morning" ? "in the morning" : "during the day";
+  const habits = [
+    `Browses mostly ${when}`,
+    ...(p.max_sessions_per_day != null ? [`up to ${plural(p.max_sessions_per_day, "session")} a day`] : []),
+    ...(p.wpm != null && p.wpm > 0 ? [`reads about ${Math.round(p.wpm)} words a minute`] : []),
+  ];
+  return (
+    <Panel title="Who it is" note="Fixed by the profile's seed and the country its proxy exits in, so it is the same person every session.">
+      <Fact label="Lives in">
+        {[named("region", w.country), p.city ?? "", `${w.timezone} time`, w.ip != null ? `exit IP ${w.ip}` : ""].filter((t) => t !== "").join(" · ")}
+      </Fact>
+      {langs.length > 0 && <Fact label="Reads">{listed(langs)}</Fact>}
+      {interests.length > 0 && <Fact label="Follows">{capitalized(listed(interests))}</Fact>}
+      {p.engine != null && <Fact label="Searches with">{engineLabels[p.engine] ?? p.engine}</Fact>}
+      <Fact label="Goes back to">
+        {w.homes.length === 0 ? (
+          <span style={{ color: Paint.text2 }}>Chosen from the country's news in its first session.</span>
+        ) : (
+          <div className="warmup-pills">
+            {w.homes.map((h) => (
+              <Pill key={h.url} text={host(h.url)} title={h.name ?? undefined} />
+            ))}
+          </div>
+        )}
+      </Fact>
+      {p.shops != null && p.shops.length > 0 && (
+        <Fact label="Shops at">
+          <div className="warmup-pills">
+            {p.shops.map((s) => (
+              <Pill key={s} text={s} />
+            ))}
+          </div>
+        </Fact>
+      )}
+      <Fact label="Habits">{`${listed(habits)}.`}</Fact>
+    </Panel>
+  );
+}
+
+/** The sessions planned: the last few that are over and the next ones, or all of them. */
+function Schedule({ w }: { w: Warmup }) {
+  const [all, setAll] = useState(false);
+  const rows = numbered(w.sessions);
+  const next = w.sessions.findIndex((s) => s.state === "pending" || s.state === "running");
+  const from = Math.max(0, (next === -1 ? rows.length : next) - 4);
+  const shown = all ? rows : rows.slice(from, from + 14);
+  return (
+    <Panel title="Schedule" note={`Times in ${w.timezone}.`}>
+      {shown.map(({ id: rowId, value: s }) => (
+        <div key={rowId} className="warmup-session">
+          <span style={{ color: Paint.text2, width: 52 }}>Day {s.day}</span>
+          <span style={{ width: 148 }}>{timeText(s.at, w.timezone)}</span>
+          <span style={{ color: Paint.text2, width: 52 }}>{Math.round(s.minutes)} min</span>
+          <span style={{ color: tone(s.state), width: 96 }}>{warmupSessionStateLabel(s.state)}</span>
+          <span className="warmup-callout warmup-oneline" title={s.note ?? ""}>
+            {[s.upkeep === true ? "Upkeep" : "", s.note != null ? capitalized(s.note) : ""].filter((t) => t !== "").join(" · ")}
+          </span>
+        </div>
+      ))}
+      {shown.length < rows.length && (
+        <div>
+          <Button kind="textLink" onClick={() => setAll(true)}>
+            Show all {rows.length} sessions
+          </Button>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+/** The warm-up that's planned: where it stands, what it has built, who the profile is, its schedule and what it did. */
 function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean; act: (done: string | undefined, work: () => Promise<void>) => void }) {
   const app = useApp();
-  const done = w.sessions.filter((s) => s.state === "done").length;
-  const over = w.sessions.filter((s) => s.state !== "pending" && s.state !== "running").length;
+  const upkeep = warmupInUpkeep(w);
+  const build = w.sessions.filter((s) => s.upkeep !== true);
+  const done = build.filter((s) => s.state === "done").length;
+  const over = build.filter((s) => s.state !== "pending" && s.state !== "running").length;
+  // Old sessions drop off the schedule once upkeep has run for a while; the report has counted them all.
+  const ran = Math.max(w.report.sessions, w.sessions.filter((s) => s.state === "done").length);
   const next = warmupNext(w);
   const running = next?.state === "running";
   const open = warmupIsOpen(w);
   const dayNow = next?.day ?? (w.sessions.length > 0 ? Math.max(...w.sessions.map((s) => s.day)) : w.days);
+  const perWeek = w.persona.upkeep_per_week ?? 2;
 
   return (
     <>
@@ -180,7 +443,7 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
               <span style={{ color: w.state === "active" ? Paint.warn : Paint.text3 }}>
                 <Icon name="flame.fill" />
               </span>
-              <span className="warmup-title">{running ? "Session running now" : warmupStateLabel(w.state)}</span>
+              <span className="warmup-title">{running ? "Session running now" : w.state === "active" && upkeep ? "Keeping it up" : warmupStateLabel(w.state)}</span>
               <Spacer />
               {w.state === "active" && !running && next !== undefined && (
                 <Button icon="forward.end" onClick={() => act("The next session starts within half a minute", () => app.api.warmupRunNow(id))}>
@@ -204,30 +467,57 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
               )}
             </Disabled>
           </ControlSize>
-          <div>{open ? `Day ${dayNow} of ${w.days}. ${done} of ${w.sessions.length} sessions done.` : `${done} of ${w.sessions.length} sessions done.`}</div>
-          <div className="warmup-callout">{persona(w)}</div>
-          <div
-            className="warmup-progress"
-            role="progressbar"
-            aria-label="Warm-up progress"
-            aria-valuemin={0}
-            aria-valuemax={w.sessions.length}
-            aria-valuenow={over}
-            aria-valuetext={`${over} of ${w.sessions.length} sessions`}
-          >
-            <div
-              className="warmup-progress-fill"
-              style={{ width: `${(100 * over) / Math.max(1, w.sessions.length)}%`, background: w.state === "active" ? Paint.warn : Paint.text3 }}
-            />
+          <div>
+            {!open
+              ? `${plural(ran, "session")} run.`
+              : upkeep
+                ? `Day ${dayNow}. The ${w.days}-day build is over; ${plural(ran, "session")} so far.`
+                : `Day ${dayNow} of the ${w.days}-day build. ${done} of ${build.length} sessions done.`}
           </div>
+          {open && !upkeep && (
+            <div
+              className="warmup-progress"
+              role="progressbar"
+              aria-label="Build progress"
+              aria-valuemin={0}
+              aria-valuemax={build.length}
+              aria-valuenow={over}
+              aria-valuetext={`${over} of ${build.length} sessions`}
+            >
+              <div
+                className="warmup-progress-fill"
+                style={{ width: `${(100 * over) / Math.max(1, build.length)}%`, background: w.state === "active" ? Paint.warn : Paint.text3 }}
+              />
+            </div>
+          )}
         </div>
         {next !== undefined && w.state === "active" && !running && (
           <div>
             {`Next session ${timeText(next.at, w.timezone)} their time (${timeText(next.at)} yours), about ${Math.round(next.minutes)} minutes.${next.note != null ? ` ${capitalized(next.note)}.` : ""}`}
           </div>
         )}
-        {w.reason != null && w.state === "paused" && <InlineNotice tone="caution" text={w.reason} />}
-        {w.state === "done" && <InlineNotice tone="success" text="Finished. The profile is tagged “Warmed”." />}
+        {w.state === "active" && next === undefined && upkeep && <div>Planning the next weeks of upkeep…</div>}
+        {w.reason != null && w.state !== "active" && <InlineNotice tone={w.state === "paused" ? "caution" : "info"} text={w.reason} />}
+        {w.state !== "stopped" && (
+          <Row
+            label={
+              <Explained
+                title={w.upkeep ? "Upkeep is on" : "Upkeep is off"}
+                hint={
+                  w.upkeep
+                    ? `After the build, ${perWeek} short sessions a week until you turn it off or stop the warm-up. Each uses a license key while it runs.`
+                    : w.state === "done"
+                      ? `Turn it on to carry on from here with ${perWeek} short sessions a week.`
+                      : "The warm-up ends with its build."
+                }
+              />
+            }
+          >
+            <Button disabled={busy} onClick={() => act(undefined, () => app.api.warmupSetUpkeep(id, !w.upkeep))}>
+              {w.upkeep ? "Turn Off" : "Turn On"}
+            </Button>
+          </Row>
+        )}
         {!open && (
           <Row label="Warm up again with a new schedule.">
             <Button icon="arrow.counterclockwise" disabled={busy} onClick={() => act(undefined, () => app.api.warmupDelete(id))}>
@@ -237,19 +527,9 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
         )}
       </Panel>
 
-      <Panel title="Schedule" note={`Times in ${w.timezone}.`}>
-        {numbered(w.sessions).map(({ id: rowId, value: s }) => (
-          <div key={rowId} className="warmup-session">
-            <span style={{ color: Paint.text2, width: 46 }}>Day {s.day}</span>
-            <span style={{ width: 96 }}>{timeText(s.at, w.timezone)}</span>
-            <span style={{ color: Paint.text2, width: 52 }}>{Math.round(s.minutes)} min</span>
-            <span style={{ color: tone(s.state), width: 96 }}>{warmupSessionStateLabel(s.state)}</span>
-            <span className="warmup-callout warmup-oneline" title={s.note ?? ""}>
-              {s.note != null ? capitalized(s.note) : ""}
-            </span>
-          </div>
-        ))}
-      </Panel>
+      <Built w={w} />
+      <Person w={w} />
+      <Schedule w={w} />
 
       <Panel title="Activity" note={w.log.length === 0 ? "Appears once the first session runs." : "Most recent first."}>
         {w.log.length === 0 && <span style={{ color: Paint.text2 }}>Nothing yet.</span>}
@@ -262,7 +542,7 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
               <span className="warmup-callout" style={{ color: Paint.text3, width: 64 }}>
                 {timeText(e.t, undefined, false)}
               </span>
-              <span className="warmup-callout" style={{ color: bad ? Paint.warn : Paint.text2, width: 130 }}>
+              <span className="warmup-callout" style={{ color: bad ? Paint.warn : e.kind === "warmed" ? Paint.good : Paint.text2, width: 140 }}>
                 {logLabels[e.kind] ?? capitalized(e.kind)}
               </span>
               <div className="warmup-entry-what">
@@ -283,7 +563,8 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
 export function BulkWarmupSheet({ profiles }: { profiles: Profile[] }) {
   useStore();
   const app = useApp();
-  const [days, setDays] = useState(5);
+  const [days, setDays] = useState(14);
+  const [upkeep, setUpkeep] = useState(true);
   const [targets, setTargets] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const dismiss = useDismiss();
@@ -295,6 +576,7 @@ export function BulkWarmupSheet({ profiles }: { profiles: Profile[] }) {
         const errors = await app.api.warmupStart(
           profiles.map((p) => p.id),
           days,
+          upkeep,
           targets,
         );
         const ok = profiles.length - errors.length;
@@ -312,8 +594,8 @@ export function BulkWarmupSheet({ profiles }: { profiles: Profile[] }) {
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
         title={`Warm up ${plural(profiles.length, "profile")}`}
-        message="Each gets its own schedule in its own local time, and uses a license key only while a session runs."
-        width={540}
+        message="Each becomes a resident of the country its own proxy exits in, with its own tastes and schedule in its own local time. A license key is used only while a session runs."
+        width={560}
         actions={
           <>
             <Spacer />
@@ -326,7 +608,7 @@ export function BulkWarmupSheet({ profiles }: { profiles: Profile[] }) {
           </>
         }
       >
-        <WarmupOptions days={days} onDaysChange={setDays} targets={targets} onTargetsChange={setTargets} />
+        <WarmupOptions days={days} onDaysChange={setDays} upkeep={upkeep} onUpkeepChange={setUpkeep} targets={targets} onTargetsChange={setTargets} />
         <div className="warmup-callout">{warmupRules}</div>
       </SheetLayout>
     </Sheet>

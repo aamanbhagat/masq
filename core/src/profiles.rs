@@ -412,6 +412,22 @@ pub fn reseed(conn: &Connection, ids: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Takes an extension folder out of every profile that loads it, and answers which ones did.
+pub fn drop_extension(conn: &Connection, path: &str) -> Result<Vec<String>> {
+    let tx = conn.unchecked_transaction()?;
+    let mut changed = vec![];
+    for mut p in list(&tx)? {
+        let before = p.fields.extension_paths.len();
+        p.fields.extension_paths.retain(|x| x != path);
+        if p.fields.extension_paths.len() != before {
+            store(&tx, &p.id, &p.fields)?;
+            changed.push(p.id);
+        }
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
 /// Gives each listed profile the proxy beside it; an empty one means a direct connection. All of them change, or none.
 pub fn set_proxies(conn: &Connection, proxies: &[(String, String)]) -> Result<()> {
     let tx = conn.unchecked_transaction()?;

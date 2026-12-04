@@ -88,14 +88,17 @@ S = {
     (4, "text=Restore tabs from last time", "g"), (5, "text=Keep a preview screenshot", "g"), (6, "text=Start pages", "g"), (7, "role=button:Add Page", "b")]),
  "11-profile-compatibility": ("profile-compatibility", 880, [], [
     (1, "text=Allow third-party cookies", "g"), (2, "text=Transparent proxy connection", "g"), (3, "text=Portable cookies", "g"), (4, "text=Default search engine", "g")]),
- "12-profile-extensions": ("profile-extensions", 880, [], [(1, "text=Extensions >> nth=-1", "g"), (2, "role=button:Choose Folder…", "b"), (3, "text=Launch arguments", "g")]),
- "13-profile-warmup": ("profile-warmup", 1100, [], [
-    (1, "text=Day 2 of 5. 2 of 6 sessions done.", "g"), (2, "role=button:Run Next Now", "t", 4, 28), (3, "role=button:Pause", "t", 4, 28),
-    (4, "role=button:Stop", "t", 4, 28), (5, "text=Schedule >> nth=0", "g"), (6, "text=Activity", "g"), (7, "text=Skipped a bot check", "r", 4, 150)]),
+ "12-profile-extensions": ("profile-extensions", 880, [], [(1, "label=Chrome Web Store link", "g"), (2, "text=uBlock Origin Lite", "g"), (3, "text=Unpacked folders", "g"),
+    (4, "role=button:Choose Folder…", "r", 4, 28), (5, "text=Launch arguments", "g")]),
+ "13-profile-warmup": ("profile-warmup", 1560, [], [
+    (1, "text=Day 6 of the 14-day build. 7 of 14 sessions done.", "g"), (2, "role=button:Run Next Now", "t", 4, 28), (3, "role=button:Pause", "t", 4, 28),
+    (4, "role=button:Stop", "t", 4, 28), (5, "text=Upkeep is on", "g"), (6, "text=What it has built", "g"), (7, "text=Who it is", "g"),
+    (8, "text=Schedule >> nth=0", "g")]),
  "14-profile-data": ("profile-data", 880, [], [
     (1, "role=button:Clear…", "l"), (2, "role=button:Import…", "b"), (3, "role=button:Export…", "b"),
     (4, "text=Data folder", "g"), (5, "role=button:Clone", "l"), (6, "role=button:Delete…", "l")]),
- "15-warmup-sheet": ("sheet-warmup", 880, [], [(1, "text=3 days | text=7 days", "r", 4, 30), (2, "css=input[placeholder='https://example.com']", "l", 4, 30), (3, "role=button:Start Warm-ups", "b", 4, 40)]),
+ "15-warmup-sheet": ("sheet-warmup", 880, [], [(1, "text=7 days | text=21 days", "r", 4, 30), (2, "label=Upkeep", "r", 4, 30), (3, "css=input[placeholder='https://example.com']", "l", 4, 30),
+    (4, "role=button:Start Warm-ups", "b", 4, 40)]),
  "16-sync-sheet": ("sheet-sync", 880, [], [(1, "text=You act here", "r", 4, 30), (2, "text=Opens, follows >> nth=0", "r", 4, 30), (3, "sub=Research uses AliasMode Firefox", "r", 12, 32), (4, "role=button:Start Sync", "b", 4, 40)]),
  "17-sync-running": ("profiles-sync", 880, [], [
     (1, "sub=Mirroring", "b"), (2, "role=button:Shop B", "b"), (3, "role=button:Match Main Window", "b"), (4, "role=button:Stop Sync", "b"), (5, "sub=Launched 2 of 3.", "t", 12)]),
@@ -148,6 +151,12 @@ S = {
     (7, "text=Text >> nth=0", "r", 4, 34), (8, "role=button:Find Items", "b"), (9, "role=button:Preview", "b"), (10, "role=button:Output Folder", "b"),
     (11, "text=More pages", "g"), (12, "text=Each item's own page", "g"), (13, "text=Pace and limits", "g"), (14, "text=Last run", "l", 4, 40)]),
  "43-scraper-pages": ("scraper-pages", 880, [], [(1, "text=Whole pages", "t", 4, 26), (2, "text=Title and description", "r", 4, 40), (3, "text=Text as Markdown", "r", 4, 40), (4, "text=Tables", "r", 4, 40)]),
+ "44-proxies": ("proxies", 880, [], [(1, "role=button:Add Proxies", "b", 4, 30), (2, "css=.px-col-where >> nth=1 | text=Working >> nth=0", "t", 4, 30),
+    (3, "text=Used by Shop A", "g"), (4, "sub=free to give out", "b", 4, 30), (5, "css=.px-mobile", "r", 4, 40), (6, "css=[aria-label^='More for'] >> nth=0", "l", 4, 30)]),
+ "45-profile-check": ("profile-check", 880, [("wait", 1500)], [(1, "text=The proxy answers", "l", 4, 38), (2, "sub=Language el-GR", "l", 4, 38), (3, "role=button:Check Again", "b")]),
+ "46-logins": ("logins", 880, [], [(1, "role=button:Add Login", "b"), (2, "label=Show the password for amazon.com", "t", 4, 26), (3, "label=Copy the password for amazon.com", "t", 4, 26),
+    (4, "css=.lg-codebtn >> nth=1", "t", 4, 26), (5, "label=More for amazon.com", "r", 4, 30)]),
+ "47-backup": ("backup", 880, [], [(1, "text=Password >> nth=0 | label=Password again", "l", 4, 38), (2, "role=button:Choose Where to Save…", "b")])
 }
 
 def locate(page, s):

@@ -195,11 +195,128 @@ export interface EngineInfo {
   screens?: number[][] | null;
 }
 
+/** A Chrome Web Store extension in Masq's library, downloaded once for every profile. */
+export interface ExtensionInfo {
+  id: string;
+  name: string;
+  version: string;
+  /** Its unpacked folder: a profile loads it by having this in `extension_paths`. */
+  path: string;
+}
+
 export interface ProxyResult {
   ip: string;
   timezone?: string | null;
   locale?: string | null;
+  /** ISO code of the exit IP's country. */
+  country?: string | null;
   latency_ms: number;
+}
+
+/** One line of a profile check: what was found, and how it stands. */
+export interface ProfileCheckItem {
+  key: "proxy" | "ip" | "timezone" | "language" | "webrtc" | "dns";
+  state: "ok" | "warn" | "bad";
+  title: string;
+  detail: string;
+}
+
+/** What a profile check found: its lines, and the facts beside them. */
+export interface ProfileCheck {
+  checks: ProfileCheckItem[];
+  facts: {
+    real_ip?: string | null;
+    real_country?: string | null;
+    exit_ip?: string | null;
+    exit_country?: string | null;
+    browser_ip?: string | null;
+    browser_tz?: string | null;
+    browser_langs?: string[] | null;
+    webrtc?: string[] | null;
+    dns_ip?: string | null;
+    dns_country?: string | null;
+  };
+}
+
+/** What the last check of a pool proxy found. */
+export interface ProxyCheck {
+  at: string;
+  ok: boolean;
+  ip?: string | null;
+  country?: string | null;
+  timezone?: string | null;
+  latency_ms?: number | null;
+  error?: string | null;
+}
+
+/** A saved login of a profile, as the app lists it: never the password or the 2FA secret themselves. */
+export interface Login {
+  id: string;
+  profile_id: string;
+  /** The site's address, like example.com: what flows look it up by (`logins["example.com"]`). */
+  site: string;
+  username: string;
+  note: string;
+  has_password: boolean;
+  has_totp: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** What Save sends. A password or 2FA secret left out keeps the stored one; an empty one removes it. */
+export interface LoginInput {
+  id?: string;
+  profile_id: string;
+  site: string;
+  username: string;
+  note: string;
+  password?: string;
+  totp?: string;
+}
+
+export interface LoginCode {
+  code: string;
+  /** Seconds it is good for. */
+  left: number;
+  period: number;
+}
+
+/** A proxy in the pool, with the profiles whose address is its own. */
+export interface PoolProxy {
+  id: string;
+  address: string;
+  /** The provider's link that gives it a new exit IP (mobile proxies); empty if none. */
+  change_url: string;
+  created_at: string;
+  check?: ProxyCheck | null;
+  used_by: string[];
+}
+
+/** The pool proxies a set of profiles can be given: answering, used by none of the other profiles, in `country`
+ *  when one is named (an ISO code), the fastest first. `mine` are the profiles being given them, whose own proxies
+ *  are free for them to take again. */
+export function freePoolProxies(pool: PoolProxy[], mine: string[], country?: string): PoolProxy[] {
+  return pool
+    .filter((p) => p.check?.ok === true && p.used_by.every((id) => mine.includes(id)))
+    .filter((p) => !country || p.check?.country === country)
+    .sort((a, b) => (a.check?.latency_ms ?? 1e9) - (b.check?.latency_ms ?? 1e9));
+}
+
+/** The same proxy however it was written, as the core decides it: no scheme means http, and the scheme's case doesn't
+ *  matter. */
+export function sameProxyAddress(a: string, b: string): boolean {
+  const norm = (s: string): string => {
+    const t = s.trim();
+    const i = t.indexOf("://");
+    return i >= 0 ? t.slice(0, i).toLowerCase() + t.slice(i) : t === "" ? "" : "http://" + t;
+  };
+  return a.trim() !== "" && norm(a) === norm(b);
+}
+
+/** A country's flag from its ISO code (two regional-indicator letters), or "" for none. */
+export function countryFlag(code?: string | null): string {
+  if (!code || !/^[A-Za-z]{2}$/.test(code)) return "";
+  return String.fromCodePoint(...code.toUpperCase().split("").map((c) => 0x1f1e6 + c.charCodeAt(0) - 65));
 }
 
 export type ClearCategory = "history" | "cookies" | "cache" | "passwords" | "session" | "everything";
@@ -244,6 +361,8 @@ export interface WarmupSession {
   day: number;
   state: WarmupSessionState;
   note?: string | null;
+  /** One of the short sessions that keep the profile up after its build. */
+  upkeep?: boolean;
 }
 
 export interface WarmupLogEntry {
@@ -254,21 +373,69 @@ export interface WarmupLogEntry {
   detail?: string | null;
 }
 
-/** Swift `Warmup.Persona`. */
+/** Who the profile is: its habits come from its seed, its tastes from its seed and the country it lives in. A
+ *  warm-up planned before personas had tastes holds only the first two. */
 export interface WarmupPersona {
   chronotype?: string | null;
   wpm?: number | null;
+  max_sessions_per_day?: number | null;
+  langs?: string[] | null;
+  engine?: string | null;
+  interests?: string[] | null;
+  shops?: string[] | null;
+  city?: string | null;
+  upkeep_per_week?: number | null;
+}
+
+/** A site the profile keeps going back to. */
+export interface WarmupHome {
+  url: string;
+  name?: string | null;
+  topic?: string | null;
+}
+
+/** One of the things a profile needs before it is called warmed. `key`: days, span, sites, returns or searches. */
+export interface WarmupGoal {
+  key: string;
+  has: number;
+  needs: number;
+}
+
+/** What the sessions have built so far. */
+export interface WarmupReport {
+  days: string[];
+  sites: Record<string, number>;
+  returns: number;
+  pages: number;
+  sessions: number;
+  searches: number;
+  search_refused: number;
+  refused: number;
+  challenges: number;
+  videos: number;
+  cookies: string[];
+  cookie_sites: number;
+  warmed_at?: string | null;
+  goals: WarmupGoal[];
+  /** Said when the proxy's IP, not the warm-up, is what is failing. */
+  warning?: string | null;
 }
 
 export interface Warmup {
   profile_id: string;
   state: WarmupState;
+  /** The length of the build. */
   days: number;
   timezone: string;
   locale: string;
+  country: string;
   ip?: string | null;
   persona: WarmupPersona;
   sessions: WarmupSession[];
+  /** Carries on after the build with a few short sessions a week. */
+  upkeep: boolean;
+  homes: WarmupHome[];
+  report: WarmupReport;
   log: WarmupLogEntry[];
   reason?: string | null;
 }
@@ -279,6 +446,16 @@ export function warmupIsOpen(w: Warmup): boolean {
 /** The session that is running, or the next one planned. */
 export function warmupNext(w: Warmup): WarmupSession | undefined {
   return w.sessions.find((s) => s.state === "pending" || s.state === "running");
+}
+/** The build is over and the warm-up is keeping the profile up. */
+export function warmupInUpkeep(w: Warmup): boolean {
+  return w.upkeep && !w.sessions.some((s) => s.upkeep !== true && (s.state === "pending" || s.state === "running"));
+}
+/** Where an open warm-up stands, in a word or two. */
+export function warmupStanding(w: Warmup): string {
+  if (w.state === "paused") return "Paused";
+  if (warmupInUpkeep(w)) return "Upkeep";
+  return `Day ${warmupNext(w)?.day ?? w.days} of ${w.days}`;
 }
 
 // MARK: Sync

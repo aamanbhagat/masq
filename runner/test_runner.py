@@ -93,6 +93,59 @@ def test_unreachable_proxy_fails_fast():
         check_proxy_reachable("socks5://")
 
 
+def test_a_profile_whose_proxy_doesnt_answer_is_not_opened(monkeypatch, tmp_path):
+    import asyncio
+    import socket
+
+    opened = []
+
+    async def never(*a, **k):
+        opened.append(1)
+    monkeypatch.setattr(runner, "open_context", never)
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    cfg = {"profile": {**BASE, "id": "p", "engine": "aliasmode-chromium", "user_data_dir": str(tmp_path / "u"), "proxy": f"socks5://u:secret@127.0.0.1:{port}"},
+           "state_dir": str(tmp_path / "s")}
+    with pytest.raises(RuntimeError, match=f"127.0.0.1:{port}.*wasn't opened") as e:
+        asyncio.run(runner.run_launch(cfg))
+    assert opened == [] and "secret" not in str(e.value)
+
+
+def test_a_change_ip_link_is_opened_and_what_it_answers_is_kept_to_itself():
+    import http.server
+    import threading
+
+    seen = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            code = 500 if "bad" in self.path else 200
+            self.send_response(code); self.end_headers(); self.wfile.write(b'{"new_ip": "1.2.3.4", "key": "provider-secret"}')
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_port}"
+        assert runner.oneshot_proxy_change_ip({"url": f" {base}/rotate?key=k "}) == {"status": 200}
+        assert seen == ["/rotate?key=k"]
+        with pytest.raises(RuntimeError, match="answered 500"):
+            runner.oneshot_proxy_change_ip({"url": f"{base}/bad"})
+        with pytest.raises(RuntimeError, match="web address"):
+            runner.oneshot_proxy_change_ip({"url": "file:///etc/passwd"})
+    finally:
+        srv.shutdown()
+
+
+def test_a_proxy_test_says_the_exit_country(monkeypatch):
+    import cloakbrowser.geoip as g
+    monkeypatch.setattr(g, "resolve_proxy_geo_with_ip", lambda proxy: ("Europe/Athens", "el-GR", "5.6.7.8"))
+    monkeypatch.setattr(runner, "exit_country", lambda ip: "GR" if ip == "5.6.7.8" else None)
+    got = runner.oneshot_test_proxy({"proxy": ""})
+    assert (got["ip"], got["country"], got["timezone"]) == ("5.6.7.8", "GR", "Europe/Athens")
+
+
 def test_cloak_launch_uses_installed_build(monkeypatch, tmp_path):
     # A new CloakBrowser release must not be downloaded inside a launch (the profile sat at "Starting" for minutes);
     # the background updater installs it.

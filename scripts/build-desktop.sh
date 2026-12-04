@@ -24,7 +24,7 @@ RUNNER=build/sidecar-bundle/masq-runner
 stale=0
 [ -f "$RUNNER/masq-runner$EXE" ] || stale=1
 [ -n "$(find runner -maxdepth 1 -name '*.py' -newer "$RUNNER/masq-runner$EXE" -print -quit 2>/dev/null)" ] && stale=1
-for f in catalog.json humanize_spec.json bench.html; do cmp -s "runner/$f" "$RUNNER/_internal/$f" || stale=1; done
+for f in catalog.json humanize_spec.json bench.html regions.json; do cmp -s "runner/$f" "$RUNNER/_internal/$f" || stale=1; done
 if [ "$stale" = 1 ]; then
   scripts/build-sidecar.sh
 fi

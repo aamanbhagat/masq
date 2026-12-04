@@ -27,8 +27,8 @@ const COOKIES: &[&str] = &[
     "Service Worker", "WebStorage", "File System", "blob_storage", "Shared Dictionary", "Trust Tokens",
     "Network/Trust Tokens", "DIPS", "MediaDeviceSalts",
 ];
-const CACHE_DEFAULT: &[&str] = &["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"];
-const CACHE_ROOT: &[&str] = &["GPUPersistentCache", "GraphiteDawnCache", "ShaderCache", "GrShaderCache"];
+pub(crate) const CACHE_DEFAULT: &[&str] = &["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache"];
+pub(crate) const CACHE_ROOT: &[&str] = &["GPUPersistentCache", "GraphiteDawnCache", "ShaderCache", "GrShaderCache"];
 const PASSWORDS: &[&str] = &[
     "Login Data", "Login Data For Account", "Web Data", "Account Web Data", "Affiliation Database",
 ];
@@ -37,7 +37,7 @@ const STATE_SESSION: &[&str] = &["tabs.json", "preview.jpg"];
 // Firefox keeps everything in the profile folder itself. History and bookmarks share places.sqlite.
 const FF_HISTORY: &[&str] = &["places.sqlite", "favicons.sqlite"];
 const FF_COOKIES: &[&str] = &["cookies.sqlite", "webappsstore.sqlite", "storage.sqlite", "storage"];
-const FF_CACHE: &[&str] = &["cache2", "startupCache", "thumbnails", "shader-cache", "jumpListCache"];
+pub(crate) const FF_CACHE: &[&str] = &["cache2", "startupCache", "thumbnails", "shader-cache", "jumpListCache"];
 const FF_PASSWORDS: &[&str] = &["logins.json", "logins-backup.json", "key4.db", "formhistory.sqlite", "autofill-profiles.json"];
 const FF_SESSION: &[&str] = &["sessionstore.jsonlz4", "sessionstore-backups", "sessionCheckpoints.json"];
 

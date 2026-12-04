@@ -8,7 +8,7 @@ import { useStore } from "../store";
 import { useApp } from "./context";
 import { commitEditing } from "../app/AppModel";
 import { errorText, plural } from "../kit/format";
-import { engineHasCDP, tagColors, type BulkSpec, type ClearCategory, type Profile, type ProfileGroup, type SyncState } from "../kit/models";
+import { countryFlag, engineHasCDP, freePoolProxies, tagColors, type BulkSpec, type ClearCategory, type Profile, type ProfileGroup, type SyncState } from "../kit/models";
 import {
   Button,
   ControlSize,
@@ -31,6 +31,7 @@ import {
   TextArea,
   Alert,
   Chip,
+  Menu,
 } from "../ui";
 import "./Sheets.css";
 
@@ -184,12 +185,27 @@ export function ProxySheet({ profiles }: { profiles: Profile[] }) {
   const one = profiles.length === 1;
   // Swift's onAppear: one profile starts with its own address in the field.
   const [text, setText] = useState(() => (one ? profiles[0].proxy : ""));
+  const [short, setShort] = useState<string | undefined>(undefined);
   const [started] = useState(() => (one ? profiles[0].proxy.trim() : ""));
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const dismiss = useDismiss();
 
   const list = lines(text);
+  const ids = profiles.map((p) => p.id);
+  const free = freePoolProxies(app.proxyPool, ids);
+  const countries = [...new Set(free.map((p) => p.check?.country).filter((c): c is string => !!c))].sort();
+
+  /** Puts working pool proxies nobody else uses in the field, one per profile (the fastest first). */
+  const fillFromPool = (country?: string) => {
+    const got = freePoolProxies(app.proxyPool, ids, country).slice(0, profiles.length).map((p) => p.address);
+    setText(got.join("\n"));
+    setShort(
+      got.length < profiles.length
+        ? `The pool has only ${plural(got.length, "free working proxy", "free working proxies")}${country ? ` in ${country}` : ""}, so some profiles would share one.`
+        : undefined,
+    );
+  };
 
   const save = () => {
     setBusy(true);
@@ -230,6 +246,23 @@ export function ProxySheet({ profiles }: { profiles: Profile[] }) {
         width={540}
         actions={
           <>
+            {app.proxyPool.length > 0 && (
+              <Menu
+                icon="network"
+                disabled={busy || free.length === 0}
+                title={free.length === 0 ? "The pool has no working proxy that another profile isn't using. Check them on the Proxies page." : "Working proxies from the pool that no other profile uses"}
+                items={[
+                  { label: `Any country (${free.length})`, action: () => fillFromPool() },
+                  countries.length > 0 && { divider: true },
+                  ...countries.map((c) => ({
+                    label: `${countryFlag(c)} ${c} (${free.filter((p) => p.check?.country === c).length})`,
+                    action: () => fillFromPool(c),
+                  })),
+                ]}
+              >
+                Fill From Pool
+              </Menu>
+            )}
             <Spacer />
             <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
@@ -255,6 +288,7 @@ export function ProxySheet({ profiles }: { profiles: Profile[] }) {
             </div>
           </>
         )}
+        {short !== undefined && <InlineNotice tone="caution" text={short} />}
         {error !== undefined && <InlineNotice tone="error" text={error} />}
       </SheetLayout>
     </Sheet>

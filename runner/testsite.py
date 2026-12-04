@@ -125,6 +125,33 @@ ARTICLE = STYLE + f"""<title>How lamps work - Test Blog</title>
 <button class="buy" type="button">Add to cart</button>
 <p>{_WORDS}</p><p>{_WORDS}</p><p>{_WORDS}</p></article></main>
 <script>addEventListener('DOMContentLoaded', () => {{ document.getElementById('more').addEventListener('toggle', () => log('toggle')); }});</script>""" + _WATCH
+# A newspaper's front page and its stories, and a search engine with its results: what warm-up browses.
+PAPER = STYLE + f"""<title>The Daily Lamp</title>
+<header><nav><a href="/long">Sections</a> · <a href="/login">Sign in</a> · <a href="/cart">Shop</a></nav></header>
+<main><h1>The Daily Lamp</h1>
+<div class="card"><a id="s1" href="/story?n=1">Why the old bulbs burned so hot, and what replaced them in every home</a><p>{_WORDS}</p></div>
+<div class="ad"><a href="/ad-click?from=paper">Sponsored: lamps at half price, today only, click here</a></div>
+<div class="card"><a id="s2" href="/story?n=2">A town switches its street lights to something new this winter</a><p>{_WORDS}</p></div>
+<div class="card"><a id="s3" href="/story?n=3">The long history of the filament, from carbon to tungsten</a><p>{_WORDS}</p></div>
+<div class="card"><a id="acct" href="/login?next=story">Sign in to read the subscribers' story</a> · <a id="blank" href="/terms" target="_blank">Terms in a new tab</a></div>
+<div class="card"><a id="s4" href="/story?n=4">What a lumen is, and why the box now says it</a><p>{_WORDS}</p></div></main>""" + _WATCH
+STORY = STYLE + f"""<title>A story - The Daily Lamp</title><header><nav><a href="/paper">Front page</a> · <a href="/login">Sign in</a></nav></header>
+<main><article><h1>A story about lamps</h1><p>{_WORDS}</p><p>{_WORDS}</p>
+<p>{_WORDS} Read also <a id="also" href="/story?n=9">the story of the street lights</a>.</p><p>{_WORDS}</p></article></main>""" + _WATCH
+ENGINE = STYLE + """<title>Seek</title><h1>Seek</h1><form action="/engine/search"><input id="eq" name="q" aria-label="Search" autocomplete="off" style="width:420px"></form>"""
+RESULTS = STYLE + """<title>Results - Seek</title><form action="/engine/search"><input id="eq" name="q" aria-label="Search" autocomplete="off" style="width:420px"></form>
+<div class="ads"><a class="r" href="/ad-click?from=serp"><h3>Ad · Lamps for less, delivered tomorrow</h3></a></div>
+<div id="res">
+<p><a class="r" href="http://127.0.0.1:PORT/story?n=11"><h3>How lamps work, a long read</h3></a></p>
+<p><a class="r" href="http://127.0.0.1:PORT/story?n=12"><h3>The lamp, from the first bulb to today</h3></a></p>
+<p><a class="r" href="http://127.0.0.1:PORT/login"><h3>Sign in to Lamp Club</h3></a></p>
+<p><a class="r" href="http://127.0.0.1:PORT/story?n=13"><h3>Lamps and the people who made them</h3></a></p>
+<p><a class="r" href="http://127.0.0.1:PORT/guide.pdf"><h3>Lamp guide (PDF)</h3></a></p>
+<p><a class="r" href="http://127.0.0.1:PORT/casino/lamps"><h3>Casino Lamp: free spins and slots</h3></a></p>
+<p><a class="r" href="http://127.0.0.1:PORT/story?n=14"><h3>Ten facts about lamps you didn't know</h3></a></p></div>
+<p><a id="next" href="/engine/search?q=more&page=2">Next</a></p>
+<script>document.getElementById('eq').value = new URLSearchParams(location.search).get('q') || '';
+for (const a of document.querySelectorAll('a.r')) a.href = a.getAttribute('href').replace('PORT', location.port);</script>"""
 CALC = STYLE + """<title>Loan calculator - Test Tools</title><h1>Loan calculator</h1>
 <div id="calc"><label for="amount">Amount</label><input id="amount" type="number" min="1000" max="100000" step="500" value="10000">
 <label for="rate">Rate (%)</label><input id="rate" type="text" inputmode="decimal" value="7.5">
@@ -152,6 +179,8 @@ CONSENT = STYLE + """<title>News - Test Site</title><h1>News</h1><p>Some text to
   d.innerHTML = 'We use cookies. <button id="no">Reject all</button> <button id="settings">Settings</button> <button id="yes">Accept all</button>';
   d.addEventListener('click', (e) => { if (e.target.id) { document.getElementById('state').textContent = (e.target.id === 'yes' ? 'accepted ' : 'other ') + (e.isTrusted ? 'real' : 'fake'); d.remove(); } });
   document.body.appendChild(d); }, 600);</script>"""
+# A bot check that never passes by itself.
+WALL = "<title>Attention Required!</title><h1>Sorry, you have been blocked</h1>"
 CHECK = "<title>Just a moment...</title><h1>Checking your browser</h1><script>setTimeout(() => { document.title = 'Passed'; document.querySelector('h1').textContent = 'Welcome back'; }, 600);</script>"
 
 # A shop listing over three pages (Next link), each card leading to the item's own page; an endless list; robots.txt.
@@ -287,7 +316,7 @@ def cross_page(cross: str) -> str:
 <script>document.getElementById('here').onclick = () => {{ const h = document.getElementById('hits'); h.textContent = +h.textContent + 1; }};</script>"""
 
 
-PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT}
+PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL}
 
 
 def serve() -> tuple[ThreadingHTTPServer, int]:

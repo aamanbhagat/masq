@@ -364,10 +364,21 @@ impl Core {
         }
         let flow_id = sh.flow["id"].as_str().unwrap_or("");
         let data = sh.data.get(pid);
+        // The profile's saved logins, unlocked for this run only; a flow that reads one when they couldn't be
+        // unlocked is told why.
+        let (logins, logins_error) = {
+            let (core, pid) = (self.clone(), pid.to_string());
+            match tokio::task::spawn_blocking(move || core.logins_for_flow(&pid)).await {
+                Ok(Ok(l)) => (l, Value::Null),
+                Ok(Err(e)) => (json!({}), json!(format!("{e:#}"))),
+                Err(e) => (json!({}), json!(e.to_string())),
+            }
+        };
         let msg = json!({
             "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
             "vars": automation::run_vars(data, &sh.req.vars, sh.req.rows.get(pid)),
             "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
+            "logins": logins, "logins_error": logins_error,
             "from_step": sh.req.from_step, "mode": sh.req.mode, "new_tab": was_open,
             "share": { "index": place.0, "of": place.1 },
         });

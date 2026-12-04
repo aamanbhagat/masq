@@ -130,8 +130,8 @@ dabao.
 1. Row ke **…** menu mein hai: **Open Settings**, **Launch**, **Stop**, **Warm Up…** (Part 4),
    **Synchronize…** (Part 5), **Change Proxy…**, **Change Session ID** (proxy username ke session wale hisse,
    jaise `sessid-0123`, ko nayi value deta hai taaki proxy nayi IP de; proxy mein session part na ho to grey
-   rehta hai), **Change Seed…** (naya fingerprint: sites ko alag browser dikhega), **Clear Data…**, **Move to
-   Group**, **Clone** (same settings, naya seed, khaali browser data) aur **Delete…** (browser data Trash/Recycle
+   rehta hai), **Check Profile…** (2.5), **Change Seed…** (naya fingerprint: sites ko alag browser dikhega),
+   **Clear Data…**, **Back Up…** (2.6), **Move to Group**, **Clone** (same settings, naya seed, khaali browser data) aur **Delete…** (browser data Trash/Recycle
    Bin mein jaata hai, isliye wapas laa sakte ho).
 
 ### 2.3 Ek saath kai profiles par kaam
@@ -170,6 +170,80 @@ Bar par ye bhi hain: **Move** (group mein) aur **Change Session** (har ek ka nay
 3. **Reset everything**: saara browser data delete, jaise profile naya ho. Seed, proxy aur settings rehti hain.
 4. **Review…**: kya hatega dikhata hai aur confirm maangta hai. Usse pehle kuch nahi hatta.
 
+### 2.4 Proxy pool
+
+Proxies ek jagah rakho, har profile mein alag paste karne ki jagah: sidebar mein **Proxies**.
+
+![Proxy pool](images/44-proxies.png)
+
+1. **Add Proxies**: ek line mein ek proxy paste karo, jaise provider deta hai (`socks5://user:pass@host:1080`,
+   `http://user:pass@host:8080`, ya `host:port`). Jo line proxy nahi hai uska number bataya jaata hai aur kuch add
+   nahi hota, taaki theek karke dobara try karo. Pool mein pehle se maujood proxies chhod diye jaate hain. Har naya
+   proxy turant check hota hai.
+2. **Check mein kya mila**: exit IP ka **country**, **exit IP**, **speed** (check mein kitna time laga) aur
+   **Working** ya **Not answering** (wajah ke liye uspar mouse le jao). Upar **Check All** saare proxies dobara
+   check karta hai, kuch ek saath.
+3. **Kaunsa profile use kar raha hai.** Jis profile mein proxy ka address hai woh use kar raha hai.
+4. **Free to give out**: chalte hue proxies jo kisi profile ke paas nahi. **Change Proxy…** sheet (2.3) mein
+   **Fill From Pool** inhe chune hue profiles ko deta hai, kisi bhi country se ya ek country se; rakhne ke liye wahan
+   **Save** dabao.
+5. **Mobile proxy** jiska change-IP link hai. Row menu mein **Add Change-IP Link…** provider ka nayi IP wala link
+   save karta hai; phir **Change IP** (row menu mein, aur us proxy wale profile ke Network tab par) link kholta hai,
+   proxy ke wapas aane ka intezaar karta hai aur dobara check karke purani aur nayi IP dikhata hai. Link mein aksar
+   provider ki key hoti hai: Masq use kabhi logs mein nahi dikhata.
+6. **Row ka menu**: **Check**, **Change IP**, **Add/Edit Change-IP Link…**, **Copy Address** aur **Remove from
+   Pool** (sirf pool se hatata hai; profiles mein address rehta hai).
+
+Har launch se pehle Masq dekhta hai ki profile ka proxy jawab deta hai. Na de to browser nahi khulta, taaki galti
+se bhi profile aapki apni IP se browse na kare.
+
+### 2.5 Profile check karna
+
+Profile ke menu mein, ya uske Network tab par (pehle save karo), **Check Profile…** profile ki ek chhupi, throwaway
+copy kholta hai (same engine, fingerprint, proxy aur location settings, khaali browser data) aur batata hai sites
+ko kya dikhta hai. Profile khud us waqt khula reh sakta hai; uski history mein kuch nahi judta. Ek minute tak
+lagta hai.
+
+![Profile check](images/45-profile-check.png)
+
+| Check | Pass kab |
+|---|---|
+| Proxy | Jawab deta hai. Na de to aur kuch check nahi hota. |
+| IP | Sites ko proxy ki exit IP dikhti hai, is computer ki nahi. Proxy ki koi aur IP warning hai (rotating proxies aisa karte hain; sign-in wale profile ke liye sticky session behtar). |
+| Time zone | IP ki location ka time zone hai. |
+| Language | IP wali jagah boli jaati hai (English kahin bhi pass). |
+| WebRTC | Sites ko jo address dikhta hai uske alawa koi public address nahi dikhata. |
+| DNS | Naam proxy ke paas dhoondhe jaate hain, aapke apne internet provider se nahi. Fail ho to `socks5://` proxy use karo. |
+
+1. **Pass** hua check, kya mila uske saath.
+2. **Warning** (ya laal mein fail), kya karna hai uske saath.
+3. **Check Again** kuch theek karne ke baad dobara chalata hai.
+
+Proxy na ho to check yahi batata hai aur baaki aapke apne connection se jaanchta hai.
+
+### 2.6 Back up, restore aur doosre computer par le jaana
+
+![Profile ka backup](images/47-backup.png)
+
+1. Profile ke **…** menu (row par ya uske page par) mein **Back Up…** chuno. Kai ek saath: unhe tick karo aur
+   kisi ek par right-click karo: menu tab saare ticked profiles par chalta hai. Pehle unhe band karo: khula
+   browser apni files badalta rehta hai.
+2. **Password** chuno (8 ya zyada characters) aur do baar type karo (1), phir **Choose Where to Save…** (2). Masq
+   ek `.masqbackup` file likhta hai jisme har profile ki settings (seed, proxy, notes, tags, group), browser data
+   (cookies aur sign-ins, history, site data; cache nahi, browser use khud bana leta hai), saved logins aur
+   warm-up hote hain. File aapke password se encrypted hai: uske bina koi nahi khol sakta, Masq bhi nahi, aur
+   bhoola password wapas nahi milta.
+3. Restore ke liye **New Profile** ke bagal wale arrow mein (ya khaali profile list par) **Restore from Backup…**,
+   file chuno, password type karo aur **Restore** dabao. Profiles naye bante hain, maujooda profiles ke saath (jo
+   naam pehle se hai uske peeche *(restored)* lagta hai); group naam se match hota hai ya ban jaata hai.
+4. Restore ke baad Masq batata hai kya saath nahi aaya: jo extensions is computer par nahi hain (Extensions tab se
+   dobara add karo), aur chalta hua warm-up (pause ho jaata hai: wahan proxy chalne par resume karo).
+
+macOS aur Windows par Chromium-based browsers cookies ko usi computer se lock karte hain jahan woh save hui. Same
+computer par restore karo to sign-in pehle jaisa; doosre computer par sirf woh cookies sign-in le jaati hain jo
+**Portable cookies** (Compatibility tab) on hote hue save hui. Backup batata hai kin profiles mein ye off hai. Jin
+sites ko le jaana hai unme sign in karne se *pehle* ise on karo.
+
 ---
 
 ## Part 3. Profile settings, har tab
@@ -185,7 +259,7 @@ poochhta hai. Khula profile saved changes agli launch par use karta hai.
 ![Identity tab](images/07-profile-identity.png)
 
 1. **Profiles.** Wapas list par.
-2. **Tabs.** Identity, Network, Hardware, Behavior, Compatibility, Extensions, Warm-up, Data. Tab par dot = us
+2. **Tabs.** Identity, Network, Hardware, Behavior, Compatibility, Extensions, Warm-up, Logins, Data. Tab par dot = us
    tab mein unsaved changes hain.
 3. **Browser.** Engine. CloakBrowser aur Clearcote ko key chahiye (har khula profile ek leta hai); AliasMode
    Chromium aur Firefox free hain. Card batata hai installed hai ya download kitna bada hai.
@@ -212,6 +286,9 @@ poochhta hai. Khula profile saved changes agli launch par use karta hai.
    aapki IP). Sites inhe aapki IP se compare karti hain, isliye bina wajah off mat karo.
 6. **Time zone aur Language.** Match the exit IP off ho to khud likho (`Asia/Kolkata`, `en-IN`).
 7. **Unsaved changes** counter, 8. **Revert**, 9. **Save Changes**, 10. **Save and Launch**.
+
+Is tab par ye bhi hai: **Change IP** jab profile ka proxy change-IP link wala pool proxy ho (2.4), aur **Check**
+panel mein **Check Profile…** (2.5).
 
 ### 3.3 Hardware
 
@@ -250,14 +327,23 @@ poochhta hai. Khula profile saved changes agli launch par use karta hai.
 
 ![Extensions tab](images/12-profile-extensions.png)
 
-1. **Extensions.** Unpacked Chrome extensions ke folders, har launch par load. Path likho aur **Add Path**, ya
-2. **Choose Folder…**.
-3. **Launch arguments.** Extra Chromium switches jaise `--disable-features=Translate`. Advanced use ke liye; galat
+1. **Chrome Web Store.** Store se extension ka address (ya uska 32-letter ID) paste karo aur **Add** dabao. Masq
+   use ek baar apni library me download karta hai aur is profile ke liye on kar deta hai.
+2. **Library.** Store se add kiye saare extensions, har profile ke liye. Switch on = is profile me load, off =
+   band. Jo link pehle se library me hai, use dobara download nahi kiya jata. Extension ke paas **⋯** menu me
+   **Update** (store ka naya version usi folder me, to har profile me wo aur uski settings bani rehti hain) aur
+   **Remove from Library…** (delete, aur har profile se nikal deta hai). Update ya remove se pehle wo profiles
+   band karo jinke browser ye extension use kar rahe hain.
+3. **Unpacked folders.** Apne unpacked Chrome extension folders, har launch par load. Path likho aur
+   **Add Path**, ya
+4. **Choose Folder…**.
+5. **Launch arguments.** Extra Chromium switches jaise `--disable-features=Translate`. Advanced use ke liye; galat
    switch se browser start nahi hoga.
 
 ### 3.7 Warm-up tab
 
-Part 4 dekho.
+Is profile ka warm-up shuru karo, ya jo chal raha hai use dekho: kahan tak pahuncha, kya bana, profile kaun hai,
+uska schedule aur usne kya kiya. Part 4 dekho.
 
 ### 3.8 Data
 
@@ -270,41 +356,147 @@ Part 4 dekho.
 5. **Clone**: saved settings ki copy, naye seed aur khaali browser data ke saath.
 6. **Delete…**: browser data Trash mein jaata hai, isliye wapas laa sakte ho.
 
+### 3.9 Logins
+
+Jin accounts mein ye profile sign in karta hai, profile ke saath hi rakhe.
+
+![Logins tab](images/46-logins.png)
+
+1. **Add Login**: **site** (uska address, jaise `example.com`; `https://www.example.com/login` `example.com` ki
+   tarah rakha jaata hai), **username ya email**, **password**, **2FA secret** aur **note**. 2FA secret woh letters
+   aur digits ki line hai jo site authenticator app on karte waqt "can't scan the code?" ke neeche dikhati hai, ya
+   uske QR code ke andar ka `otpauth://` link. **Save** dabane tak kuch store nahi hota. Ek profile mein ek site
+   ka ek login.
+2. Password **Show** karo (maangne tak dots rehta hai).
+3. Password **Copy** karo.
+4. **Live 2FA code** aur uske bache hue seconds. Click karo to copy ho jaata hai.
+5. **…**: **Edit…** (saved password ya 2FA secret tab tak rehta hai jab tak **Change or Remove** na chuno; khaali
+   chhodo to hat jaata hai), **Copy Username** aur **Delete…** (pehle poochta hai).
+
+Flows mein: `{{ logins["example.com"].username }}`, `.password` aur `.code` (padhne ke pal ka 2FA code). Inhe
+*Type text* mein use karo. Run logs mein passwords aur codes ••• dikhte hain aur bilkul sahi type hote hain.
+
+Passwords aur 2FA secrets encrypted store hote hain. Key macOS Keychain ya Windows Credential Manager mein rehti hai
+(pehli baar system pooch sakta hai ki Masq use kar sakta hai ya nahi: **Always Allow** chuno); Linux par ek file
+jo sirf aapka account padh sakta hai. Profile delete karne par uske logins bhi delete. Backup (2.6) unhe saath le
+jaata hai.
+
 ---
 
 ## Part 4. Warm-up
 
-Naye profile ki koi history nahi hoti, jo kuch sites ko ajeeb lagti hai. **Warm-up** kuch dinon tak insaan ki
-tarah browse karta hai, profile ke apne local time mein, taaki profile ki normal history ban jaye.
+Naye profile ki koi history nahi hoti, jo kuch sites ko ajeeb lagti hai. **Warm-up** profile ko us desh ka
+rehne wala bana deta hai jahan uska proxy nikalta hai. Hafton tak woh waise browse karta hai jaise wahan rehne
+wala koi insaan karta hai, us desh ki bhasha mein aur wahan ke local time par, taaki profile ki history aur
+cookies wahan ke kisi aam insaan jaisi ban jayein. Greek profile Greek news padhta hai aur Greek music sunta hai;
+kisi doosre desh ki list se kuch nahi leta.
 
 **Shuru karna:** profiles tick karo aur **Warm Up** dabao (ya profile ka menu → **Warm Up…**).
 
 ![Warm-up shuru karna](images/15-warmup-sheet.png)
 
-1. **Length.** 3, 5 ya 7 din. Sessions profile ke local time mein hote hain, din mein 1 se 3, beech mein kabhi
-   chhutti.
-2. **Sites to visit (optional).** Din 3 se warm-up in sites par bhi jaata hai (logged out), jaise woh platform
+1. **Build.** 7, 14 ya 21 din; aap na badlo to 14. Sessions profile ke local time mein hote hain, din mein 1 se
+   3. Shuruaat halki hoti hai (pehle do din roz ek chhota session), beech mein kabhi chhutti, aur chhutti ke din
+   der se shuru hota hai aur zyada der browse karta hai.
+2. **Upkeep.** On rehta hai jab tak aap off na karo. Build ke baad hafte mein 2 ya 3 chhote sessions profile ko
+   zinda rakhte hain, jab tak aap ise on rakho. Har session chalte waqt ek license key use karta hai.
+3. **Sites to visit (optional).** Din 3 se warm-up in sites par bhi jaata hai (logged out), jaise woh platform
    jis par aap profile use karoge. Address likho aur **Add Site**.
-3. **Start Warm-ups.** Har profile ka apna schedule. License key sirf session chalte waqt use hoti hai.
+4. **Start Warm-ups.** Har profile ko apna insaan aur apna schedule milta hai.
 
-Warm-up kya karta hai: local trending topics search karta hai, natural speed se articles padhta hai, kuch videos
-dekhta hai aur pehle dekhi sites par wapas jaata hai. **Ye kabhi nahi karta:** CAPTCHA ya bot check solve karna
-(woh site chhod deta hai), ads click karna, log in, sign up, form bharna ya kuch kharidna.
+### 4.1 Profile kaun ban jaata hai
 
-Profile ke Warm-up tab par **dekhte raho**:
+Masq proxy ke exit IP ka desh dekhta hai aur profile ko wahan rehne wala ek insaan deta hai. Ye insaan profile ke
+seed se tay hota hai, isliye har session mein wahi rehta hai, aur ek hi desh ke do profiles do alag insaan hote
+hain jinki history alag hoti hai.
+
+- **Bhashayein.** Us desh ki apni, jitne log jo bolte hain uske hisaab se: India ka profile Hindi ya English
+  padhta hai, Switzerland ka German, French ya Italian.
+- **Interests.** Local news, aur in mein se do se chaar: sport, entertainment, technology, world news, business,
+  health, science, cooking, travel, games, cars, fashion.
+- **Regular sites.** Us desh ki apni 4 se 8 news sites, jo pehle session mein wahan ke akhbaaron se chuni jaati
+  hain. Profile in par baar baar wapas jaata hai. Google News ka edition 209 mein se 72 deshon ke liye hai. Baaki
+  137 mein (jaise Denmark aur Croatia) Masq sites ko desh ke apne web ending (.dk, .hr) se dhoondhta hai: ye
+  hamesha usi desh ki hoti hain, lekin chaar se kam ho sakti hain aur sab akhbaar nahi hote. Gyarah deshon ko
+  koi regular site nahi milti, kyunki is tarah wahan kuch local nahi milta: Kosovo, Eritrea, Antigua and Barbuda,
+  Belize, Laos, Somalia, Tonga, Samoa, St Vincent and the Grenadines, British Virgin Islands aur Turks and Caicos
+  Islands.
+- **Shops.** Us desh ki ek ya do badi online shops (79 deshon ke liye pata hain).
+- **Search engine.** Desh jaise search karta hai uske hisaab se: Google, Bing, DuckDuckGo, Yahoo! JAPAN (Japan),
+  Naver (South Korea) ya Seznam (Czechia). Yandex supported nahi hai; Russia aur paas ke deshon ke profiles
+  Google ya Bing se search karte hain.
+- **Music.** Us desh ka apna most-played chart tay karta hai ki YouTube par kya dekhega, aur har profile apne
+  kuch hi artists sunta hai.
+
+Masq 209 deshon ko jaanta hai. Jis desh ko nahi jaanta, wahan ka profile bhi usi desh ke trending searches aur
+Wikipedia list use karta hai, browser ki bhasha mein.
+
+### 4.2 Ek session mein kya hota hai
+
+- **Apni regular sites par jaata hai:** front page, phir uske links se ek ya do khabrein.
+- **Kuch dhoondhta hai:** jo news follow karta hai uski koi khabar, apne shehar ka mausam, koi recipe, koi shauk,
+  ya jo desh search kar raha hai. Ek natural result kholta hai, kabhi do alag tabs mein, aur kabhi kabhi doosre
+  shabdon mein dobara search karta hai ya results ke agle page par jaata hai.
+- YouTube par ek se teen videos **dekhta hai**.
+- **Kisi shop mein ghoomta hai:** front page aur uske kuch pages. Basket kabhi nahi.
+- **Wikipedia padhta hai:** jo us din desh padh raha hai.
+- Din 3 se **aapki sites** par jaata hai, logged out.
+
+Subah zyada tar regular sites; shaam ko ya chhutti ke din zyada video aur zyada shops.
+
+**Ye kabhi nahi karta:** CAPTCHA ya bot check solve karna (woh site chhod deta hai), ads ya sponsored results
+click karna, log in, sign up, form bharna, kharidna, post ya download karna, ya adult aur gambling pages kholna.
+
+### 4.3 Dekhte raho
+
+Profile ke Warm-up tab par:
 
 ![Warm-up tab](images/13-profile-warmup.png)
 
-1. **Progress.** Din aur sessions, profile ka time zone, language aur exit IP, aur agla session kab hai (unke aur
-   aapke time mein).
+1. **Kahan tak pahuncha.** Build ka din aur kitne sessions ho gaye, aur agla session kab hai (unke aur aapke time
+   mein). Build ke baad title *Keeping it up* ho jaata hai.
 2. **Run Next Now.** Agla session abhi shuru.
 3. **Pause** plan (baad mein resume karo), 4. **Stop**.
-5. **Schedule.** Har session: din, profile ke zone mein time, length, aur Done, Planned ya Skipped (wajah ke
-   saath, jaise "Masq was closed").
-6. **Activity.** Kya kiya, sabse naya pehle: searches, visits, reads.
-7. Jis site par bot check aaya woh **skip** hui, solve kabhi nahi.
+5. **Upkeep.** Off karo to warm-up build ke saath khatam; on karo (build khatam hone ke baad bhi) to jahan hai
+   wahin se aage chalta hai.
+6. **What it has built.** Woh paanch cheezein jo profile ko "warmed" kehlane se pehle chahiye, har ek ke saath
+   kitna hai aur kitna chahiye:
 
-Sessions ke liye Masq khula hona chahiye. Sidebar ki **Warming up** list mein plan wale saare profiles dikhte hain.
+   | Kya chahiye | Kitna |
+   |---|---|
+   | Kitne din browse kiya | 4 |
+   | Pehli visit ko kitne din hue | 5 |
+   | Sites | 12 |
+   | Return visits (aisi site par jahan pehle kisi session mein gaya tha) | 4 |
+   | Searches jinka search engine ne jawab diya | 1 |
+
+   Unke neeche: kitne videos dekhe, kitni sites ne cookies rakhi, kitne bot check mile, kitni baar mana kiya gaya,
+   aur kis tarah ki cookies hain (search, video, advertising, social, shopping). Paanchon poore hone par profile
+   ko **Warmed** tag milta hai; tab tak ek note batata hai ki kya baaki hai. Sirf din khatam hone se kuch nahi
+   milta.
+7. **Who it is.** Kahan rehta hai, kya padhta aur follow karta hai, uska search engine, uski regular sites aur
+   shops, aur uski aadatein.
+8. **Schedule.** Pichhle kuch sessions aur agle: din, profile ke zone mein time, length, aur Done, Planned ya
+   Skipped (wajah ke saath). **Show all** se saare sessions dikhte hain.
+
+Schedule ke neeche **Activity** mein dikhta hai ki kya kiya, sabse naya pehle: searches, visits, kholi gayi
+links, videos, aur har bot check jise chhod kar chala gaya.
+
+Kaam ki baatein:
+
+- Sessions ke liye Masq khula hona chahiye. Jo session teen ghante se zyada late ho woh skip hota hai, ajeeb time
+  par nahi chalta.
+- Jab aapne profile khol rakha ho, ya koi flow use kar raha ho, uska session rukta hai.
+- **Agar problem IP mein hai to Masq bata deta hai.** Jab sites proxy ke IP ko baar baar mana karein ya uske aage
+  bot check lagayein, ya koi search engine use na maane, to *What it has built* mein warning aati hai. Warm-up
+  kharab IP ko theek nahi kar sakta: doosra proxy try karo.
+- Proxy ka exit IP badal jaye to warm-up pause hokar bata deta hai. Lagataar teen sessions na chal payein (jaise
+  proxy expire ho gaya) to bhi wajah ke saath pause ho jaata hai.
+- Build khatam ho jaye aur profile warmed na ho to dikhta hai ki kya kam hai. Wahin se aage chalane ke liye
+  **Upkeep** on karo.
+- Warm-up SOCKS4 proxy ke saath nahi chalta; SOCKS5 ya HTTP use karo.
+
+Sidebar ki **Warming up** list mein plan wale saare profiles dikhte hain.
 
 ---
 
@@ -381,7 +573,10 @@ Apne scripts se profiles start/stop karo aur flows chalao, phir browsers ko Play
 | Request | Kya karta hai |
 |---|---|
 | `GET /v1/profiles` | Profiles ki list. |
-| `GET /v1/profiles/{id}` | Ek profile. |
+| `GET /v1/profiles/{id}` | Ek profile, uski saari settings ke saath. |
+| `POST /v1/profiles` | Naya profile. Body: `GET` wale naamon se koi bhi settings (`name`, `proxy`, `engine`, `group_id`, `tags`, `notes`, `timezone`, …); baaki default, naye random seed ke saath. Jawab `201` aur profile. Anjaan naam `400` se mana. |
+| `PATCH /v1/profiles/{id}` | Sirf body wali settings badalta hai. Khula browser inhe agle launch se use karta hai. |
+| `DELETE /v1/profiles/{id}` | Khula ho to band karke delete karta hai; browser data Trash mein jaata hai. |
 | `POST /v1/profiles/{id}/start` | Launch karta hai; jawab mein `cdp_ws` (AliasMode Firefox ka CDP endpoint nahi hota; usme Masq flows chalao). |
 | `POST /v1/profiles/{id}/stop` | Band karta hai. |
 | `GET /v1/flows` | Flows ki list. |
@@ -593,6 +788,8 @@ Hover step jodo.
    hote hain).
 8. **Shared with every flow**: values jo har flow `{{ globals.name }}` se padhta hai, jaise site ka address.
    **Save Shared Values** se alag save hoti hain.
+
+Flow profile ke saved logins (3.9) bhi `{{ logins["example.com"].password }}` se padhta hai; kuch set nahi karna padta.
 
 ### 7.9 Data: har profile ki alag values
 
@@ -2336,6 +2533,7 @@ Is action mein koi setting nahi hai.
 | `attempt` | Retry ke andar attempt number (1, 2, 3…) |
 | `error.message`, `error.type`, `error.step` | Try ke *If it fails* mein (*Put the error in* mein jo naam diya) |
 | `globals.<name>` | Har flow ke saath share ki values |
+| `logins["site"].username`, `.password`, `.code` | Us site ka profile ka saved login (3.9); `.code` abhi ka 2FA code. Logs mein ••• |
 | `true`, `false`, `null` | Constants |
 
 **Functions**
@@ -2384,6 +2582,9 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 |---|---|
 | "All license keys are in use" | Har khula CloakBrowser ya Clearcote profile ek key leta hai. Ek band karo, Settings → Licenses mein keys jodo, ya AliasMode profiles use karo (key nahi chahiye). |
 | Key par *Invalid* | Server ne mana kar diya (expire ya galat). Hatao aur sahi key paste karo. |
+| Proxy message ke baad *The profile wasn't opened* | Masq har launch se pehle proxy check karta hai aur jawab na dene wale proxy ka profile nahi kholta. Proxy theek karo ya badlo (Proxies page, mobile proxy ke liye **Change IP**), phir launch karo. |
+| Saved login *can't be unlocked* bolta hai | Keychain mein uski key nahi hai ya Masq ko access nahi mila. System prompt mein Masq ko allow karo (macOS: **Always Allow**). Doosre computer ke logins sirf backup se aate hain. |
+| *The password is wrong, or the backup is damaged* | Wahi password type karo jisse backup bana tha. Adhoori file (download ya copy poori nahi hui) restore nahi hoti; dobara copy karo. |
 | *The browser didn't start: the proxy didn't connect* | Network tab par **Test Proxy**; address ka format check karo; rotating proxy ke liye **New Session**. SOCKS4 supported nahi hai. |
 | Step kehta hai element *wasn't found* | Page kholo, step par **Test** karo; dobara **Pick** karo; aur way jodo; *Give up after* badhao; uske pehle **Wait for element** jodo. |
 | Click se kuch nahi hota | Element dhaka ho sakta hai ya abhi hil raha ho: **Wait for element** *Stops moving* ya *Can be used* jodo; navigate karta ho to *This opens a new page* on karo. |
@@ -2392,6 +2593,8 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 | Masq kehta hai already open hai | Ek data folder ko ek time par ek hi Masq use kar sakta hai. Doosri window band karo. |
 | Kisi profile mein recording nahi hoti | AliasMode Firefox record nahi kar sakta; Chromium wala profile use karo. |
 | Sync ek profile chhod deta hai | AliasMode Firefox mirror nahi hota. |
+| Warm-up ka build khatam ho gaya par profile par *Warmed* tag nahi hai | Tag kamaya jaata hai, din poore hone se nahi milta: Warm-up tab ke *What it has built* mein dikhta hai ki kya kam hai (Part 4.3). Aage chalane ke liye **Upkeep** on karo. |
+| Warm-up kehta hai ki problem proxy ke IP mein hai | Sites us IP ko baar baar mana kar rahi hain ya bot check dikha rahi hain. Warm-up IP ki reputation theek nahi kar sakta: proxy badlo aur naya warm-up shuru karo. |
 | macOS kehta hai app khul nahi sakta | System Settings → Privacy & Security → **Open Anyway** ([INSTALL.md](../INSTALL.md) dekho). |
 | Mera data kahan hai? | macOS `~/Library/Application Support/Masq`, Windows `%APPDATA%\Masq`, Linux `~/.local/share/Masq`. Har profile ka folder uske Data tab par hai. |
 

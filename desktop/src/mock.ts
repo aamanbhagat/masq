@@ -38,7 +38,7 @@ import { isoString } from "./kit/format";
 import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
-  tagColors, type AppSettings, type EngineInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
+  sameProxyAddress, tagColors, type Login, type LoginInput, type PoolProxy, type AppSettings, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
   type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
@@ -81,6 +81,31 @@ function profiles(): Profile[] {
     profile("p4", "Client Northwind", { engine: "clearcote", group: "g2", proxy: "http://user:pass@res.example.org:8000", seed: 55210, launched: ago(600) }),
     profile("p5", "Client Contoso", { group: "g2", proxy: "socks5://user:pass@gate.example.net:1081", tags: [["Paused", 3]], seed: 19384, launched: ago(86400 * 9) }),
     profile("p6", "Scratch", { engine: "aliasmode-chromium", seed: 90215 }),
+  ].map((p) => (p.id === "p5" ? { ...p, extension_paths: [libraryPath("ddkjiahejlhfcafbddmgiahcphecmpfh"), "/Users/you/Extensions/order-helper"] } : p));
+}
+
+const libraryPath = (id: string) => `/Users/you/Library/Application Support/Masq/extensions/${id}`;
+
+function extensionLibrary(): ExtensionInfo[] {
+  return [
+    { id: "nngceckbapebfimnlniiiahkandclblb", name: "Bitwarden Password Manager", version: "2026.11.0" },
+    { id: "aapbdbdomjkkjkaonfhkkikfgjllcleb", name: "Google Translate", version: "2.0.18" },
+    { id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", version: "2026.1127.1828" },
+  ].map((e) => ({ ...e, path: libraryPath(e.id) }));
+}
+
+type MockPoolProxy = Omit<PoolProxy, "used_by">;
+
+function proxyPool(): MockPoolProxy[] {
+  const ok = (ip: string, country: string, timezone: string, ms: number, secondsAgo = 1800) => ({ at: ago(secondsAgo), ok: true, ip, country, timezone, latency_ms: ms });
+  return [
+    { id: "x1", address: "socks5://user:pass@gate.example.net:1080", change_url: "", created_at: ago(86400 * 20), check: ok("203.0.113.24", "US", "America/Chicago", 412) },
+    { id: "x2", address: "socks5://user:pass@gate.example.net:1081", change_url: "", created_at: ago(86400 * 20), check: ok("203.0.113.77", "US", "America/New_York", 388) },
+    { id: "x3", address: "http://user:pass@pr.example.com:7777", change_url: "", created_at: ago(86400 * 12), check: ok("198.51.100.14", "GR", "Europe/Athens", 640) },
+    { id: "x4", address: "http://user:pass@mobile.example.io:9000", change_url: "https://mobile.example.io/api/rotate?key=demo", created_at: ago(86400 * 6), check: ok("192.0.2.140", "DE", "Europe/Berlin", 1350, 600) },
+    { id: "x5", address: "socks5://user:pass@gr-res.example.org:1080", change_url: "", created_at: ago(86400 * 6), check: ok("198.51.100.92", "GR", "Europe/Athens", 702) },
+    { id: "x6", address: "socks5://user:pass@gr-res.example.org:1081", change_url: "", created_at: ago(86400 * 6), check: { at: ago(900), ok: false, error: "The proxy at gr-res.example.org:1081 didn't answer within 5 s." } },
+    { id: "x7", address: "http://user:pass@uk.example.net:3128", change_url: "", created_at: ago(300), check: null },
   ];
 }
 
@@ -118,19 +143,48 @@ function engines(supported = true): Record<string, EngineInfo> {
 }
 
 function warmups(): Warmup[] {
+  const day = 86400;
+  const date = (daysAgo: number) => ago(daysAgo * day).slice(0, 10);
   return [{
-    profile_id: "p2", state: "active", days: 5, timezone: "America/Chicago", locale: "en-US", ip: "203.0.113.24",
-    persona: { chronotype: "evening", wpm: 238 }, reason: null,
+    profile_id: "p2", state: "active", days: 14, upkeep: true, timezone: "Europe/Athens", locale: "el-GR", country: "GR", ip: "203.0.113.24",
+    persona: {
+      chronotype: "evening", wpm: 238, max_sessions_per_day: 2, langs: ["el", "en"], engine: "google",
+      interests: ["nation", "sports", "entertainment", "cooking"], shops: ["skroutz.gr", "public.gr"], city: "Θεσσαλονίκη", upkeep_per_week: 2,
+    },
+    reason: null,
+    homes: [
+      { url: "https://www.kathimerini.gr", name: "Η Καθημερινή", topic: "nation" }, { url: "https://www.gazzetta.gr", name: "Gazzetta", topic: "sports" },
+      { url: "https://www.in.gr", name: "in.gr", topic: "nation" }, { url: "https://www.sport24.gr", name: "Sport24", topic: "sports" },
+      { url: "https://www.protothema.gr", name: "Πρώτο Θέμα", topic: "entertainment" },
+    ],
+    report: {
+      days: [date(5), date(4), date(3), date(1), date(0)], returns: 9, pages: 61, sessions: 7, searches: 11, search_refused: 0, refused: 1, challenges: 2, videos: 5,
+      sites: { "kathimerini.gr": 4, "gazzetta.gr": 3, "in.gr": 3, "sport24.gr": 2, "protothema.gr": 2, "youtube.com": 4, "el.wikipedia.org": 2, "skroutz.gr": 1, "akispetretzikis.com": 1, "meteo.gr": 1 },
+      cookies: ["search", "video", "advertising", "shopping"], cookie_sites: 34, warmed_at: null, warning: null,
+      goals: [{ key: "days", has: 5, needs: 4 }, { key: "span", has: 5, needs: 5 }, { key: "sites", has: 10, needs: 12 }, { key: "returns", has: 9, needs: 4 }, { key: "searches", has: 11, needs: 1 }],
+    },
     sessions: [
-      { at: ago(80000), minutes: 14, day: 1, state: "done", note: null }, { at: ago(60000), minutes: 9, day: 1, state: "done", note: null },
-      { at: ago(20000), minutes: 12, day: 2, state: "missed", note: "masq was closed" }, { at: at(5400), minutes: 11, day: 2, state: "pending", note: "evening session" },
-      { at: at(90000), minutes: 16, day: 3, state: "pending", note: null }, { at: at(180000), minutes: 8, day: 4, state: "pending", note: null },
+      { at: ago(5 * day), minutes: 7, day: 1, state: "done", note: "6 pages" }, { at: ago(4 * day), minutes: 8, day: 2, state: "done", note: "7 pages" },
+      { at: ago(3 * day + 9000), minutes: 13, day: 3, state: "done", note: "11 pages" }, { at: ago(3 * day), minutes: 10, day: 3, state: "done", note: "9 pages" },
+      { at: ago(2 * day), minutes: 12, day: 4, state: "missed", note: "skipped: too late to run at a natural time" },
+      { at: ago(day + 7000), minutes: 14, day: 5, state: "done", note: "12 pages" }, { at: ago(day), minutes: 9, day: 5, state: "done", note: "8 pages" },
+      { at: ago(9000), minutes: 11, day: 6, state: "done", note: "8 pages" }, { at: at(5400), minutes: 16, day: 6, state: "pending", note: null },
+      { at: at(day + 3000), minutes: 12, day: 7, state: "pending", note: null }, { at: at(2 * day + 9000), minutes: 18, day: 8, state: "pending", note: null },
+      { at: at(3 * day), minutes: 9, day: 9, state: "pending", note: null }, { at: at(3 * day + 12000), minutes: 13, day: 9, state: "pending", note: null },
+      { at: at(5 * day), minutes: 11, day: 11, state: "pending", note: null },
     ],
     log: [
-      { t: ago(80000), kind: "start" }, { t: ago(79900), kind: "search", detail: "weather this weekend" },
-      { t: ago(79700), kind: "visit", url: "https://www.example.com/news/local", title: "Local news roundup" },
-      { t: ago(79300), kind: "read", url: "https://www.example.com/news/local/markets", title: "Markets open higher", detail: "2 min" },
-      { t: ago(79000), kind: "challenge", url: "https://tickets.example.org", title: "tickets.example.org" }, { t: ago(78800), kind: "done" },
+      { t: ago(5 * day), kind: "plan", detail: "24 sessions over 14 days, then upkeep, Europe/Athens time, lives in GR (el-GR)" },
+      { t: ago(5 * day - 60), kind: "homes", detail: "reads kathimerini.gr, gazzetta.gr, in.gr, sport24.gr, protothema.gr" },
+      { t: ago(9000), kind: "start", detail: "day 6, an evening, about 11 min, exit IP 203.0.113.24, GR, reads el and en" },
+      { t: ago(8950), kind: "home", url: "https://www.gazzetta.gr", title: "Gazzetta: αθλητικά νέα" },
+      { t: ago(8900), kind: "link", url: "https://www.gazzetta.gr/basketball", title: "Ευρωλίγκα: η δωδεκάδα για το ντέρμπι" },
+      { t: ago(8700), kind: "search", url: "https://www.google.com/search", detail: "Google: καιρός θεσσαλονίκη" },
+      { t: ago(8650), kind: "tab", url: "https://www.meteo.gr", title: "Πρόγνωση καιρού για Θεσσαλονίκη" },
+      { t: ago(8500), kind: "challenge", url: "https://tickets.example.org", detail: "Just a moment…; left the site" },
+      { t: ago(8400), kind: "video", url: "https://www.youtube.com/watch", title: "Light, Hawk: Αστέρια", detail: "watching about 140 s" },
+      { t: ago(8200), kind: "shop", url: "https://www.skroutz.gr", title: "Skroutz: σύγκριση τιμών" },
+      { t: ago(8050), kind: "done", detail: "8 pages" },
     ],
   }];
 }
@@ -336,7 +390,11 @@ export class MockBackend implements Backend {
   info: RuntimeInfo = cloneJSON(runtimeInfo);
   settings: AppSettings = settings();
   engines: Record<string, EngineInfo> = engines();
+  extensions: ExtensionInfo[] = extensionLibrary();
   warmups: Warmup[] = warmups();
+  pool: MockPoolProxy[] = proxyPool();
+  /** Saved logins, with what the real app keeps locked. */
+  logins: (Login & { password: string; totp: string | null })[] = sampleLogins();
   sync: SyncState | null = null;
   flows: Flow[] = restockFlows();
   runs: MockRun[] = restockRuns();
@@ -350,7 +408,11 @@ export class MockBackend implements Backend {
   private handlers = new Set<(e: CoreEvent) => void>();
   private made = 0;
 
+  /** The screen this backend was made for. */
+  readonly screen: string;
+
   constructor(screen = "profiles") {
+    this.screen = screen;
     this.prepare(screen);
   }
 
@@ -574,7 +636,99 @@ export class MockBackend implements Backend {
       case "import_cookies":
         return { imported: 12, session: 2 };
       case "test_proxy":
-        return { ip: "203.0.113.24", timezone: "America/Chicago", locale: "en-US", latency_ms: 182 };
+        return { ip: "203.0.113.24", timezone: "America/Chicago", locale: "en-US", country: "US", latency_ms: 182 };
+      case "check_profile":
+        return sleep(this.screen === "profile-check-running" ? 600000 : 1500).then(() => ({
+          checks: [
+            { key: "proxy", state: "ok", title: "The proxy answers", detail: "Its exit IP is 203.0.113.24 (US)." },
+            { key: "ip", state: "ok", title: "Sites see 203.0.113.24 (US)", detail: "The proxy's IP, not this computer's." },
+            { key: "timezone", state: "ok", title: "Time zone matches the IP: America/Chicago", detail: "" },
+            { key: "language", state: "warn", title: "Language el-GR is unusual for an IP in US", detail: "People there mostly use en, es. Set the language on the Network tab, or turn on Match the exit IP." },
+            { key: "webrtc", state: "ok", title: "WebRTC shows only the IP sites already see", detail: "" },
+            { key: "dns", state: "ok", title: "DNS lookups are answered from US", detail: "" },
+          ],
+          facts: { exit_ip: "203.0.113.24", exit_country: "US", browser_ip: "203.0.113.24", browser_tz: "America/Chicago", browser_langs: ["el-GR", "el"], dns_country: "US" },
+        }));
+      case "list_proxy_pool":
+        return this.pool.map((x) => ({ ...x, used_by: this.profiles.filter((p) => sameProxyAddress(p.proxy, x.address)).map((p) => p.id) }));
+      case "add_pool_proxies": {
+        const added: string[] = [];
+        let duplicates = 0;
+        for (const line of (a.lines as string[]).map((l) => l.trim()).filter((l) => l !== "")) {
+          if (this.pool.some((x) => sameProxyAddress(x.address, line))) duplicates++;
+          else {
+            const id = `x${++this.made + 100}`;
+            this.pool.push({ id, address: line, change_url: "", created_at: isoString(new Date()), check: null });
+            added.push(id);
+          }
+        }
+        return { added, duplicates };
+      }
+      case "delete_pool_proxies":
+        this.pool = this.pool.filter((x) => !(a.ids as string[]).includes(x.id));
+        return null;
+      case "set_proxy_change_url": {
+        const x = this.pool.find((y) => y.id === a.id);
+        if (x) x.change_url = String(a.url).trim();
+        return null;
+      }
+      case "check_pool_proxies":
+        return sleep(900).then(() => {
+          let answered = 0;
+          for (const x of this.pool.filter((y) => (a.ids as string[]).includes(y.id))) {
+            x.check = x.check?.ok === false ? { ...x.check, at: isoString(new Date()) } : { at: isoString(new Date()), ok: true, ip: "198.51.100.200", country: "GB", timezone: "Europe/London", latency_ms: 530 };
+            if (x.check.ok) answered++;
+            this.emit("proxies-changed", x.id);
+          }
+          return answered;
+        });
+      case "change_proxy_ip":
+        return sleep(1200).then(() => {
+          const x = this.pool.find((y) => y.id === a.id);
+          const before = x?.check?.ip ?? null;
+          if (x) x.check = { at: isoString(new Date()), ok: true, ip: "192.0.2.201", country: x.check?.country ?? "DE", timezone: x.check?.timezone ?? "Europe/Berlin", latency_ms: 1210 };
+          return { before, check: x?.check };
+        });
+      case "backup_profiles":
+        return sleep(this.screen === "backup-running" ? 600000 : 1200).then(() => ({
+          profiles: (a.ids as string[]).length, bytes: 48_300_000,
+          locked_cookies: this.profiles.filter((p) => (a.ids as string[]).includes(p.id) && p.engine !== "aliasmode-firefox" && !p.portable_cookies).map((p) => p.name),
+        }));
+      case "restore_backup":
+        return sleep(1200).then(() => {
+          if (a.password !== "correct horse") throw new Error("The password is wrong, or the backup is damaged.");
+          return { ids: ["p1"], missing_extensions: ["Order Helper"], paused_warmups: 1 };
+        });
+      case "list_logins":
+        return this.logins.filter((l) => l.profile_id === a.profile_id).map(({ password: _p, totp: _t, ...l }) => l);
+      case "save_login": {
+        const input = a.login as unknown as LoginInput;
+        const site = input.site.trim().toLowerCase().replace(/^[a-z]+:\/\//, "").replace(/[/?#].*$/, "").replace(/^www\./, "");
+        if (this.logins.some((l) => l.profile_id === input.profile_id && l.site === site && l.id !== input.id)) {
+          throw new Error(`This profile already has a login for ${site}. Edit that one instead.`);
+        }
+        const old = this.logins.find((l) => l.id === input.id);
+        const password = input.password ?? old?.password ?? "";
+        const totp = input.totp === undefined ? (old?.totp ?? null) : input.totp.trim() === "" ? null : input.totp;
+        const now = isoString(new Date());
+        const saved = { id: old?.id ?? `l${++this.made + 100}`, profile_id: input.profile_id, site, username: input.username.trim(), note: input.note.trim(),
+          has_password: password !== "", has_totp: totp !== null, created_at: old?.created_at ?? now, updated_at: now, password, totp };
+        this.logins = [...this.logins.filter((l) => l.id !== saved.id), saved];
+        const { password: _p, totp: _t, ...shown } = saved;
+        return shown;
+      }
+      case "delete_login":
+        this.logins = this.logins.filter((l) => l.id !== a.id);
+        return null;
+      case "reveal_login": {
+        const l = this.logins.find((x) => x.id === a.id);
+        return { password: l?.password ?? "", totp: l?.totp ?? null };
+      }
+      case "login_code": {
+        const t = Math.floor(Date.now() / 1000);
+        const n = (Math.floor(t / 30) * 7919 + [...String(a.id)].reduce((x, c) => x * 31 + c.charCodeAt(0), 0) * 104729) % 1000000;
+        return { code: String(n).padStart(6, "0"), left: 30 - (t % 30), period: 30 };
+      }
       case "get_preview":
         return null;
 
@@ -592,6 +746,35 @@ export class MockBackend implements Backend {
           if (e) e.installed = true;
           return null;
         });
+      case "list_extensions":
+        return this.extensions;
+      case "add_extension": {
+        const id = /(?<![a-z])[a-p]{32}(?![a-z])/.exec(String(a.link).toLowerCase())?.[0];
+        if (!id) throw new Error("That isn't a Chrome Web Store link. Copy the address of the extension's page in the store, or its 32-letter ID.");
+        const have = this.extensions.find((e) => e.id === id);
+        if (have) return have;
+        return sleep(1200).then(() => {
+          const added = { id, name: "Dark Reader", version: "4.9.110", path: libraryPath(id) };
+          this.extensions = [...this.extensions, added].sort((x, y) => x.name.localeCompare(y.name));
+          return added;
+        });
+      }
+      case "update_extension": {
+        const i = this.extensions.findIndex((e) => e.id === a.id);
+        if (i < 0) throw new Error("That extension isn't in the library any more");
+        return sleep(1200).then(() => {
+          const e = this.extensions[i];
+          if (e.id === "ddkjiahejlhfcafbddmgiahcphecmpfh") this.extensions[i] = { ...e, version: "2026.1204.0915" };
+          return this.extensions[i];
+        });
+      }
+      case "remove_extension": {
+        const gone = this.extensions.find((e) => e.id === a.id);
+        if (!gone) throw new Error("That extension isn't in the library any more");
+        this.extensions = this.extensions.filter((e) => e !== gone);
+        for (const p of this.profiles) p.extension_paths = p.extension_paths.filter((x) => x !== gone.path);
+        return null;
+      }
       case "get_settings":
         return this.settings;
       case "save_settings":
@@ -610,6 +793,12 @@ export class MockBackend implements Backend {
       case "warmup_stop": {
         const w = this.warmups.find((x) => x.profile_id === a.id);
         if (w) w.state = method === "warmup_pause" ? "paused" : method === "warmup_resume" ? "active" : "stopped";
+        this.emit("warmup-changed", null);
+        return null;
+      }
+      case "warmup_set_upkeep": {
+        const w = this.warmups.find((x) => x.profile_id === a.id);
+        if (w) w.upkeep = a.on === true;
         this.emit("warmup-changed", null);
         return null;
       }
@@ -733,7 +922,19 @@ const previewRows: JSONValue = {
 
 // MARK: Named screens
 
-const editorTabs = ["identity", "network", "hardware", "behavior", "compatibility", "extensions", "warmup", "data"] as const;
+const editorTabs = ["identity", "network", "hardware", "behavior", "compatibility", "extensions", "warmup", "logins", "data"] as const;
+
+function sampleLogins(): (Login & { password: string; totp: string | null })[] {
+  const at = "2026-11-20T10:00:00Z";
+  const l = (id: string, site: string, username: string, password: string, totp: string | null, note = "") =>
+    ({ id, profile_id: "p5", site, username, note, has_password: password !== "", has_totp: totp !== null, created_at: at, updated_at: at, password, totp });
+  return [
+    l("l1", "accounts.google.com", "contoso.ops@gmail.com", "W1nter-Harbor-42", "JBSWY3DPEHPK3PXP", "Recovery: ops@contoso.example"),
+    l("l2", "amazon.com", "contoso.ops@gmail.com", "Q7!mangoes-drift", "KRUGS4ZANFZSAYJA"),
+    l("l3", "facebook.com", "+1 415 555 0142", "pebble.Lantern.88", null),
+    l("l4", "shopify.com", "orders@contoso.example", "", "MFRGGZDFMZTWQ2LK", "Passkey on the phone; code for backup"),
+  ];
+}
 
 /** Sets up a named screen once the app has loaded (MasqShots's screens). */
 export async function applyScreen(app: AppModel, name: string): Promise<void> {
@@ -749,6 +950,38 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
   };
   const nth = (prefix: string) => Number(name.slice(prefix.length)) || 1;
 
+  if (name.startsWith("proxies")) {
+    if (name === "proxies-none") backend.pool = [];
+    await app.loadProxyPool();
+    app.show({ kind: "proxies" });
+    if (name === "proxies-add") app.sheet = { kind: "addProxies" };
+    if (name === "proxies-link") app.sheet = { kind: "proxyLink", id: "x4" };
+    return;
+  }
+  if (name === "profile-check" || name === "profile-check-running") {
+    app.openProfile("p1");
+    app.tab = "network";
+    app.sheet = { kind: "check", id: "p1" };
+    return;
+  }
+  if (name.startsWith("backup") || name.startsWith("restore")) {
+    if (name.startsWith("backup")) app.sheet = { kind: "backup", ids: name === "backup-several" ? ["p1", "p2", "p5"] : ["p5"] };
+    else app.sheet = { kind: "restore" };
+    return;
+  }
+  if (name.startsWith("logins")) {
+    if (name === "logins-none") backend.logins = [];
+    app.openProfile("p5");
+    app.tab = "logins";
+    if (name === "logins-add") app.sheet = { kind: "login", profileId: "p5" };
+    if (name === "logins-edit") app.sheet = { kind: "login", profileId: "p5", login: backend.logins.find((x) => x.id === "l1") };
+    return;
+  }
+  if (name === "proxy-sheet-pool") {
+    await app.loadProxyPool();
+    app.sheet = { kind: "proxy", ids: ["p3", "p6"] };
+    return;
+  }
   if (name.startsWith("profile-")) {
     const rest = name.slice("profile-".length);
     if (rest === "hardware-firefox" || rest === "hardware-clearcote") {

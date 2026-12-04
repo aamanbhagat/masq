@@ -1,13 +1,15 @@
-"""Automated profile warm-up: human-paced browsing that builds ordinary history and cookies.
+"""Automated profile warm-up: a resident of the profile's country, browsing as people there do, for weeks.
 
-Two parts:
-* planning (pure, tested): a persona derived from the fingerprint seed, and a multi-day
-  schedule in the exit IP's local time;
+Three parts:
+* planning (pure, tested): a persona derived from the fingerprint seed and the country (hours, habits, tastes), a
+  build schedule in the exit IP's local time, and the upkeep that follows it;
+* what a session browses comes from region.py: the country's news by topic, its music chart, what it reads on
+  Wikipedia and searches for, in its own languages;
 * one session (`run_session`), run inside an already-open browser context and driven by Masq's own
   hands (hands.py, through the flow machinery), so a profile moves and types the same in warm-up and in flows.
 
-Hard rules, enforced here and not configurable: never solve a challenge or CAPTCHA (skip the
-site), never click ads or sponsored results, never log in, sign up, submit forms, buy or post.
+Hard rules, enforced here and not configurable: never solve a challenge or CAPTCHA (leave the site), never click ads
+or sponsored results, never log in, sign up, submit forms, buy or post, never go near adult or gambling pages.
 """
 from __future__ import annotations
 
@@ -17,10 +19,11 @@ import random
 import re
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date as Date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
-from xml.etree import ElementTree
+
+import region
 
 try:
     from zoneinfo import ZoneInfo  # Python 3.9+
@@ -34,19 +37,37 @@ except ImportError:  # pragma: no cover
 # Local hours a person of each type tends to browse in.
 CHRONOTYPES = {"morning": (7, 13), "daytime": (10, 19), "evening": (17, 24)}
 MIN_GAP_MIN = 90          # minutes between two sessions on the same day
-SKIP_DAY_CHANCE = 0.12    # people don't browse every single day
 MISSED_AFTER = timedelta(hours=3)
+MAX_DAYS = 21             # the longest build; upkeep carries on after it
+UPKEEP_WEEKS = 4          # how far ahead upkeep is planned at a time
 SOCKS4 = "Warm-up can't run through a SOCKS4 proxy. Change this profile's proxy to SOCKS5 or HTTP first."
 
+# What people follow, and how many do. Sections of the country's own news first; then pastimes, each looked up by
+# the country's own word for it (region.phrases).
+NEWS_TASTES = {"sports": 0.55, "entertainment": 0.55, "technology": 0.35, "world": 0.25, "business": 0.25, "health": 0.25, "science": 0.15}
+PASTIMES = {"cooking": "recipe", "travel": "travel", "games": "games", "cars": "cars", "fashion": "fashion"}
+PASTIME_TASTES = {"cooking": 0.35, "travel": 0.30, "games": 0.30, "cars": 0.25, "fashion": 0.20}
 
-def persona(seed: int) -> dict:
-    """Stable per profile (same seed, same habits), different between profiles."""
+
+def _weighted(r: random.Random, weights: dict[str, float], n: int) -> list[str]:
+    """`n` different keys, the heavier ones likelier."""
+    left, out = dict(weights), []
+    while left and len(out) < n:
+        k = r.choices(list(left), list(left.values()))[0]
+        out.append(k)
+        del left[k]
+    return out
+
+
+def persona(seed: int, country: str = "US", lang: str | None = None) -> dict:
+    """Stable per profile (same seed, same person), different between profiles. The habits (hours, pace) depend on
+    the seed alone; the tastes on the seed and the country the profile lives in. `lang` is the browser's language."""
     r = random.Random(f"masq-persona-{seed}")
     kind = r.choice(list(CHRONOTYPES))
     lo, hi = CHRONOTYPES[kind]
     lo = max(6, lo + r.choice([-1, 0, 0, 1]))
     hi = min(24, hi + r.choice([-1, 0, 0, 1]))
-    return {
+    p = {
         "chronotype": kind,
         "active_hours": [lo, hi],
         "max_sessions_per_day": r.choice([1, 2, 2, 3]),
@@ -54,49 +75,86 @@ def persona(seed: int) -> dict:
         "wpm": r.randint(180, 300),                       # reading speed
         "read_fraction": round(r.uniform(0.35, 0.8), 2),  # how much of an article they read
         "back_chance": round(r.uniform(0.2, 0.5), 2),
-        "new_tab_chance": round(r.uniform(0.05, 0.3), 2),
+        "new_tab_chance": round(r.uniform(0.05, 0.3), 2),  # opens search results in tabs of their own
         "video_chance": round(r.uniform(0.15, 0.4), 2),
         "result_bias": round(r.uniform(0.25, 0.45), 2),   # how strongly they pick the top result
     }
+    country = (country or "US").upper()
+    pack = region.pack(country)
+    t = random.Random(f"masq-tastes-{seed}-{country}")
+    # The language they read in: the browser's own when the country speaks it, else one of the country's by its share.
+    # A country that isn't in the list has no languages of its own here: the browser's is taken, whatever it is.
+    spoken = [code for code, _ in pack["langs"]]
+    main = lang if lang and (lang in spoken or not pack["known"]) else t.choices(spoken, [share for _, share in pack["langs"]])[0]
+    second = lang if lang and lang != main else next((code for code, share in pack["langs"] if code != main and t.random() < share), None)
+    words = region.phrases(main, country)
+    tastes = {**NEWS_TASTES, **{k: wt for k, wt in PASTIME_TASTES.items() if words.get(PASTIMES[k])}}
+    engines = {e: share for e, share in pack["engines"].items() if e in ENGINES} or {"google": 1.0}
+    cities = pack["cities"]
+    p.update({
+        "country": country,
+        "langs": [main] + ([second] if second else []),
+        "engine": t.choices(list(engines), list(engines.values()))[0],
+        "interests": ["nation"] + _weighted(t, tastes, t.choice([2, 3, 3, 4])),   # the local news, and what else they follow
+        "homes": t.randint(4, 8),                          # how many sites they keep going back to
+        "shops": t.sample(pack["shops"], min(len(pack["shops"]), t.choice([1, 2, 2]))),
+        "city": t.choices(cities, [1 / (i + 1) for i in range(len(cities))])[0] if cities else None,
+        "depth": round(t.uniform(0.25, 0.7), 2),           # how often they go on to another page of a site
+        "refine_chance": round(t.uniform(0.1, 0.35), 2),   # searches again in other words
+        "music_share": round(t.uniform(0.45, 0.85), 2),    # how much of what they watch is music
+        "skip_day": round(t.uniform(0.05, 0.2), 2),        # people don't browse every single day
+        "weekend_late": t.choice([0, 1, 1, 2]),            # hours later they start on a day off
+        "weekend_longer": round(t.uniform(1.0, 1.4), 2),
+        "upkeep_per_week": t.choice([2, 2, 3]),
+    })
+    return p
 
 
 def _lognormal(rng: random.Random, median: float, sigma: float) -> float:
     return math.exp(math.log(median) + rng.gauss(0, sigma))
 
 
-def plan_schedule(seed: int, days: int, tz_name: str, start: datetime, rng: random.Random | None = None) -> list[dict]:
-    """Sessions over `days` calendar days, inside the persona's active hours in `tz_name`.
+def _window(p: dict, tz: Any, day: Date, weekend: list[int]) -> tuple[datetime, datetime, bool]:
+    """The hours this person browses in on `day`, and whether it is one of their days off (they start later then)."""
+    lo, hi = p["active_hours"]
+    off = day.weekday() in weekend
+    if off:
+        lo = min(lo + int(p.get("weekend_late") or 0), hi - 3)
+    midnight = datetime(day.year, day.month, day.day, tzinfo=tz)
+    return midnight + timedelta(hours=lo), midnight + timedelta(hours=hi), off
+
+
+def plan_schedule(seed: int, days: int, tz_name: str, start: datetime, rng: random.Random | None = None, country: str = "US") -> list[dict]:
+    """The build: sessions over `days` calendar days, inside the persona's active hours in `tz_name`.
 
     Returns [{"at": ISO UTC, "minutes": float, "day": 1..days}], sorted. Day 1 always has a
-    session: soon after `start` if today's window is still open, otherwise tomorrow. Later
-    days are sometimes skipped, and no two sessions on a day are closer than MIN_GAP_MIN.
+    session: soon after `start` if today's window is still open, otherwise tomorrow. It starts gently (one short
+    session a day for the first two days) and grows to the person's own rhythm; later days are sometimes skipped,
+    days off start later and run longer, and no two sessions on a day are closer than MIN_GAP_MIN.
     """
     if ZoneInfo is None:
         raise RuntimeError("Python 3.9+ is required for time zones")
     rng = rng or random.Random()
-    p = persona(seed)
+    p = persona(seed, country)
+    weekend = region.pack(country)["weekend"]
     tz = ZoneInfo(tz_name)
-    lo, hi = p["active_hours"]
     now = start.astimezone(tz)
     earliest = now + timedelta(minutes=rng.uniform(5, 25))
 
-    def window(date):
-        midnight = datetime(date.year, date.month, date.day, tzinfo=tz)
-        return midnight + timedelta(hours=lo), midnight + timedelta(hours=hi)
-
     first = now.date()
-    if earliest > window(first)[1] - timedelta(minutes=20):
+    if earliest > _window(p, tz, first, weekend)[1] - timedelta(minutes=20):
         first += timedelta(days=1)
     out: list[dict] = []
     for d in range(days):
         date = first + timedelta(days=d)
-        if d > 0 and rng.random() < SKIP_DAY_CHANCE:
+        if d > 0 and rng.random() < p["skip_day"]:
             continue
-        w0, w1 = window(date)
+        w0, w1, off = _window(p, tz, date, weekend)
         if date == now.date():
             w0 = max(w0, earliest)
         span = (w1 - w0).total_seconds() / 60
-        n = rng.randint(1, p["max_sessions_per_day"])
+        most = 1 if d < 2 else min(2, p["max_sessions_per_day"]) if d < 4 else p["max_sessions_per_day"]
+        n = rng.randint(1, most)
         # Day 1 starts near the window opening (or right away today); the rest anywhere in it.
         times = [rng.uniform(0, min(60, max(span - 30, 1))) if d == 0 else rng.uniform(0, max(span - 30, 1))]
         for _ in range(60):
@@ -105,12 +163,55 @@ def plan_schedule(seed: int, days: int, tz_name: str, start: datetime, rng: rand
             m = rng.uniform(0, max(span - 30, 1))
             if all(abs(m - t) >= MIN_GAP_MIN for t in times):
                 times.append(m)
+        length = p["session_minutes"] * (0.7 if d < 2 else 1.0) * (p["weekend_longer"] if off else 1.0)
         for m in sorted(times):
             at = w0 + timedelta(minutes=m, seconds=rng.uniform(0, 59))
-            minutes = min(35.0, max(4.0, _lognormal(rng, p["session_minutes"], 0.35)))
+            minutes = min(35.0, max(4.0, _lognormal(rng, length, 0.35)))
             out.append({"at": at.astimezone(timezone.utc).isoformat(), "minutes": round(minutes, 1), "day": d + 1})
     out.sort(key=lambda s: s["at"])
     return out
+
+
+def plan_upkeep(seed: int, tz_name: str, start: datetime, rng: random.Random | None = None, country: str = "US",
+                born: datetime | None = None, weeks: int = UPKEEP_WEEKS) -> list[dict]:
+    """After the build: two or three short sessions a week (the person's own number), on different days, from the
+    day after `start`, for `weeks` weeks. `day` counts from the day the warm-up began (`born`)."""
+    if ZoneInfo is None:
+        raise RuntimeError("Python 3.9+ is required for time zones")
+    rng = rng or random.Random()
+    p = persona(seed, country)
+    weekend = region.pack(country)["weekend"]
+    tz = ZoneInfo(tz_name)
+    today, day_one = start.astimezone(tz).date(), (born or start).astimezone(tz).date()
+    out: list[dict] = []
+    for week in range(weeks):
+        for offset in sorted(rng.sample(range(7), int(p["upkeep_per_week"]))):
+            date = today + timedelta(days=1 + 7 * week + offset)
+            w0, w1, off = _window(p, tz, date, weekend)
+            at = w0 + timedelta(minutes=rng.uniform(0, max((w1 - w0).total_seconds() / 60 - 30, 1)), seconds=rng.uniform(0, 59))
+            minutes = min(20.0, max(4.0, _lognormal(rng, p["session_minutes"] * 0.7 * (p["weekend_longer"] if off else 1.0), 0.3)))
+            out.append({"at": at.astimezone(timezone.utc).isoformat(), "minutes": round(minutes, 1), "day": (date - day_one).days + 1, "upkeep": True})
+    out.sort(key=lambda s: s["at"])
+    return out
+
+
+def sitting(local: datetime, weekend: list[int], p: dict) -> tuple[str, dict[str, float]]:
+    """What a session is like by the hour and the day: its name, and how much of each thing it holds. A morning is
+    the sites one reads every day; an evening or a day off has more video and more looking round shops."""
+    mix = {"home": 0.30, "search": 0.28, "video": float(p.get("video_chance") or 0.25), "wiki": 0.07, "shop": 0.08, "revisit": 0.06, "target": 0.12}
+    if local.hour < 11:
+        name = "a morning check"
+        mix.update(home=mix["home"] * 1.7, video=mix["video"] * 0.5, shop=mix["shop"] * 0.6)
+    elif local.hour >= 19:
+        name = "an evening"
+        mix.update(video=mix["video"] * 1.7, shop=mix["shop"] * 1.3, home=mix["home"] * 0.8)
+    else:
+        name = "daytime"
+        mix.update(search=mix["search"] * 1.3)
+    if local.weekday() in weekend:
+        name += " on a day off"
+        mix.update(video=mix["video"] * 1.25, shop=mix["shop"] * 1.4, search=mix["search"] * 0.85)
+    return name, mix
 
 
 def region_of(locale: str | None) -> tuple[str, str]:
@@ -157,14 +258,34 @@ CHALLENGE_TITLE = re.compile(r"just a moment|attention required|verify you are h
 CHALLENGE_FRAMES = ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha/api2/anchor", "recaptcha/enterprise/anchor", "/captcha")
 # PerimeterX/HUMAN "Press & Hold": its frames are often blank, so the box it draws them in is looked for too.
 CHALLENGE_BOXES = "#px-captcha"
-# Search engines: home page, search box, organic result links, and containers that hold ads.
+# Search engines: home page, search box, organic result links, containers that hold ads, and the link to the next
+# page of results (where the engine has one that is a link). `keep`: a check in the page that a link is a natural
+# result, for engines whose pages don't mark their ads in a way a selector can rule out. It names what a natural
+# result looks like, not what an ad looks like, so a page that changes yields nothing to open, never an ad.
+# Checked live on 2026-12-04. Yandex is not here: it answered every try with a CAPTCHA, so how its results page marks
+# ads could not be seen; a profile in a country that uses it searches with the next engine its country uses.
 ENGINES = {
-    "google": {"home": "https://www.google.com/", "box": "textarea[name=q], input[name=q]", "done": ("/search", "/sorry/"),
-               "results": "#rso a:has(h3)", "ads": "[data-text-ad], #tads, #bottomads, [aria-label*='Sponsored' i]"},
-    "bing": {"home": "https://www.bing.com/", "box": "#sb_form_q, textarea[name=q]", "done": ("/search",),
-             "results": "#b_results li.b_algo h2 a", "ads": "li.b_ad, .b_adTop, .b_adBottom, [aria-label*='Ad' i]"},
-    "duckduckgo": {"home": "https://duckduckgo.com/", "box": "textarea[name=q], input[name=q], #searchbox_input", "done": ("q=",),
+    "google": {"name": "Google", "home": "https://www.google.com/", "box": "textarea[name=q], input[name=q]", "done": ("/search", "/sorry/"),
+               "results": "#rso a:has(h3)", "ads": "[data-text-ad], #tads, #bottomads, [aria-label*='Sponsored' i]", "next": "#pnnext"},
+    "bing": {"name": "Bing", "home": "https://www.bing.com/", "box": "#sb_form_q, textarea[name=q]", "done": ("/search",),
+             "results": "#b_results li.b_algo h2 a", "ads": "li.b_ad, .b_adTop, .b_adBottom, [aria-label*='Ad' i]", "next": "a.sb_pagN"},
+    "duckduckgo": {"name": "DuckDuckGo", "home": "https://duckduckgo.com/", "box": "textarea[name=q], input[name=q], #searchbox_input", "done": ("q=",),
                    "results": "a[data-testid=result-title-a]", "ads": "[data-testid=ad], .result--ad"},
+    # Its web results sit in cards of the class Algo; answers, news and ads are other kinds of card.
+    "yahoo_jp": {"name": "Yahoo! JAPAN", "home": "https://www.yahoo.co.jp/", "box": "input[name=p]", "done": ("search.yahoo.co.jp/search",),
+                 "results": ".Algo a.sw-Card__titleInner", "ads": ".Ad, [class*='sponsor' i]", "next": "a[aria-label='次のページ']"},
+    # Its class names are scrambled on every load. A natural result's link carries a 16-character id; a sponsored
+    # one (they come first, under "Sponzorované výsledky") a short one.
+    "seznam": {"name": "Seznam", "home": "https://www.seznam.cz/", "box": "input[name=q]", "done": ("search.seznam.cz",),
+               "results": "h3 a[data-e-a=heading]", "ads": "[data-ad]", "keep": "(el) => /^[0-9a-f]{16}$/.test(el.dataset.lId || '')"},
+    # Its ads go out through Naver's own addresses (which `internal` leaves out) and sit in blocks headed 광고 or
+    # 파워링크; a natural result is a link straight to another site, outside such a block.
+    "naver": {"name": "Naver", "home": "https://www.naver.com/", "box": "input[name=query]", "done": ("search.naver.com",),
+              "results": "#main_pack a[href^='http'][target='_blank']:not([href*='naver.']):not([href*='pstatic.net'])",
+              "ads": "#power_link_body, .ad_section, [class*='power_link']",
+              "keep": "(el) => { if ((el.innerText || '').trim().length < 12) return false; "
+                      "for (let e = el, i = 0; e && i < 9; e = e.parentElement, i++) { const t = e.innerText || ''; "
+                      "if (t.length < 2500 && /광고|파워링크/.test(t.slice(0, 160))) return false; } return true; }"},
 }
 AD_HOSTS = ("googleadservices.com", "doubleclick.net", "googlesyndication.com", "bing.com/aclick", "duckduckgo.com/y.js")
 SKIP_RESULT = re.compile(r"\.(pdf|docx?|xlsx?|pptx?|zip)(\?|$)|accounts\.google|/signin|/login|/register|/signup|/checkout|/cart", re.I)
@@ -238,9 +359,19 @@ async def settle(page: Any, budget_s: float = 20, accept: Callable[[], Awaitable
 # Session
 # ---------------------------------------------------------------------------
 
-ENGINE_HOSTS = ("google.", "bing.com", "duckduckgo.com")
-# An engine's own click-through redirects for organic results; its other pages are not results.
-ENGINE_REDIRECTS = ("/url?", "/ck/a", "/l/?")
+ENGINE_HOSTS = ("google.", "bing.com", "duckduckgo.com", "yandex.", "ya.ru", "naver.com", "seznam.cz", "yahoo.co.jp")
+# An engine's own click-through redirects for organic results; its other pages are not results. Google's newer one
+# (/goto?url=…) hides where it leads, so a result opened through it is checked again once it has arrived.
+ENGINE_REDIRECTS = ("/url?", "/ck/a", "/l/?", "/goto?")
+# Whose cookies a profile holds, by kind: what the report counts. Ordinary sites' own cookies are counted as sites.
+COOKIE_FAMILIES = {
+    "search": ("google.", "bing.com", "yandex.", "ya.ru", "naver.com", "seznam.cz", "yahoo.co"),
+    "video": ("youtube.com",),
+    "advertising": ("doubleclick.net", "googlesyndication.com", "adnxs.com", "criteo.com", "taboola.com", "outbrain.com", "rubiconproject.com",
+                    "pubmatic.com", "amazon-adsystem.com", "adsrvr.org", "casalemedia.com", "openx.net", "bidswitch.net", "smartadserver.com",
+                    "adform.net", "teads.tv", "3lift.com", "sharethrough.com", "scorecardresearch.com", "quantserve.com", "mc.yandex."),
+    "social": ("facebook.com", "instagram.com", "twitter.com", "x.com", "tiktok.com", "linkedin.com", "pinterest.", "reddit.com", "vk.com"),
+}
 
 
 def internal(href: str) -> bool:
@@ -249,22 +380,57 @@ def internal(href: str) -> bool:
     return any(h in u.netloc for h in ENGINE_HOSTS) and not any(r in href for r in ENGINE_REDIRECTS)
 
 
+def site_of(url: str) -> str:
+    return (urlparse(url).hostname or "").removeprefix("www.")
+
+
+def engine_order(profile_engine: str | None, persona_engine: str | None, shares: dict[str, float]) -> list[str]:
+    """The engine this person searches with, then the others their country uses, then the rest: each is the fallback
+    when the one before refuses the proxy's IP. A profile whose own search engine was changed from Google keeps it."""
+    first = profile_engine if profile_engine in ENGINES and profile_engine != "google" else persona_engine if persona_engine in ENGINES else "google"
+    out: list[str] = []
+    for e in [first, *sorted((e for e in shares if e in ENGINES), key=lambda e: -shares[e]), "google", "bing", "duckduckgo"]:
+        if e not in out:
+            out.append(e)
+    return out
+
+
+def cookie_families(cookies: list[dict], shops: list[str]) -> list[str]:
+    """Which kinds of cookie a profile holds: search, video, advertising, social, shopping."""
+    domains = {str(c.get("domain") or "").lstrip(".").lower() for c in cookies}
+    kinds = {**COOKIE_FAMILIES, "shopping": tuple(shops) + ("amazon.", "ebay.", "aliexpress.")}
+    return [kind for kind, marks in kinds.items() if any(m in d for d in domains for m in marks)]
+
+
 class Session:
     def __init__(self, ctx: Any, plan: dict):
         self.ctx = ctx
         self.plan = plan
-        self.p = plan.get("persona") or persona(int(plan.get("seed") or 1))
-        self.lang, self.country = plan.get("lang") or "en", plan.get("country") or "US"
+        self.seed = int(plan.get("seed") or (plan.get("profile") or {}).get("fingerprint_seed") or 1)
+        self.country = (plan.get("country") or "US").upper()
+        self.lang = plan.get("lang") or "en"
+        # A plan made before personas had tastes holds only the habits: the rest comes from the same seed.
+        self.p = {**persona(self.seed, self.country, self.lang), **(plan.get("persona") or {})}
+        self.langs = list(self.p["langs"])
+        self.pack = region.pack(self.country)
         self.rng = random.Random()
         self.deadline = time.monotonic() + float(plan.get("minutes") or 10) * 60
         self.log: list[dict] = []
         self.visited: list[str] = []
-        preferred = plan.get("search_engine") if plan.get("search_engine") in ENGINES else "google"
-        self.engines = [preferred] + [e for e in ENGINES if e != preferred]  # fallbacks if one refuses the IP
+        self.engines = engine_order(plan.get("search_engine"), self.p.get("engine"), self.pack["engines"])  # fallbacks if one refuses the IP
+        self.feeds = region.Feeds(self.fetch, self.country, self.langs, self.rng)
+        self.homes: list[dict] = [h for h in plan.get("homes") or [] if isinstance(h, dict) and h.get("url")]
+        self.targets, self.revisit = list(plan.get("targets") or []), list(plan.get("revisit") or [])
+        self.day = int(plan.get("day") or 1)
+        self.asked: set[str] = set()   # what was searched for in this session: nothing twice
+        self.blank: dict[str, int] = {}  # searches an engine answered with nothing this session could open
+        self.opened: set[str] = set()    # the results opened in this session, by their wording: none twice
+        self.been: set[str] = set()    # the home sites and shops looked at in this session
+        self.videos = 0
+        self.stats = {"searches": 0, "search_refused": 0, "refused": 0, "challenges": 0, "videos": 0}
         self.page: Any = None
         self.user_agent = "Mozilla/5.0"
         self.tabs: list[Any] = []  # pages to return to when a result opened in a new tab
-        self.opened: list[Any] = []
         self.initial_pages: list[Any] = []
         self.world: Any = None     # Masq's own hands (the ones a flow uses), made on first use
         self.flow: Any = None
@@ -282,6 +448,8 @@ class Session:
         if detail:
             entry["detail"] = detail[:200]
         self.log.append(entry)
+        if kind in ("refused", "challenge"):
+            self.stats["refused" if kind == "refused" else "challenges"] += 1
         print(f"warmup {kind} {url} {detail}", file=sys.stderr)
 
     async def pause(self, lo: float, hi: float) -> None:
@@ -297,17 +465,19 @@ class Session:
         if self.world is None:
             import actions
 
-            profile = self.plan.get("profile") or {"fingerprint_seed": int(self.plan.get("seed") or 0)}
+            profile = self.plan.get("profile") or {"fingerprint_seed": self.seed}
             self.flow, self.world = await actions.run_flow(self.ctx, profile, self.plan.get("state_dir"), self.plan.get("engine") or "cloak",
                                                            {"flow": {"steps": []}, "run_id": "warmup"}, lambda _e: None, page=self.page)
             self.flow.wait_limit = 12.0            # an element that never shows or stays covered is given up on
+            self.world.leaves_bot_checks = True    # no one is here to deal with one: the site is left
         self.world.page = self.page
         return self.world, self.flow
 
-    async def press(self, loc: Any, kind: str | None = None) -> None:
-        """Scrolls to an element by wheel, moves to it and presses it, if it is really what is under the pointer."""
+    async def press(self, loc: Any, kind: str | None = None, held: list[str] | None = None) -> None:
+        """Scrolls to an element by wheel, moves to it and presses it, if it is really what is under the pointer.
+        `held`: keys held down meanwhile (⌘ or Ctrl opens a link in a tab of its own)."""
         world, flow = await self.kit()
-        await world.press_at(flow, {"__loc": loc}, kind=kind)
+        await world.press_at(flow, {"__loc": loc}, kind=kind, modifiers=held)
 
     async def type_text(self, text: str) -> None:
         world, _flow = await self.kit()
@@ -319,12 +489,22 @@ class Session:
         _page, hands, _d = await world.tools()
         await hands.shortcut(combo)
 
-    async def look_around(self, seconds: float, kind: str = "article") -> None:
-        """Reads the page for a while as the Browse step does: wheel, pointer, a hover, a selection. It presses nothing."""
+    async def look_around(self, seconds: float, kind: str = "article", do: list[str] | None = None) -> bool:
+        """Is on the page for a while as the Browse step is: wheel, pointer, a hover, a selection, a click on what it
+        reads (never on anything that acts), and with "links" a look at other pages of the same site. False when the
+        site put up a bot check on the way: it has been left."""
         import browse
+        from flow import FlowError
 
         world, flow = await self.kit()
-        await browse.browse(flow, world, kind=kind, seconds=max(1.0, min(seconds, self.left())), do=["scroll", "mouse", "hover", "select"])
+        try:
+            await browse.browse(flow, world, kind=kind, seconds=max(1.0, min(seconds, self.left())), do=do or ["scroll", "mouse", "hover", "select", "click"])
+        except FlowError as e:
+            if e.kind != "challenge":
+                raise
+            self.note("challenge", self.page.url, detail=f"{e.message}; left the site")
+            return False
+        return True
 
     async def accept_consent(self) -> str | None:
         """Presses Accept on a cookie banner if one is showing."""
@@ -344,9 +524,9 @@ class Session:
         self.note("consent", self.page.url, detail=f"accepted cookies ({found[1]})")
         return found[1]
 
-    # -- content sources --
+    # -- what the country reads, hears and searches for --
     async def fetch(self, url: str) -> str | None:
-        """Background data (trend lists, Wikipedia's most-read, the exit-IP check).
+        """Background data (the local lists of region.py, the exit-IP check).
 
         Never through `ctx.request`: Playwright's request client ignores the browser's proxy
         (it would go out from the real IP) and sends the profile's cookies. This goes through
@@ -368,40 +548,73 @@ class Session:
             print(redact(f"warmup fetch failed: {url}: {e}"), file=sys.stderr)
             return None
 
-    async def trends(self) -> list[str]:
-        xml = await self.fetch(f"https://trends.google.com/trending/rss?geo={self.country}")
-        if not xml:
-            return []
-        try:
-            items = ElementTree.fromstring(xml).findall("./channel/item/title")
-            return [i.text.strip() for i in items if i.text and i.text.strip()]
-        except ElementTree.ParseError:
-            return []
-
-    async def most_read(self) -> list[dict]:
-        day = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y/%m/%d")
-        import json as _json
-        raw = await self.fetch(f"https://{self.lang}.wikipedia.org/api/rest_v1/feed/featured/{day}")
-        try:
-            arts = (_json.loads(raw or "{}").get("mostread") or {}).get("articles") or []
-        except ValueError:
-            return []
-        out = []
-        for a in arts:
-            url = ((a.get("content_urls") or {}).get("desktop") or {}).get("page")
-            if url and ":" not in (a.get("title") or ":"):
-                out.append({"title": a.get("normalizedtitle") or a.get("title"), "url": url})
-        return out
-
     async def exit_ip(self) -> str | None:
         raw = await self.fetch("https://api.ipify.org?format=json")
         m = re.search(r'"ip"\s*:\s*"([^"]+)"', raw or "")
         return m.group(1) if m else None
 
+    def follows(self) -> list[str]:
+        """The sections of the news this person follows."""
+        return [t for t in self.p["interests"] if t in region.NEWS_SECTIONS] or ["nation"]
+
+    async def finish(self, word: str) -> str:
+        """An everyday word as people here really search it: one of the search engine's own endings for it."""
+        more = [s for s in await self.feeds.suggest(word + " ") if s.lower() != word.lower()]
+        return self.rng.choice(more[:8]) if more else word
+
+    async def query(self) -> str | None:
+        """Something this person would look up now: a story from a section they follow, an everyday thing (the
+        weather where they live, a recipe, how to do something), a pastime of theirs, or what the country is reading
+        about and searching for. Never the same thing twice in a session."""
+        words = region.phrases(self.langs[0], self.country)
+        for _ in range(8):
+            kind = self.rng.choices(["story", "everyday", "pastime", "wiki", "trend"], [0.36, 0.24, 0.14, 0.14, 0.12])[0]
+            q: str | None = None
+            if kind == "story":
+                items = await self.feeds.news(self.rng.choice(self.follows()))
+                q = region.headline_query(self.rng.choice(items)["title"], self.rng) if items else None
+            elif kind == "everyday":
+                keys = [k for k in ("weather", "recipe", "tv", "horoscope", "how") if words.get(k)]
+                key = self.rng.choice(keys) if keys else None
+                if key == "weather" and self.p.get("city"):
+                    q = f'{words[key]} {self.p["city"]}'.lower()
+                elif key:
+                    q = await self.finish(words[key])
+            elif kind == "pastime":
+                mine = [PASTIMES[t] for t in self.p["interests"] if t in PASTIMES and words.get(PASTIMES[t])]
+                q = await self.finish(words[self.rng.choice(mine)]) if mine else None
+            elif kind == "wiki":
+                arts = await self.feeds.wiki()
+                q = self.rng.choice(arts[:60])["title"].lower() if arts else None
+            else:
+                trends = await self.feeds.trends()
+                q = self.rng.choice(trends) if trends else None
+            if q and q not in self.asked and not region.blocked(q):
+                self.asked.add(q)
+                return q
+        return None
+
+    async def settle_homes(self) -> None:
+        """Chooses the sites this person keeps going back to, the first time and until there are enough: the papers
+        of the sections they follow, in their country and language."""
+        want = int(self.p.get("homes") or 5)
+        if len(self.homes) >= want:
+            return
+        pools = {t: await self.feeds.news(t) for t in self.follows()}
+        have = {site_of(h["url"]) for h in self.homes}
+        # Where Google News has no edition for the country its lists were searched for, and may hold the neighbours'
+        # papers: there only the country's own (by their address) are chosen.
+        own = None if self.pack["news"].get(self.langs[0]) else "." + self.country.lower()
+        new = [h for h in region.pick_homes(pools, want, self.seed, own) if site_of(h["url"]) not in have][: want - len(self.homes)]
+        if new:
+            self.homes += new
+            self.note("homes", detail="reads " + ", ".join(site_of(h["url"]) for h in new))
+
     # -- behaviour --
-    async def read(self, budget_s: float) -> float:
+    async def read(self, budget_s: float, kind: str = "article", hop: bool = True) -> float:
         """Reads the current page for as long as its text takes at this persona's reading speed (at most
-        `budget_s`): wheeling down it, the pointer resting or drifting, as the Browse step does."""
+        `budget_s`): wheeling down it, the pointer resting or drifting, as the Browse step does. Then, as often as
+        this person does, goes on to another page of the same site, reads that too, and comes back."""
         page, started = self.page, time.monotonic()
         budget_s = min(budget_s, self.left())
         try:  # a person waits for the page to finish loading before reading
@@ -420,17 +633,59 @@ class Session:
             pass
         try:
             if not words:   # a page without paragraphs: look around a little
-                await self.look_around(min(budget_s, self.rng.uniform(8, 25)), "any")
+                stayed = await self.look_around(min(budget_s, self.rng.uniform(8, 25)), "any")
             else:
                 keep = words[:max(2, int(len(words) * self.p["read_fraction"]))]
                 need = sum(min(w / self.p["wpm"] * 60 * self.rng.uniform(0.5, 1.1), 25) for w in keep)
-                await self.look_around(min(budget_s, max(6.0, need)))
+                stayed = await self.look_around(min(budget_s, max(6.0, need)), kind)
+            if stayed and hop and self.left() > 45 and self.rng.random() < self.p["depth"] and await self.open_link():
+                await self.read(min(budget_s, self.rng.uniform(25, 90)), kind, hop=False)
+                await self.step_back()
         except Exception as e:
             self.note("error", page.url, detail=f"reading: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
             await self.pause(2, 5)
         return time.monotonic() - started
 
+    async def open_link(self) -> bool:
+        """Goes on to another page of this site by a link in view: one in the page's own content where there is one,
+        never an ad, a sign-in, a basket or a download. The Browse step's own checks choose it, and check it again
+        under the pointer just before the press."""
+        import browse
+
+        world, flow = await self.kit()
+        v = browse.Visit(flow, world, {})
+        v.ends.append(time.monotonic() + 20.0)
+        page, hands, _d, _view = await v.tools()
+        try:
+            links = [a for a in (await v.look("links")).get("links") or [] if a["safe"]]
+            links = [a for a in links if a["main"]] or links
+            if not links:
+                return False
+            was = page.url
+            x, y, width = browse._spot(v, hands, self.rng.choice(links))
+            if not await v.press(x, y, width, "link"):
+                return False
+            for _ in range(30):
+                if browse._bare(page.url) != browse._bare(was):
+                    break
+                await asyncio.sleep(0.3)
+            else:
+                return False
+        except Exception:
+            return False
+        blocked = await settle(page, accept=self.accept_consent)
+        if blocked or region.blocked_url(page.url):
+            if blocked:
+                self.note("challenge", page.url, detail=f"{blocked}; left the site")
+            await self.step_back()
+            return False
+        self.note("link", page.url, await page.title())
+        self.remember(page.url)
+        return True
+
     async def goto(self, url: str, kind: str) -> bool:
+        if kind != "target" and region.blocked_url(url):
+            return False
         resp = None
         for attempt in range(2):
             try:
@@ -459,15 +714,22 @@ class Session:
         if urlparse(url).scheme in ("http", "https") and not any(e in host for e in ENGINE_HOSTS):
             self.visited.append(url)
 
+    async def step_back(self) -> bool:
+        """One page back in this tab."""
+        try:
+            await self.page.go_back(wait_until="domcontentloaded", timeout=20000)
+            return True
+        except Exception:
+            return False
+
     async def back(self) -> bool:
         """Back to the previous page: closes a tab the result opened, else history back."""
+        if not self.tabs:
+            return await self.step_back()
         try:
-            if self.tabs:
-                await self.page.close()
-                self.page = self.tabs.pop()
-                await self.page.bring_to_front()
-            else:
-                await self.page.go_back(wait_until="domcontentloaded", timeout=20000)
+            await self.page.close()
+            self.page = self.tabs.pop()
+            await self.page.bring_to_front()
             return True
         except Exception:
             return False
@@ -476,105 +738,116 @@ class Session:
     def search_ok(self) -> bool:
         return bool(self.engines)
 
-    def drop_engine(self, name: str, why: str) -> None:
+    def drop_engine(self, name: str, why: str, refused: bool = True) -> None:
+        """Stops using a search engine for the rest of the session. `refused`: it turned the proxy's IP away (which
+        the report counts), as opposed to showing nothing this session could open."""
         if name in self.engines:
             self.engines.remove(name)
-            nxt = f"; using {self.engines[0].title()} instead" if self.engines else "; no more searches this session"
-            self.note("refused", ENGINES[name]["home"], detail=f"{why}{nxt}")
+            nxt = f"; using {ENGINES[self.engines[0]]['name']} instead" if self.engines else "; no more searches this session"
+            if refused:
+                self.stats["search_refused"] += 1
+                self.note("refused", ENGINES[name]["home"], detail=f"{why}{nxt}")
+            else:
+                self.note("error", ENGINES[name]["home"], detail=f"{why}{nxt}")
 
-    async def search(self, query: str) -> None:
-        """Types a query into the search engine and opens a natural (non-ad) result."""
-        name = self.engines[0]
+    # -- searching --
+    async def ask(self, name: str, query: str, again: bool = False) -> bool:
+        """Types a query into the search box of the page in front and waits for its results. `again`: over the
+        query already there, on a results page."""
         eng = ENGINES[name]
-        if not await self.goto(eng["home"], "visit"):
-            if self.log and self.log[-1]["kind"] in ("refused", "challenge"):
-                self.drop_engine(name, f"{name.title()} refused this proxy IP")
-            return
         box = self.page.locator(f'{eng["box"]} >> visible=true').first
         try:
+            was = self.page.url
             await self.press(box, "field")
             await self.pause(0.4, 1.2)
+            if again:
+                import actions
+
+                world, _flow = await self.kit()
+                _page, hands, _d = await world.tools()
+                await actions._clear(world, hands)
+                await self.pause(0.2, 0.7)
             await self.type_text(query)
             await self.pause(0.3, 1.0)
             await self.key("Enter")
             for _ in range(40):  # wait until the results (or a block page) actually load
-                if any(d in self.page.url for d in eng["done"]):
+                if any(d in self.page.url for d in eng["done"]) and (not again or self.page.url != was):
                     break
                 await asyncio.sleep(0.4)
             else:
                 self.note("error", self.page.url, detail="the search didn't go through")
-                return
+                return False
             await self.page.wait_for_load_state("domcontentloaded", timeout=30000)
         except Exception as e:
             self.note("error", self.page.url, detail=f"search box: {str(e).splitlines()[0]}")
-            return
+            return False
         if await challenged(self.page):
-            self.drop_engine(name, f"{name.title()} asked to verify this proxy IP")
-            return
-        self.note("search", self.page.url, detail=f"{name.title()}: {query}")
+            self.drop_engine(name, f"{eng['name']} asked to verify this proxy IP")
+            return False
+        self.stats["searches"] += 1
+        self.note("search", self.page.url, detail=f"{eng['name']}: {query}")
         try:  # results render after the page itself (DuckDuckGo especially)
             await self.page.wait_for_selector(eng["results"], timeout=12000)
         except Exception:
             pass
-        await self.pause(1.5, 4)
-        for _ in range(1 + (self.rng.random() < self.p["back_chance"])):
-            if self.left() < 20 or not await self.open_result(eng):
-                break
-            await self.read(self.rng.uniform(40, 150))
-            if self.rng.random() < self.p["back_chance"] and self.left() > 30:
-                if not await self.back():
-                    break
-                await self.pause(1, 3)
-            else:
-                break
+        return True
 
-    async def open_result(self, eng: dict) -> bool:
+    async def results(self, eng: dict) -> list[tuple[Any, str]]:
+        """The natural results on the page, each once, as (link, its wording): never an ad, one of the engine's own
+        pages, a file, a sign-in, anything the filter leaves out, or a result this session has opened already."""
         links = self.page.locator(eng["results"])
-        cands = []
-        for i in range(min(await links.count(), 12)):
+        cands, seen = [], {u.rstrip("/") for u in self.visited}
+        for i in range(min(await links.count(), 60)):
+            if len(cands) >= 12:
+                break
             a = links.nth(i)
             try:
-                href = await a.get_attribute("href", timeout=1000) or ""
+                href = str(await a.evaluate("(el) => el.href") or "")       # the whole address: some are written relative
+                if (not href.startswith("http") or href.rstrip("/") in seen or any(h in href for h in AD_HOSTS) or SKIP_RESULT.search(href)
+                        or internal(href) or region.blocked_url(href)):
+                    continue
                 inside_ad = await a.evaluate("(el, ads) => !!el.closest(ads)", eng["ads"])
-                if (href.startswith("http") and not inside_ad and not any(h in href for h in AD_HOSTS)
-                        and not SKIP_RESULT.search(href) and not internal(href) and await a.is_visible()):
-                    cands.append(a)
+                text = " ".join((await a.inner_text(timeout=1000)).split())[:120]
+                if (not inside_ad and text not in self.opened and not region.blocked(text) and await a.is_visible()
+                        and (not eng.get("keep") or await a.evaluate(eng["keep"]))):
+                    cands.append((a, text))
+                    seen.add(href.rstrip("/"))
             except Exception:
                 continue
-        if not cands:
-            self.note("error", self.page.url, detail="no organic results to open")
-            return False
-        bias = self.p["result_bias"]
-        weights = [(1 - bias) ** i for i in range(len(cands))]
-        link = self.rng.choices(cands, weights)[0]
-        results_url, before = self.page.url, set(self.ctx.pages)
-        try:
-            await self.press(link)
-        except Exception as e:
-            self.note("error", self.page.url, detail=f"result click: {str(e).splitlines()[0]}")
-            return False
-        for _ in range(20):  # same tab, or a new tab (Bing opens results in one)
-            tab = next((p for p in self.ctx.pages if p not in before), None)
-            if tab:
-                self.tabs.append(self.page)
-                self.page = tab
-                await tab.bring_to_front()
-                for _ in range(30):  # a new tab starts blank, then follows the engine's redirect
-                    if tab.url not in ("", "about:blank") and not internal(tab.url) and "/ck/a" not in tab.url:
-                        break
-                    await asyncio.sleep(0.5)
-                break
-            if self.page.url != results_url:
-                break
-            await asyncio.sleep(0.4)
+        return cands
+
+    async def leave_engine(self, page: Any) -> bool:
+        """Waits for a result that was opened to get past the search engine's own address (its click-through
+        redirect). False when it never does."""
+        for _ in range(30):
+            if page.url not in ("", "about:blank") and not any(h in urlparse(page.url).netloc for h in ENGINE_HOSTS):
+                return True
+            await asyncio.sleep(0.5)
+        return False
+
+    def choose(self, cands: list, n: int = 1) -> list:
+        """`n` of the results, the higher ones likelier, as far as this person leans to the top."""
+        left = list(range(len(cands)))
+        out = []
+        while left and len(out) < n:
+            i = self.rng.choices(left, [(1 - self.p["result_bias"]) ** k for k in left])[0]
+            left.remove(i)
+            out.append(cands[i])
+        return out
+
+    async def arrive(self, came_from: str) -> bool:
+        """After a result was opened: lets it load, accepts its cookies, and leaves again if it is a bot check."""
         blocked = await settle(self.page, accept=self.accept_consent)
         if self.page.url.startswith("chrome-error://"):
-            self.note("error", results_url, detail="the result didn't load")
+            self.note("error", came_from, detail="the result didn't load")
             await self.back()
             return False
         if blocked:
             self.note("challenge", self.page.url, detail=f"{blocked}; left the site")
             await self.back()
+            return False
+        if region.blocked_url(self.page.url) or SKIP_RESULT.search(self.page.url):
+            await self.back()     # where it led was hidden in the engine's redirect, and is a page warm-up keeps away from
             return False
         try:
             await self.page.wait_for_load_state("load", timeout=8000)
@@ -584,16 +857,227 @@ class Session:
         self.remember(self.page.url)
         return True
 
-    async def wikipedia(self, articles: list[dict]) -> None:
-        if not articles:
+    async def open_result(self, eng: dict) -> bool:
+        cands = await self.results(eng)
+        if not cands:
+            # Twice in a session, and the engine's page is taken to have changed: on to the next one.
+            self.blank[eng["name"]] = self.blank.get(eng["name"], 0) + 1
+            name = self.engines[0] if self.engines and ENGINES.get(self.engines[0]) is eng else None
+            if name and self.blank[eng["name"]] >= 2:
+                self.drop_engine(name, f"{eng['name']} showed no natural results twice", refused=False)
+            else:
+                self.note("error", self.page.url, detail="no natural results to open")
+            return False
+        results_url, before = self.page.url, set(self.ctx.pages)
+        try:
+            link, text = self.choose(cands)[0]
+            self.opened.add(text)
+            await self.press(link)
+        except Exception as e:
+            self.note("error", self.page.url, detail=f"result click: {str(e).splitlines()[0]}")
+            return False
+        for _ in range(20):  # same tab, or a new tab (Bing and Naver open results in one)
+            tab = next((p for p in self.ctx.pages if p not in before), None)
+            if tab:
+                await self.switch_to(tab)
+                break
+            if self.page.url != results_url:
+                break
+            await asyncio.sleep(0.4)
+        else:
+            self.note("error", results_url, detail="the result didn't open")
+            return False
+        await self.leave_engine(self.page)
+        return await self.arrive(results_url)
+
+    async def switch_to(self, tab: Any) -> None:
+        """Brings a tab a result opened to the front; the page it came from is kept to go back to."""
+        self.tabs.append(self.page)
+        self.page = tab
+        await tab.bring_to_front()
+        await self.leave_engine(tab)   # a new tab starts blank, then follows the engine's redirect
+
+    async def open_in_tabs(self, eng: dict) -> int:
+        """Opens two results in tabs of their own (the link pressed with ⌘ or Ctrl held), then reads them one after
+        the other and closes each: how people compare what a search found. Returns how many it read."""
+        cands = await self.results(eng)
+        if len(cands) < 3:
+            return 0
+        results_url, opened = self.page.url, []
+        for link, text in self.choose(cands, 2):
+            self.opened.add(text)
+            before = set(self.ctx.pages)
+            try:
+                await self.press(link, held=["Meta"])
+            except Exception:
+                break
+            tab = None
+            for _ in range(15):
+                tab = next((p for p in self.ctx.pages if p not in before), None)
+                if tab or self.page.url != results_url:
+                    break
+                await asyncio.sleep(0.2)
+            if tab is None:
+                break                                   # this browser opened it in place, or not at all
+            opened.append(tab)
+            await self.pause(0.6, 2.2)
+        read = 0
+        if not opened and self.page.url != results_url:     # opened in place: an ordinary visit
+            if await self.arrive(results_url):
+                await self.read(self.rng.uniform(40, 150))
+                await self.back()
+                read = 1
+        for tab in opened:
+            if tab.is_closed():
+                continue
+            await self.switch_to(tab)
+            if await self.arrive(results_url):          # a bot check there: arrive() has closed the tab already
+                self.log[-1]["kind"] = "tab"
+                read += 1
+                if self.left() > 20:
+                    await self.read(self.rng.uniform(30, 120))
+                await self.back()
+            await self.pause(0.8, 2.5)
+        return read
+
+    async def next_page(self, eng: dict) -> bool:
+        """On to the second page of results."""
+        if not eng.get("next"):
+            return False
+        here = self.page.url
+        try:
+            nxt = self.page.locator(f'{eng["next"]} >> visible=true').first
+            if not await nxt.count():
+                return False
+            await self.press(nxt)
+            for _ in range(30):
+                if self.page.url != here:
+                    break
+                await asyncio.sleep(0.4)
+            else:
+                return False
+            await self.page.wait_for_selector(eng["results"], timeout=12000)
+        except Exception:
+            return False
+        self.note("search", self.page.url, detail="the next page of results")
+        return True
+
+    async def search(self, query: str | None = None) -> None:
+        """Looks something up: types it into the search engine and opens a natural (non-ad) result, or two in tabs of
+        their own. Back at the results, as often as this person does: another result, the same search in other words,
+        or the next page of results."""
+        query = query or await self.query()
+        if not query:
             return
-        a = self.rng.choice(articles[:25])
-        if await self.goto(a["url"], "read"):
+        self.asked.add(query)
+        name = self.engines[0]
+        eng = ENGINES[name]
+        if not await self.goto(eng["home"], "visit"):
+            if self.log and self.log[-1]["kind"] in ("refused", "challenge"):
+                self.drop_engine(name, f"{eng['name']} refused this proxy IP")
+            return
+        if not await self.ask(name, query):
+            return
+        await self.pause(1.5, 4)
+        if self.rng.random() < self.p["new_tab_chance"] and await self.open_in_tabs(eng):
+            return
+        for n in range(3):
+            if self.left() < 20 or not await self.open_result(eng):
+                break
+            await self.read(self.rng.uniform(40, 150))
+            if n == 2 or self.left() < 40 or self.rng.random() >= self.p["back_chance"] or not await self.back():
+                break
+            await self.pause(1, 3)
+            roll = self.rng.random()
+            if roll < self.p["refine_chance"]:
+                more = [s for s in await self.feeds.suggest(query) if s not in self.asked]
+                if not more:
+                    break
+                query = self.rng.choice(more[:6])
+                self.asked.add(query)
+                if not await self.ask(name, query, again=True):
+                    break
+                await self.pause(1.5, 4)
+            elif roll < self.p["refine_chance"] + 0.12 and not await self.next_page(eng):
+                break
+
+    # -- the rest of what a session holds --
+    async def home(self) -> None:
+        """A look at one of the sites this person reads: its front page, then a story or two from it."""
+        left = [h for h in self.homes if h["url"] not in self.been]
+        if not left:
+            return
+        site = self.rng.choice(left)
+        self.been.add(site["url"])
+        if not await self.goto(site["url"], "home"):
+            return
+        if not await self.look_around(self.rng.uniform(12, 35), "feed"):
+            return
+        for _ in range(self.rng.choice([1, 1, 2, 3])):
+            if self.left() < 30 or not await self.open_link():
+                break
+            await self.read(self.rng.uniform(40, 140), hop=False)
+            if not await self.step_back():
+                break
+            await self.pause(1, 3)
+
+    async def wiki(self) -> None:
+        """Reads something the country is reading on Wikipedia."""
+        arts = await self.feeds.wiki()
+        if arts and await self.goto(self.rng.choice(arts[:40])["url"], "read"):
             await self.read(self.rng.uniform(60, 200))
 
-    async def video(self, query: str) -> None:
-        """Searches YouTube and watches part of a (non-ad) video."""
-        if not await self.goto("https://www.youtube.com/", "visit"):
+    async def shop(self) -> None:
+        """Looks round one of the shops this person uses: its front page and a few of its pages. Nothing is put in a
+        basket: the Browse step opens no link to one."""
+        left = [s for s in self.p.get("shops") or [] if s not in self.been]
+        if not left:
+            return
+        host = self.rng.choice(left)
+        self.been.add(host)
+        if await self.goto(f"https://{host}/", "shop"):
+            await self.look_around(self.rng.uniform(50, 130), "shop", ["scroll", "mouse", "hover", "links"])
+
+    async def target(self) -> None:
+        """One of the sites the user asked for, logged out."""
+        if self.targets and await self.goto(self.targets.pop(0), "target"):
+            await self.read(self.rng.uniform(30, 90))
+
+    async def again(self) -> None:
+        """Back to a page read on an earlier day."""
+        if self.revisit and await self.goto(self.revisit.pop(self.rng.randrange(len(self.revisit))), "revisit"):
+            await self.read(self.rng.uniform(30, 120), hop=False)
+
+    async def video_query(self) -> str | None:
+        """What to watch: a song off the country's chart, by one of the artists this person keeps coming back to, or
+        something from a section they follow."""
+        songs = await self.feeds.music()
+        if songs and self.rng.random() < self.p["music_share"]:
+            liked = sorted({s["artist"] for s in songs}, key=lambda a: random.Random(f"masq-ear-{self.seed}-{a}").random())
+            mine = set(liked[: max(6, len(liked) // 3)])
+            s = self.rng.choice([s for s in songs if s["artist"] in mine])
+            return f'{s["artist"]} {s["song"]}'.lower()
+        topics = [t for t in self.follows() if t in ("entertainment", "sports", "technology", "science")]
+        items = await self.feeds.news(self.rng.choice(topics)) if topics else []
+        q = region.headline_query(self.rng.choice(items)["title"], self.rng) if items else None
+        return q if q and not region.blocked(q) else await self.query()
+
+    async def watch(self) -> None:
+        late = self.plan.get("hour") is not None and int(self.plan["hour"]) >= 19
+        seconds = min(max(25.0, _lognormal(self.rng, 150.0 if late else 110.0, 0.55)), 480.0, self.left())
+        await self.pause(1.5, 3)  # the title updates a moment after YouTube's in-page navigation
+        self.note("video", self.page.url, await self.page.title(), f"watching about {int(seconds)} s")
+        self.remember(self.page.url)
+        self.stats["videos"] += 1
+        # Mostly still, the pointer over the picture now and then, a look at what is under it. The player itself is
+        # never pressed: a press during an advertisement is a click on it.
+        await self.look_around(seconds, "video", ["watch", "mouse", "scroll"])
+
+    async def video(self) -> None:
+        """YouTube: searches for something to watch and watches part of one to three (non-ad) videos."""
+        self.videos += 1
+        query = await self.video_query()
+        if not query or not await self.goto("https://www.youtube.com/", "visit"):
             return
         try:
             box = self.page.locator("input[name=search_query]").first
@@ -609,37 +1093,57 @@ class Session:
         self.note("search", self.page.url, detail=f"YouTube: {query}")
         await self.pause(1.5, 4)
         # The title link, not the thumbnail (hidden to hit-testing); ads use other renderers.
-        vids = self.page.locator("ytd-video-renderer a#video-title[href*='/watch']")
-        count = min(await vids.count(), 6)
-        if not count:
+        if not await self.open_video(self.page.locator("ytd-video-renderer a#video-title[href*='/watch']"), 6):
             return
+        await self.watch()
+        for _ in range(self.rng.choice([0, 0, 1, 2])):
+            # On to one of the videos YouTube puts beside this one (never a playlist, never a promoted one).
+            beside = self.page.locator("#secondary a[href*='/watch']:not([href*='list=']):not([href*='pp=sp']) >> visible=true")
+            if self.left() < 40 or not await self.open_video(beside, 8, titled=True):
+                break
+            await self.watch()
+
+    async def open_video(self, links: Any, most: int, titled: bool = False) -> bool:
+        """Presses one of the first `most` video links, the higher ones likelier, and waits for the video's page.
+        `titled`: only links that are a title (a line of text), not a thumbnail."""
         try:
-            v = vids.nth(self.rng.choices(range(count), [(0.7) ** i for i in range(count)])[0])
-            await self.press(v)
-            for _ in range(30):  # YouTube navigates in-page; wait for the watch URL
-                if "/watch" in self.page.url:
+            picks = []
+            for i in range(min(await links.count(), most * 3)):
+                a = links.nth(i)
+                text = (await a.inner_text(timeout=800)).strip()
+                promoted = await a.evaluate("(el) => !!el.closest('ytd-ad-slot-renderer, ytd-promoted-video-renderer, ytd-in-feed-ad-layout-renderer, [class*=ad-slot]')")
+                if not promoted and not region.blocked(text) and (len(text) >= 12 or not titled):
+                    picks.append(a)
+                if len(picks) >= most:
                     break
+            if not picks:
+                return False
+            was = self.page.url
+            await self.press(picks[self.rng.choices(range(len(picks)), [0.7 ** i for i in range(len(picks))])[0]])
+            for _ in range(30):  # YouTube navigates in-page; wait for the watch URL
+                if "/watch" in self.page.url and self.page.url != was:
+                    return True
                 await asyncio.sleep(0.5)
-            else:
-                raise RuntimeError("the video page didn't open")
+            raise RuntimeError("the video page didn't open")
         except Exception as e:
             self.note("error", self.page.url, detail=f"video click: {str(e).splitlines()[0]}")
-            return
-        watch = min(self.rng.uniform(30, 180), self.left())
-        await self.pause(1.5, 3)  # the title updates a moment after YouTube's in-page navigation
-        self.note("video", self.page.url, await self.page.title(), f"watching about {int(watch)} s")
-        self.remember(self.page.url)
-        end = time.monotonic() + watch
-        while time.monotonic() < end and self.left() > 0:   # past the session's end a pause is no pause at all
-            await self.pause(8, 25)
-            if self.rng.random() < 0.25 and self.left() > 5:   # the hand shifts on the mouse; the player itself is never pressed
-                try:
-                    import browse
+            return False
 
-                    world, flow = await self.kit()
-                    await browse.wander(flow, world, self.rng.uniform(1.0, 3.0))
-                except Exception:
-                    pass
+    def can(self, act: str) -> bool:
+        """Whether there is anything of this kind left to do in this session."""
+        if act == "home":
+            return any(h["url"] not in self.been for h in self.homes)
+        if act == "shop":
+            return any(s not in self.been for s in self.p.get("shops") or [])
+        if act == "search":
+            return self.search_ok
+        if act == "video":
+            return self.videos < 2
+        if act == "target":
+            return self.day >= 3 and bool(self.targets)
+        if act == "revisit":
+            return self.day >= 2 and bool(self.revisit)
+        return True
 
     async def run(self) -> dict:
         if str(self.plan.get("proxy") or "").lower().startswith("socks4://"):
@@ -657,49 +1161,53 @@ class Session:
         if expected and ip and ip != expected:
             self.note("ip", detail=f"exit IP changed from {expected} to {ip}; session not run")
             return {"aborted": "ip_changed", "ip": ip, "log": self.log, "visited": []}
-        self.note("start", detail=f"day {self.plan.get('day')}, about {self.plan.get('minutes')} min, exit IP {ip or 'unknown'}, {self.lang}-{self.country}")
-        queries, articles = await self.trends(), await self.most_read()
-        self.rng.shuffle(queries)
-        queries += [a["title"] for a in articles[:10]]
-        revisit = list(self.plan.get("revisit") or [])
-        targets = list(self.plan.get("targets") or [])
-        day = int(self.plan.get("day") or 1)
-        errors = 0
+        try:
+            local = datetime.now(ZoneInfo(self.plan["timezone"])) if ZoneInfo and self.plan.get("timezone") else datetime.now()
+        except Exception:
+            local = datetime.now()
+        self.plan["hour"] = local.hour
+        name, mix = sitting(local, self.pack["weekend"], self.p)
+        self.note("start", detail=f"{'upkeep, ' if self.plan.get('upkeep') else ''}day {self.day}, {name}, about {self.plan.get('minutes')} min, "
+                                  f"exit IP {ip or 'unknown'}, {self.country}, reads {' and '.join(self.langs)}")
+        await self.settle_homes()
+        acts = {"home": self.home, "search": self.search, "video": self.video, "wiki": self.wiki, "shop": self.shop, "revisit": self.again, "target": self.target}
+        errors, first = 0, True
         try:
             while self.left() > 25 and errors < 4:
                 while self.tabs:  # start each activity from one tab, like closing what you were reading
                     await self.back()
                 before = len(self.log)
-                roll = self.rng.random()
-                if day >= 3 and targets and roll < 0.25:
-                    if await self.goto(targets.pop(0), "target"):
-                        await self.read(self.rng.uniform(30, 90))
-                elif day >= 2 and revisit and roll < 0.45:
-                    url = revisit.pop(self.rng.randrange(len(revisit)))
-                    if await self.goto(url, "revisit"):
-                        await self.read(self.rng.uniform(30, 120))
-                elif roll < 0.45 + self.p["video_chance"] and queries:
-                    await self.video(queries.pop(0))
-                elif self.search_ok and queries and roll < 0.85:
-                    await self.search(queries.pop(0))
-                else:
-                    await self.wikipedia(articles)
-                errors = errors + 1 if any(e["kind"] == "error" for e in self.log[before:]) else 0
-                await self.pause(2, 8)
-                if not queries and not articles and not revisit:
+                ready = {a: wt for a, wt in mix.items() if self.can(a)}
+                if not ready:
                     break
+                # A morning starts with the sites one reads every day.
+                act = "home" if first and "morning" in name and "home" in ready else self.rng.choices(list(ready), list(ready.values()))[0]
+                first = False
+                await acts[act]()
+                # Something that went wrong, or found nothing to do, four times running ends the session.
+                done = self.log[before:]
+                errors = errors + 1 if not done or any(e["kind"] == "error" for e in done) else 0
+                await self.pause(2, 8)
         finally:
             if self.world is not None:
                 self.world.stop()
             # Close what this session opened; the profile's own tabs stay as they were.
-            for page in [self.page, *self.tabs, *self.opened]:
+            for page in list(self.ctx.pages):
                 try:
-                    if page in self.ctx.pages and len(self.ctx.pages) > 1 and page not in self.initial_pages:
+                    if page not in self.initial_pages and len(self.ctx.pages) > 1:
                         await page.close()
                 except Exception:
                     pass
+        if self.feeds.thin:
+            self.note("thin", detail="no local list for " + ", ".join(self.feeds.thin))
+        try:
+            cookies = await self.ctx.cookies()
+        except Exception:
+            cookies = []
         self.note("done", detail=f"{len(self.visited)} pages")
-        return {"ip": ip, "log": self.log, "visited": self.visited}
+        return {"ip": ip, "log": self.log, "visited": self.visited, "homes": self.homes,
+                "stats": {**self.stats, "date": local.date().isoformat(), "pages": len(self.visited), "sites": sorted({site_of(u) for u in self.visited if site_of(u)}),
+                          "cookies": cookie_families(cookies, self.pack["shops"]), "cookie_sites": len({str(c.get("domain") or "").lstrip(".") for c in cookies})}}
 
 
 async def run_session(ctx: Any, plan: dict) -> dict:

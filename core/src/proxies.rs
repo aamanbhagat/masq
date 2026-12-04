@@ -1,0 +1,314 @@
+//! The proxy pool: proxies kept apart from any profile, each with what its last check found (does it answer, its
+//! exit IP and country, how fast) and, for a mobile proxy, the provider's link that gives it a new IP. A profile
+//! uses one by having its address; the pool hands out the healthy ones nobody uses.
+use crate::db::Missing;
+use crate::profiles::{check_proxy, Profile};
+use anyhow::{bail, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+/// What the last check of a proxy found.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Check {
+    pub at: String,
+    pub ok: bool,
+    pub ip: Option<String>,
+    /// ISO code of the exit IP's country (GR, US, …).
+    pub country: Option<String>,
+    pub timezone: Option<String>,
+    pub latency_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct PoolProxy {
+    pub id: String,
+    pub address: String,
+    /// The provider's link that gives this proxy a new exit IP when it is opened (mobile proxies); empty if none.
+    pub change_url: String,
+    pub created_at: String,
+    pub check: Option<Check>,
+}
+
+/// A pool proxy as the app shows it: with the profiles that use it.
+#[derive(Serialize, Clone, Debug)]
+pub struct PoolEntry {
+    #[serde(flatten)]
+    pub proxy: PoolProxy,
+    pub used_by: Vec<String>,
+}
+
+/// The same proxy, however it was written: no scheme means http, and the scheme's case doesn't matter.
+pub fn same_address(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> String {
+        let s = s.trim();
+        match s.split_once("://") {
+            Some((scheme, rest)) => format!("{}://{rest}", scheme.to_ascii_lowercase()),
+            None if !s.is_empty() => format!("http://{s}"),
+            None => String::new(),
+        }
+    }
+    !a.trim().is_empty() && norm(a) == norm(b)
+}
+
+/// A change link must be a web address: it is opened, never run.
+pub fn check_change_url(url: &str) -> Result<()> {
+    let u = url.trim();
+    if !u.is_empty() && !(u.starts_with("https://") || u.starts_with("http://")) || u.chars().any(char::is_whitespace) {
+        bail!("A change-IP link is a web address starting with https:// or http://.");
+    }
+    Ok(())
+}
+
+fn save(conn: &Connection, p: &PoolProxy) -> Result<()> {
+    conn.execute(
+        "INSERT INTO proxies (id, data, created_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        params![p.id, serde_json::to_string(p)?, p.created_at],
+    )?;
+    Ok(())
+}
+
+pub fn list(conn: &Connection) -> Result<Vec<PoolProxy>> {
+    let mut stmt = conn.prepare("SELECT data FROM proxies ORDER BY created_at, id")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for data in rows {
+        out.push(serde_json::from_str(&data?)?);
+    }
+    Ok(out)
+}
+
+pub fn get(conn: &Connection, id: &str) -> Result<PoolProxy> {
+    let data: Option<String> = conn.query_row("SELECT data FROM proxies WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+    match data {
+        Some(d) => Ok(serde_json::from_str(&d)?),
+        None => bail!(Missing("Proxy not found")),
+    }
+}
+
+/// The pool, each proxy with the profiles whose address is its own.
+pub fn entries(conn: &Connection, profiles: &[Profile]) -> Result<Vec<PoolEntry>> {
+    Ok(list(conn)?
+        .into_iter()
+        .map(|proxy| {
+            let used_by = profiles.iter().filter(|p| same_address(&p.fields.proxy, &proxy.address)).map(|p| p.id.clone()).collect();
+            PoolEntry { proxy, used_by }
+        })
+        .collect())
+}
+
+/// What adding some lines did.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Added {
+    pub added: Vec<String>,
+    /// Already in the pool.
+    pub duplicates: usize,
+}
+
+/// Adds one proxy per line; blank lines are skipped and one already in the pool isn't added twice. A line Masq
+/// can't use refuses the lot, naming its line, so nothing is half added.
+pub fn add(conn: &Connection, lines: &[String]) -> Result<Added> {
+    let mut have = list(conn)?;
+    let tx = conn.unchecked_transaction()?;
+    let mut out = Added { added: vec![], duplicates: 0 };
+    for (i, line) in lines.iter().enumerate() {
+        let address = line.trim();
+        if address.is_empty() {
+            continue;
+        }
+        if let Err(e) = check_proxy(address) {
+            bail!("Line {}: {e}", i + 1);
+        }
+        if have.iter().any(|p| same_address(&p.address, address)) {
+            out.duplicates += 1;
+            continue;
+        }
+        let p = PoolProxy {
+            id: uuid::Uuid::new_v4().to_string(),
+            address: address.to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            ..Default::default()
+        };
+        save(&tx, &p)?;
+        out.added.push(p.id.clone());
+        have.push(p);
+    }
+    tx.commit()?;
+    Ok(out)
+}
+
+pub fn set_change_url(conn: &Connection, id: &str, url: &str) -> Result<PoolProxy> {
+    check_change_url(url)?;
+    let mut p = get(conn, id)?;
+    p.change_url = url.trim().to_string();
+    save(conn, &p)?;
+    Ok(p)
+}
+
+pub fn record(conn: &Connection, id: &str, check: Check) -> Result<()> {
+    let mut p = get(conn, id)?;
+    p.check = Some(check);
+    save(conn, &p)
+}
+
+/// Takes proxies out of the pool. Profiles that use one keep its address.
+pub fn delete(conn: &Connection, ids: &[String]) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for id in ids {
+        tx.execute("DELETE FROM proxies WHERE id = ?1", [id])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// What the app asks of the pool
+// ---------------------------------------------------------------------------
+
+use crate::core::Core;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+/// How many proxies are checked at the same time.
+const CHECKS_AT_ONCE: usize = 6;
+
+impl Core {
+    pub fn proxy_pool(&self) -> Result<Vec<PoolEntry>> {
+        let profiles = self.list()?;
+        self.with_db(|c| entries(c, &profiles))
+    }
+
+    pub fn proxies_add(&self, lines: &[String]) -> Result<Added> {
+        let added = self.with_db(|c| add(c, lines))?;
+        (self.notify)("proxies-changed", Value::Null);
+        Ok(added)
+    }
+
+    pub fn proxies_delete(&self, ids: &[String]) -> Result<()> {
+        self.with_db(|c| delete(c, ids))?;
+        (self.notify)("proxies-changed", Value::Null);
+        Ok(())
+    }
+
+    pub fn proxy_set_change_url(&self, id: &str, url: &str) -> Result<PoolProxy> {
+        let p = self.with_db(|c| set_change_url(c, id, url))?;
+        (self.notify)("proxies-changed", Value::Null);
+        Ok(p)
+    }
+
+    /// Asks one address for its exit (through it), as Test Proxy does, and says what it found.
+    pub(crate) async fn probe(&self, address: &str) -> Check {
+        let at = chrono::Utc::now().to_rfc3339();
+        match self.test_proxy(address).await {
+            Ok(v) => Check {
+                at,
+                ok: true,
+                ip: v["ip"].as_str().map(str::to_string),
+                country: v["country"].as_str().map(str::to_string),
+                timezone: v["timezone"].as_str().map(str::to_string),
+                latency_ms: v["latency_ms"].as_u64(),
+                error: None,
+            },
+            Err(e) => Check { at, ok: false, error: Some(format!("{e:#}")), ..Default::default() },
+        }
+    }
+
+    /// Checks these pool proxies, a few at a time; the app is told as each one is done. Answers how many answered.
+    pub async fn proxies_check(self: &Arc<Self>, ids: Vec<String>) -> Result<usize> {
+        let pool = self.with_db(list)?;
+        let todo: Vec<PoolProxy> = ids.iter().filter_map(|id| pool.iter().find(|p| &p.id == id).cloned()).collect();
+        if todo.len() != ids.len() {
+            bail!(Missing("Proxy not found"));
+        }
+        let gate = Arc::new(tokio::sync::Semaphore::new(CHECKS_AT_ONCE));
+        let mut jobs = tokio::task::JoinSet::new();
+        for p in todo {
+            let (core, gate) = (self.clone(), gate.clone());
+            jobs.spawn(async move {
+                let _turn = gate.acquire_owned().await;
+                let check = core.probe(&p.address).await;
+                let ok = check.ok;
+                // Taken out of the pool meanwhile: nothing to record.
+                if core.with_db(|c| record(c, &p.id, check)).is_ok() {
+                    (core.notify)("proxies-changed", json!(p.id));
+                }
+                ok
+            });
+        }
+        let mut answered = 0;
+        while let Some(done) = jobs.join_next().await {
+            answered += usize::from(done.unwrap_or(false));
+        }
+        Ok(answered)
+    }
+
+    /// Opens the proxy's change-IP link, waits for the provider to move it, and checks it again. Answers the IP it
+    /// had before and what the check found now.
+    pub async fn proxy_change_ip(&self, id: &str) -> Result<Value> {
+        let p = self.with_db(|c| get(c, id))?;
+        if p.change_url.is_empty() {
+            bail!("This proxy has no change-IP link. Add the one your provider gives you first.");
+        }
+        let before = match p.check.as_ref().and_then(|c| c.ip.clone()) {
+            Some(ip) => Some(ip),
+            None => self.probe(&p.address).await.ip,
+        };
+        let s = self.settings()?;
+        crate::runner::oneshot(&s, &self.paths.engines(), "proxy_change_ip", json!({ "url": p.change_url }), &self.paths.root).await?;
+        // A mobile proxy takes a few seconds to come back on its new IP.
+        let mut check = Check::default();
+        for wait in [5, 10] {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            check = self.probe(&p.address).await;
+            if check.ok && check.ip != before {
+                break;
+            }
+        }
+        self.with_db(|c| record(c, id, check.clone()))?;
+        (self.notify)("proxies-changed", json!(id));
+        Ok(json!({ "before": before, "check": check }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Paths;
+    use crate::profiles::{self, ProfileFields};
+
+    #[test]
+    fn proxies_are_added_once_each_and_a_bad_line_adds_none() {
+        let conn = crate::db::memory();
+        let got = add(&conn, &["socks5://u:p@h1:1080".into(), "".into(), "  h2:3128 ".into(), "SOCKS5://u:p@h1:1080".into()]).unwrap();
+        assert_eq!((got.added.len(), got.duplicates), (2, 1));
+        assert_eq!(list(&conn).unwrap()[1].address, "h2:3128");
+        assert_eq!(add(&conn, &["http://h2:3128".into()]).unwrap().duplicates, 1, "no scheme is http");
+        let said = add(&conn, &["h3:80".into(), "1.2.3.4:8000:user:secret".into()]).unwrap_err().to_string();
+        assert!(said.starts_with("Line 2:") && !said.contains("secret"), "{said}");
+        assert_eq!(list(&conn).unwrap().len(), 2, "nothing of a refused paste is kept");
+    }
+
+    #[test]
+    fn a_proxy_knows_its_profiles_its_check_and_its_change_link() {
+        let conn = crate::db::memory();
+        let paths = Paths::new("/data".into(), "/cache".into());
+        let id = add(&conn, &["socks5://u:p@h1:1080".into(), "h2:3128".into()]).unwrap().added[0].clone();
+        let a = profiles::create(&conn, &paths, ProfileFields { proxy: "socks5://u:p@h1:1080".into(), ..Default::default() }).unwrap();
+        profiles::create(&conn, &paths, ProfileFields { proxy: "h9:1".into(), ..Default::default() }).unwrap();
+        let all = entries(&conn, &profiles::list(&conn).unwrap()).unwrap();
+        assert_eq!((all[0].used_by.clone(), all[1].used_by.len()), (vec![a.id.clone()], 0));
+
+        record(&conn, &id, Check { ok: true, ip: Some("5.6.7.8".into()), country: Some("GR".into()), ..Default::default() }).unwrap();
+        assert_eq!(get(&conn, &id).unwrap().check.unwrap().country.as_deref(), Some("GR"));
+        assert!(set_change_url(&conn, &id, "javascript:alert(1)").is_err() && set_change_url(&conn, &id, "https://x y").is_err());
+        assert_eq!(set_change_url(&conn, &id, " https://api.provider.example/rotate?key=k ").unwrap().change_url, "https://api.provider.example/rotate?key=k");
+        assert!(same_address("socks5://u:p@h1:1080", "SOCKS5://u:p@h1:1080 ") && !same_address("", "") && !same_address("h:1", "h:2"));
+
+        delete(&conn, std::slice::from_ref(&id)).unwrap();
+        assert!(get(&conn, &id).unwrap_err().downcast_ref::<Missing>().is_some());
+        assert_eq!(profiles::get(&conn, &a.id).unwrap().fields.proxy, "socks5://u:p@h1:1080", "a profile keeps its address");
+    }
+}

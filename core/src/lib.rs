@@ -8,12 +8,16 @@
 //! When the input closes (the app quit), every browser is closed properly and the process ends.
 mod api;
 mod automation;
+mod backup;
+mod checkup;
 mod clear;
 mod core;
 mod db;
 mod keys;
+mod logins;
 mod paths;
 mod profiles;
+mod proxies;
 mod rpc;
 mod runner;
 mod runs;

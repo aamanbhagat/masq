@@ -1,8 +1,9 @@
-//! Local Automation API (127.0.0.1 only, bearer token). Start a profile, get its CDP
+//! Local Automation API (127.0.0.1 only, bearer token). Make, change and delete profiles; start one, get its CDP
 //! endpoint, then drive it with Playwright `connect_over_cdp` or Puppeteer `connect`.
 use crate::automation;
 use crate::core::Core;
 use crate::runs::RunRequest;
+use axum::body::Bytes;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::{header, StatusCode};
@@ -60,6 +61,66 @@ fn summary(core: &Core, p: &crate::profiles::Profile) -> Value {
     })
 }
 
+/// A profile with every setting, as it is made and changed here.
+fn full(core: &Core, p: &crate::profiles::Profile) -> Value {
+    let mut v = summary(core, p);
+    v["fields"] = json!(p.fields);
+    v["created_at"] = json!(p.created_at);
+    v["updated_at"] = json!(p.updated_at);
+    v["last_launched_at"] = json!(p.last_launched_at);
+    v
+}
+
+/// `changes` laid over `base`: only the settings named in it change. A name that isn't a setting is refused rather
+/// than ignored, so a misspelt one is found at once.
+fn with_changes(base: &crate::profiles::ProfileFields, changes: Value) -> Result<crate::profiles::ProfileFields, ApiError> {
+    let Value::Object(changes) = changes else {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "the body must be a JSON object of profile settings".into()));
+    };
+    let mut merged = json!(base);
+    for (k, v) in changes {
+        if k == "id" || merged.get(&k).is_none() {
+            return Err(ApiError(StatusCode::BAD_REQUEST, format!("{k:?} isn't a profile setting")));
+        }
+        merged[&k] = v;
+    }
+    serde_json::from_value(merged).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("bad profile setting: {e}")))
+}
+
+/// The body as JSON whatever its Content-Type says (`curl -d` sends a form's), and an empty one as `{}`.
+fn body(b: &[u8]) -> Result<Value, ApiError> {
+    if b.iter().all(u8::is_ascii_whitespace) {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(b).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("the body isn't JSON: {e}")))
+}
+
+/// Body: the settings to give it, e.g. `{"name": "Shop 4", "proxy": "socks5://u:p@h:1080"}`. Anything left out is
+/// what a new profile gets in the app, with a fresh fingerprint seed.
+async fn create(State(ctx): State<Ctx>, b: Bytes) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let fields = with_changes(&crate::profiles::ProfileFields::default(), body(&b)?)?;
+    let p = ctx.core.create(fields).map_err(bad)?;
+    (ctx.core.notify)("profiles-changed", json!(p.id));
+    Ok((StatusCode::CREATED, Json(full(&ctx.core, &p))))
+}
+
+/// Body: only the settings to change. An open browser uses them from its next launch.
+async fn change(State(ctx): State<Ctx>, Path(id): Path<String>, b: Bytes) -> Result<Json<Value>, ApiError> {
+    let changes = body(&b)?;
+    let current = ctx.core.get(&id).map_err(bad)?;
+    let p = ctx.core.update(&id, with_changes(&current.fields, changes)?).map_err(bad)?;
+    (ctx.core.notify)("profiles-changed", json!(id));
+    Ok(Json(full(&ctx.core, &p)))
+}
+
+/// Closes its browser if it is open; its data goes to the Trash (Recycle Bin), as when it is deleted in the app.
+async fn remove(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    ctx.core.get(&id).map_err(bad)?;
+    ctx.core.delete(std::slice::from_ref(&id)).await.map_err(bad)?;
+    (ctx.core.notify)("profiles-changed", json!(id));
+    Ok(Json(json!({ "id": id, "deleted": true })))
+}
+
 async fn list(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
     let ps = ctx.core.list().map_err(bad)?;
     Ok(Json(Value::Array(ps.iter().map(|p| summary(&ctx.core, p)).collect())))
@@ -67,7 +128,7 @@ async fn list(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
 
 async fn one(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     let p = ctx.core.get(&id).map_err(bad)?;
-    Ok(Json(summary(&ctx.core, &p)))
+    Ok(Json(full(&ctx.core, &p)))
 }
 
 async fn start(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
@@ -127,8 +188,8 @@ async fn stop_run(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json
 pub fn router(core: Arc<Core>, token: String) -> Router {
     let ctx = Ctx { core, token: Arc::new(token) };
     Router::new()
-        .route("/v1/profiles", get(list))
-        .route("/v1/profiles/{id}", get(one))
+        .route("/v1/profiles", get(list).post(create))
+        .route("/v1/profiles/{id}", get(one).patch(change).delete(remove))
         .route("/v1/profiles/{id}/start", post(start))
         .route("/v1/profiles/{id}/stop", post(stop))
         .route("/v1/flows", get(flows))
@@ -153,6 +214,75 @@ pub async fn serve(core: Arc<Core>, listener: std::net::TcpListener, token: Stri
 
 #[cfg(test)]
 mod tests {
+    use crate::core::Core;
+    use crate::paths::Paths;
+    use crate::runner::StatusInfo;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex};
+    use tower::ServiceExt;
+
+    async fn call(app: &axum::Router, method: &str, uri: &str, token: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let req = Request::builder().method(method).uri(uri).header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn profiles_are_made_changed_and_deleted_and_the_app_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let told: Arc<Mutex<Vec<String>>> = Default::default();
+        let t = told.clone();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}),
+                              Arc::new(|_| {}), Arc::new(move |name: &str, _: Value| t.lock().unwrap().push(name.into()))).unwrap();
+        let token = "t0k3n-for-the-test-only";
+        let app = super::router(core.clone(), token.into());
+
+        // Made with only what is given; everything else as a new profile in the app, with a seed of its own.
+        let (st, made) = call(&app, "POST", "/v1/profiles", token, Some(json!({ "name": "Shop 4", "proxy": "socks5://u:p@h:1080", "screen_w": 1440, "screen_h": 900 }))).await;
+        assert_eq!(st, StatusCode::CREATED, "{made}");
+        let id = made["id"].as_str().unwrap().to_string();
+        assert_eq!((made["name"].as_str(), made["fields"]["proxy"].as_str(), made["fields"]["screen_w"].as_i64()), (Some("Shop 4"), Some("socks5://u:p@h:1080"), Some(1440)));
+        assert_eq!(made["fields"]["engine"], "cloak");
+        assert_eq!(made["status"], "stopped");
+        // Changed: only what is named.
+        let (st, changed) = call(&app, "PATCH", &format!("/v1/profiles/{id}"), token, Some(json!({ "proxy": "", "notes": "from a script" }))).await;
+        assert_eq!(st, StatusCode::OK, "{changed}");
+        assert_eq!((changed["fields"]["proxy"].as_str(), changed["fields"]["notes"].as_str(), changed["fields"]["screen_w"].as_i64()), (Some(""), Some("from a script"), Some(1440)));
+        let (_, one) = call(&app, "GET", &format!("/v1/profiles/{id}"), token, None).await;
+        assert_eq!(one["fields"]["notes"], "from a script");
+        // A misspelt setting, a bad value and a value Masq refuses are each answered, and nothing changes.
+        let (st, said) = call(&app, "PATCH", &format!("/v1/profiles/{id}"), token, Some(json!({ "proxi": "x" }))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(said["error"].as_str().unwrap().contains("proxi"), "{said}");
+        assert_eq!(call(&app, "PATCH", &format!("/v1/profiles/{id}"), token, Some(json!({ "screen_w": "wide" }))).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(call(&app, "POST", "/v1/profiles", token, Some(json!(["not", "an", "object"]))).await.0, StatusCode::BAD_REQUEST);
+        // As `curl -d` sends it: a form's Content-Type, JSON inside.
+        let req = Request::builder().method("PATCH").uri(format!("/v1/profiles/{id}")).header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/x-www-form-urlencoded").body(Body::from(r#"{"tags": [{"tag": "api", "color": "blue"}]}"#)).unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(core.get(&id).unwrap().fields.tags[0].tag, "api");
+        let (st, said) = call(&app, "PATCH", &format!("/v1/profiles/{id}"), token, Some(json!({ "proxy": "1.2.3.4:80:user:secret" }))).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert!(!said["error"].as_str().unwrap().contains("secret"), "{said}");
+        assert_eq!(core.get(&id).unwrap().fields.notes, "from a script");
+        assert_eq!(call(&app, "PATCH", "/v1/profiles/nope", token, Some(json!({ "notes": "x" }))).await.0, StatusCode::NOT_FOUND);
+        // Deleted.
+        let (st, _) = call(&app, "DELETE", &format!("/v1/profiles/{id}"), token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(core.list().unwrap().is_empty());
+        assert_eq!(call(&app, "DELETE", &format!("/v1/profiles/{id}"), token, None).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(told.lock().unwrap().iter().filter(|n| *n == "profiles-changed").count(), 4, "the app's list is told each time");
+        // And none of it without the token.
+        assert_eq!(call(&app, "POST", "/v1/profiles", "wrong", Some(json!({}))).await.0, StatusCode::UNAUTHORIZED);
+        assert!(core.list().unwrap().is_empty());
+    }
+
     #[test]
     fn token_compare() {
         assert!(super::token_eq(b"abc", b"abc"));

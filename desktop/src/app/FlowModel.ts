@@ -174,7 +174,7 @@ export class FlowModel {
   private flowsAsked = 0;
   private runsAsked = 0;
 
-  static readonly builtIn = ["profile.name", "profile.tags", "run.started", "loop.index", "loop.round", "error.message", "last_error.message", "globals"];
+  static readonly builtIn = ["profile.name", "profile.tags", "run.started", "loop.index", "loop.round", "error.message", "last_error.message", "globals", "logins"];
 
   constructor(api: API) {
     this.api = api;

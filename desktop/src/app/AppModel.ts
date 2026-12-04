@@ -11,8 +11,8 @@ import { cloneJSON, asArray, asBool, asNumber, member, type JSONValue } from "..
 import { deepEqual, errorText, hasProxySession, keyUsage, clearcoteUsage, plural, updateNotice, withNewProxySession, type KeyUsage } from "../kit/format";
 import {
   browserStateIsActive, engineName, engineScreenFromSeed, profileFields, seedValid, transparentProxyValid, warmupIsOpen,
-  type AppSettings, type Engine, type EngineInfo, type Profile, type ProfileFields, type ProfileGroup, type RuntimeInfo,
-  type StatusInfo, type SyncState, type Warmup,
+  type AppSettings, type Engine, type EngineInfo, type ExtensionInfo, type Profile, type ProfileFields, type ProfileGroup, type RuntimeInfo,
+  type Login, type PoolProxy, type StatusInfo, type SyncState, type Warmup,
 } from "../kit/models";
 import { flowIsScraper } from "../kit/scraper";
 import { FlowModel } from "./FlowModel";
@@ -36,6 +36,7 @@ export type SidebarItem =
   | { kind: "group"; id: string }
   | { kind: "flows" }
   | { kind: "scrapers" }
+  | { kind: "proxies" }
   | { kind: "settings" };
 
 /** Swift `==` on SidebarItem. */
@@ -43,9 +44,9 @@ export function sameSidebarItem(a: SidebarItem, b: SidebarItem): boolean {
   return a.kind === b.kind && (a.kind !== "group" || a.id === (b as { id: string }).id);
 }
 
-export type EditorTab = "identity" | "network" | "hardware" | "behavior" | "compatibility" | "extensions" | "warmup" | "data";
+export type EditorTab = "identity" | "network" | "hardware" | "behavior" | "compatibility" | "extensions" | "warmup" | "logins" | "data";
 /** Swift `EditorTab.allCases`. */
-export const editorTabCases: EditorTab[] = ["identity", "network", "hardware", "behavior", "compatibility", "extensions", "warmup", "data"];
+export const editorTabCases: EditorTab[] = ["identity", "network", "hardware", "behavior", "compatibility", "extensions", "warmup", "logins", "data"];
 
 /** Swift `tab.label`. */
 export function editorTabLabel(t: EditorTab): string {
@@ -71,7 +72,13 @@ export type Sheet =
   | { kind: "group"; group?: ProfileGroup }
   | { kind: "warmup"; ids: string[] }
   | { kind: "sync"; ids: string[] }
-  | { kind: "proxy"; ids: string[] };
+  | { kind: "proxy"; ids: string[] }
+  | { kind: "login"; profileId: string; login?: Login }
+  | { kind: "backup"; ids: string[] }
+  | { kind: "restore" }
+  | { kind: "addProxies" }
+  | { kind: "check"; id: string }
+  | { kind: "proxyLink"; id: string };
 
 /** Swift `sheet.id`. */
 export function sheetId(s: Sheet): string {
@@ -82,6 +89,12 @@ export function sheetId(s: Sheet): string {
     case "warmup": return "warmup";
     case "sync": return "sync";
     case "proxy": return "proxy";
+    case "addProxies": return "addProxies";
+    case "check": return `check-${s.id}`;
+    case "proxyLink": return `proxyLink-${s.id}`;
+    case "login": return `login-${s.login?.id ?? "new"}`;
+    case "backup": return "backup";
+    case "restore": return "restore";
   }
 }
 
@@ -162,6 +175,10 @@ export class AppModel {
   groups: ProfileGroup[] = [];
   statuses: Record<string, StatusInfo> = {};
   warmups: Record<string, Warmup> = {};
+  /** The proxy pool, each with the profiles that use it. */
+  proxyPool: PoolProxy[] = [];
+  /** Pool proxies being checked or given a new IP right now. Replace it; a Set isn't watched in place. */
+  proxiesBusy: Set<string> = new Set();
   sync: SyncState | undefined = undefined;
   info: RuntimeInfo | undefined = undefined;
   infoLoaded = false;
@@ -170,6 +187,8 @@ export class AppModel {
   enginesError: string | undefined = undefined;
   clearcoteKeyCount = 0;
   engines: Record<string, EngineInfo> = {};
+  /** The extension library, every profile's to use. */
+  extensions: ExtensionInfo[] = [];
   installing: Engine | undefined = undefined;
   loaded = false;
   /** Why the profiles couldn't be read, while they can't: the list then says so, instead of looking like an
@@ -235,6 +254,10 @@ export class AppModel {
   get settingsInFront(): boolean {
     return this.sidebar.kind === "settings";
   }
+  /** The proxy pool's page is the one showing. */
+  get inProxies(): boolean {
+    return this.sidebar.kind === "proxies";
+  }
 
   // MARK: Start
 
@@ -279,7 +302,10 @@ export class AppModel {
         void this.attempt(() => this.loadWarmups());
         break;
       case "profiles-changed":
-        void this.attempt(() => this.reload()); // the core changed one itself (a warm-up's tag)
+        void this.attempt(() => this.reload()); // the core changed one itself (a warm-up's tag, the Automation API)
+        break;
+      case "proxies-changed":
+        void this.attempt(() => this.loadProxyPool());
         break;
       case "sync-changed":
         this.sync = payload === null || payload === undefined ? undefined : (payload as unknown as SyncState);
@@ -399,6 +425,66 @@ export class AppModel {
     this.selection = new Set([...this.selection].filter((id) => known.has(id)));
     if (this.open !== undefined && !known.has(this.open)) this.open = undefined;
     this.syncDraft();
+    await this.loadProxyPool(); // which profiles use each proxy may have changed
+  }
+
+  async loadProxyPool(): Promise<void> {
+    this.proxyPool = await this.api.listProxyPool();
+  }
+
+  private proxiesWorking(ids: string[], on: boolean): void {
+    const next = new Set(this.proxiesBusy);
+    for (const id of ids) {
+      if (on) next.add(id);
+      else next.delete(id);
+    }
+    this.proxiesBusy = next;
+  }
+
+  /** Checks pool proxies: does each answer, its exit IP and country, how fast. The list fills in as each is done. */
+  checkPoolProxies(ids: string[]): void {
+    const todo = ids.filter((id) => !this.proxiesBusy.has(id));
+    if (todo.length === 0) return;
+    this.proxiesWorking(todo, true);
+    void (async () => {
+      try {
+        const ok = await this.api.checkPoolProxies(todo);
+        this.notify(todo.length === 1 ? (ok === 1 ? "The proxy answered" : "The proxy didn't answer") : `${ok} of ${todo.length} proxies answered`, ok < todo.length);
+      } catch (e) {
+        this.notify(errorText(e), true);
+      } finally {
+        this.proxiesWorking(todo, false);
+        await this.attempt(() => this.loadProxyPool());
+      }
+    })();
+  }
+
+  /** Opens a pool proxy's change-IP link and checks it again. */
+  changeProxyIp(id: string): void {
+    if (this.proxiesBusy.has(id)) return;
+    this.proxiesWorking([id], true);
+    void (async () => {
+      try {
+        const { before, check } = await this.api.changeProxyIp(id);
+        if (!check.ok) this.notify(`The link was opened, but the proxy didn't answer afterwards: ${check.error ?? "no exit IP"}`, true);
+        else if (before && check.ip === before) this.notify(`The proxy is still on ${before}. Some providers take longer: check it again in a minute.`, true);
+        else this.notify(`New IP: ${check.ip}${check.country ? ` (${check.country})` : ""}`);
+      } catch (e) {
+        this.notify(errorText(e), true);
+      } finally {
+        this.proxiesWorking([id], false);
+        await this.attempt(() => this.loadProxyPool());
+      }
+    })();
+  }
+
+  /** Takes proxies out of the pool. Profiles that use one keep it. */
+  deletePoolProxies(ids: string[]): void {
+    this.run(async () => {
+      await this.api.deletePoolProxies(ids);
+      await this.loadProxyPool();
+      this.notify(ids.length === 1 ? "Proxy taken out of the pool" : `${ids.length} proxies taken out of the pool`);
+    });
   }
 
   async loadInfo(): Promise<void> {
@@ -432,6 +518,10 @@ export class AppModel {
     } catch (e) {
       this.enginesError = errorText(e);
     }
+  }
+
+  async loadExtensions(): Promise<void> {
+    this.extensions = await this.api.listExtensions();
   }
 
   /** The only screen sizes a browser can show to sites, or undefined when it takes any. AliasMode Firefox copies real
@@ -506,6 +596,7 @@ export class AppModel {
       case "group": return this.profiles.filter((p) => p.group_id === item.id).length;
       case "flows": return this.flows.plainFlows.length;
       case "scrapers": return this.flows.scrapers.length;
+      case "proxies": return this.proxyPool.length;
       case "settings": return 0;
     }
   }
@@ -520,6 +611,7 @@ export class AppModel {
       case "group": return this.group(s.id)?.name ?? "Group";
       case "flows": return "Flows";
       case "scrapers": return "Scrapers";
+      case "proxies": return "Proxies";
       case "settings": return "Settings";
     }
   }
@@ -683,7 +775,7 @@ export class AppModel {
     if (id === this.open) return;
     this.guarded(() => {
       this.saveError = undefined;
-      if (this.inAutomations || this.settingsInFront) this.sidebar = { kind: "all" };
+      if (this.inAutomations || this.settingsInFront || this.inProxies) this.sidebar = { kind: "all" };
       this.open = id;
       this.tab = "identity";
       this.syncDraft();
@@ -896,7 +988,7 @@ export class AppModel {
         const p = await this.api.createProfile(fields);
         this.profiles = [...this.profiles, p];
         const k = this.sidebar.kind;
-        if (k === "running" || k === "warming" || k === "settings" || this.inAutomations) this.sidebar = { kind: "all" };
+        if (k === "running" || k === "warming" || k === "settings" || k === "proxies" || this.inAutomations) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.search = "";
         this.open = p.id;
@@ -912,7 +1004,7 @@ export class AppModel {
       this.run(async () => {
         const p = await this.api.cloneProfile(id);
         this.profiles = [...this.profiles, p];
-        if (this.inAutomations || this.settingsInFront) this.sidebar = { kind: "all" };
+        if (this.inAutomations || this.settingsInFront || this.inProxies) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.open = p.id;
         this.tab = "identity";

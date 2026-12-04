@@ -55,15 +55,36 @@ mein wahi dikhte hain.
 - **Proxies.** Har profile mein ek paste karo, **Test Proxy** se exit IP aur location dekho, rotating providers
   ke liye **New Session** se naya IP lo. *Match the exit IP* on ho to time zone aur language wahi ho jaate hain
   jahan proxy exit karta hai.
-- Har profile ke **Extensions** (unpacked Chrome extensions), aur ek **Data** tab jisme profile ka folder aur
+- **Proxy pool** (sidebar → *Proxies*): provider ke proxies ek baar paste karo; Masq har ek check karta hai (jawab
+  deta hai ya nahi, exit IP, country, speed), dikhata hai kaunsa profile kaunsa use kar raha hai, aur *Change
+  Proxy* mein *Fill From Pool* chalte hue, khaali proxies profiles ko de deta hai, chaaho to country se. Mobile
+  proxy ke change-IP link ke liye **Change IP** button milta hai. Jis profile ka proxy jawab nahi deta woh khulta hi
+  nahi, taaki kabhi aapki apni IP se browse na ho.
+- **Check Profile** profile ki ek chhupi copy kholta hai aur batata hai sites ko kya dikhta hai, pass, warning ya
+  fail mein: IP (proxy ki, aapki nahi), time zone aur language us IP se match karte hain ya nahi, WebRTC leak aur
+  DNS leak, har ek ke saath kya karna hai.
+- **Saved logins** har profile ke (*Logins* tab): site, username, password aur 2FA secret, live 2FA code ek click
+  mein clipboard par. Flows inhe `{{ logins["example.com"].password }}` aur `.code` se type karte hain, aur run
+  logs mein ye ••• dikhte hain. Encrypted store hote hain; key macOS Keychain ya Windows Credential Manager mein
+  rehti hai (Linux par ek file jo sirf aapka account padh sakta hai).
+- **Back up aur restore**: *Back Up…* ek ya zyada profiles ko ek password-locked `.masqbackup` file mein likhta
+  hai (settings, cookies aur sign-ins, history, saved logins, warm-up; cache nahi). *Restore from Backup…* (*New
+  Profile* ke bagal mein) unhe dobara bana deta hai, isi computer par ya kisi doosre par.
+- **Extensions** Chrome Web Store link se, ek baar library me download, phir kisi bhi profile me on; ya unpacked
+  folders; aur ek **Data** tab jisme profile ka folder aur
   flows ki us profile ke liye store ki values hain.
 - **Clear data** kism ke hisaab se (history, cookies aur site data, cache, passwords aur autofill, saved tabs) ya
   sab kuch reset, hamesha review ke baad.
 
 ### Profiles ko "jiya hua" rakhna
 
-- **Warm-up** kuch der normal sites par insaan ki tarah ghoomta hai: padhna, scroll, idhar udhar click. Ye kabhi
-  sign in, form bharna, kharidna, post ya download nahi karta, aur ads kabhi click nahi karta.
+- **Warm-up** profile ko us desh ka rehne wala bana deta hai jahan uska proxy nikalta hai (209 desh): hafton tak
+  woh us desh ki news sites padhta hai aur apni pasandida sites par wapas jaata hai, local bhasha mein search
+  karta hai, local chart ka music dekhta hai aur local shops mein ghoomta hai, profile ke apne local time par.
+  7, 14 ya 21 din ke build ke baad upkeep chalta hai, hafte mein kuch chhote sessions. Ek report dikhati hai ki
+  kya bana, aur *Warmed* tag tabhi milta hai jab kaafi kuch ban chuka ho. Ye kabhi sign in, form bharna,
+  kharidna, post ya download nahi karta, ads kabhi click nahi karta, aur adult aur gambling pages se door rehta
+  hai.
 - **Synchronizer** ek browser mein jo aap karte ho (click, typing, scroll, navigation) use baaki browsers mein
   live copy karta hai.
 
@@ -214,7 +235,10 @@ request ko wahan dikhne wala token chahiye.
 | Request | Kya karta hai |
 |---|---|
 | `GET /v1/profiles` | Profiles ki list |
-| `GET /v1/profiles/{id}` | Ek profile |
+| `GET /v1/profiles/{id}` | Ek profile, uski saari settings ke saath |
+| `POST /v1/profiles` | Naya profile banata hai. Body: koi bhi settings (`name`, `proxy`, `engine`, `group_id`, `tags`, `notes`, …); baaki default aur naya random seed. Jawab `201` aur profile |
+| `PATCH /v1/profiles/{id}` | Sirf body wali settings badalta hai. Khula browser inhe agle launch se use karta hai |
+| `DELETE /v1/profiles/{id}` | Khula ho to band karta hai; browser data Trash (Recycle Bin) mein jaata hai |
 | `POST /v1/profiles/{id}/start` | Use launch karta hai; jawab mein Playwright ya Puppeteer ke liye `cdp_ws` (AliasMode Firefox mein nahi) |
 | `POST /v1/profiles/{id}/stop` | Use band karta hai |
 | `GET /v1/flows` | Flows ki list |
@@ -225,6 +249,10 @@ request ko wahan dikhne wala token chahiye.
 ```sh
 TOKEN=...   # Settings → Automation API se
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles
+curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"name": "Shop 4", "proxy": "socks5://user:pass@host:1080"}' \
+     http://127.0.0.1:18200/v1/profiles
+curl -X PATCH -H "Authorization: Bearer $TOKEN" -d '{"notes": "EU proxy par shift kiya"}' \
+     http://127.0.0.1:18200/v1/profiles/<id>
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
      -d '{"profile_ids": ["<id>"], "vars": {"limit": 40}, "concurrency": 2}' \
      http://127.0.0.1:18200/v1/flows/<flow id>/run
@@ -250,7 +278,10 @@ with sync_playwright() as p:
 | Linux | `~/.local/share/Masq` |
 
 Profiles, flows, runs aur settings wahan ek database mein hain, aur har profile ka apna browser folder hai (uske
-**Data** tab par dikhta hai). Ek data folder ko ek time par ek hi Masq use kar sakta hai. macOS par ye wahi folder
+**Data** tab par dikhta hai). Saved logins bhi database mein hain, encrypted; unki key folder mein nahi hai
+(macOS Keychain, Windows Credential Manager; Linux par database ke bagal mein `logins.key`), isliye sirf folder ki
+copy se woh nahi khulte. Profiles doosre computer par le jaane ke liye *Back Up…* aur *Restore from Backup…* use
+karo. Ek data folder ko ek time par ek hi Masq use kar sakta hai. macOS par ye wahi folder
 hai jo pehle wala Swift version use karta tha, isliye sab kuch saath aa jaata hai.
 
 ---

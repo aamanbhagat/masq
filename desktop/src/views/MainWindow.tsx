@@ -14,6 +14,10 @@ import { SetupScreen } from "./FirstSetup";
 import { FlowsArea } from "./FlowEditor";
 import { ProfileEditor } from "./ProfileEditor";
 import { ProfilesPage } from "./ProfileList";
+import { BackupSheet, RestoreSheet } from "./Backup";
+import { CheckSheet } from "./Check";
+import { LoginSheet } from "./Logins";
+import { AddProxiesSheet, ProxiesPage, ProxyLinkSheet } from "./Proxies";
 import { SettingsView } from "./SettingsView";
 import { BulkCreateSheet, ClearDataSheet, GroupSheet, ProxySheet, SyncSheet } from "./Sheets";
 import { BulkWarmupSheet } from "./Warmup";
@@ -160,6 +164,7 @@ export function MainWindow() {
 function Page() {
   const model = useApp();
   if (model.settingsInFront) return <SettingsView />;
+  if (model.inProxies) return <ProxiesPage />;
   if (model.inAutomations) return <FlowsArea />;
   const profile = model.selected, fields = model.fields;
   if (profile && fields) return <ProfileEditor key={profile.id} profile={profile} fields={fields} />;
@@ -185,6 +190,18 @@ function SheetRouter() {
       return <SyncSheet key={key} selected={model.profilesWith(sheet.ids)} />;
     case "proxy":
       return <ProxySheet key={key} profiles={model.profilesWith(sheet.ids)} />;
+    case "addProxies":
+      return <AddProxiesSheet key={key} />;
+    case "check":
+      return <CheckSheet key={key} profile={model.profiles.find((p) => p.id === sheet.id)} />;
+    case "proxyLink":
+      return <ProxyLinkSheet key={key} proxy={model.proxyPool.find((p) => p.id === sheet.id)} />;
+    case "login":
+      return <LoginSheet key={key} profileId={sheet.profileId} login={sheet.login} />;
+    case "backup":
+      return <BackupSheet key={key} profiles={model.profilesWith(sheet.ids)} />;
+    case "restore":
+      return <RestoreSheet key={key} />;
   }
 }
 
@@ -285,6 +302,9 @@ export function Sidebar() {
           <Heading title="Automations" />
           {row({ kind: "flows" }, "Flows", "arrow.triangle.branch")}
           {row({ kind: "scrapers" }, "Scrapers", "tablecells")}
+
+          <Heading title="Network" />
+          {row({ kind: "proxies" }, "Proxies", "network")}
         </div>
       </div>
 
