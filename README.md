@@ -1,0 +1,345 @@
+# Masq
+
+> **Language:** English · [Hinglish](README.hinglish.md)
+
+Masq is a desktop app for running many separate browser profiles from one window. Each profile is its own
+browser identity, with its own cookies, logins, proxy and fingerprint, so two profiles look like two different
+computers to a website. Masq also automates those browsers without code: you build **flows** from 87 ready-made
+actions (or record them), run them in many profiles at once, on a schedule or from your own scripts.
+
+Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
+[How to use it (full guide)](docs/HOW_TO_USE.md) · [Guide in Hinglish](docs/HOW_TO_USE.hinglish.md)
+
+![The profiles list](docs/images/02-profiles.png)
+
+---
+
+## Contents
+
+- [What Masq does](#what-masq-does)
+- [Platforms and browser engines](#platforms-and-browser-engines)
+- [Install](#install)
+- [Quick start: your first profile in five minutes](#quick-start-your-first-profile-in-five-minutes)
+- [Quick start: your first flow](#quick-start-your-first-flow)
+- [Documentation and learning path](#documentation-and-learning-path)
+- [Automating Masq from your own code](#automating-masq-from-your-own-code)
+- [Where Masq keeps your data](#where-masq-keeps-your-data)
+- [What Masq will never do](#what-masq-will-never-do)
+- [For developers](#for-developers)
+  - [How it is built](#how-it-is-built)
+  - [Repository layout](#repository-layout)
+  - [Run from source](#run-from-source)
+  - [Tests](#tests)
+  - [Build installers](#build-installers)
+  - [Regenerate the documentation screenshots](#regenerate-the-documentation-screenshots)
+
+---
+
+## What Masq does
+
+### Profiles
+
+- **Create one or many at once.** *Create Several* makes N profiles in one go and can hand each one its own
+  proxy from a pasted list. Each new profile gets its own random fingerprint seed, so no two look alike.
+- **Keep a long list in order** with coloured groups, tags and notes. Search, filter, sort, and tick many
+  profiles to launch, stop, tag, move, change seed, clear data or delete them together.
+- **The fingerprint is yours to set.** A seed decides how the browser looks to sites (screen, graphics, fonts
+  and more); the same seed always gives the same browser, a new seed a different one. Per profile you can also
+  set the screen resolution, the GPU, the time zone and language, human-like input and its pace, start pages,
+  restored tabs, third-party cookies, portable cookies and the default search engine.
+- **Proxies.** Paste one per profile, **Test Proxy** to see the exit IP and where it is, **New Session** for a new
+  IP from rotating providers. With *Match the exit IP* on, the time zone and language follow where the proxy
+  exits.
+- **Extensions** per profile (unpacked Chrome extensions), and a **Data** tab with the profile's folder and the
+  values flows have stored for it.
+- **Clear data** by kind (history, cookies and site data, cache, passwords and autofill, saved tabs) or reset
+  everything, always after a review.
+
+### Keeping profiles lived-in
+
+- **Warm-up** visits ordinary sites for a while like a person would: reading, scrolling, clicking around. It
+  never signs in, fills forms, buys, posts or downloads, and never clicks ads.
+- **Synchronizer** mirrors what you do in one browser (clicks, typing, scrolling, navigation) into the others,
+  live.
+
+### Flows: automation without code
+
+![The flow editor](docs/images/24-flow-editor.png)
+
+- **87 actions** in 13 groups: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, Variables and
+  data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
+  Stop flow), Errors and retries (Retry, Try, Fail), and Custom and debug (sub-flows, JavaScript, Pause for me,
+  stop points). Every one is described with all its settings in
+  [Part 10 of the guide](docs/HOW_TO_USE.md#part-10-action-reference).
+- **Find elements the way people see them**: by text, label, role and name, placeholder, test ID, or CSS and
+  XPath when you need them. **Pick** an element in the live browser, **Test** it, add backup ways, or use a
+  **picture** (image recognition) when the page has nothing to hold on to.
+- **Human-like input.** Pointer moves follow curved paths at human speed, typing has varied key timing and the
+  occasional corrected typo, scrolling comes in natural flicks.
+- **Variables** (text, number, true/false, list, object, secret), **per-profile data** so each account uses its
+  own login, **expressions** in `{{ }}` with 67 functions, inputs and outputs, sub-flows and reusable blocks.
+- **Run and debug**: run in many profiles at once with a concurrency limit, follow each one live, step through,
+  set stop points, run from a step, skip a step. Every run keeps a log and a screenshot of the moment it failed.
+- **Record** a flow by using the browser: the Standard recorder, or the Adaptive recorder that avoids
+  per-visit ids so the flow keeps working tomorrow. Passwords you type become secret variables.
+- **Schedules**: on chosen days at a time, every N minutes, or once.
+
+![Recording a flow](docs/images/31-recording.png)
+
+### Scrapers
+
+Point a scraper at one or many pages (with ranges like `page-{1-5}.html`), let **Find Items** detect the
+repeating cards and fields, preview, and save as CSV, Excel, JSON, JSONL, XML, HTML, Markdown or SQLite.
+Scrapers can press *Next* or *Load more*, scroll as more loads, open each item's own page, follow links
+across the site, keep to `robots.txt`, share the pages out between profiles and run on a schedule. The
+**Scraper** action does the same inside a flow, and can also pull one value (such as a one-time code from an
+email) into a variable.
+
+![A scraper](docs/images/41-scrapers.png)
+
+### Automation API
+
+A local HTTP API (off by default) lets your own scripts list, start and stop profiles, get a DevTools
+endpoint for Playwright or Puppeteer, and run saved flows with your own values. See
+[below](#automating-masq-from-your-own-code).
+
+---
+
+## Platforms and browser engines
+
+Masq runs on **macOS** (Apple silicon or Intel), **Windows 10/11** (64-bit) and **Linux** (64-bit, x86_64).
+
+| Browser engine | macOS | Windows x64 | Linux x64 | Needs a license key | Notes |
+|---|:-:|:-:|:-:|:-:|---|
+| CloakBrowser | yes | yes | yes | yes | Chromium based |
+| Clearcote | yes | yes | yes | yes | Chromium based |
+| AliasMode Chromium | yes | yes | yes | no | Free; can be recorded and mirrored |
+| AliasMode Firefox | yes | yes | yes | no | Free; cannot be recorded, mirrored or reached over CDP |
+
+The free AliasMode engines work as soon as Masq is installed. CloakBrowser and Clearcote need a key in
+**Settings → Licenses**; each open profile on those engines uses one key. Masq downloads each engine it can use
+on first start and after you save a new key (300 MB to 1 GB). A profile shows sites the system it runs on: on
+Windows it looks like a Windows PC.
+
+---
+
+## Install
+
+Ready-made installers: a `.dmg` for macOS, an `.exe`/`.msi` for Windows, and an AppImage, `.deb` or `.rpm` for
+Linux. The installers are not code-signed yet, so macOS asks you to click **Open Anyway** in System Settings →
+Privacy & Security, and Windows SmartScreen asks for **More info → Run anyway**.
+
+Step-by-step instructions for every system, including the Linux packages browsers need and the Ubuntu 23.10+
+AppArmor fix, are in **[INSTALL.md](INSTALL.md)**.
+
+---
+
+## Quick start: your first profile in five minutes
+
+1. **Start Masq.** The first time, it downloads the free browsers. If you have a license key, paste it in
+   **Settings → Licenses** and click **Save**; Masq then downloads CloakBrowser and Clearcote too.
+2. **New Profile** (⌘N, or Ctrl+N on Windows and Linux). Give it a name, pick an engine (AliasMode Chromium is
+   fine to start with) and click **Create Profile**.
+3. Optional: open the profile, go to the **Network** tab, paste a proxy such as
+   `http://user:pass@1.2.3.4:8000`, click **Test Proxy**, then **Save Changes**. Nothing in Masq saves by
+   itself; each page has its own **Save** and **Revert**.
+4. Click **Launch** (⇧⌘L). A real browser window opens with that profile's identity. Close it or click
+   **Stop** when you are done; cookies and logins stay for next time.
+
+Want twenty? **New Profile ▾ → Create Several…**, choose the count and a name pattern.
+
+## Quick start: your first flow
+
+1. **Flows → New Flow** (⇧⌘N).
+2. From the action palette add **Go to** with *Address* `https://example.com`.
+3. Add **Get address or title**, *Read* Title, *Save into variable* `title`.
+4. Add **Log message** with `The page is called {{ title }}`.
+5. **Save Changes** (⌘S), then **Run** (⌘R), tick a profile and click **Run**.
+
+Green ticks appear on the steps and the log shows *The page is called Example Domain*. This is Lesson 1 of the
+guide; Lessons 2 to 9 build up to a 137-step automation.
+
+---
+
+## Documentation and learning path
+
+The full guide explains every screen and every feature with annotated screenshots: numbered orange marks and
+arrows on the picture, and a numbered list under it saying what each part is, how to use it and what happens.
+
+| Document | What is in it |
+|---|---|
+| [docs/HOW_TO_USE.md](docs/HOW_TO_USE.md) | The complete guide in English |
+| [docs/HOW_TO_USE.hinglish.md](docs/HOW_TO_USE.hinglish.md) | The same guide in Hinglish |
+| [INSTALL.md](INSTALL.md) | Installing and building on each system |
+
+The guide in 13 parts:
+
+| Part | Topic |
+|---|---|
+| 1-2 | Getting started, a tour of the window, creating and managing profiles |
+| 3 | Every profile tab: Identity, Network, Hardware, Behavior, Compatibility, Extensions, Warm-up, Data |
+| 4-6 | Warm-up, the Synchronizer, Settings (licenses, browsers, the API) |
+| 7 | Flows: the editor, steps, timing and errors, conditions, running and debugging, stop points, recording, variables, per-profile data, schedules, run history, pictures, blocks, the Scraper action |
+| 8 | Scrapers |
+| 9 | Nine lessons from beginner to expert |
+| 10 | Action reference: all 87 actions with every setting, its options and default, and an example |
+| 11 | Expressions: values, operators and every function |
+| 12 | Keyboard shortcuts |
+| 13 | Troubleshooting and FAQ |
+
+The lessons go in four levels:
+
+| Level | Lessons | You will be able to |
+|---|---|---|
+| 1. Beginner | 1, 2 | Open pages, find elements, type, click, read text, take screenshots, record a flow |
+| 2. Intermediate | 3, 4, 5 | Use variables, per-profile data, secrets, lists, loops, files, and every mouse and keyboard action |
+| 3. Advanced | 6, 7, 8 | Build flows that wait right, retry and recover; reuse steps; store data; call web APIs; run from schedules and scripts; scrape |
+| 4. Expert | 9 | Combine almost every action into one long, robust, multi-profile automation |
+
+---
+
+## Automating Masq from your own code
+
+Turn it on in **Settings → Automation API**. It listens only on `127.0.0.1` (port 18200 by default) and every
+request needs the token shown there.
+
+| Request | What it does |
+|---|---|
+| `GET /v1/profiles` | Lists profiles |
+| `GET /v1/profiles/{id}` | One profile |
+| `POST /v1/profiles/{id}/start` | Launches it; the answer has `cdp_ws` for Playwright or Puppeteer (AliasMode Firefox has none) |
+| `POST /v1/profiles/{id}/stop` | Closes it |
+| `GET /v1/flows` | Lists flows |
+| `POST /v1/flows/{id}/run` | Runs a saved flow. Body: `profile_ids`, `vars`, `rows` (values per profile), `concurrency`, `keep_open`. Answers `{"run_id": "..."}` |
+| `GET /v1/runs/{id}` | A run's state for each profile, with the flow's outputs |
+| `POST /v1/runs/{id}/stop` | Stops a run |
+
+```sh
+TOKEN=...   # from Settings → Automation API
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"profile_ids": ["<id>"], "vars": {"limit": 40}, "concurrency": 2}' \
+     http://127.0.0.1:18200/v1/flows/<flow id>/run
+```
+
+```python
+# Drive a started profile with Playwright
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    browser = p.chromium.connect_over_cdp(cdp_ws)   # cdp_ws from /start
+    page = browser.contexts[0].pages[0]
+    page.goto("https://example.com")
+```
+
+---
+
+## Where Masq keeps your data
+
+| System | Folder |
+|---|---|
+| macOS | `~/Library/Application Support/Masq` |
+| Windows | `%APPDATA%\Masq` |
+| Linux | `~/.local/share/Masq` |
+
+Profiles, flows, runs and settings live in a database there, and each profile has its own browser folder
+(shown on its **Data** tab). Only one Masq can use a data folder at a time. On macOS this is the same folder the
+earlier Swift version used, so everything carries over.
+
+---
+
+## What Masq will never do
+
+On purpose, Masq does not solve CAPTCHAs or bot checks: a run that meets one pauses and tells you, and you can
+solve it yourself and click **Resume**. It never clicks ads. Warm-up and *Browse like a person* never sign in,
+fill forms, buy, post or download. Automate only accounts and sites you are allowed to.
+
+---
+
+## For developers
+
+### How it is built
+
+```text
+┌──────────────────────────────┐   JSON lines    ┌──────────────────────┐  JSON lines   ┌───────────────────────┐
+│ desktop/  Tauri v2 window    │ ─ stdin/stdout ─│ core/  masq-core     │ ─ stdin/out ─ │ runner/  Python        │
+│ React + TypeScript UI        │                 │ Rust: profiles, keys,│  one per open │ drives the browsers:   │
+│ (desktop/src)                │                 │ SQLite, runs, sched- │  profile      │ engines, flow actions, │
+└──────────────────────────────┘                 │ ules, local HTTP API │               │ recorder, sync, scrape │
+                                                 └──────────────────────┘               └───────────────────────┘
+```
+
+- **desktop/** is the window: a Tauri v2 shell (`desktop/src-tauri`) around a React UI (`desktop/src`). It starts
+  the core as a child process and talks to it in JSON lines. `desktop/src/mock.ts` is an in-browser stand-in
+  for the core, so the UI runs in a plain browser for development and screenshots.
+- **core/** (`masq-core`, Rust) owns the data (SQLite through rusqlite), license-key leases, profile launch and
+  stop, flow runs and schedules, warm-up, and the local HTTP API. It spawns and supervises one Python runner
+  per open profile.
+- **runner/** (Python) launches the engines (`engines.py`, `clearcote_engine.py`) and does the work in the
+  browser: flow actions (`flow.py`, `actions.py`, `catalog.json` lists every action and setting), human-like
+  input (`hands.py`, `humanize_spec.json`), recording (`record.py`, `adaptive.py`), sync (`sync.py`), warm-up
+  and browsing (`warmup.py`, `browse.py`), pictures (`picture.py`) and scraping (`scrape.py`, `extract.py`).
+
+### Repository layout
+
+| Path | What it is |
+|---|---|
+| `desktop/` | The app's window and UI (Tauri v2, React, TypeScript) |
+| `core/` | `masq-core`, the Rust core |
+| `runner/` | The Python runner, with its tests (`test_*.py`) and a local test site (`testsite.py`) |
+| `scripts/build-desktop.sh` | Builds the runner bundle, the core, the app and its installer |
+| `scripts/build-sidecar.sh` | Bundles the runner (`--deps` only installs its packages) |
+| `scripts/docs-shots.py` | Regenerates the screenshots in `docs/images` |
+| `docs/` | The user guide in English and Hinglish, and its images |
+| `.github/workflows/release.yml` | Builds installers for all three systems on GitHub |
+| `app/`, `src/`, `retired/` | Earlier versions (the native Swift app and the first web UI), kept for reference |
+
+### Run from source
+
+You need Rust (stable), Node.js 22 and Python 3.10+ (3.12 recommended); see [INSTALL.md](INSTALL.md#what-you-need)
+for each system's extras. Build once with `scripts/build-desktop.sh` (Tauri looks for the bundled core and
+runner even in dev mode), then:
+
+```sh
+(cd core && cargo build)
+cd desktop && npm install && npx tauri dev
+```
+
+In dev mode the window uses `core/target/debug/masq-core` and runs `runner/runner.py` with your Python, so
+changes to either show without a new installer.
+
+For UI work only, `cd desktop && npm run dev` serves the UI in a browser against the mock core.
+
+### Tests
+
+```sh
+cd desktop && npx tsc --noEmit && npm test     # UI type check and unit tests
+cd core && cargo test                           # Rust core
+cd runner && python3 -m pytest -q               # Python runner
+```
+
+### Build installers
+
+```sh
+scripts/build-desktop.sh
+```
+
+Each system builds only its own installer (`.dmg`, `.exe`/`.msi`, or AppImage/`.deb`/`.rpm`; paths in
+[INSTALL.md](INSTALL.md#build)). The **release** workflow builds all three on GitHub; pushing a tag such as
+`v0.4.2` attaches them to a draft release.
+
+### Regenerate the documentation screenshots
+
+The guide's images come from the mock UI, drawn screen by screen (`#screen=<name>`) and marked with numbered
+boxes and arrows by `scripts/docs-shots.py`. The same images serve both languages; each guide's text explains
+the numbers.
+
+```sh
+cd desktop && npm run dev -- --port 5183 --strictPort &       # the mock UI
+pip install playwright && playwright install chromium          # once
+python3 scripts/docs-shots.py                                  # all 43 images
+python3 scripts/docs-shots.py 24-flow-editor 31-recording     # or only some
+```
+
+Set `MASQ_SHOTS_CHROME` to use a particular Chromium binary. With Pillow installed the PNGs are shrunk to 256
+colours. When a screen changes, update its marks in the script's shot table and the numbered list in both
+guides.

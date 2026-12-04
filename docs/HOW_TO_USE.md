@@ -1,0 +1,2386 @@
+# How to use Masq: every feature, step by step
+
+> **Language:** English · [Hinglish version](HOW_TO_USE.hinglish.md)
+
+This guide covers Masq from your first start to complex automations. Each part shows a screenshot with
+**numbered orange boxes and arrows**. The list under the picture explains each number: what it is, how to use it
+and what happens when you do.
+
+The screenshots come from Masq's practice data (profiles called *Shop A*, *Shop B*, a flow called *Restock check*),
+so your names will differ. Addresses such as `shop.example.com` are examples: put in your own sites.
+
+**How to read this guide**
+
+| If you want to… | Read |
+|---|---|
+| Install Masq and open your first browser | Part 1 and Part 2 (Level 0) |
+| Run many profiles with proxies, warm them up, mirror one into others | Parts 3 to 6 (Level 1) |
+| Automate a website without writing code | Part 7, then Lessons 1 to 4 in Part 9 (Level 2) |
+| Build robust, reusable, scheduled automations | Parts 8 and 9, Lessons 5 to 8 (Level 3) |
+| See almost every action working together in one complex automation | Lesson 9 (Level 4) |
+| Look up one action and every setting it has | Part 10, the action reference |
+
+## Contents
+
+- [Part 1. Getting started (Level 0)](#part-1-getting-started-level-0)
+- [Part 2. Profiles](#part-2-profiles)
+- [Part 3. Profile settings, tab by tab](#part-3-profile-settings-tab-by-tab)
+- [Part 4. Warm-up](#part-4-warm-up)
+- [Part 5. Synchronizer (mirror one browser into others)](#part-5-synchronizer)
+- [Part 6. Settings: licenses, browsers, automation API](#part-6-settings)
+- [Part 7. Flows: automations without code](#part-7-flows-automations-without-code)
+- [Part 8. Scrapers](#part-8-scrapers)
+- [Part 9. Lessons, from beginner to advanced](#part-9-lessons-from-beginner-to-advanced)
+- [Part 10. Action reference: all 87 actions and every setting](#part-10-action-reference)
+- [Part 11. Expressions: `{{ }}`, functions and built-in values](#part-11-expressions)
+- [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
+- [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
+
+---
+
+## Part 1. Getting started (Level 0)
+
+### 1.1 The five words you need
+
+| Word | Meaning |
+|---|---|
+| **Profile** | One separate browser identity: its own cookies, history, logins, proxy and fingerprint. Two profiles look like two different computers to a website. |
+| **Engine** | The browser a profile runs on: **CloakBrowser**, **Clearcote** (both need a license key), **AliasMode Chromium** or **AliasMode Firefox** (free, no key). |
+| **Fingerprint seed** | A number that decides how the profile's browser looks to sites (screen, graphics, fonts and so on). The same seed always gives the same fingerprint. A new seed gives a different browser. |
+| **Proxy** | The internet connection a profile's traffic goes through, such as `socks5://user:pass@host:1080`. Empty means your own connection. |
+| **Flow** | An automation: a list of steps (Go to, Click, Type, Loop…) that Masq runs in one or many profiles, with human-like mouse and typing. |
+
+### 1.2 Install and first start
+
+Install Masq for your system as [INSTALL.md](../INSTALL.md) explains (macOS `.dmg`, Windows `.exe`/`.msi`,
+Linux `.AppImage`/`.deb`/`.rpm`). The first time it starts, Masq downloads the browsers it can use.
+
+![First start: Masq downloads its browsers](images/01-first-setup.png)
+
+1. **What is downloading.** The free AliasMode browsers always download. CloakBrowser and Clearcote download
+   too once you have saved a key for them in Settings.
+2. **Progress.** Percent done and megabytes. Expect 300 MB to 1 GB. Each browser downloads only once; if you quit
+   halfway, the next start carries on where it stopped. If a download fails, the screen offers **Try Again** or
+   **Continue Without** (you can still use the browsers that did download).
+
+Every later start, Masq checks for newer browser builds by itself, verifies each download against its published
+SHA-256, and keeps the previous build.
+
+### 1.3 A tour of the main window
+
+![The main window](images/02-profiles.png)
+
+1. **All profiles.** The list of every profile. Below it: **Running** (browsers open now), **Warming up**
+   (profiles with a warm-up plan) and **Ungrouped**. The number on the right is how many each holds.
+2. **Groups.** Your own folders of profiles, such as *Shops* or *Clients*. The **+** makes a new group; hover a
+   group and click its pencil to rename it, change its colour or delete it.
+3. **Automations.** **Flows** (automations) and **Scrapers** (data collection).
+4. **Search.** Finds profiles by name, proxy, tag or note as you type (shortcut ⌘F / Ctrl+F).
+5. **Stop All.** Closes every open browser. The number is how many are open.
+6. **New Profile.** Makes a profile with the default settings and opens it on its Identity tab (⌘N / Ctrl+N).
+   The arrow beside it has more ways to create (Figure 03).
+7. **Status.** *Ready* (closed), *Starting* (with what it is doing, such as "Checking the proxy…"),
+   *Running*, or *Failed* (hover it to read why). A flame means a warm-up plan is active.
+8. **Launch / Stop / Retry.** Opens the profile's browser, closes it, or tries again after a failure.
+9. **More (…).** Everything you can do to this one profile (Figure 04).
+10. **License keys.** How many CloakBrowser keys are free right now, and the browser versions. Each open
+    CloakBrowser profile uses one key.
+11. **Settings.** Licenses, browsers and the automation API (Part 6).
+12. **Appearance.** Click to switch between light, dark, and following your system.
+
+Click a column title (**Name**, **Last launched**) to sort by it; click again to reverse.
+
+---
+
+## Part 2. Profiles
+
+### 2.1 Create profiles
+
+**One profile:** click **New Profile**. Masq names it *Profile 1* (or the next free number), puts it in the group
+you are looking at, and opens its settings. Change what you need and press **Save Changes**.
+
+**More ways to create:** click the arrow next to New Profile.
+
+![The New Profile menu](images/03-new-profile-menu.png)
+
+1. **New Profile**: one profile, as above.
+2. **Create Several…**: many at once (below).
+3. **New Group…**: a folder with a name and a colour.
+
+![Create several profiles](images/06-create-several.png)
+
+1. **Name.** The start of each name: *Profile* gives *Profile 1*, *Profile 2* and so on.
+2. **How many.** The number of profiles to make.
+3. **Group.** Where they go.
+4. **Proxies (optional).** One proxy per line. Paste a list and **How many** follows the number of lines: the
+   first profile gets the first proxy, the second the second, and so on.
+5. **Create N Profiles.** Each new profile gets its own random fingerprint seed, so no two look alike.
+
+### 2.2 One profile's menu
+
+![A profile's More menu](images/04-row-menu.png)
+
+1. The **…** menu of a row has: **Open Settings**, **Launch**, **Stop**, **Warm Up…** (Part 4),
+   **Synchronize…** (Part 5), **Change Proxy…**, **Change Session ID** (gives a proxy username that has a
+   session part, such as `sessid-0123`, a new value, so the proxy hands out a new IP; greyed out when the proxy
+   has no session part), **Change Seed…** (a new fingerprint: sites see a different browser), **Clear Data…**,
+   **Move to Group**, **Clone** (same settings, new seed, empty browser data) and **Delete…** (the browser data
+   goes to the Trash/Recycle Bin, so you can still recover it).
+
+### 2.3 Work on many profiles at once
+
+Tick the boxes on the left of the rows. A bar appears at the bottom with what you can do to all of them.
+
+![Several profiles ticked](images/05-profiles-selected.png)
+
+1. **Select all / none.** Ticks every profile in the list you are looking at (use search or a group first to
+   narrow it).
+2. **One row's tick box.**
+3. **How many are ticked.** The **×** at the end of the bar clears the ticks.
+4. **Launch / Stop** them all. Masq opens as many as your license keys allow and tells you about the rest
+   (Figure 17, mark 5).
+5. **Warm Up**: one warm-up plan per profile (Part 4).
+6. **Synchronize**: mirror one into the others (Part 5).
+7. **Clear Data**: choose what to remove from each (Figure 18).
+8. **Proxy**: give each a proxy. With several profiles ticked, paste one address per line; they are given out in
+   the order the sheet lists.
+9. **Change Seed**: a new fingerprint for each one. Masq asks before it does it.
+10. **Delete**: asks first; browser data goes to the Trash.
+
+Also on the bar: **Move** (to a group) and **Change Session** (new proxy session for each).
+
+![Change the proxy](images/19-proxy-sheet.png)
+
+1. **Proxy address.** `socks5://user:pass@host:port` or `http://user:pass@host:port`. Leave it empty to connect
+   directly.
+2. **Change Proxy.** Saves it. A browser that is open uses it from its next launch.
+
+![Clear history and data](images/18-clear-data.png)
+
+1. **Browsing history**: visited pages, typed addresses, shortcuts, site icons.
+2. **Cookies and site data**: signs you out of sites (local storage, IndexedDB and service workers too). Other
+   switches: cached images and files, passwords and autofill, saved tabs and preview.
+3. **Reset everything**: deletes all browser data, as if the profile were new. The seed, proxy and settings stay.
+4. **Review…**: shows what will be removed and asks you to confirm. Nothing is removed before that.
+
+---
+
+## Part 3. Profile settings, tab by tab
+
+Click a profile's name (or **Open Settings** in its menu) to open it.
+
+**Masq never saves by itself.** Every change waits in a draft until you press **Save Changes** (⌘S / Ctrl+S).
+**Revert** throws the changes away. If you leave the page or close the window with unsaved changes, Masq asks
+first. A profile that is open uses saved changes the next time it launches.
+
+### 3.1 Identity
+
+![Identity tab](images/07-profile-identity.png)
+
+1. **Profiles.** Back to the list.
+2. **Tabs.** Identity, Network, Hardware, Behavior, Compatibility, Extensions, Warm-up, Data. A dot on a tab
+   means it has unsaved changes.
+3. **Browser.** The engine. CloakBrowser and Clearcote need a key (each open profile takes one); AliasMode
+   Chromium and Firefox are free. The card says whether it is installed or how big the download is.
+4. **New Seed.** Picks a new fingerprint seed. Do this only when you want sites to see a *different* browser:
+   logins tied to the old fingerprint may ask you to verify again. You can also type a seed.
+5. **Group.** Which folder the profile is in.
+6. **Tags.** Short coloured labels (*Warmed*, *VIP*). Pick a colour, type the tag, press **Add**. Search finds
+   tags, and flows can read them as `{{ profile.tags }}`.
+7. **Notes.** Free text for yourself; search finds it too, and flows can read it as `{{ profile.notes }}`.
+8. **What sites see.** A summary of the identity: browser, network, time zone, language, screen, graphics, seed.
+9. **Automation endpoint.** While the profile runs with the API turned on (Part 6), this is its CDP address for
+   Playwright or Puppeteer. The copy button puts it on the clipboard.
+10. **Launch / Stop** (or **Save and Launch** when there are unsaved changes).
+
+### 3.2 Network
+
+![Network tab](images/08-profile-network.png)
+
+1. **Why the last launch failed**, with **Save and Try Again**.
+2. **Proxy address.** The same formats as above.
+3. **New Session.** Changes the session part of the proxy username for a new IP (for providers that use one).
+4. **Test Proxy.** Connects through it and shows the exit IP and where it is.
+5. **Match the exit IP.** On: the time zone and language follow where the proxy exits (or your own IP without a
+   proxy). Sites compare these with your IP, so leave it on unless you have a reason.
+6. **Time zone and Language.** Set them by hand when Match the exit IP is off (`America/New_York`, `en-US`).
+7. **Unsaved changes** counter, 8. **Revert**, 9. **Save Changes**, 10. **Save and Launch**.
+
+### 3.3 Hardware
+
+![Hardware tab](images/09-profile-hardware.png)
+
+1. **Screen resolution.** The monitor size sites see. The window itself can be any size. AliasMode Firefox
+   offers only sizes that exist among real devices in its data; for Clearcote the seed decides the screen.
+2. **GPU.** *Matched to seed* is the safe choice. *Custom* lets you type a graphics card.
+3. **WebGL vendor and renderer.** Only with Custom. A card that doesn't match this computer can be detected, so use
+   it only if you know you need it.
+
+### 3.4 Behavior
+
+![Behavior tab](images/10-profile-behavior.png)
+
+1. **Human-like input.** Automated mouse movement, typing and scrolling get natural timing and curves.
+2. **Pace.** *Normal* or *Careful, slower*.
+3. **Open when Masq starts.** Launches this profile each time you open Masq.
+4. **Restore tabs from last time.** Reopens the tabs that were open when the profile last closed.
+5. **Keep a preview screenshot.** Captures the page every 30 seconds while it is open.
+6. **Start pages.** Opened at launch when there are no tabs to restore. 7. **Add Page** adds one.
+
+### 3.5 Compatibility
+
+![Compatibility tab](images/11-profile-compatibility.png)
+
+1. **Allow third-party cookies.** Needed by many sign-in, single sign-on and verification flows.
+2. **Transparent proxy connection.** A stronger mode that hides proxy traces. Needs an `http://` proxy with a
+   username and password.
+3. **Portable cookies.** Lets logins move with this profile to another computer. Only cookies saved while it is on
+   are portable, so turn it on before signing in.
+4. **Default search engine.** A choice made inside the browser's own settings wins.
+
+### 3.6 Extensions
+
+![Extensions tab](images/12-profile-extensions.png)
+
+1. **Extensions.** Folders of unpacked Chrome extensions, loaded every launch. Type a path and **Add Path**, or
+2. **Choose Folder…**.
+3. **Launch arguments.** Extra Chromium switches such as `--disable-features=Translate`. For advanced use; a
+   wrong switch can stop the browser from starting.
+
+### 3.7 Warm-up tab
+
+See Part 4.
+
+### 3.8 Data
+
+![Data tab](images/14-profile-data.png)
+
+1. **Clear…**: the Clear history and data sheet for this profile.
+2. **Import…** cookies: JSON (Playwright or EditThisCookie format) or Netscape `cookies.txt`.
+3. **Export…** cookies, in the same formats.
+4. **Data folder.** Where this profile's browser data lives; the button copies the path.
+5. **Clone**: a copy of the saved settings with a new seed and empty browser data.
+6. **Delete…**: the browser data goes to the Trash, so you can still recover it.
+
+---
+
+## Part 4. Warm-up
+
+A new profile has no history, which some sites find suspicious. A **warm-up** browses like a person over a few
+days, in the profile's own local time, so the profile builds an ordinary history.
+
+**Start one:** tick profiles and press **Warm Up** (or a profile's menu → **Warm Up…**).
+
+![Start a warm-up](images/15-warmup-sheet.png)
+
+1. **Length.** 3, 5 or 7 days. Sessions happen at the profile's local hours, 1 to 3 a day, with the odd day off.
+2. **Sites to visit (optional).** From day 3 the warm-up also visits these sites logged out, for example the
+   platform you will use the profile on. Type an address and **Add Site**.
+3. **Start Warm-ups.** Each profile gets its own schedule. A license key is used only while a session runs.
+
+What a warm-up does: searches local trending topics, reads articles at a natural pace, watches some videos and
+comes back to sites it saw before. **What it never does:** solve CAPTCHAs or bot checks (it leaves those sites),
+click ads, log in, sign up, fill in forms or buy anything.
+
+**Follow it** on the profile's Warm-up tab:
+
+![The Warm-up tab](images/13-profile-warmup.png)
+
+1. **Progress.** Day and sessions done, the profile's time zone, language and exit IP, and when the next session
+   is (in their time and yours).
+2. **Run Next Now.** Starts the next session at once.
+3. **Pause** the plan (resume it later), 4. **Stop** it.
+5. **Schedule.** Every session: day, time in the profile's zone, length, and whether it is Done, Planned or
+   Skipped (with why, such as "Masq was closed").
+6. **Activity.** What it did, most recent first: searches, visits, reads.
+7. A site that showed a bot check was **skipped**, never solved.
+
+Masq must be open for sessions to run. The sidebar's **Warming up** list shows every profile with a plan.
+
+---
+
+## Part 5. Synchronizer
+
+The synchronizer repeats what you do in one browser (the **main window**) in other profiles' browsers at the same
+moment: clicks, typing, scrolling, tabs and addresses. Use it for the same manual task in many profiles.
+
+**Start:** tick the profiles and press **Synchronize**.
+
+![Choose the main window](images/16-sync-sheet.png)
+
+1. **You act here.** The main window: the profile you will use yourself.
+2. **Opens, follows.** The others open if closed and copy you.
+3. A profile Masq can't control this way (AliasMode Firefox) stays out, and the sheet says so.
+4. **Start Sync.** Every follower window is resized to match the main one.
+
+![A sync running](images/17-sync-running.png)
+
+1. **Mirroring** bar: who leads and how many follow.
+2. **Follower chips.** Click one to pause or resume just that follower.
+3. **Match Main Window.** Opens the same tabs and pages in every follower as in the main window, if they drifted.
+4. **Stop Sync.** Stops mirroring; every browser stays open.
+5. A notice when not all could open (here every license key was in use).
+
+Identical actions at the same moment on the same site can link the profiles to each other in the site's eyes, so
+use sync for tasks where that doesn't matter.
+
+---
+
+## Part 6. Settings
+
+Settings is a page in the main window (sidebar, bottom). Like everything else it waits for **Save Changes**.
+
+### 6.1 Licenses
+
+![Settings, Licenses](images/20-settings-licenses.png)
+
+1. **Tabs:** Licenses, Browsers, Automation API.
+2. **A CloakBrowser key.** Each open CloakBrowser profile uses one key, so 3 keys = up to 3 at once.
+3. **Its plan**, or *Invalid* when the server refuses it (that key is then skipped).
+4. **What it is doing**: *In use by Shop A*, *Available* or *Skipped*. The **⊖** removes the key.
+5. **Paste another key** here (the eye shows or hides what you type) and press
+6. **Add**.
+7. **Clearcote keys.** One seat per free key, the plan's number on Pro. When a key is busy on another computer,
+   the next one is used.
+8. **Save Changes.** After saving a new key, Masq downloads that browser if it isn't there yet.
+
+AliasMode profiles need no key at all.
+
+### 6.2 Browsers
+
+![Settings, Browsers](images/21-settings-browsers.png)
+
+1. **Ready**: this engine is installed (with its version).
+2. **Download**: get it now instead of at the next start.
+3. **Release channel** for CloakBrowser: *Stable*, or *Preview* for new builds first.
+4. **Python interpreter.** Only for development builds that run without the bundled runner.
+
+### 6.3 Automation API
+
+Start and stop profiles and run flows from your own scripts, then drive the browsers with Playwright or Puppeteer.
+
+![Settings, Automation API](images/22-settings-api.png)
+
+1. **Turn on the local API.** It listens on `127.0.0.1` only (this computer). Profiles started while it is on
+   expose a CDP endpoint.
+2. **Port.** Default 18200.
+3. **Access token.** Every request needs `Authorization: Bearer <token>`. Copy it with the copy button; the
+   circle arrow makes a new one (old scripts then stop working).
+4. **Example** commands.
+
+| Request | What it does |
+|---|---|
+| `GET /v1/profiles` | Lists profiles. |
+| `GET /v1/profiles/{id}` | One profile. |
+| `POST /v1/profiles/{id}/start` | Launches it; the answer has `cdp_ws` (AliasMode Firefox has no CDP endpoint; run Masq flows in it instead). |
+| `POST /v1/profiles/{id}/stop` | Closes it. |
+| `GET /v1/flows` | Lists flows. |
+| `POST /v1/flows/{id}/run` | Runs a saved flow. Body: `{"profile_ids": [...], "vars": {...}, "rows": {"<profile id>": {...}}, "concurrency": 2, "keep_open": false}`. Answers `{"run_id": "..."}`. |
+| `GET /v1/runs/{id}` | A run's state, per profile, with outputs. |
+| `POST /v1/runs/{id}/stop` | Stops a run. |
+
+```sh
+TOKEN=...            # from Settings → Automation API
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles
+curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles/<id>/start
+# → {"cdp_ws": "ws://127.0.0.1:…/devtools/browser/…", ...}
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"profile_ids": ["<id>"], "vars": {"limit": 40}}' \
+     http://127.0.0.1:18200/v1/flows/<flow id>/run
+```
+
+```python
+# Drive a started profile with Playwright
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    browser = p.chromium.connect_over_cdp(cdp_ws)     # cdp_ws from /start
+    page = browser.contexts[0].pages[0]
+    page.goto("https://example.com")
+```
+
+---
+
+## Part 7. Flows: automations without code
+
+A flow is a list of steps. You build it by picking actions from a list, by **recording** what you do in a
+browser, or both. Then you run it in one profile or many, step by step for testing, on a schedule, or from the
+API. Mouse, typing and scrolling are human-like in every run.
+
+### 7.1 The flows list
+
+![Flows](images/23-flows.png)
+
+1. **Import…**: add flows (or scrapers) from a file exported from Masq. Flows it calls come along.
+2. **New Flow** (⇧⌘N / Shift+Ctrl+N).
+3. **Run**: run it without opening it (Figure 29).
+4. **Open**: the editor.
+5. **Used as an action**: how many inputs and outputs the flow has when another flow runs it (Run flow).
+6. **More (…)**: Run…, Duplicate, Export…, Delete Flow…. Export leaves out the values of secret variables.
+
+### 7.2 The flow editor
+
+![The flow editor](images/24-flow-editor.png)
+
+1. **Flows**: back to the list.
+2. **Tabs**: **Steps**, **Variables** (7.8), **Data** (per-profile values, 7.9), **Schedule** (7.10),
+   **Runs** (history, 7.11).
+3. **Record**: do the task in a browser and get the steps (7.7).
+4. **Step Through**: run in one profile, pausing after every step (⇧⌘R / Shift+Ctrl+R).
+5. **Run**: choose profiles and run (⌘R / Ctrl+R).
+6. **Run strip**: a run going on now, one chip per profile (Figure 28).
+7. **Find an action**: type to filter the palette (*click*, *wait*, *loop*…).
+8. **Action groups**: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, Variables and data, Files,
+   Web requests, Site data, Conditions and loops, Errors and retries, Custom and debug. **Click an action** to add
+   it after the selected step, or **drag** it to the place you want.
+9. **A step.** Click to select it and edit it on the right. Drag to move it. Its number on the left sets a stop
+   point (7.6).
+10. **A block** (Loop, If, Try…): the steps inside are indented. The arrow folds it.
+11. **Branch label** (Else, If it fails…). The **×** removes that branch.
+12. **+ Else if** (or **+ Else**, **+ Case**, **+ Option**): adds a branch.
+13. **End loop** (End if, End try…): where the block ends.
+
+**Right-click a step** for: Run from Here, Skip This Step (it stays, greyed out, and is not run; *Turn This
+Step On* brings it back), Stop Runs After This Step, Duplicate (⌘D), Remove Block Keep Steps, Delete (⌘⌫).
+
+**Select several steps** with Shift-click or ⌘/Ctrl-click: a bar offers **Put them in a** Loop / If / Retry /
+Try / Group, or Delete (Figure 28, marks 6 and 7). ⌘C / ⌘V copy and paste steps (also between flows), ⌘Z / ⇧⌘Z
+undo and redo.
+
+### 7.3 Set up a step
+
+Select a step; its settings open in the **Step** tab on the right.
+
+![A step's settings](images/25-step-inspector.png)
+
+1. **Step tab** (the **Actions** tab is the palette).
+2. **How to find the element.** Choose a way: **Text** (visible text), **Label** (a field's label),
+   **Role and name** (*button* + *Sign in*), **Placeholder** (the grey hint in a field), **Test ID**
+   (`data-testid`), **CSS selector** or **XPath**.
+3. **The value** for that way (here the placeholder *Search*).
+4. Tools for the element:
+   - **Pick in Shop A**: click the element in that profile's open browser and Masq fills in the ways.
+   - **Test in Shop A**: finds it in the open page as a run would, scrolls to it and outlines it for 6 seconds.
+   - **Add another way**: backups. Ways are tried in order; the first that finds the element wins.
+   - **Add a Picture**: a picture of the element as a last backup (7.12).
+   - **It's inside a frame**: for elements inside an iframe.
+   - **Use a variable**: the element comes from a variable, such as each element of a loop (`{{ row }}`).
+5. **What to call it in the list** (optional): a readable name for the step list.
+6. **{ }**: inserts a variable into the field (`{{ name }}`).
+7. and 8. The action's own settings (here *Clear the field first* and *No typing mistakes*). Part 10 lists every
+   action's settings.
+9. **Timing, errors and notes** (below).
+10. **Run from Here**: a run that starts at this step.
+11. and 12. **Unsaved changes**, **Save Changes** (⌘S). Flows also never save by themselves.
+
+### 7.4 Timing, errors and notes (every step has them)
+
+![Timing, errors and notes](images/26-step-timing.png)
+
+1. **Give up after**: seconds for the whole step. Empty uses the flow's setting (Variables tab → How it runs).
+2. **If this step fails**: *Do what the flow does*, *Stop the flow*, *Carry on with the next step*, or *Try
+   again* (with attempts, seconds between tries, and whether the wait stays the same, doubles, or is random).
+3. **Pause before** and 4. **Pause after**: seconds or a range (`1-3`) to rest around the step.
+5. **Note**: shown next to the step in the list.
+
+### 7.5 Conditions (If, Wait for condition, Loop while/until, Retry until)
+
+![A condition](images/27-condition.png)
+
+1. **What to test**: *A value*, *An element* (exists, doesn't exist, is visible, is hidden, can be used, is
+   checked, has text), *The page* (address contains, address matches pattern, page shows text, page doesn't show
+   text) or an *Expression* (anything that is true or false, like `{{ len(items) > 3 }}`).
+2. **The comparison** for values: equals, doesn't equal, is greater than, is at least, is less than, is at most,
+   contains, doesn't contain, starts with, ends with, matches pattern, is one of (comma list), is empty, isn't
+   empty, is true, is false.
+3. **not**: turns the test around.
+4. **The two values** (here `{{ price }}` and `{{ limit }}`).
+5. **Add a Condition**: several conditions, joined by *All must be true* or *Any one is enough*.
+6. **Remove Block, Keep Steps**: takes the If away but leaves the steps that were inside.
+
+### 7.6 Run, follow and debug a flow
+
+![The Run sheet](images/29-run-sheet.png)
+
+1. **Profiles** to run in. Each runs the flow in its own browser, with its own row from the Data tab.
+2. **Select All**.
+3. A profile that is **open** runs in a new tab of its browser; a closed one is launched.
+4. **Leave the browser open afterwards** (with one profile), so you can look at where it ended. A browser that was
+   already open always stays open.
+
+With several profiles the sheet also has **At the same time**: how many run at once (the rest wait their turn).
+Fewer at once is gentler on the computer and looks less alike.
+
+![A run being followed](images/28-flow-running.png)
+
+1. **Profile chips.** Click one to follow that profile: its marks show on the steps (✓ done, ✕ failed, spinner
+   now), the log and variables below are its own.
+2. **Pause**: pauses after the step going on now ("Pausing after this step…"). Then **Resume**, or **Step**
+   (run one step, pause again).
+3. **Stop**.
+4. **A problem notice**: Masq checks a flow before it runs (an empty text, a missing element, a variable used
+   before it is set) and
+5. **Show Step**/**Show the step** jumps to the step concerned.
+6. and 7. **Several steps selected**: put them in a Loop, If, Retry, Try or Group, or delete them.
+8. **The log**: every step's result and your Log messages, with retries ("wasn't found. Trying again.").
+9. **Variables**: their values right now. Secret values are never shown.
+
+**Stop points.** Click a step's **number**: it turns into a red pill, and every run ends after that step (even
+scheduled ones), handy while you build. **Remove All** clears them.
+
+![A stop point and a click on a place](images/37-stop-point.png)
+
+1. The notice: *Runs end after step 2*. 2. **Remove All**. 3. A step's number as a **stop point**.
+4. A click on **A place in the window** instead of an element.
+5. **From the left / From the top** in pixels, counted from the top-left of the page area under the address bar.
+6. How to choose the place in the browser: **Hover + keys** (point and press ⌘ Command and ⇧ Shift together;
+   nothing is pressed on the page) or **Hover + click** (the click is caught and not passed to the page).
+7. **Choose in Shop A** starts choosing in that profile's open browser.
+
+Other debugging tools: **Step Through**, **Run from Here**, the **Breakpoint** action (pauses there), the **Pause
+for me** action (pauses with a note), **Log message**, and **Skip This Step** to switch a step off without
+deleting it.
+
+### 7.7 Record a flow
+
+![Record in a browser](images/30-record-sheet.png)
+
+1. **Profile** to record in. AliasMode Firefox can't record (build those flows by hand).
+2. **Adaptive** (recommended): keeps what you meant, not what the site made up for this visit. Addresses lose
+   bot-check tokens and session ids, buttons are found by the row they're in, a one-time code becomes a Pause for
+   you, a cookie banner's Accept becomes *Accept the cookie banner*.
+3. **Standard**: records exactly what happened.
+4. **Start Recording**. Do the task once in the browser; each thing you do becomes a step, added after the
+   selected step.
+
+Passwords you type become **secret variables**, never shown in the steps. Scrolling isn't recorded (a run scrolls
+to each element by itself), and neither is hovering to open a menu: add a Hover step where a menu needs one.
+
+![Recording](images/31-recording.png)
+
+1. **Pause Recording**: do something that shouldn't become steps, then **Resume Recording**.
+2. **Stop Recording**: the steps stay in the list; Save to keep them. Closing the browser also ends a recording.
+
+### 7.8 Variables and how the flow runs
+
+![Variables tab](images/32-variables.png)
+
+1. **Name** of the variable. Steps read it as `{{ name }}`. (A step that saves into a new name also makes one.)
+2. **Type**: Text, Number, True or false, List, Object, or **Secret** (hidden everywhere, typed without
+   mistakes, left out of exports).
+3. **Starting value**.
+4. **Per profile**: each profile gets its own value on the Data tab. **Input**: another flow that runs this one
+   gives it (Run flow → Inputs). **Output**: handed back when this flow ends (to Run flow's Outputs, the run's
+   results and the API).
+5. A **Secret** variable.
+6. **Add Variable**.
+7. **How it runs** for the whole flow: **Pace** (Careful, Normal, Quick: pauses between steps; input stays
+   human-like at every pace), **Wait for the page up to** (seconds a step waits for its element), **When a step
+   fails** (Stop the flow or Carry on), **Leave browsers open when it ends** (only browsers the run opened are
+   ever closed).
+8. **Shared with every flow**: values every flow reads as `{{ globals.name }}`, such as a site address. Saved
+   separately with **Save Shared Values**.
+
+### 7.9 Data: different values for each profile
+
+![Data tab](images/33-data.png)
+
+1. **Stored values**: what the flow stored in this profile on earlier runs (Store value action).
+2. **A per-profile value** (here the account email). Each column is a *Per profile* variable.
+3. **Paste from a Spreadsheet…**: paste rows whose first column is the profile's name, then the variables in
+   order. A header row is fine.
+4. **Add a row for** another profile (or *All*).
+5. **Save Data**.
+
+### 7.10 Schedules
+
+![Schedule tab](images/34-schedule.png)
+
+1. **On/off** for each schedule.
+2. **When and where**, with the next and last run.
+3. **Edit…** (the bin deletes it).
+4. **Add Schedule…**.
+
+![New schedule](images/35-schedule-sheet.png)
+
+1. **Kind**: *On days, at a time*, *Again and again* (every N minutes), or *Once*.
+2. **Time** (or minutes, or date and time).
+3. **Days**: none ticked means every day.
+4. **Profiles** to run in.
+5. **At the same time**: how many at once.
+6. **Save Schedule**.
+
+Masq starts scheduled runs while it is open. A run is skipped if the one before it is still going.
+
+### 7.11 Runs (history)
+
+![Runs tab](images/36-runs.png)
+
+1. A run: when, how many profiles, who started it (*you*, *schedule*, *api*).
+2. A run where something failed.
+3. **One profile's result** in it.
+4. **Log** of that profile. A failed step keeps a screenshot of the page at that moment.
+
+### 7.12 Pictures (image recognition)
+
+Some things have no usable element (a canvas, a game, a remote desktop, an image button). Masq can find them by
+how they **look**.
+
+![A picture as a way to find an element](images/38-picture.png)
+
+1. **Its picture on the screen**: a backup way for any element. It is looked for only when the ways that name the
+   element find nothing, and only by steps that point and press.
+2. **Take Again in Shop A** (take it by clicking the element in the open browser) or **Choose Another File…**.
+3. **Find in Shop A**: shows where it matches. When several places look alike you see numbered boxes: click the
+   one you mean. **Remove Picture**.
+4. **How closely** it must match: *Closely*, *Normal* or *Loosely*.
+5. **If several look alike, use number**: which match to take, in reading order.
+6. Click the picture itself to choose **where on it to press**.
+
+Actions built on pictures: **Mouse on a picture** (click, double click, right click, hover, move, hold, double
+hold, drag), **Wait for picture**, **If picture shows**. Only what the window shows is searched.
+
+### 7.13 Blocks: your own reusable steps
+
+![Blocks](images/39-blocks.png)
+
+1. **Block** *Log in*, with inputs `user, password`: steps with a name, like a function. They don't run where
+   they stand.
+2. **Return** ends the block and hands values back.
+3. **End block**.
+4. **Wait for picture** and 5. **If picture shows** (here: if the signed-in picture isn't showing…)
+6. **Run block** *Log in*: runs the block from here, with its inputs. Call it from anywhere in the flow, as often
+   as needed.
+
+For steps you want in **several flows**, make a separate flow and run it with the **Run flow** action instead
+(mark its variables Input and Output).
+
+### 7.14 The Scraper action and one-time codes
+
+![The Scraper action pulling a code](images/40-scraper-step.png)
+
+1. **Scrape** step in *rows* mode: every scraper setting (Part 8), rows saved into a variable (`products`).
+2. **What to do**: *Pull out one value into a variable*.
+3. **Look in**: all the text on the page (frames included, where webmail shows messages), one element, some text
+   or a variable, or the page address.
+4. **Find**: here *A code (a one-time password)*, with its length (`6` or `4-8`), capitals allowed or not, and
+   words it is written near. Other finds: all of it, a number, an email address, a web address, a phone number,
+   the text between two pieces of text, a pattern (regular expression).
+5. **Keep looking for up to** N seconds, re-reading every second (and optionally reloading every N seconds), for
+   an email that arrives a little later.
+6. Then **Type `{{ otp }}`** into the code field.
+
+---
+
+## Part 8. Scrapers
+
+A scraper collects data from websites into files: product lists, prices, articles, whole pages. Each scraper is a
+special flow, so it runs in your profiles (with their proxies), on schedules, from the API, and can be run from
+other flows.
+
+![The scrapers list](images/41-scrapers.png)
+
+1. **New Scraper**. 2. **Import…** (from a Masq export). Each row shows its addresses, what it collects and the
+   file formats; **Run** and **Open** as for flows.
+
+![A scraper's setup](images/42-scraper-setup.png)
+
+1. **Addresses**, one per line. `{1-20}` stands for every number from 1 to 20, so
+   `example.com/page/{1-20}` is twenty pages (`{01-10}` keeps the zeros, `{0-100:10}` counts in tens). Lines
+   starting with `#` are notes.
+2. **Also take addresses from a file**: a text or CSV file; every web address in it is scraped.
+3. **Share the addresses out between profiles**: when it runs in several profiles, each takes its own part.
+4. **What to collect**: *Things I pick on the page* or *Whole pages* (Figure 43).
+5. **Each item**: the repeating thing (a product card, a search result, a table row); each becomes a row. Leave
+   it empty for one row per page. The ⌖ button picks it on the page.
+6. **Fields**: a name and a selector inside each item, and
+7. **what to take**: Text, Link address, Image address, An attribute, or HTML. Open a field (›) for clean-up
+   (numbers like `$1,299.99` become `1299.99`, any country's separators), *Keep only*, *Replace*, *When empty*
+   (skip rows where it is empty, for ads and placeholders) and *All the elements it finds*.
+8. **Find Items**: Masq looks for things that repeat on the page in front and the fields inside them.
+9. **Preview**: shows what this setup collects from that page, without going anywhere.
+10. **Output Folder**: where the files go.
+11. **More pages**: *Only the first page*, *Press Next for the next page*, *Press Load more on the same page*, or
+    *Scroll down as more loads*, with a page limit.
+12. **Each item's own page**: opens each item's link (in a new tab or the same) and collects more fields there.
+    Also **Follow links across the site** (links containing / never containing, how many links deep).
+13. **Pace and limits**: pause between pages (`2-5` = random each time), tries for a failing page (waiting longer
+    each time), follow each site's `robots.txt` (pages it asks scrapers to leave alone are skipped and its crawl
+    delay is kept), stop after N rows or pages, *Before reading, wait for* an element, leave out repeats by a key,
+    add the page address and time, download the images (through the profile's proxy). Rows collected before a
+    stop or a failure are still saved, as a file marked *partial*.
+14. **Last run**: rows, pages, failures and the files written. **Show in Finder/Explorer** opens the folder.
+
+**Save** (further down): formats **CSV, Excel (.xlsx), JSON, JSON Lines, XML, HTML table, Markdown, SQLite**; a
+file-name pattern; and what to do if the file exists: *Make a new file*, *Add the new rows to it* or *Replace
+it*.
+
+![Whole pages](images/43-scraper-pages.png)
+
+1. **Whole pages**: each page becomes a row with what you tick:
+2. **Title and description** (title, description, main heading, canonical address, language, author, date, share
+   image), readable text,
+3. **Text as Markdown** (headings, lists, links, tables and images kept), headings, links, images,
+4. **Tables** (each also saved as a CSV file), structured data (JSON-LD), and emails, phones and social links.
+
+**Scrapers never solve CAPTCHAs**: a bot check pauses the run for you, as in flows.
+
+---
+
+## Part 9. Lessons, from beginner to advanced
+
+Each lesson builds one flow. Make a new flow for each (**Flows → New Flow**), give it the lesson's name (click the
+name at the top to rename it), and launch one AliasMode Chromium profile first so **Pick** and **Test** have a
+browser to work in.
+
+How steps are written here: **Action name**, then its settings as *Setting: value*. Element settings say which
+way finds the element, like *Field: Label = `Email`* (way **Label**, value `Email`). Indented steps go inside
+the block above them.
+
+| Level | Lessons | You will be able to |
+|---|---|---|
+| 1. Beginner | 1, 2 | Open pages, find elements, type, click, read text, take screenshots, record a flow |
+| 2. Intermediate | 3, 4, 5 | Use variables, per-profile data, secrets, lists, loops, files, and every mouse and keyboard action |
+| 3. Advanced | 6, 7, 8 | Make flows that wait correctly, retry, recover from errors, reuse steps, store data, call web APIs, run on schedules and from scripts, scrape |
+| 4. Expert | 9 | Combine almost every action into one long, robust, multi-profile automation |
+
+### Lesson 1 (Level 1). Your first flow: open a page, read it, take a picture
+
+**You learn:** adding steps, running, reading the log.
+
+1. Click **Go to** in the palette. *Address:* `https://example.com`; *Wait until:* The page has loaded.
+2. Add **Get address or title**. *Read:* Title; *Save into variable:* `title`.
+3. Add **Log message**. *Message:* `The page is called {{ title }}`; *As:* Information.
+4. Add **Screenshot**. *Element:* leave empty (the whole page); *Save as:* `~/Desktop/first.png`.
+5. **Save Changes** (⌘S), then **Run**, tick your profile, turn on *Leave the browser open afterwards*, **Run**.
+
+**Check:** the steps get green ticks, the log shows *The page is called Example Domain*, the picture is on your
+Desktop. Open the **Runs** tab to see the same run later.
+
+**Try:** change the address to a site you use, run again. Add **Wait** *Seconds:* `2-5` between steps 1 and 2:
+each run waits a different time.
+
+### Lesson 2 (Level 1). Search a site: find elements, type, press, wait, read
+
+**You learn:** finding elements (Pick, Test, ways), typing, keys, waits, recording.
+
+1. **Go to** *Address:* `https://en.wikipedia.org`.
+2. **Accept the cookie banner** *Wait for it up to:* `3` (nothing happens if there is no banner).
+3. **Type text**. In *Field*, press **Pick in &lt;profile&gt;** and click the search box in the browser. Masq fills
+   in the ways (for example *Placeholder = `Search Wikipedia`*). Press **Test in &lt;profile&gt;**: the box gets an
+   outline. *Text:* `Mount Everest`; *Clear the field first:* on.
+4. **Press keys** *Keys:* `Enter`.
+5. **Wait for address** *Until the address:* Contains; *Value:* `/wiki/`.
+6. **Wait for element** *Element:* CSS selector = `h1`; *Until it:* Is visible.
+7. **Read text** *Element:* CSS selector = `h1`; *Save into variable:* `heading`.
+8. **Read text** *Element:* CSS selector = `#mw-content-text p:not(.mw-empty-elt)`; *Save into variable:* `intro`.
+9. **Log message** `{{ heading }}: {{ slice(intro, 0, 120) }}…`.
+
+**Run** it. Then try the same with the **recorder**: select step 1, press **Record**, choose *Adaptive*, do the
+search yourself in the browser, press **Stop Recording**. Compare the recorded steps with yours.
+
+**Tips:** prefer ways people see (Text, Label, Role and name, Placeholder) over long CSS: they survive site
+redesigns. Add a second way as a backup with **Add another way**. If a click opens a new page, turn on *This
+opens a new page* on the Click step.
+
+### Lesson 3 (Level 2). Many accounts: variables, secrets, per-profile data
+
+**You learn:** variables, Per profile, Secret, the Data tab, running in many profiles, Block and Run block.
+
+**Variables tab:**
+
+| Name | Type | Per profile | Starting value |
+|---|---|---|---|
+| `account` | Text | on | |
+| `password` | Secret | on | |
+| `site` | Text | | `https://portal.example.com` |
+
+**Data tab:** **Add a row for** each profile and fill in its account and password (or **Paste from a
+Spreadsheet…** with rows like `Shop A, a@example.com, pass1`). **Save Data**.
+
+**Steps:**
+
+1. **Block** *Name:* `Log in`; *Inputs:* `user, pass`
+   1. **Go to** *Address:* `{{ site }}/login`; *Wait until:* The page is ready to use
+   2. **Type text** *Field:* Label = `Email`; *Text:* `{{ user }}`; *Clear the field first:* on
+   3. **Type text** *Field:* Label = `Password`; *Text:* `{{ pass }}` (secret values are always typed exactly)
+   4. **Click** *Element:* Role and name = `button` `Sign in`; *This opens a new page:* on
+   5. **Wait for address** Contains `/dashboard`
+   6. **Return** *Outputs:* `ok` = `true`
+2. **If** *An element* Role and name = `link` `Sign out` *doesn't exist* (not signed in yet) → Then:
+   1. **Run block** *Block:* `Log in`; *Inputs:* `user` = `{{ account }}`, `pass` = `{{ password }}`
+3. **Log message** `Signed in as {{ account }} in {{ profile.name }}`.
+
+**Run** in three profiles with *At the same time:* 2. Follow each with its chip. Each profile uses its own row.
+
+**Why a Block?** The same login is needed again later in Lesson 9. Calling a block keeps one copy of the steps.
+A password typed while **recording** becomes a Secret variable automatically.
+
+### Lesson 4 (Level 2). Lists, loops, files and conditions
+
+**You learn:** Read file, Loop (all modes), If/Else, Switch, Write file, counters, Break/Continue.
+
+Make a file `~/masq/products.csv`:
+
+```csv
+sku,url,limit
+A100,https://shop.example.com/p/a100,25
+B200,https://shop.example.com/p/b200,40
+C300,https://shop.example.com/p/c300,15
+```
+
+1. **Read file** *File:* `~/masq/products.csv`; *As:* CSV (rows with the header's names); *Save into variable:*
+   `products`.
+2. **Set variable** *Variable:* `cheap`; *Value:* `0`.
+3. **Loop** *Repeat:* For each item in a list; *List:* `{{ products }}`; *Put each item in:* `item`; *Put the
+   position in:* `i`; *Pause between rounds:* `1-3`; *Stop after this many rounds:* `100`
+   1. **If** `{{ item.url }}` *is empty* → Then: **Continue**
+   2. **Go to** *Address:* `{{ item.url }}`
+   3. **Read text** *Element:* CSS = `.price`; *Save into variable:* `price_text`
+   4. **Set variable** `price` = `{{ number(regex_extract("[0-9][0-9.,]*", price_text)) }}` (`₹1,299.00` becomes
+      `1299`: the pattern takes the figures out of the text, `number` reads them)
+   5. **If** `{{ price }}` *is less than* `{{ item.limit }}`
+      - Then: **Increase or decrease** *Variable:* `cheap`; *Direction:* Up; *By:* `1`
+      - Else: **Log message** `{{ item.sku }} costs {{ price }}` *As:* Warning
+   6. **Write file** *File:* `~/masq/prices.csv`; *As:* A CSV row; *Content:* `{{ item.sku }},{{ price }},{{ now() }}`; *If the file exists:* Add to the end
+   7. **If** `{{ cheap }}` *is at least* `2` → Then: **Break**
+4. **Log message** `{{ cheap }} of {{ len(products) }} are under their limit`.
+
+**The other loop modes:** *A number of times* (*Times:* 5), *For each element on the page* (*Element:* CSS =
+`.result`; each one goes into `item` and steps inside use it with **Use a variable** = `{{ item }}`), *While a
+condition is true*, *Until a condition is true*, *For a set time* (*Repeat for:* `60` or `45-90` s). Inside any
+loop, `{{ loop.round }}` counts from 1, `{{ loop.index }}` from 0, and `{{ loop.first }}` / `{{ loop.last }}`
+are true on the first and last rounds.
+
+**Switch** instead of many Ifs: **Switch** *Value:* `{{ item.sku[0] }}` → **Case** `A` … **Case** `B` …
+**Otherwise** ….
+
+### Lesson 5 (Level 2). Mouse and keyboard drill: every way to point, press and type
+
+**You learn:** all Mouse, Keyboard and Like a person actions. Use any site with a form, a list and a menu, or
+build the flow and read the steps.
+
+1. **Hover** *Element:* Text = `Products`; *Stay for:* `0.5-1.5` (opens a hover menu)
+2. **Click** *Element:* Text = `Laptops`; *Hold while clicking:* Command on a Mac, Control on Windows/Linux (opens
+   the link in a new tab); then **Wait for new tab** *Switch to it:* on
+3. **Close tab** *Close:* This tab, then **Switch tab** *Find the tab by:* Position; *Value:* `1`
+4. **Double click** *Element:* CSS = `.product-title` (selects a word)
+5. **Right click** *Element:* CSS = `.product-card` (opens the page's own menu, if it has one)
+6. **Click** *Click:* A place in the window; *From the left:* `120`; *From the top:* `64` (choose it with
+   **Choose in &lt;profile&gt;** → Hover + keys)
+7. **Click and hold** *Element:* Text = `Hold to confirm`; *Let go:* When the element changes (or After a set
+   time, *Hold for:* `2-4`)
+8. **Double click and hold** *On:* A place in the window; x `480`, y `345`; *Hold for:* `1-2`
+9. **Drag** *Drag this:* CSS = `.task:first-child`; *Drop it:* On another element; *Onto:* Text = `Done` (or *A
+   distance away*: *Right by* `200`, *Down by* `0`)
+10. **Scroll** *Scroll:* Until an element is in view; *Element:* Text = `Reviews`. Other modes: By a distance
+    (`600`, negative goes up), To the bottom, To the bottom and on while more loads (*Stop after* `60`), For a set
+    time (`10` or `8-15`), To the top, Until an element appears.
+11. **Mouse on a picture** *Picture:* (take it from the page); *Do:* Click (or Double click, Right click, Hover with
+    *Stay for*, Move the mouse there, Click and hold, Double click and hold, Drag onto another picture or a
+    distance away)
+12. **Type text** *Field:* Label = `Quantity`; *Text:* `2`; *Clear the field first:* on; *No typing mistakes:* on
+13. **Clear field** *Field:* Label = `Coupon`
+14. **Press keys** *Keys:* `Meta+A`, then **Press keys** *Keys:* `Backspace`; *Times:* `1`; *In this field:*
+    Label = `Notes` (Meta is Command on a Mac and is sent as Control elsewhere)
+15. **Select option** *Dropdown:* Label = `Country`; *Choose by:* Its text; *Option:* `India` (or *Its value*
+    `IN`, or *Its position* `3`)
+16. **Check or uncheck** *Checkbox or radio:* Label = `Gift wrap`; *Make it:* Checked (Unchecked, The opposite)
+17. **Upload file** *Upload button or field:* CSS = `input[type=file]`; *Files:* choose one or more
+18. **Move the mouse** *For:* `3-6`, **Browse like a person** *Kind of page:* A shop or product page; *For:* `45-90`;
+    *Only do:* leave all off (it chooses), and **Accept the cookie banner**.
+
+Every pointer move, click, keystroke and scroll is planned by Masq's human-like input: curved paths at a person's
+speed, varied key timing with the odd corrected typo, and wheel scrolling in natural flicks.
+
+### Lesson 6 (Level 3). Robust flows: waiting right, retrying, recovering
+
+**You learn:** every Wait action, step timing, error policies, Retry, Try, Fail, Stop, Handle dialog.
+
+**Wait for the right thing, not a fixed time.** A fixed **Wait** is for looking human (`2-5`). For the page, use:
+
+| Wait for… | Use |
+|---|---|
+| the page to load / be usable / go quiet on the network | **Wait for page** (Has loaded, Is ready to use, Is quiet on the network) |
+| an element to show, appear, hide, become usable, stop moving | **Wait for element** |
+| some text to show or go away | **Wait for text** |
+| the address to change | **Wait for address** (Contains, Is exactly, Matches a pattern) |
+| anything you can write as a condition | **Wait for condition** (*Check every* `0.5`) |
+| a picture | **Wait for picture** (Shows, Is gone) |
+| a download | **Wait for download** (right after the click that starts it; *Save the file's path into* a variable) |
+| a new tab | **Wait for new tab** (*Switch to it*) |
+| an API answer the page receives | **Wait for network response** (*Address contains* `/api/cart`; save status and body) |
+
+**Build it:**
+
+1. **Handle dialog** *When the page shows an alert or question:* Accept it (OK) (from now on in this run).
+2. **Retry** *Attempts:* `4`; *Wait between attempts:* `3`; *Each wait is:* Twice the last; *Also retry until:*
+   An element `.order-number` exists
+   1. **Click** Role and name = `button` `Place order`
+   2. **Wait for network response** *Address contains:* `/api/order`; *Save the status into:* `st`; *Save the
+      body into:* `order`
+   3. **If** `{{ st }}` *is at least* `500` → Then: **Fail** *Message:* `Server error {{ st }} (try {{ attempt }})`
+3. **Try** *Put the error in:* `error`
+   - Try: **Read text** `.order-number` → `number`; **Wait for download** after clicking `Invoice` → `pdf`
+   - If it fails: **Screenshot** (page) *Save as:* `~/masq/errors/{{ profile.name }}.png`; **Log message**
+     `{{ error.message }}` *As:* Error; **Stop flow** *End the run as:* Failure; *Message:* `No order number`
+   - Always, at the end: **Log message** `Done with {{ profile.name }}`
+4. On step 1 of the Try, open **Timing, errors and notes**: *Give up after* `20`; *If this step fails:* Try
+   again, `2` tries, `5` s apart; *Pause after:* `1-2`; *Note:* `Order number shows within 20 s`.
+
+**Rules worth knowing:** a step's time limit counts only time spent waiting for the page, never its own typing or
+scrolling. The flow-wide *When a step fails: Carry on* never applies inside a Retry or a Try that catches. A run
+that meets a bot check or CAPTCHA pauses and tells you; Masq never solves it.
+
+### Lesson 7 (Level 3). Reuse and data: sub-flows, blocks, stored values, web requests, site data, JavaScript
+
+**You learn:** Run flow and Return, inputs and outputs, Store/Recall, globals, random values, lists, HTTP,
+cookies, local storage, Run JavaScript.
+
+**A sub-flow.** Make a flow *Get emailed code* with variables `inbox` (Text, **Input**) and `code` (Text,
+**Output**):
+
+1. **New tab** *Address:* `{{ inbox }}`
+2. **Scraper** *What to do:* Pull out one value into a variable; *Look in:* All the text on the page; *Find:* A
+   code (a one-time password); *Code length:* `6`; *Written near the words:* `code, verification`; *If there are
+   several:* Take the first; *Keep looking for up to:* `120`; *While looking, reload the page every:* `15`; *Save
+   into variable:* `code`; *If it isn't found:* The step fails
+3. **Close tab** *Close:* This tab, then **Switch tab** *Find the tab by:* The newest tab
+4. **Return** *Outputs:* `code` = `{{ code }}`
+
+Use it from any flow: **Run flow** *Flow:* Get emailed code; *Inputs:* `inbox` = `https://mail.example.com`;
+*Outputs:* `code`. Then **Type text** `{{ code }}` into the code field.
+
+**Remember things between runs:** **Recall value** *Name:* `last_page`; *Save into variable:* `page`; *If nothing
+is stored yet:* `1` … later **Store value** *Name:* `last_page`; *Value:* `{{ page + 1 }}`. Stored values are per
+profile and show on the Data tab.
+
+**Values for every flow:** in Variables → *Shared with every flow*, add `site` = `https://shop.example.com` and
+read it anywhere as `{{ globals.site }}`.
+
+**Random and lists:**
+
+- **Random number** *Pick:* A number in a range; *From* `1`; *To* `3`; *Decimal places* `0` → `qty`
+- **Random text** *Length:* `12`; *Use:* Small letters, Capital letters, Numbers, Special characters → `password`
+- **Create list** `colors` with lines `red`, `green`, `blue`; **Add to list** `colors` `black`; **Remove from
+  list** `colors` *Remove:* Items equal to `green`; read with `{{ colors[0] }}`, `{{ colors[-1] }}`,
+  `{{ len(colors) }}`, `{{ random_choice(colors) }}`.
+
+**Talk to a web API:** **HTTP request** *Method:* POST; *Address:* `https://hooks.example.com/report`;
+*Headers:* `Content-Type` = `application/json`; *Body:* `{"profile": "{{ profile.name }}", "count": {{ cheap }}}`;
+*Send through:* Your own connection (or *This profile's proxy*); *Save the status into:* `st`; *Save the response
+into:* `reply`. A JSON reply is an object: `{{ reply.id }}`.
+
+**Site data:** **Get cookies** (*Only the cookie named* `session`) → `cookies`; **Set cookie** `lang` = `en`;
+**Delete cookies** (empty name = all of this site); **Get local storage** `cart` → `cart`; **Set local storage**
+`tour_done` = `1`.
+
+**JavaScript when nothing else fits:** **Run JavaScript** *Code:* `return [...document.querySelectorAll('.price')].map(e => e.textContent)`;
+*Save the result into:* `prices`. With *Values to pass in*: `min` = `{{ limit }}`, read as `args.min`. It runs
+apart from the page's own scripts, so the page can't see it.
+
+### Lesson 8 (Level 3). Hands-off: schedules, the API, scrapers, run history
+
+1. **Schedule** the Lesson 4 flow: Schedule tab → **Add Schedule…** → *On days, at a time*, `09:00`, Mon to Fri,
+   tick the profiles, *At the same time:* 2 → **Save Schedule**. Masq must be open at that time.
+2. **Every N minutes:** *Again and again*, *Minutes:* `180`.
+3. **From a script:** turn on the API (Part 6.3) and call `POST /v1/flows/<id>/run` with `profile_ids` and `vars`,
+   then poll `GET /v1/runs/<run id>` until every item is done, and read each item's `outputs`.
+4. **A scraper:** Scrapers → **New Scraper** → addresses `https://books.toscrape.com/catalogue/page-{1-5}.html` →
+   *Things I pick on the page* → **Find Items** (it finds the product cards and fields) → **Preview** → *Save:*
+   CSV and Excel → **Run**. Then **Schedule** it like a flow.
+5. **Read the history** in the **Runs** tab; a failed profile shows the log and a screenshot of the moment it
+   failed.
+
+### Lesson 9 (Level 4). The complete automation: a daily supplier sync
+
+This is the final lesson. One flow uses **almost every action**, with their settings, the way a real daily job
+needs them: it signs in to a supplier portal in each of your accounts (with an emailed code when asked), checks
+the stock and price of every product in a CSV, fixes reorder levels, handles invoices (download, upload, archive),
+writes a report, posts a summary to a webhook, remembers when it last ran, and cleans up. It runs on a schedule
+in several profiles at once.
+
+> The portal (`portal.example.com`), webmail (`mail.example.com`) and webhook are examples. Keep the structure and
+> change addresses and elements for your sites. Run it with **Step Through** and stop points while you adapt it.
+
+**Before you start**
+
+- Flow from Lesson 7: *Get emailed code* (input `inbox`, output `code`).
+- File `~/masq/skus.csv` with columns `sku,supplier,min_stock`, and a file `~/masq/remittance.csv` to upload.
+- Variables of *Daily supplier sync*:
+
+| Name | Type | Per profile | Input | Output | Starting value |
+|---|---|---|---|---|---|
+| `account` | Text | on | | | |
+| `password` | Secret | on | | | |
+| `inbox` | Text | on | | | `https://mail.example.com` |
+| `skus_file` | Text | | on | | `~/masq/skus.csv` |
+| `report_dir` | Text | | on | | `~/masq/reports` |
+| `low_limit` | Number | | on | | `5` |
+| `checked` | Number | | | on | `0` |
+| `failed` | List | | | on | `[]` |
+
+- Shared with every flow: `portal` = `https://portal.example.com`, `webhook` = `https://hooks.example.com/masq`.
+- How it runs: *Pace* Normal; *Wait for the page up to* `30`; *When a step fails* Stop the flow; *Leave browsers
+  open when it ends* off.
+- Data tab: one row per profile with `account`, `password` and `inbox`.
+
+**The steps.** Numbers are the step list's numbers; indentation is "inside the block above".
+
+```text
+1  Comment            Note: Daily supplier sync. In: skus.csv. Out: checked, failed. Runs Mon-Fri 07:30.
+2  Breakpoint         (right-click → Skip This Step; turn it on while testing)
+
+3  Group              Name: Prepare
+4    Handle dialog      When the page shows an alert or question: Accept it (OK); Answer to type: yes
+5    Set download folder Folder: {{ report_dir }}/invoices
+6    Recall value       Name: last_sync; Save into variable: since; If nothing is stored yet: never
+7    Set variable       Variable: today; Value: {{ today() }}
+8    If                 A value {{ since }} starts with {{ today }}
+9      Log message        Message: Already synced today ({{ since }}); As: Warning
+10     Stop flow          End the run as: Success; Message: Nothing to do today
+11   File exists        File: {{ skus_file }}; Save into variable: has_file
+12   If                 A value {{ has_file }} is false
+13     Fail               Message: No SKU file at {{ skus_file }}
+14   Read file          File: {{ skus_file }}; As: CSV (rows with the header's names); Save into variable: rows
+15   Create list        Variable: out_of_stock; Items: (empty)
+16   Random text        Save into variable: report_id; Length: 8; Use: Capital letters A-Z, Numbers 0-9
+17   Random number      Save into variable: jitter; Pick: A number in a range; From: 2; To: 6; Decimal places: 0
+
+18 Block              Name: Log in; Inputs: user, pass
+19   Go to              Address: {{ globals.portal }}/login; Wait until: The page is ready to use
+20   Accept the cookie banner   Wait for it up to: 4
+21   Clear field        Field: Label = Email
+22   Type text          Field: Label = Email; Text: {{ user }}; No typing mistakes: on
+23   Type text          Field: Label = Password; Text: {{ pass }}        (secret: typed exactly)
+24   Check or uncheck   Checkbox or radio: Label = Keep me signed in; Make it: Unchecked
+25   Click              Click: An element; Element: Role and name = button "Sign in"; This opens a new page: on
+26   If                 An element  Placeholder = "6-digit code"  exists
+27     Run flow           Flow: Get emailed code; Inputs: inbox = {{ inbox }}; Outputs: code
+28     Type text          Field: Placeholder = 6-digit code; Text: {{ code }}; No typing mistakes: on
+29     Press keys         Keys: Enter; Times: 1
+30   Wait for address   Until the address: Contains; Value: /dashboard
+31   Return             Outputs: signed_in = true
+
+32 Retry              Attempts: 3; Wait between attempts: 5; Each wait is: Twice the last
+33   Run block          Block: Log in; Inputs: user = {{ account }}, pass = {{ password }}; Outputs: signed_in
+34 If picture shows   Picture: (the portal's "signed in" avatar); Run Then when it: Isn't showing
+35   Pause for me       Note to yourself: Sign-in didn't finish. Sign in by hand, then press Resume.
+
+36 Group              Name: Look like a person
+37   Sometimes          How often (%): 40
+38     Browse like a person   Kind of page: A feed, forum or listing; For: 30-60; Only do: Scroll and read, Move the mouse, Hover
+39   Do one of          (three options)
+40     Option 1: Move the mouse       For: 2-4
+41     Option 2: Scroll               Scroll: By a distance; Pixels: 400
+       Option 3: (empty: do nothing this time)
+42   Wait               Seconds: {{ jitter }}
+
+43 Group              Name: Session checks
+44   Get cookies        Only the cookie named: session; Save into variable: sess
+45   If                 A value {{ len(sess) }} equals 0
+46     Fail               Message: Signed in but no session cookie
+47   Get local storage  Key: prefs; Save into variable: prefs
+48   Set local storage  Key: prefs; Value: {"density":"compact","lang":"en"}
+49   Set cookie         Name: lang; Value: en; Domain: (empty for this site)
+50   Run JavaScript     Code: return document.documentElement.lang; Save the result into: page_lang
+51   Log message        Message: Session ok, page language {{ page_lang }}; As: Information
+
+52 Loop               Repeat: For each item in a list; List: {{ rows }}; Put each item in: item;
+                      Put the position in: i; Pause between rounds: 1-3; Stop after this many rounds: 500
+53   If                 A value {{ item.sku }} is empty
+54     Continue
+55   Try                Put the error in: error
+56     Go to              Address: {{ globals.portal }}/products/{{ url_encode(item.sku) }}; Wait until: The page has loaded
+57     Wait for network response  Address contains: /api/stock/; Save the status into: st; Save the body into: stock
+58     If                 A value {{ st }} is at least 400
+59       Fail               Message: Stock API answered {{ st }}
+60     Wait for element   Element: CSS selector = .price; Until it: Is visible
+61     Read text          Element: CSS selector = .price; Save into variable: price_text
+62     Set variable       Variable: price; Value: {{ number(regex_extract("[0-9][0-9.,]*", price_text)) }}
+63     Read attribute     Element: CSS selector = img.product-photo; Attribute: src; Save into variable: photo
+64     Read field value   Field: Label = Reorder level; Save into variable: reorder
+65     Switch             Value: {{ stock.status }}
+         Case in_stock:
+66         Log message        Message: {{ item.sku }} ok ({{ stock.qty }} left)
+         Case low:
+67         Group              Name: Raise the reorder level
+68           Clear field        Field: Label = Reorder level
+69           Type text          Field: Label = Reorder level; Text: {{ max(item.min_stock, low_limit) }}
+70           Select option      Dropdown: Label = Supplier; Choose by: Its text; Option: {{ item.supplier }}
+71           Click              Element: Role and name = button "Save"
+72           Wait for text      Text: Saved; Until the page: Shows the text
+         Case out:
+73         Add to list        List: out_of_stock; Item: {{ item.sku }}
+         Otherwise:
+74         Log message        Message: {{ item.sku }}: unknown status {{ stock.status }}; As: Warning
+75     Increase or decrease   Variable: checked; Direction: Up; By: 1
+76     Write file         File: {{ report_dir }}/stock-{{ today }}.csv; As: A CSV row;
+                          Content: {{ item.sku }},{{ price }},{{ stock.status }},{{ reorder }},{{ photo }};
+                          If the file exists: Add to the end
+     If it fails:
+77     Screenshot         Element: (empty for the page); Save as: {{ report_dir }}/errors/{{ item.sku }}.png
+78     Add to list        List: failed; Item: {{ item.sku }}
+79     Log message        Message: {{ item.sku }}: {{ error.message }}; As: Error
+     Always, at the end:
+80     Wait               Seconds: 0.5-1.5
+81   If                 A value {{ len(failed) }} is greater than 20
+82     Log message        Message: Too many failures, stopping the product loop; As: Error
+83     Break
+
+84 Group              Name: Invoices
+85   Go to              Address: {{ globals.portal }}/invoices; Wait until: The page has loaded
+86   Scroll             Scroll: To the bottom, and on while more loads; Stop after: 60
+87   Count elements     Elements: CSS selector = .invoice-row; Save into variable: n_invoices
+88   Read table         Rows: CSS selector = .invoice-row;
+                        Columns: number = .num (text), date = .date (text), total = .total (text), link = a (attribute href);
+                        Save into variable: invoices
+89   Read list          Elements: CSS selector = .invoice-row .status; From each, take: Its text; Save into variable: statuses
+90   Loop               Repeat: For each element on the page; Element: CSS selector = .invoice-row.unpaid;
+                        Put each item in: row; Stop after this many rounds: 10
+91     Double click       Element: Use a variable = {{ row }}                  (opens the quick view)
+92     Wait for element   Element: Text = Download PDF; Until it: Can be used
+93     Click              Element: Text = Download PDF
+94     Wait for download  Save the file's path into: pdf
+95     Log message        Message: Saved {{ pdf }}
+96     Press keys         Keys: Escape
+97   Right click        Element: CSS selector = .invoice-row:first-child       (the portal's row menu)
+98   Click              Element: Text = Upload remittance
+99   Upload file        Upload button or field: CSS selector = input[type=file]; Files: ~/masq/remittance.csv
+100  Wait for condition Condition: An element  Text = "Uploaded"  is visible; Check every: 1
+101  Drag               Drag this: CSS selector = .invoice-row.paid:first-child; Drop it: On another element; Onto: Text = Archive
+102  Click and hold     Click: An element; Element: Text = Hold to confirm; Let go: When the element changes
+103  Mouse on a picture Picture: (the green "Archived" badge); Do: Hover; Stay for: 1-2
+
+104 Group             Name: Status page and navigation
+105  Click              Element: Text = System status                       (opens in a new tab)
+106  Wait for new tab   Switch to it: on
+107  Wait for page      Until: Is quiet on the network
+108  Get address or title   Read: Title; Save into variable: status_title
+109  Wait for picture   Picture: (the "All systems normal" banner); Until it: Shows
+110  Close tab          Close: This tab
+111  Switch tab         Find the tab by: Address contains; Value: portal.example.com
+112  New tab            Address: {{ globals.portal }}/dashboard
+113  Close tab          Close: All other tabs
+114  Go to              Address: {{ globals.portal }}/settings; Wait until: The page is ready to use
+115  Go back            (to the dashboard)
+116  Go forward         (to settings again)
+117  Reload
+
+118 Group             Name: Report
+119  Set variable       Variable: report; Value: {{ {"id": report_id, "profile": profile.name, "checked": checked,
+                        "failed": failed, "out": out_of_stock, "invoices": n_invoices, "status": status_title} }}
+120  Retry              Attempts: 3; Wait between attempts: 10; Each wait is: Random around it
+121    HTTP request       Method: POST; Address: {{ globals.webhook }}; Headers: Content-Type = application/json;
+                          Body: {{ json_text(report) }}; Send through: Your own connection;
+                          Save the status into: hook_status; Save the response into: hook_reply
+122    If                 A value {{ hook_status }} is at least 300
+123      Fail               Message: Webhook answered {{ hook_status }}
+124  Write file         File: {{ report_dir }}/summary-{{ today }}.json; As: JSON; Content: {{ report }}; If the file exists: Replace it
+125  Remove from list   List: out_of_stock; Remove: Items equal to; Value: TEST-SKU      (a test row in the CSV)
+126  Store value        Name: last_sync; Value: {{ now() }}
+127  Log message        Message: {{ checked }} checked, {{ len(failed) }} failed, {{ len(out_of_stock) }} out of stock
+
+128 Group             Name: Sign out and finish
+129  Hover              Element: Role and name = button "Account"; Stay for: 0.5-1.5
+130  Click              Element: Text = Sign out; This opens a new page: on
+131  Delete cookies     Only the cookie named: (empty for all of this site)
+132  If                 A value {{ profile.tags }} contains attended
+133    If                 A value {{ len(failed) }} is greater than 0
+134      Pause for me       Note to yourself: {{ len(failed) }} products failed; look at the log, then Resume.
+135  If                 A value {{ len(failed) }} equals 0
+136    Close the browser
+     Else:
+137    Return             Outputs: checked = {{ checked }}, failed = {{ failed }}
+```
+
+**Why it is built this way**
+
+| Steps | Idea |
+|---|---|
+| 1-2 | A Comment documents the flow; a Breakpoint turned off with *Skip This Step* is ready for testing. |
+| 3-17 | **Prepare:** dialogs are answered automatically, downloads go to one folder, the run is skipped when it already ran today (**Recall value** + **If** + **Stop flow** as Success), a missing input file stops it with a clear **Fail** message, the CSV becomes a list, and **Random text/number** give a report id and a human pause. |
+| 18-31 | A **Block** holds the login once. It types exactly, unticks *Keep me signed in*, and only when the portal asks for a code it **runs another flow** to read it from the webmail. **Return** hands `signed_in` back. |
+| 32-35 | **Retry** gives the login 3 tries with growing waits. **If picture shows** checks by eye that the avatar is there; if not, **Pause for me** asks you to finish by hand (attended runs). |
+| 36-42 | **Sometimes**, **Do one of**, **Browse like a person**, **Move the mouse**, **Scroll** and a random **Wait** make each run's rhythm different. |
+| 43-51 | Session checks read and write **cookies** and **local storage**, and **Run JavaScript** reads what no action covers. |
+| 52-83 | The product **Loop**: **Continue** skips empty rows, a **Try** per product means one bad product never ends the run (**If it fails** takes a screenshot, records the SKU, logs the error; **Always** rests a moment). Inside: **Wait for network response** reads the page's own API answer, waits and reads take price, photo and field value, **Switch** decides per status, the *low* case edits a form (clear, type with an expression, select, save, **Wait for text**), counters and a CSV row per product. **Break** leaves the loop when too much fails. |
+| 84-103 | **Invoices:** infinite-scroll with **Scroll** (on while more loads), **Count**, **Read table**, **Read list**, a loop *for each element* that uses the element through a variable, **Wait for download**, **Right click**, **Upload file**, **Wait for condition**, **Drag**, **Click and hold** until the element changes, and **Mouse on a picture**. |
+| 104-117 | **Tabs and navigation:** a link that opens a new tab, **Wait for new tab**, waits, title, **Wait for picture**, closing and switching tabs, **New tab**, **Close tab: all others**, then **Go to**, **Go back**, **Go forward** and **Reload** in the tab that is left. |
+| 118-127 | **Report:** an object built with one expression (a `{{ {…} }}` object keeps its type), posted with **HTTP request** inside a **Retry** (random backoff), checked with **If** and **Fail**, saved as JSON, the list cleaned, and **Store value** remembers today's run. |
+| 128-137 | **Finish:** sign out (**Hover** opens the menu), **Delete cookies**, pause only for profiles tagged *attended*, then **Close the browser** on a clean run or **Return** the outputs and leave it open to look at. |
+
+**Run it like a professional**
+
+1. Click step **31**'s number (stop point), **Step Through** in one profile, watch each step; then move the stop
+   point down section by section.
+2. **Test** every element in the open browser before the first full run; add a second way to the important ones.
+3. Run in 2 profiles with *At the same time:* 2, follow each with its chip.
+4. **Schedule**: *On days, at a time*, `07:30`, Mon-Fri, all profiles, *At the same time:* 3.
+5. Read the outputs (`checked`, `failed`) in **Runs**, or from the API with `GET /v1/runs/<id>`.
+
+**Coverage:** the steps above use 85 of Masq's 87 actions; the sub-flow *Get emailed code* (step 27) adds the
+**Scraper**. The one left, **Double click and hold**, is in Lesson 5, and the Scraper's *rows* mode is in Part 8
+and Lesson 8.
+
+---
+
+## Part 10. Action reference
+
+All 87 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
+only after another setting has that value. Settings marked *Seconds or a range* take `2` or `2-5` (a random time
+in the range). Every text setting can hold `{{ }}` expressions (Part 11). Every step also has **Timing, errors
+and notes** (Part 7.4).
+
+### Browser (10)
+
+#### Go to
+
+Opens an address in the current tab. Choose how long to wait: until the page has fully loaded, until it is ready to use (faster), or not at all.
+
+**Example:** Go to; Address: `https://shop.example.com/login`; Wait until: The page has loaded
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Address | Text | yes | e.g. `https://example.com` |  |  |
+| Wait until | One choice |  | **The page has loaded**, The page is ready to use, Don't wait |  |  |
+
+#### Go back
+
+Goes one page back in the tab's history, like the browser's Back button.
+
+**Example:** Go back
+
+This action has no settings.
+
+#### Go forward
+
+Goes one page forward in the tab's history.
+
+**Example:** Go forward
+
+This action has no settings.
+
+#### Reload
+
+Reloads the page that is open.
+
+**Example:** Reload
+
+This action has no settings.
+
+#### New tab
+
+Opens a new tab and makes it the current tab. Give an address to open a page in it, or leave it empty for a blank tab.
+
+**Example:** New tab; Address: `https://mail.example.com`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Address | Text |  | e.g. `Leave empty for a blank tab` |  |  |
+
+#### Switch tab
+
+Makes another tab the current tab. Find it as the newest tab, by position (1 is the first), or by part of its title or address.
+
+**Example:** Switch tab; Find the tab by: Address contains; Value: `mail.example.com`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Find the tab by | One choice |  | **The newest tab**, Position (1 is the first), Title contains, Address contains |  |  |
+| Value | Text | yes |  | Find the tab by is Position (1 is the first) / Title contains / Address contains |  |
+
+#### Close tab
+
+Closes the current tab, or every tab except the current one.
+
+**Example:** Close tab; Close: All other tabs
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Close | One choice |  | **This tab**, All other tabs |  |  |
+
+#### Close the browser
+
+Ends the flow for this profile and closes its browser, even if the browser was open before the run or the run was told to leave it open. Steps after this one don't run.
+
+**Example:** Close the browser
+
+This action has no settings.
+
+#### Handle dialog
+
+Decides what happens to alerts, confirm boxes and prompts from now on: accept (OK) or dismiss (Cancel). For a prompt that asks for text, give the answer. Without this step every dialog is dismissed.
+
+**Example:** Handle dialog; When the page shows an alert or question: Accept it (OK); Answer to type: `yes`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| When the page shows an alert or question | One choice |  | **Accept it (OK)**, Dismiss it (Cancel) |  |  |
+| Answer to type, if it asks for one | Text |  |  |  |  |
+
+#### Set download folder
+
+Sets the folder where this run saves the files the page downloads.
+
+**Example:** Set download folder; Folder: `~/Downloads/invoices`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Folder | File or folder | yes |  |  |  |
+
+### Mouse (9)
+
+#### Click
+
+Clicks an element, or a place in the window given in pixels from the top-left corner of the page area. You can hold Shift, Option/Alt, Command or Control while clicking. Turn on "This opens a new page" when the click loads a new page, so the next step waits for it.
+
+**Example:** Click; Click: An element; Element: Role and name = button, `Sign in`; This opens a new page: on
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Click | One choice |  | **An element**, A place in the window |  |  |
+| Element | Element | yes |  | Click is An element |  |
+| From the left (pixels) | Number | yes |  | Click is A place in the window |  |
+| From the top (pixels) | Number | yes |  | Click is A place in the window | Counted from the top-left corner of the page area, below the address bar. |
+| Hold while clicking | Several choices |  | Shift, Option, Command, Control |  |  |
+| This opens a new page | On/off |  |  |  | Waits for the new page before the next step. |
+
+#### Double click
+
+Double-clicks an element or a place in the window.
+
+**Example:** Double click; Element: Text = `Untitled document`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Double click | One choice |  | **An element**, A place in the window |  |  |
+| Element | Element | yes |  | Double click is An element |  |
+| From the left (pixels) | Number | yes |  | Double click is A place in the window |  |
+| From the top (pixels) | Number | yes |  | Double click is A place in the window | Counted from the top-left corner of the page area, below the address bar. |
+
+#### Right click
+
+Right-clicks an element or a place in the window (opens the page's own context menu).
+
+**Example:** Right click; Element: CSS selector = `.file-row:first-child`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Right click | One choice |  | **An element**, A place in the window |  |  |
+| Element | Element | yes |  | Right click is An element |  |
+| From the left (pixels) | Number | yes |  | Right click is A place in the window |  |
+| From the top (pixels) | Number | yes |  | Right click is A place in the window | Counted from the top-left corner of the page area, below the address bar. |
+
+#### Click and hold
+
+Presses the mouse button on an element or a place and keeps it down: for a set time (a range such as 2-4 picks a random time), or until the watched element changes (its text, look, size, place, or it goes away). If a bot check shows up first, the run pauses for you.
+
+**Example:** Click and hold; Element: Text = `Hold to confirm`; Let go: When the element changes
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Hold | One choice |  | **An element**, A place in the window |  |  |
+| Element | Element | yes |  | Hold is An element |  |
+| From the left (pixels) | Number | yes |  | Hold is A place in the window |  |
+| From the top (pixels) | Number | yes |  | Hold is A place in the window | Counted from the top-left corner of the page area, below the address bar. |
+| Let go | One choice |  | **After a set time**, When the element changes |  |  |
+| Hold for | Seconds or a range (2-5) |  | e.g. `2` | Let go is After a set time | Seconds, or a range such as 2-4. |
+| Watch | Element |  |  | Let go is When the element changes | Leave empty to watch the element being held. It counts as changed when its text, its look or state, its size or its place changes, or it goes away. The step's time limit ends the wait. |
+
+#### Double click and hold
+
+A click, then a second press that stays down (like a double click whose second press is held). Same choices as Click and hold.
+
+**Example:** Double click and hold; On: A place in the window; x `480`, y `345`; Hold for: `1-2`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Hold | One choice |  | **An element**, A place in the window |  |  |
+| Element | Element | yes |  | Hold is An element |  |
+| From the left (pixels) | Number | yes |  | Hold is A place in the window |  |
+| From the top (pixels) | Number | yes |  | Hold is A place in the window | Counted from the top-left corner of the page area, below the address bar. |
+| Let go | One choice |  | **After a set time**, When the element changes |  |  |
+| Hold for | Seconds or a range (2-5) |  | e.g. `2` | Let go is After a set time | Seconds, or a range such as 2-4. |
+| Watch | Element |  |  | Let go is When the element changes | Leave empty to watch the element being held. It counts as changed when its text, its look or state, its size or its place changes, or it goes away. The step's time limit ends the wait. |
+
+#### Mouse on a picture
+
+Does a mouse action on a picture: Masq looks for the picture in what the window shows, wherever the page puts it, and acts on it. Actions: click, double click, right click, hover, move there, click and hold, double click and hold, or drag (onto another picture, or a distance away). Click the picture in the editor to choose where on it to press.
+
+**Example:** Mouse on a picture; Picture: (taken from the page); Do: Drag; Drop it: On another picture; Onto: (second picture)
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Picture | Picture | yes |  |  | Found by how it looks in the window, wherever the page puts it. Click the picture to choose where to press. |
+| Do | One choice |  | **Click**, Double click, Right click, Hover, Move the mouse there, Click and hold, Double click and hold, Drag |  |  |
+| Stay for | Seconds or a range (2-5) |  | e.g. `0.5-1.5` | Do is Hover | Seconds, or a range such as 1-3. |
+| Let go | One choice |  | **After a set time**, When the element changes | Do is Click and hold / Double click and hold |  |
+| Hold for | Seconds or a range (2-5) |  | e.g. `2` | Let go is After a set time | Seconds, or a range such as 2-4. |
+| Watch | Element |  |  | Let go is When the element changes | Leave empty to watch the element under the picture's press point. It counts as changed when its text, its look or state, its size or its place changes, or it goes away. |
+| Drop it | One choice |  | **On another picture**, A distance away | Do is Drag |  |
+| Onto | Picture | yes |  | Drop it is On another picture |  |
+| Right by (pixels) | Number |  |  | Drop it is A distance away |  |
+| Down by (pixels) | Number |  |  | Drop it is A distance away |  |
+
+#### Hover
+
+Moves the pointer onto an element and stays there for a while (seconds or a range). Use it to open menus that appear on hover.
+
+**Example:** Hover; Element: Text = `Account`; Stay for: `0.5-1.5`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Element | Element | yes |  |  |  |
+| Stay for | Seconds or a range (2-5) |  | e.g. `0.5-1.5` |  | Seconds, or a range such as 1-3. |
+
+#### Drag
+
+Drags an element and drops it on another element, or a distance away (pixels right and down; negative goes left/up).
+
+**Example:** Drag; Drag this: CSS = `.card#42`; Drop it: On another element; Onto: Text = `Done`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Drag this | Element | yes |  |  |  |
+| Drop it | One choice |  | **On another element**, A distance away |  |  |
+| Onto | Element | yes |  | Drop it is On another element |  |
+| Right by (pixels) | Number |  |  | Drop it is A distance away |  |
+| Down by (pixels) | Number |  |  | Drop it is A distance away |  |
+
+#### Scroll
+
+Scrolls with the mouse wheel the way a person does. Modes: until an element is in view; by a distance; to the bottom (stops as soon as the bottom is reached); to the bottom and on while more loads (for feeds, with a time limit); for a set time; to the top; until an element appears.
+
+**Example:** Scroll; Scroll: To the bottom, and on while more loads; Stop after: `90`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Scroll | One choice |  | **Until an element is in view**, By a distance, To the bottom, To the bottom, and on while more loads, For a set time, To the top, Until an element appears |  |  |
+| Element | Element | yes |  | Scroll is Until an element is in view / Until an element appears |  |
+| Pixels (negative scrolls up) | Number | yes |  | Scroll is By a distance |  |
+| Scroll for | Seconds or a range (2-5) | yes | e.g. `10 or 8-15` | Scroll is For a set time | Seconds. Stops sooner if the page ends first. |
+| Stop after | Seconds or a range (2-5) |  | e.g. `60` | Scroll is To the bottom, and on while more loads | Seconds. A feed may never end, so scrolling stops after this long even if more keeps loading. |
+
+### Like a person (3)
+
+#### Browse like a person
+
+Acts like a visitor on the open page for as long as you say: reads and scrolls, moves the pointer, hovers, selects text, clicks, right-clicks, opens links on the same site and comes back, uses number fields of a calculator, watches a video. Pick the kind of page so it behaves to suit it. Fixed rules, not options: it never clicks ads, never submits forms, signs in, buys, posts or downloads, and never leaves the site.
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Browse like a person; Kind of page: An article or blog; For: `45-90`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Kind of page | One choice |  | **Any page**, An article or blog, A shop or product page, A calculator or tool, A video page, A feed, forum or listing |  | Sets what it does and how: an article is read slowly, a shop's products are looked at and opened, a calculator's fields are used, a video is watched. |
+| For | Seconds or a range (2-5) |  | e.g. `45-90` |  | Seconds, or a range such as 45-90. |
+| Only do | Several choices |  | Scroll and read, Move the mouse, Hover, Select text, Click, Right-click, Open links, Use number fields, Watch |  | Leave all off to do what suits the kind of page. Whatever is chosen, it never clicks an ad, submits a form, signs in, buys or posts, and it stays on this site. |
+
+#### Move the mouse
+
+The pointer wanders over the page without aiming at anything: short drifts, sometimes a longer move, and rests in between.
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Move the mouse; For: `3-6`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| For | Seconds or a range (2-5) |  | e.g. `3-6` |  | Seconds, or a range such as 3-6. |
+
+#### Accept the cookie banner
+
+Presses Accept on a cookie or consent banner if the page shows one. A page without a banner is fine: the flow carries on.
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Accept the cookie banner; Wait for it up to: `3`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Wait for it up to | Seconds or a range (2-5) |  | e.g. `3` |  | Seconds. A banner often shows a moment after the page does. |
+
+### Keyboard (6)
+
+#### Type text
+
+Types text into a field with human-like timing, sometimes with a small typing mistake it then fixes. Turn on "Clear the field first" to replace what is there, and "No typing mistakes" for exact values (always on for secret values). The text can hold variables, like `{{ email }}`.
+
+**Example:** Type text; Field: Label = `Email`; Text: `{{ account }}`; Clear the field first: on
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Field | Element | yes |  |  |  |
+| Text | Text | yes |  |  |  |
+| Clear the field first | On/off |  |  |  |  |
+| No typing mistakes | On/off |  |  |  | On by default for secret values. |
+
+#### Press keys
+
+Presses keys or key combinations, a number of times, optionally in a given field first. Names: Enter, Tab, Escape, Backspace, ArrowDown, and combos like Meta+A or Control+Shift+K. On Windows and Linux, Meta+key is sent as Control+key.
+
+**Example:** Press keys; Keys: `Enter`; Times: `1`; In this field: Placeholder = `Search`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Keys | Keys | yes | e.g. `Enter, Tab, Meta+A` |  |  |
+| Times | Number |  | e.g. `1` |  |  |
+| In this field (optional) | Element |  |  |  |  |
+
+#### Clear field
+
+Empties a text field.
+
+**Example:** Clear field; Field: Label = `Coupon code`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Field | Element | yes |  |  |  |
+
+#### Select option
+
+Chooses an option in a dropdown, by its text, its value, or its position (1 is the first).
+
+**Example:** Select option; Dropdown: Label = `Country`; Choose by: Its text; Option: `India`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Dropdown | Element | yes |  |  |  |
+| Choose by | One choice |  | **Its text**, Its value, Its position (1 is the first) |  |  |
+| Option | Text | yes |  |  |  |
+
+#### Check or uncheck
+
+Makes a checkbox or radio button checked, unchecked, or the opposite of what it is.
+
+**Example:** Check or uncheck; Checkbox or radio: Label = `Remember me`; Make it: Checked
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Checkbox or radio | Element | yes |  |  |  |
+| Make it | One choice |  | **Checked**, Unchecked, The opposite |  |  |
+
+#### Upload file
+
+Puts files from this computer into an upload button or file field.
+
+**Example:** Upload file; Upload button or field: CSS = `input[type=file]`; Files: `~/reports/stock.csv`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Upload button or field | Element | yes |  |  |  |
+| Files | Files | yes |  |  |  |
+
+### Wait (10)
+
+#### Wait
+
+Waits a number of seconds. A range such as 2-5 waits a random time in it, so runs don't all look the same.
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Wait; Seconds: `2-5`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Seconds | Seconds or a range (2-5) | yes | e.g. `2 or 2-5` |  | A range such as 2-5 waits a random time in it. |
+
+#### Wait for element
+
+Waits until an element is visible, exists, is hidden or gone, can be used (enabled), or stops moving.
+
+**Example:** Wait for element; Element: Text = `Added to your cart`; Until it: Is visible
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Element | Element | yes |  |  |  |
+| Until it | One choice |  | **Is visible**, Exists on the page, Is hidden or gone, Can be used, Stops moving |  |  |
+
+#### Wait for picture
+
+Waits until a picture shows in the window, or is gone. The step's time limit ends the wait.
+
+**Example:** Wait for picture; Picture: (logo); Until it: Shows
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Picture | Picture | yes |  |  | Looked for in what the window shows. The step's time limit ends the wait. |
+| Until it | One choice |  | **Shows**, Is gone |  |  |
+
+#### Wait for text
+
+Waits until the page shows a text, or no longer shows it.
+
+**Example:** Wait for text; Text: `Order placed`; Until the page: Shows the text
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Text | Text | yes |  |  |  |
+| Until the page | One choice |  | **Shows the text**, No longer shows the text |  |  |
+
+#### Wait for address
+
+Waits until the address contains a text, is exactly a text, or matches a pattern (regular expression).
+
+**Example:** Wait for address; Until the address: Contains; Value: `/dashboard`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Until the address | One choice |  | **Contains**, Is exactly, Matches a pattern |  |  |
+| Value | Text | yes |  |  |  |
+
+#### Wait for page
+
+Waits until the page has loaded, is ready to use, or is quiet on the network.
+
+**Example:** Wait for page; Until: Is quiet on the network
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Until | One choice |  | **Has loaded**, Is ready to use, Is quiet on the network |  |  |
+
+#### Wait for condition
+
+Checks a condition again and again (every 0.5 s by default) and goes on when it is true.
+
+**Example:** Wait for condition; Condition: An element `.spinner` is hidden; Check every: `1`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Condition | Condition | yes |  |  |  |
+| Check every | Seconds or a range (2-5) |  | e.g. `0.5` |  |  |
+
+#### Wait for download
+
+Waits for a download to finish and can save the file's path into a variable. Put it right after the step that starts the download.
+
+**Example:** Wait for download; Save the file's path into: `invoice_file`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Save the file's path into | Variable name |  |  |  |  |
+
+#### Wait for new tab
+
+Waits for a new tab to open (for example after a click on a link that opens in a new tab) and switches to it unless you turn that off.
+
+**Example:** Wait for new tab; Switch to it: on
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Switch to it | On/off |  | default **True** |  |  |
+
+#### Wait for network response
+
+Waits for a network response whose address contains a text, and can save its status and body. Put it right after the step that makes the request; it takes the first matching response since that step began.
+
+**Example:** Wait for network response; Address contains: `/api/cart`; Save the status into: `cart_status`; Save the body into: `cart`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Address contains | Text | yes |  |  |  |
+| Save the status into | Variable name |  |  |  |  |
+| Save the body into | Variable name |  |  |  |  |
+
+### Read from page (9)
+
+#### Read text
+
+Reads the visible text of an element into a variable.
+
+**Example:** Read text; Element: CSS = `.price`; Save into variable: `price`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Element | Element | yes |  |  |  |
+| Save into variable | Variable name | yes |  |  |  |
+
+#### Read attribute
+
+Reads an attribute of an element (href, src, data-id, …) into a variable.
+
+**Example:** Read attribute; Element: Text = `Download invoice`; Attribute: `href`; Save into variable: `invoice_url`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Element | Element | yes |  |  |  |
+| Attribute | Text | yes | e.g. `href` |  |  |
+| Save into variable | Variable name | yes |  |  |  |
+
+#### Read field value
+
+Reads what is in a form field into a variable.
+
+**Example:** Read field value; Field: Label = `Quantity`; Save into variable: `qty`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Field | Element | yes |  |  |  |
+| Save into variable | Variable name | yes |  |  |  |
+
+#### Read list
+
+Reads every element that matches, taking from each its text, an attribute, or its HTML, into a list.
+
+**Example:** Read list; Elements: CSS = `.result a`; From each, take: An attribute; Attribute: `href`; Save into variable: `links`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Elements (all that match) | Element | yes |  |  |  |
+| From each, take | One choice |  | **Its text**, An attribute, Its HTML |  |  |
+| Attribute | Text |  | e.g. `href` | From each, take is An attribute |  |
+| Save into variable | Variable name | yes |  |  |  |
+
+#### Read table
+
+Reads repeating rows (table rows, cards) into a list of objects. For each column give a name, a selector inside the row, and whether to take its text or an attribute.
+
+**Example:** Read table; Rows: CSS = `table#orders tbody tr`; Columns: `id` = `td:nth-child(1)`, `total` = `td.total`; Save into variable: `orders`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Rows (all that match) | Element | yes |  |  |  |
+| Columns | Columns | yes |  |  |  |
+| Save into variable | Variable name | yes |  |  |  |
+
+#### Count elements
+
+Counts the elements that match and saves the number.
+
+**Example:** Count elements; Elements: CSS = `.cart-item`; Save into variable: `items_in_cart`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Elements | Element | yes |  |  |  |
+| Save into variable | Variable name | yes |  |  |  |
+
+#### Get address or title
+
+Reads the page's address, title, or all its visible text into a variable.
+
+**Example:** Get address or title; Read: Title; Save into variable: `title`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Read | One choice |  | **Address**, Title, Visible text |  |  |
+| Save into variable | Variable name | yes |  |  |  |
+
+#### Screenshot
+
+Takes a picture of the page or of one element. Optionally choose where to save it, and save the file's path into a variable.
+
+**Example:** Screenshot; Element: (empty for the page); Save as: `~/shots/{{ profile.name }}.png`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Element (empty for the page) | Element |  |  |  |  |
+| Save as (optional) | File or folder |  |  |  |  |
+| Save the file's path into | Variable name |  |  |  |  |
+
+#### Scraper
+
+The Scraper inside a flow. Mode 1, Scrape rows: every scraper setting (items and fields, next pages, each item's page, links across a site, files in eight formats), from the page open now or from a list of addresses; the rows go into a variable. Mode 2, Pull out one value: finds one thing in the page text, one element, a variable or the address: all of it, a one-time code, a number, an email, a link, a phone number, the text between two texts, or a regex pattern; it can keep looking and reload while it waits (for an emailed code).
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Scraper; What to do: Pull out one value into a variable; Look in: All the text on the page; Find: A code (a one-time password); Code length: `6`; Keep looking for up to: `90`; While looking, reload the page every: `15`; Save into variable: `otp`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| What to do | One choice |  | **Scrape rows (every scraper setting)**, Pull out one value into a variable |  |  |
+| Start from | One choice |  | The page open now, **These addresses** | What to do is Scrape rows (every scraper setting) |  |
+| Addresses | Text |  |  | Start from is These addresses | One per line; {1-20} stands for every number from 1 to 20. |
+| Save the rows into variable | Variable name |  | default **scraped** | What to do is Scrape rows (every scraper setting) | A list with a row (an object) for each item. A summary (rows, pages, files) goes in scrape. |
+| Look in | One choice |  | **All the text on the page**, One element, Some text or a variable, The page address | What to do is Pull out one value into a variable | The page's text includes the frames in it, where many webmail sites show the message. |
+| Element | Element | yes |  | Look in is One element |  |
+| From it, read | One choice |  | **Its text**, Its value (a field), An attribute, Its HTML | Look in is One element |  |
+| Attribute | Text | yes | e.g. `href` | From it, read is An attribute |  |
+| Text | Text | yes | e.g. `{{ email_body }}` | Look in is Some text or a variable |  |
+| Find | One choice |  | **All of it**, A code (a one-time password), A number, An email address, A web address, A phone number, The text between two pieces of text, A pattern (regular expression) | What to do is Pull out one value into a variable |  |
+| Code length | Text |  | e.g. `4-8` | Find is A code (a one-time password) | One number, like 6, or a range, like 4-8. Digits that are part of a date, a price or a phone number are left out. |
+| The code can have capital letters too (like A7K2Q9) | On/off |  |  | Find is A code (a one-time password) |  |
+| Written near the words | Text |  | e.g. `code, OTP, verification, PIN…` | Find is A code (a one-time password) | Comma separated. A code next to one of these comes first. Empty: the usual words, in several languages. |
+| After | Text | yes | e.g. `Your code is` | Find is The text between two pieces of text |  |
+| Up to | Text |  | e.g. `The end of the line` | Find is The text between two pieces of text |  |
+| Pattern | Text | yes | e.g. `Order (\d+)` | Find is A pattern (regular expression) | A regular expression. With a group in brackets, only the group is kept. |
+| If there are several | One choice |  | **Take the first**, Take the last, Take them all, as a list | What to do is Pull out one value into a variable | In reading order: in a mailbox, the first is usually the newest message. |
+| Keep looking for up to (seconds) | Seconds or a range (2-5) |  | e.g. `0` | What to do is Pull out one value into a variable | For something that comes a little later, like an email with a code: the page is read again every second until it shows. |
+| While looking, reload the page every (seconds) | Seconds or a range (2-5) |  | e.g. `Never` | Look in is All the text on the page / One element | For a mailbox that doesn't show new mail by itself. |
+| Save into variable | Variable name | yes | e.g. `code` | What to do is Pull out one value into a variable |  |
+| If it isn't found | One choice |  | **The step fails**, Leave the variable empty and go on | What to do is Pull out one value into a variable |  |
+
+### Variables and data (9)
+
+#### Set variable
+
+Sets a variable to a text, a number, or an expression such as `{{ count + 1 }}`. Saving into a new name makes a new variable.
+
+**Example:** Set variable; Variable: `report_name`; Value: `stock-{{ today() }}.csv`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Variable | Variable name | yes |  |  |  |
+| Value | Text |  |  |  | Text, a number, or an expression such as {{ count + 1 }}. |
+
+#### Increase or decrease
+
+Counts a number variable up or down by an amount (1 if empty). A variable that is still empty counts from 0.
+
+**Example:** Increase or decrease; Variable: `done`; Direction: Up; By: `1`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Variable | Variable name | yes |  |  |  |
+| Direction | One choice |  | **Up**, Down |  |  |
+| By | Number |  | e.g. `1` |  |  |
+
+#### Random number
+
+Makes a random number: in a range (From and To can both come up; set decimal places, 0 = whole number), or one of your own numbers with equal chances.
+
+**Example:** Random number; Save into variable: `qty`; Pick: A number in a range; From `1`; To `3`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Save into variable | Variable name | yes |  |  |  |
+| Pick | One choice |  | **A number in a range**, One of my numbers |  |  |
+| From | Number |  | e.g. `1` | Pick is A number in a range |  |
+| To | Number |  | e.g. `100` | Pick is A number in a range |  |
+| Decimal places | Number |  | e.g. `0` | Pick is A number in a range | 0 gives a whole number. From and To can both come up. |
+| Numbers | Text | yes | e.g. `5, 10, 25` | Pick is One of my numbers | Separated by commas or spaces; one is picked with equal chances. |
+
+#### Random text
+
+Makes a random string with a secure generator, for a password, a username or a code. Tick the kinds of characters to use (each ticked kind appears at least once, so it fits password rules), or give your own set of characters.
+
+**Example:** Random text; Save into variable: `ref`; Length: `10`; Use: Capital letters, Numbers
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Save into variable | Variable name | yes |  |  |  |
+| Length | Number |  | e.g. `12` |  |  |
+| Use | Several choices |  | Small letters a-z, Capital letters A-Z, Numbers 0-9, Special characters !@#$% |  | Leave all off for letters and numbers. Each kind ticked appears at least once, so it fits password rules. |
+| Only these characters | Text |  | e.g. `abc123` |  | Optional. When filled in, Use is ignored. |
+
+#### Create list
+
+Makes a list from your own items, one per line (empty lines are skipped; a line may use `{{ }}`). Read items as `{{ colors[0] }}` (first), `{{ colors[-1] }}` (last), `{{ len(colors) }}` (how many).
+
+**Example:** Create list; Variable: `colors`; Items: `red` / `green` / `blue` (one per line)
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Variable | Variable name | yes |  |  |  |
+| Items, one per line | Text |  | e.g. `red green blue` |  | Each line is one item; empty lines are skipped. A line may use {{ }}. |
+
+#### Add to list
+
+Adds an item to the end of a list variable.
+
+**Example:** Add to list; List: `failed`; Item: `{{ item.sku }}`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| List | Variable name | yes |  |  |  |
+| Item | Text |  |  |  |  |
+
+#### Remove from list
+
+Removes items equal to a value, or the item at a position (from 0), from a list.
+
+**Example:** Remove from list; List: `queue`; Remove: The item at position; Value: `0`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| List | Variable name | yes |  |  |  |
+| Remove | One choice |  | **Items equal to**, The item at position |  |  |
+| Value | Text | yes |  |  |  |
+
+#### Store value
+
+Remembers a value for this profile between runs: a counter, the last item handled, a date. Read it back with Recall value.
+
+**Example:** Store value; Name: `last_sync`; Value: `{{ now() }}`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Name | Text | yes |  |  |  |
+| Value | Text |  |  |  |  |
+
+#### Recall value
+
+Reads a value stored with Store value into a variable, with a default if nothing is stored yet.
+
+**Example:** Recall value; Name: `last_sync`; Save into variable: `since`; If nothing is stored yet: `never`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Name | Text | yes |  |  |  |
+| Save into variable | Variable name | yes |  |  |  |
+| If nothing is stored yet | Text |  |  |  |  |
+
+### Files (3)
+
+#### Read file
+
+Reads a file from this computer: the whole text, each line as a list item, a CSV (rows named by the header), or JSON.
+
+**Example:** Read file; File: `~/data/products.csv`; As: CSV; Save into variable: `products`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| File | File or folder | yes |  |  |  |
+| As | One choice |  | **The whole text**, Each line as a list item, CSV (rows with the header's names), JSON |  | With each line as an item, empty lines are skipped. The first item is {{ lines[0] }}, the second {{ lines[1] }}, the last {{ lines[-1] }}; {{ len(lines) }} is how many there are. Use your variable's name in place of lines. |
+| Save into variable | Variable name | yes |  |  |  |
+
+#### Write file
+
+Writes text, a CSV row, or JSON to a file, adding to the end or replacing it.
+
+**Example:** Write file; File: `~/reports/stock.csv`; As: A CSV row; Content: `{{ item.sku }},{{ price }}`; If the file exists: Add to the end
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| File | File or folder | yes |  |  |  |
+| As | One choice |  | **Text**, A CSV row, JSON |  |  |
+| Content | Text |  |  |  |  |
+| If the file exists | One choice |  | **Add to the end**, Replace it |  |  |
+
+#### File exists
+
+Saves true or false: does a file exist on this computer?
+
+**Example:** File exists; File: `~/data/skip.txt`; Save into variable: `has_skip`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| File | File or folder | yes |  |  |  |
+| Save into variable | Variable name | yes |  |  |  |
+
+### Web requests (1)
+
+#### HTTP request
+
+Sends a web request (GET, POST, PUT, PATCH, DELETE) with headers and a body, through this profile's proxy or your own connection. A JSON answer becomes an object you can read with dots (`{{ reply.data.id }}`).
+
+**Example:** HTTP request; Method: POST; Address: `https://hooks.example.com/stock`; Body: `{{ json_text(report) }}`; Send through: Your own connection; Save the response into: `reply`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Method | One choice |  | **GET**, POST, PUT, PATCH, DELETE |  |  |
+| Address | Text | yes |  |  |  |
+| Headers | Name and value pairs |  |  |  |  |
+| Body | Text |  |  |  |  |
+| Send through | One choice |  | **This profile's proxy**, Your own connection |  |  |
+| Save the status into | Variable name |  |  |  |  |
+| Save the response into | Variable name |  |  |  |  |
+
+### Site data (5)
+
+#### Get cookies
+
+Reads the cookies of this site (or only one by name) into a variable.
+
+**Example:** Get cookies; Only the cookie named: `session`; Save into variable: `sess`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Only the cookie named | Text |  |  |  |  |
+| Save into variable | Variable name | yes |  |  |  |
+
+#### Set cookie
+
+Sets a cookie for this site or another domain.
+
+**Example:** Set cookie; Name: `lang`; Value: `en`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Name | Text | yes |  |  |  |
+| Value | Text |  |  |  |  |
+| Domain (empty for this site) | Text |  |  |  |  |
+
+#### Delete cookies
+
+Deletes one cookie by name, or all of this site's cookies.
+
+**Example:** Delete cookies; Only the cookie named: (empty = all of this site)
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Only the cookie named (empty for all of this site) | Text |  |  |  |  |
+
+#### Get local storage
+
+Reads a key from the site's local storage.
+
+**Example:** Get local storage; Key: `cart`; Save into variable: `cart_json`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Key | Text | yes |  |  |  |
+| Save into variable | Variable name | yes |  |  |  |
+
+#### Set local storage
+
+Writes a key into the site's local storage.
+
+**Example:** Set local storage; Key: `seen_tour`; Value: `1`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Key | Text | yes |  |  |  |
+| Value | Text |  |  |  |  |
+
+### Conditions and loops (12)
+
+#### If
+
+Runs the steps in Then when its conditions are true; add Else if branches and an Else for the other cases. Conditions compare values, test an element, or test the page; several can be joined as All must be true or Any one is enough, and each can be turned around with not.
+
+Block with branches: Then, Else if, Else.
+
+**Example:** If; `{{ price }}` is less than `{{ limit }}` → Then … / Else …
+
+This action has no settings.
+
+#### If picture shows
+
+Runs Then when a picture shows in the window (or isn't showing), Else otherwise. The picture is looked for once, when the step is reached.
+
+Block with branches: Then, Else.
+
+**Example:** If picture shows; Picture: (Sign in button); Run Then when it: Shows
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Picture | Picture | yes |  |  | Looked for once, in what the window shows when the step is reached. |
+| Run Then when it | One choice |  | **Shows**, Isn't showing |  |  |
+
+#### Switch
+
+Compares one value with several Cases and runs the first one that matches; Otherwise runs when none matches.
+
+Block with branches: Case, Otherwise.
+
+**Example:** Switch on `{{ stock }}`; Case `In stock` … ; Case `Low` … ; Otherwise …
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Value | Text | yes |  |  |  |
+
+#### Loop
+
+Repeats the steps inside: a number of times; for each item in a list; for each element on the page; while a condition is true; until it is true; or for a set time. Put each item and its position into variables, pause between rounds, and cap the rounds. Inside, `{{ loop.index }}`, `{{ loop.round }}`, `{{ loop.first }}` and `{{ loop.last }}` are there.
+
+Block with branches: Do. The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Loop; Repeat: For each item in a list; List: `{{ products }}`; Put each item in: `item`; Pause between rounds: `1-3`; Stop after this many rounds: `200`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Repeat | One choice |  | **A number of times**, For each item in a list, For each element on the page, While a condition is true, Until a condition is true, For a set time |  |  |
+| Repeat for | Seconds or a range (2-5) | yes | e.g. `60 or 45-90` | Repeat is For a set time | Seconds. The round under way when the time is up is finished first. |
+| Times | Number | yes |  | Repeat is A number of times |  |
+| List | Text | yes | e.g. `{{ items }}` | Repeat is For each item in a list |  |
+| Element | Element | yes |  | Repeat is For each element on the page |  |
+| Condition | Condition | yes |  | Repeat is While a condition is true / Until a condition is true |  |
+| Put each item in | Variable name |  | e.g. `item` | Repeat is For each item in a list / For each element on the page |  |
+| Put the position in (optional) | Variable name |  |  |  |  |
+| Pause between rounds | Seconds or a range (2-5) |  | e.g. `1-3` |  |  |
+| Stop after this many rounds | Number |  |  |  |  |
+
+#### Break
+
+Leaves the loop it is in.
+
+**Example:** Break
+
+This action has no settings.
+
+#### Continue
+
+Skips the rest of this round and goes to the next round of the loop.
+
+**Example:** Continue
+
+This action has no settings.
+
+#### Sometimes
+
+Runs the steps inside only some of the time: 30 runs them about 3 times in 10.
+
+Block with branches: Do. The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Sometimes; How often (%): `30`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| How often (%) | Number |  | e.g. `50` |  | 30 runs the steps inside about 3 times in 10. |
+
+#### Do one of
+
+Runs one of its options, picked at random with equal chances, so runs don't all do the same thing. An empty option means nothing this time.
+
+Block with branches: Option. The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Do one of; Option 1: Hover over menu; Option 2: Scroll by 400; Option 3: (empty)
+
+This action has no settings.
+
+#### Group
+
+Puts steps together under a name, to fold them away and keep a long flow readable. It changes nothing about how they run.
+
+Block with branches: Steps. The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Group; Name: `Open the product page`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Name | Text |  | e.g. `Log in` |  |  |
+
+#### Block
+
+A named block of steps, like a function: it runs only when a Run block step calls it, from anywhere in the flow, as often as needed. It sees and changes the flow's variables; its inputs are variables only while it runs. A Return step ends it and hands values back.
+
+Block with branches: Steps. The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Block; Name: `Log in`; Inputs: `user, password`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Name | Text | yes | e.g. `Log in` |  |  |
+| Inputs | Text |  | e.g. `user, password` |  | Names of the values it takes, separated by commas. Inside the block each is a variable. |
+
+#### Run block
+
+Calls a Block of this flow by name, with its inputs, and saves what its Return hands back into variables.
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Run block; Block: `Log in`; Inputs: user = `{{ account }}`, password = `{{ secret }}`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Block | Block name | yes |  |  |  |
+| Inputs | Name and value pairs |  |  |  |  |
+| Outputs | Variable names |  |  |  | Values the block's Return step hands back, saved into variables. |
+
+#### Stop flow
+
+Ends the run here as a success or a failure, with a message.
+
+**Example:** Stop flow; End the run as: Success; Message: `Nothing new today`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| End the run as | One choice |  | **Success**, Failure |  |  |
+| Message | Text |  |  |  |  |
+
+### Errors and retries (3)
+
+#### Retry
+
+Tries the steps inside again when one fails, up to a number of attempts, waiting between attempts (the same wait, twice the last, or random around it). It can also retry until a condition is true. `{{ attempt }}` is the attempt number.
+
+Block with branches: Try these steps. The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Retry; Attempts: `3`; Wait between attempts: `2`; Each wait is: Twice the last
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Attempts | Number |  | e.g. `3` |  |  |
+| Wait between attempts | Seconds or a range (2-5) |  | e.g. `2` |  |  |
+| Each wait is | One choice |  | **The same**, Twice the last, Random around it |  |  |
+| Also retry until (optional) | Condition |  |  |  |  |
+
+#### Try
+
+Runs the steps in Try; if one fails, runs "If it fails" with the error in a variable (`{{ error.message }}`); "Always, at the end" runs either way.
+
+Block with branches: Try, If it fails, Always, at the end. The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Try; Put the error in: `error` → If it fails: Screenshot, Log `{{ error.message }}`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Put the error in | Variable name |  | e.g. `error` |  |  |
+
+#### Fail
+
+Makes the run (or the Try around it) fail with your message.
+
+**Example:** Fail; Message: `Price missing for {{ item.sku }}`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Message | Text | yes |  |  |  |
+
+### Custom and debug (7)
+
+#### Run flow
+
+Runs another saved flow as an action, in the same browser, with inputs, and saves its outputs into variables. Mark variables as Input and Output in that flow's Variables tab.
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Run flow; Flow: `Log in`; Inputs: email = `{{ account }}`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Flow | Flow | yes |  |  |  |
+| Inputs | Name and value pairs |  |  |  |  |
+| Outputs | Variable names |  |  |  |  |
+
+#### Return
+
+Ends this flow (or the Block it is in) and hands values back to whatever ran it.
+
+**Example:** Return; Outputs: total = `{{ len(rows) }}`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Outputs | Name and value pairs |  |  |  |  |
+
+#### Run JavaScript
+
+Runs your JavaScript in the page, apart from the page's own scripts so the page can't see it. Values you pass in are `args.name`; `return` a value to save it.
+
+**Example:** Run JavaScript; Code: `return document.querySelectorAll('.row').length`; Save the result into: `rows`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Code | Code | yes | e.g. `return document.title` |  |  |
+| Values to pass in (as args) | Name and value pairs |  |  |  |  |
+| Save the result into | Variable name |  |  |  |  |
+
+#### Pause for me
+
+Pauses the run and shows your note, so you can do something by hand (a CAPTCHA, a check). Press Resume on the run strip to go on.
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Pause for me; Note to yourself: `Solve the check, then Resume`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Note to yourself | Text |  | e.g. `Check the page, then resume` |  |  |
+
+#### Log message
+
+Writes a line to the run's log as information, a warning, or an error.
+
+**Example:** Log message; Message: `{{ item.sku }}: {{ price }}`; As: Information
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Message | Text | yes |  |  |  |
+| As | One choice |  | **Information**, Warning, Error |  |  |
+
+#### Comment
+
+A note in the step list. It does nothing when the flow runs.
+
+**Example:** Comment; Note: `Prices are read in the shop's own currency`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Note | Text |  |  |  |  |
+
+#### Breakpoint
+
+Pauses the run here, without a note, so you can look at the page and the variables while you build a flow; press Resume or Step to go on. It pauses every run, scheduled ones too, so remove it when you are done testing.
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Breakpoint
+
+This action has no settings.
+
+---
+
+## Part 11. Expressions
+
+Anything inside `{{ }}` is worked out when the step runs. You can use it in almost every field.
+
+- `{{ price }}`: a variable. `{{ item.sku }}`: a key of an object. `{{ rows[0] }}`, `{{ rows[-1] }}`: list items
+  (from 0; -1 is the last). `{{ text[0:10] }}`: a slice.
+- Arithmetic `+ - * / // %`. `+` adds numbers and joins text: `{{ "Order " + id }}`.
+- Comparisons `== != < <= > >=`, `and`, `or`, `not`, `in`; and `{{ "yes" if ok else "no" }}`.
+- Lists `[1, 2]` and objects `{"a": 1}`.
+- A field that is exactly one `{{ }}` keeps the value's type (`{{ rows }}` stays a list); mixed with text it
+  becomes text.
+
+**Built-in values**
+
+| Value | What it holds |
+|---|---|
+| `profile.name`, `profile.id`, `profile.tags`, `profile.notes` | The profile the flow runs in |
+| `run.id`, `run.started`, `run.index`, `run.of` | This run; `index`/`of` = this profile's place among the run's profiles (for sharing out work) |
+| `loop.index`, `loop.round`, `loop.first`, `loop.last` | The current loop round |
+| `attempt` | The attempt number inside a Retry (1, 2, 3…) |
+| `error.message`, `error.type`, `error.step` | Inside a Try's *If it fails* (the name you chose in *Put the error in*) |
+| `globals.<name>` | Values shared with every flow |
+| `true`, `false`, `null` | Constants |
+
+**Functions**
+
+| Kind | Functions |
+|---|---|
+| Text | `len(x)`, `lower(x)`, `upper(x)`, `title(x)`, `trim(x)`, `replace(x, a, b)`, `split(x, sep)`, `lines(x)`, `join(list, sep)`, `contains(x, y)`, `starts_with(x, y)`, `ends_with(x, y)`, `slice(x, start, end)`, `pad_left(x, n, ch)`, `pad_right(x, n, ch)`, `format("{} of {}", a, b)` |
+| Patterns | `regex_test(p, x)`, `regex_extract(p, x)`, `regex_extract_all(p, x)`, `regex_replace(p, x, r)` |
+| Numbers | `number(x)` (reads `1299.5`, `1,299.50`, `1,00,000`; take a currency sign off first with `regex_extract("[0-9][0-9.,]*", x)`), `int(x)`, `float(x)`, `round(x, n)`, `abs(x)`, `floor(x)`, `ceil(x)`, `min(…)`, `max(…)`, `sum(list)` |
+| Lists and objects | `first(list)`, `last(list)`, `sort(list, key, reverse)`, `reverse(x)`, `unique(list)`, `range(a, b)`, `index_of(x, y)`, `count(x, y)`, `keys(o)`, `values(o)`, `get(o, key, default)`, `has(o, key)` |
+| Checks and conversion | `is_empty(x)`, `default(x, d)`, `type_of(x)`, `text(x)`, `bool(x)`, `json_parse(x)`, `json_text(x, pretty)` |
+| Dates | `now()`, `now("%H:%M")`, `today()`, `timestamp()`, `format_date(d, fmt)`, `parse_date(x, fmt)`, `add_time(d, days, hours, minutes, seconds)`, `days_between(a, b)` |
+| Random | `random_int(a, b)`, `random_float(a, b)`, `random_choice(list)`, `shuffle(list)`, `uuid()` |
+| Web | `url_encode(x)`, `url_decode(x)`, `url_part(url, "host")` (scheme, host, port, path, query, hash, origin) |
+
+Examples: `{{ round(number(price_text) * 1.18, 2) }}`, `{{ format_date(add_time(now(), days=7), "%d %b") }}`,
+`{{ regex_extract("Order ([0-9]+)", page_text) }}`, `{{ default(item.qty, 1) }}`.
+
+---
+
+## Part 12. Keyboard shortcuts
+
+On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
+
+| Keys | Does |
+|---|---|
+| ⌘N | New Profile |
+| ⇧⌘N | New Flow |
+| ⌘S | Save the page you are on |
+| ⌘F | Find profiles (search) |
+| ⇧⌘L | Launch the open profile, or the ticked ones |
+| ⌘R | Run… (the open flow) |
+| ⇧⌘R | Step Through… |
+| ⌘Z / ⇧⌘Z | Undo / Redo in a flow |
+| ⌘C / ⌘V | Copy / paste steps (also into another flow) |
+| ⌘A | Select all steps |
+| ⌘D | Duplicate the selected step |
+| ⌘⌫ | Delete the selected steps |
+| Return / Esc | The default button / Cancel in any sheet |
+
+---
+
+## Part 13. Troubleshooting and FAQ
+
+| Problem | What to do |
+|---|---|
+| "All license keys are in use" | Each open CloakBrowser or Clearcote profile takes a key. Stop one, add keys in Settings → Licenses, or use AliasMode profiles (no key). |
+| A key shows *Invalid* | The server refused it (expired or wrong). Remove it and paste a valid one. |
+| *The browser didn't start: the proxy didn't connect* | Use **Test Proxy** on the Network tab; check the address format; for rotating proxies press **New Session**. SOCKS4 is not supported. |
+| A step says the element *wasn't found* | Open the page, use **Test** on the step; **Pick** it again; add another way; raise *Give up after*; add a **Wait for element** before it. |
+| A click does nothing | The element may be covered or still moving: add **Wait for element** *Stops moving* or *Can be used*; turn on *This opens a new page* if it navigates. |
+| A flow stops with a bot check / CAPTCHA | By design: Masq pauses and never solves it. Solve it in the browser, then **Resume**. |
+| A scheduled run didn't happen | Masq must be open at that time; the schedule must be on; the run before it may still have been going. |
+| Masq says it is already open | Only one Masq can use a data folder at a time. Close the other window. |
+| Recording doesn't work in a profile | AliasMode Firefox can't record; use a Chromium-based profile. |
+| Sync leaves a profile out | AliasMode Firefox can't be mirrored. |
+| macOS says the app can't be opened | System Settings → Privacy & Security → **Open Anyway** (see [INSTALL.md](../INSTALL.md)). |
+| Where is my data? | macOS `~/Library/Application Support/Masq`, Windows `%APPDATA%\Masq`, Linux `~/.local/share/Masq`. Each profile's folder is on its Data tab. |
+
+**What Masq never does**, by design: solve CAPTCHAs or bot checks, click ads, and (in warm-up and Browse like a
+person) sign in, fill in forms, buy, post or download. Automate only accounts and sites you are allowed to.

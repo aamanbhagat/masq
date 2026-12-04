@@ -1,0 +1,2400 @@
+# Masq kaise use karein: har feature, step by step
+
+> **Bhasha:** Hinglish · [English version](HOW_TO_USE.md)
+
+Ye guide Masq ko pehli baar kholne se lekar complex automations tak sab sikhati hai. Har part mein ek screenshot
+hai jisme **number wale orange boxes aur arrows** hain. Picture ke neeche wali list har number samjhati hai: woh
+kya hai, kaise use karna hai, aur use karne par kya hota hai.
+
+Screenshots Masq ke practice data se hain (profiles *Shop A*, *Shop B*, flow *Restock check*), isliye aapke naam
+alag honge. `shop.example.com` jaise addresses sirf example hain: apni sites daal dena.
+
+App ke buttons aur fields ke naam English mein hi likhe hain (**Save Changes**, **New Profile**), kyunki app mein
+wahi dikhte hain.
+
+**Ye guide kaise padhein**
+
+| Agar aapko… | Padho |
+|---|---|
+| Masq install karke pehla browser kholna hai | Part 1 aur Part 2 (Level 0) |
+| Proxies ke saath bahut saare profiles chalane hain, warm-up karna hai, ek browser ko doosron mein mirror karna hai | Part 3 se 6 (Level 1) |
+| Bina code likhe website automate karni hai | Part 7, phir Part 9 ke Lesson 1 se 4 (Level 2) |
+| Mazboot, reusable, scheduled automations banani hain | Part 8 aur 9, Lesson 5 se 8 (Level 3) |
+| Lagbhag har action ek hi complex automation mein saath kaam karte dekhna hai | Lesson 9 (Level 4) |
+| Ek action aur uski har setting dekhni hai | Part 10, action reference |
+
+## Contents
+
+- [Part 1. Shuruaat (Level 0)](#part-1-shuruaat-level-0)
+- [Part 2. Profiles](#part-2-profiles)
+- [Part 3. Profile settings, har tab](#part-3-profile-settings-har-tab)
+- [Part 4. Warm-up](#part-4-warm-up)
+- [Part 5. Synchronizer (ek browser ko doosron mein mirror karna)](#part-5-synchronizer)
+- [Part 6. Settings: licenses, browsers, automation API](#part-6-settings)
+- [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation)
+- [Part 8. Scrapers](#part-8-scrapers)
+- [Part 9. Lessons, beginner se advanced tak](#part-9-lessons-beginner-se-advanced-tak)
+- [Part 10. Action reference: saare 87 actions aur har setting](#part-10-action-reference)
+- [Part 11. Expressions: `{{ }}`, functions aur built-in values](#part-11-expressions)
+- [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
+- [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
+
+---
+
+## Part 1. Shuruaat (Level 0)
+
+### 1.1 Paanch shabd jo aapko pata hone chahiye
+
+| Shabd | Matlab |
+|---|---|
+| **Profile** | Ek alag browser identity: apni cookies, history, logins, proxy aur fingerprint. Website ko do profiles do alag computers jaise dikhte hain. |
+| **Engine** | Profile jis browser par chalta hai: **CloakBrowser**, **Clearcote** (dono ko license key chahiye), **AliasMode Chromium** ya **AliasMode Firefox** (free, key nahi chahiye). |
+| **Fingerprint seed** | Ek number jo decide karta hai ki profile ka browser sites ko kaisa dikhe (screen, graphics, fonts waghera). Same seed = hamesha same fingerprint. Naya seed = alag browser. |
+| **Proxy** | Woh internet connection jisse profile ka traffic jaata hai, jaise `socks5://user:pass@host:1080`. Khaali = aapka apna connection. |
+| **Flow** | Ek automation: steps ki list (Go to, Click, Type, Loop…) jo Masq ek ya kai profiles mein chalata hai, insaan jaise mouse aur typing ke saath. |
+
+### 1.2 Install aur pehli baar kholna
+
+Apne system ke liye Masq waise install karo jaise [INSTALL.md](../INSTALL.md) mein likha hai (macOS `.dmg`,
+Windows `.exe`/`.msi`, Linux `.AppImage`/`.deb`/`.rpm`). Pehli baar khulne par Masq woh browsers download karta
+hai jo woh use kar sakta hai.
+
+![Pehli baar: Masq browsers download karta hai](images/01-first-setup.png)
+
+1. **Kya download ho raha hai.** Free AliasMode browsers hamesha download hote hain. CloakBrowser aur Clearcote
+   tab download hote hain jab aap Settings mein unki key save kar do.
+2. **Progress.** Kitna percent hua aur kitne MB. 300 MB se 1 GB tak lag sakta hai. Har browser sirf ek baar
+   download hota hai; beech mein band kiya to agli baar wahin se continue hota hai. Download fail ho to screen
+   par **Try Again** ya **Continue Without** milta hai (jo browsers download ho gaye woh phir bhi chalenge).
+
+Har baar start hone par Masq khud naye browser builds check karta hai, har download ko uske published SHA-256 se
+verify karta hai, aur pichhla build bhi rakhta hai.
+
+### 1.3 Main window ka tour
+
+![Main window](images/02-profiles.png)
+
+1. **All profiles.** Saare profiles ki list. Iske neeche: **Running** (abhi khule browsers), **Warming up**
+   (jin profiles ka warm-up plan chal raha hai) aur **Ungrouped**. Right side ka number batata hai kitne hain.
+2. **Groups.** Profiles ke apne folders, jaise *Shops* ya *Clients*. **+** se naya group banta hai; group par
+   hover karke pencil dabao: naam badlo, colour badlo ya delete karo.
+3. **Automations.** **Flows** (automations) aur **Scrapers** (data collect karna).
+4. **Search.** Naam, proxy, tag ya note se profiles dhoondhta hai, type karte hi (shortcut ⌘F / Ctrl+F).
+5. **Stop All.** Har khula browser band karta hai. Number batata hai kitne khule hain.
+6. **New Profile.** Default settings ke saath profile banata hai aur uska Identity tab khol deta hai (⌘N /
+   Ctrl+N). Saath wale arrow mein banane ke aur tareeke hain (Figure 03).
+7. **Status.** *Ready* (band), *Starting* (kya kar raha hai woh bhi, jaise "Checking the proxy…"), *Running*,
+   ya *Failed* (hover karke wajah padho). Flame ka matlab warm-up plan chal raha hai.
+8. **Launch / Stop / Retry.** Profile ka browser kholta hai, band karta hai, ya fail hone ke baad dobara try
+   karta hai.
+9. **More (…).** Is ek profile ke saath jo bhi kar sakte ho (Figure 04).
+10. **License keys.** Abhi kitni CloakBrowser keys free hain, aur browser versions. Har khula CloakBrowser
+    profile ek key leta hai.
+11. **Settings.** Licenses, browsers aur automation API (Part 6).
+12. **Appearance.** Click karke light, dark, ya system ke hisaab se badlo.
+
+Column title (**Name**, **Last launched**) par click karo to us hisaab se sort hota hai; dobara click = ulta.
+
+---
+
+## Part 2. Profiles
+
+### 2.1 Profiles banana
+
+**Ek profile:** **New Profile** dabao. Masq use *Profile 1* (ya agla free number) naam deta hai, jis group ko
+aap dekh rahe ho usi mein daalta hai, aur uski settings khol deta hai. Jo badalna hai badlo aur **Save Changes**
+dabao.
+
+**Banane ke aur tareeke:** New Profile ke saath wala arrow dabao.
+
+![New Profile menu](images/03-new-profile-menu.png)
+
+1. **New Profile**: ek profile, upar jaisa.
+2. **Create Several…**: ek saath kai profiles (neeche).
+3. **New Group…**: naam aur colour wala ek folder.
+
+![Kai profiles ek saath banana](images/06-create-several.png)
+
+1. **Name.** Har naam ki shuruaat: *Profile* se *Profile 1*, *Profile 2* waghera bante hain.
+2. **How many.** Kitne profiles banane hain.
+3. **Group.** Kahan jayenge.
+4. **Proxies (optional).** Ek line mein ek proxy. List paste karoge to **How many** lines ki ginti ke barabar ho
+   jaata hai: pehle profile ko pehla proxy, doosre ko doosra, aise hi.
+5. **Create N Profiles.** Har naye profile ko apna random fingerprint seed milta hai, isliye koi do ek jaise
+   nahi dikhte.
+
+### 2.2 Ek profile ka menu
+
+![Profile ka More menu](images/04-row-menu.png)
+
+1. Row ke **…** menu mein hai: **Open Settings**, **Launch**, **Stop**, **Warm Up…** (Part 4),
+   **Synchronize…** (Part 5), **Change Proxy…**, **Change Session ID** (proxy username ke session wale hisse,
+   jaise `sessid-0123`, ko nayi value deta hai taaki proxy nayi IP de; proxy mein session part na ho to grey
+   rehta hai), **Change Seed…** (naya fingerprint: sites ko alag browser dikhega), **Clear Data…**, **Move to
+   Group**, **Clone** (same settings, naya seed, khaali browser data) aur **Delete…** (browser data Trash/Recycle
+   Bin mein jaata hai, isliye wapas laa sakte ho).
+
+### 2.3 Ek saath kai profiles par kaam
+
+Rows ke left wale boxes tick karo. Neeche ek bar aata hai jisme sab par ek saath kaam kar sakte ho.
+
+![Kai profiles tick kiye hue](images/05-profiles-selected.png)
+
+1. **Select all / none.** Jo list dikh rahi hai uske saare profiles tick karta hai (pehle search ya group se
+   list chhoti kar lo).
+2. **Ek row ka tick box.**
+3. **Kitne tick hain.** Bar ke end ka **×** ticks hata deta hai.
+4. **Launch / Stop** sab ko. Masq utne kholta hai jitni license keys allow karein aur baaki ke baare mein batata
+   hai (Figure 17, mark 5).
+5. **Warm Up**: har profile ka apna warm-up plan (Part 4).
+6. **Synchronize**: ek ko doosron mein mirror karna (Part 5).
+7. **Clear Data**: har ek se kya hatana hai chuno (Figure 18).
+8. **Proxy**: har ek ko proxy do. Kai profiles tick hon to ek line mein ek address paste karo; woh usi order mein
+   milte hain jo sheet dikhati hai.
+9. **Change Seed**: har ek ko naya fingerprint. Masq pehle poochhta hai.
+10. **Delete**: pehle poochhta hai; browser data Trash mein jaata hai.
+
+Bar par ye bhi hain: **Move** (group mein) aur **Change Session** (har ek ka naya proxy session).
+
+![Proxy badalna](images/19-proxy-sheet.png)
+
+1. **Proxy address.** `socks5://user:pass@host:port` ya `http://user:pass@host:port`. Bina proxy ke chalana ho to
+   khaali chhodo.
+2. **Change Proxy.** Save karta hai. Khula browser ise agli launch se use karega.
+
+![History aur data saaf karna](images/18-clear-data.png)
+
+1. **Browsing history**: dekhe gaye pages, type kiye addresses, shortcuts, site icons.
+2. **Cookies and site data**: sites se sign out ho jaate ho (local storage, IndexedDB aur service workers bhi).
+   Aur switches: cached images aur files, passwords aur autofill, saved tabs aur preview.
+3. **Reset everything**: saara browser data delete, jaise profile naya ho. Seed, proxy aur settings rehti hain.
+4. **Review…**: kya hatega dikhata hai aur confirm maangta hai. Usse pehle kuch nahi hatta.
+
+---
+
+## Part 3. Profile settings, har tab
+
+Profile ka naam (ya menu mein **Open Settings**) click karo.
+
+**Masq khud kabhi save nahi karta.** Har badlav draft mein rehta hai jab tak aap **Save Changes** (⌘S / Ctrl+S)
+na dabao. **Revert** badlav hata deta hai. Bina save kiye page chhodoge ya window band karoge to Masq pehle
+poochhta hai. Khula profile saved changes agli launch par use karta hai.
+
+### 3.1 Identity
+
+![Identity tab](images/07-profile-identity.png)
+
+1. **Profiles.** Wapas list par.
+2. **Tabs.** Identity, Network, Hardware, Behavior, Compatibility, Extensions, Warm-up, Data. Tab par dot = us
+   tab mein unsaved changes hain.
+3. **Browser.** Engine. CloakBrowser aur Clearcote ko key chahiye (har khula profile ek leta hai); AliasMode
+   Chromium aur Firefox free hain. Card batata hai installed hai ya download kitna bada hai.
+4. **New Seed.** Naya fingerprint seed chunta hai. Ye tabhi karo jab chahte ho ki sites ko *alag* browser dikhe:
+   purane fingerprint se jude logins dobara verify maang sakte hain. Seed khud type bhi kar sakte ho.
+5. **Group.** Profile kis folder mein hai.
+6. **Tags.** Chhote coloured labels (*Warmed*, *VIP*). Colour chuno, tag likho, **Add** dabao. Search tags
+   dhoondhta hai, aur flows inhe `{{ profile.tags }}` se padh sakte hain.
+7. **Notes.** Apne liye kuch bhi likho; search ise bhi dhoondhta hai, flows `{{ profile.notes }}` se padhte hain.
+8. **What sites see.** Identity ka summary: browser, network, time zone, language, screen, graphics, seed.
+9. **Automation endpoint.** Jab profile API on ke saath chal raha ho (Part 6), ye Playwright ya Puppeteer ke liye
+   uska CDP address hai. Copy button clipboard par daal deta hai.
+10. **Launch / Stop** (unsaved changes hon to **Save and Launch**).
+
+### 3.2 Network
+
+![Network tab](images/08-profile-network.png)
+
+1. **Pichhli launch kyun fail hui**, **Save and Try Again** ke saath.
+2. **Proxy address.** Upar wale formats.
+3. **New Session.** Nayi IP ke liye proxy username ka session part badalta hai (jo providers ise use karte hain).
+4. **Test Proxy.** Proxy se connect karke exit IP aur location dikhata hai.
+5. **Match the exit IP.** On: time zone aur language wahan ke hisaab se jahan proxy exit hota hai (ya bina proxy
+   aapki IP). Sites inhe aapki IP se compare karti hain, isliye bina wajah off mat karo.
+6. **Time zone aur Language.** Match the exit IP off ho to khud likho (`Asia/Kolkata`, `en-IN`).
+7. **Unsaved changes** counter, 8. **Revert**, 9. **Save Changes**, 10. **Save and Launch**.
+
+### 3.3 Hardware
+
+![Hardware tab](images/09-profile-hardware.png)
+
+1. **Screen resolution.** Sites ko dikhne wala monitor size. Window khud kisi bhi size ki ho sakti hai. AliasMode
+   Firefox sirf woh sizes deta hai jo uske data mein real devices mein hain; Clearcote mein seed screen decide
+   karta hai.
+2. **GPU.** *Matched to seed* safe hai. *Custom* mein graphics card khud likh sakte ho.
+3. **WebGL vendor aur renderer.** Sirf Custom mein. Is computer se match na karne wala card pakda ja sakta hai,
+   isliye tabhi use karo jab pata ho ki zaroorat hai.
+
+### 3.4 Behavior
+
+![Behavior tab](images/10-profile-behavior.png)
+
+1. **Human-like input.** Automated mouse movement, typing aur scrolling ko natural timing aur curves milte hain.
+2. **Pace.** *Normal* ya *Careful, slower*.
+3. **Open when Masq starts.** Har baar Masq khulne par ye profile launch hota hai.
+4. **Restore tabs from last time.** Profile pichhli baar band hote waqt jo tabs khule the woh wapas kholta hai.
+5. **Keep a preview screenshot.** Khula ho tab har 30 second page ki picture leta hai.
+6. **Start pages.** Restore karne ko tabs na hon to launch par ye khulte hain. 7. **Add Page** ek jodta hai.
+
+### 3.5 Compatibility
+
+![Compatibility tab](images/11-profile-compatibility.png)
+
+1. **Allow third-party cookies.** Kai sign-in, single sign-on aur verification flows ko chahiye.
+2. **Transparent proxy connection.** Proxy ke nishaan chhupane wala mazboot mode. Username-password wala `http://`
+   proxy chahiye.
+3. **Portable cookies.** Logins is profile ke saath doosre computer par ja sakte hain. Sirf on hone ke baad save
+   hui cookies portable hoti hain, isliye sign in se pehle on karo.
+4. **Default search engine.** Browser ki apni settings mein kiya choice jeet-ta hai.
+
+### 3.6 Extensions
+
+![Extensions tab](images/12-profile-extensions.png)
+
+1. **Extensions.** Unpacked Chrome extensions ke folders, har launch par load. Path likho aur **Add Path**, ya
+2. **Choose Folder…**.
+3. **Launch arguments.** Extra Chromium switches jaise `--disable-features=Translate`. Advanced use ke liye; galat
+   switch se browser start nahi hoga.
+
+### 3.7 Warm-up tab
+
+Part 4 dekho.
+
+### 3.8 Data
+
+![Data tab](images/14-profile-data.png)
+
+1. **Clear…**: is profile ke liye Clear history and data sheet.
+2. **Import…** cookies: JSON (Playwright ya EditThisCookie format) ya Netscape `cookies.txt`.
+3. **Export…** cookies, same formats mein.
+4. **Data folder.** Is profile ka browser data kahan hai; button path copy karta hai.
+5. **Clone**: saved settings ki copy, naye seed aur khaali browser data ke saath.
+6. **Delete…**: browser data Trash mein jaata hai, isliye wapas laa sakte ho.
+
+---
+
+## Part 4. Warm-up
+
+Naye profile ki koi history nahi hoti, jo kuch sites ko ajeeb lagti hai. **Warm-up** kuch dinon tak insaan ki
+tarah browse karta hai, profile ke apne local time mein, taaki profile ki normal history ban jaye.
+
+**Shuru karna:** profiles tick karo aur **Warm Up** dabao (ya profile ka menu → **Warm Up…**).
+
+![Warm-up shuru karna](images/15-warmup-sheet.png)
+
+1. **Length.** 3, 5 ya 7 din. Sessions profile ke local time mein hote hain, din mein 1 se 3, beech mein kabhi
+   chhutti.
+2. **Sites to visit (optional).** Din 3 se warm-up in sites par bhi jaata hai (logged out), jaise woh platform
+   jis par aap profile use karoge. Address likho aur **Add Site**.
+3. **Start Warm-ups.** Har profile ka apna schedule. License key sirf session chalte waqt use hoti hai.
+
+Warm-up kya karta hai: local trending topics search karta hai, natural speed se articles padhta hai, kuch videos
+dekhta hai aur pehle dekhi sites par wapas jaata hai. **Ye kabhi nahi karta:** CAPTCHA ya bot check solve karna
+(woh site chhod deta hai), ads click karna, log in, sign up, form bharna ya kuch kharidna.
+
+Profile ke Warm-up tab par **dekhte raho**:
+
+![Warm-up tab](images/13-profile-warmup.png)
+
+1. **Progress.** Din aur sessions, profile ka time zone, language aur exit IP, aur agla session kab hai (unke aur
+   aapke time mein).
+2. **Run Next Now.** Agla session abhi shuru.
+3. **Pause** plan (baad mein resume karo), 4. **Stop**.
+5. **Schedule.** Har session: din, profile ke zone mein time, length, aur Done, Planned ya Skipped (wajah ke
+   saath, jaise "Masq was closed").
+6. **Activity.** Kya kiya, sabse naya pehle: searches, visits, reads.
+7. Jis site par bot check aaya woh **skip** hui, solve kabhi nahi.
+
+Sessions ke liye Masq khula hona chahiye. Sidebar ki **Warming up** list mein plan wale saare profiles dikhte hain.
+
+---
+
+## Part 5. Synchronizer
+
+Synchronizer ek browser (**main window**) mein aap jo karte ho woh usi pal doosre profiles ke browsers mein
+dohraata hai: clicks, typing, scrolling, tabs aur addresses. Kai profiles mein ek hi manual kaam ke liye use karo.
+
+**Shuru:** profiles tick karo aur **Synchronize** dabao.
+
+![Main window chunna](images/16-sync-sheet.png)
+
+1. **You act here.** Main window: woh profile jise aap khud chalaoge.
+2. **Opens, follows.** Baaki band hon to khulte hain aur aapki copy karte hain.
+3. Jo profile Masq aise control nahi kar sakta (AliasMode Firefox) woh bahar rehta hai, sheet batati hai.
+4. **Start Sync.** Har follower window main window ke size ki ho jaati hai.
+
+![Sync chal raha hai](images/17-sync-running.png)
+
+1. **Mirroring** bar: kaun lead kar raha hai aur kitne follow.
+2. **Follower chips.** Click karke sirf us follower ko pause ya resume karo.
+3. **Match Main Window.** Follower bhatak gaye hon to har follower mein main window jaise tabs aur pages khol deta
+   hai.
+4. **Stop Sync.** Mirroring rokta hai; har browser khula rehta hai.
+5. Sab na khul paaye to notice (yahan saari license keys use mein thi).
+
+Ek hi site par ek hi pal mein ek jaise actions se site profiles ko aapas mein jod sakti hai, isliye sync woh kaam
+ke liye use karo jahan isse fark nahi padta.
+
+---
+
+## Part 6. Settings
+
+Settings main window ka ek page hai (sidebar, neeche). Baaki sab ki tarah ye bhi **Save Changes** ka wait karta hai.
+
+### 6.1 Licenses
+
+![Settings, Licenses](images/20-settings-licenses.png)
+
+1. **Tabs:** Licenses, Browsers, Automation API.
+2. **Ek CloakBrowser key.** Har khula CloakBrowser profile ek key leta hai, to 3 keys = ek saath 3 tak.
+3. **Uska plan**, ya *Invalid* jab server use mana kar de (tab woh key skip hoti hai).
+4. **Kya kar rahi hai**: *In use by Shop A*, *Available* ya *Skipped*. **⊖** key hatata hai.
+5. **Paste another key** yahan (aankh wala button likha hua dikhata/chhupata hai), phir
+6. **Add**.
+7. **Clearcote keys.** Free key = ek seat, Pro mein plan ka number. Key doosre computer par busy ho to agli use
+   hoti hai.
+8. **Save Changes.** Nayi key save hone ke baad Masq woh browser download karta hai agar pehle se nahi hai.
+
+AliasMode profiles ko koi key nahi chahiye.
+
+### 6.2 Browsers
+
+![Settings, Browsers](images/21-settings-browsers.png)
+
+1. **Ready**: ye engine installed hai (version ke saath).
+2. **Download**: agli start ka wait kiye bina abhi lo.
+3. CloakBrowser ka **Release channel**: *Stable*, ya pehle naye builds ke liye *Preview*.
+4. **Python interpreter.** Sirf un development builds ke liye jo bundled runner ke bina chalte hain.
+
+### 6.3 Automation API
+
+Apne scripts se profiles start/stop karo aur flows chalao, phir browsers ko Playwright ya Puppeteer se chalao.
+
+![Settings, Automation API](images/22-settings-api.png)
+
+1. **Turn on the local API.** Sirf `127.0.0.1` (isi computer) par sunta hai. On hone ke dauran start hue profiles
+   CDP endpoint dete hain.
+2. **Port.** Default 18200.
+3. **Access token.** Har request ko `Authorization: Bearer <token>` chahiye. Copy button se copy karo; gol arrow
+   naya token banata hai (purane scripts phir kaam nahi karenge).
+4. **Example** commands.
+
+| Request | Kya karta hai |
+|---|---|
+| `GET /v1/profiles` | Profiles ki list. |
+| `GET /v1/profiles/{id}` | Ek profile. |
+| `POST /v1/profiles/{id}/start` | Launch karta hai; jawab mein `cdp_ws` (AliasMode Firefox ka CDP endpoint nahi hota; usme Masq flows chalao). |
+| `POST /v1/profiles/{id}/stop` | Band karta hai. |
+| `GET /v1/flows` | Flows ki list. |
+| `POST /v1/flows/{id}/run` | Saved flow chalata hai. Body: `{"profile_ids": [...], "vars": {...}, "rows": {"<profile id>": {...}}, "concurrency": 2, "keep_open": false}`. Jawab `{"run_id": "..."}`. |
+| `GET /v1/runs/{id}` | Run ki halat, har profile ki, outputs ke saath. |
+| `POST /v1/runs/{id}/stop` | Run rokta hai. |
+
+```sh
+TOKEN=...            # Settings → Automation API se
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles
+curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles/<id>/start
+# → {"cdp_ws": "ws://127.0.0.1:…/devtools/browser/…", ...}
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"profile_ids": ["<id>"], "vars": {"limit": 40}}' \
+     http://127.0.0.1:18200/v1/flows/<flow id>/run
+```
+
+```python
+# Start kiye profile ko Playwright se chalana
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    browser = p.chromium.connect_over_cdp(cdp_ws)     # /start se mila cdp_ws
+    page = browser.contexts[0].pages[0]
+    page.goto("https://example.com")
+```
+
+---
+
+## Part 7. Flows: bina code ke automation
+
+Flow steps ki ek list hai. Ise palette se actions chun ke banao, browser mein jo karte ho use **record** karke
+banao, ya dono. Phir ek ya kai profiles mein chalao, testing ke liye step by step, schedule par, ya API se. Har
+run mein mouse, typing aur scrolling insaan jaise hote hain.
+
+### 7.1 Flows list
+
+![Flows](images/23-flows.png)
+
+1. **Import…**: Masq se export ki gayi file se flows (ya scrapers) jodo. Jo flows ye bulata hai woh bhi saath
+   aate hain.
+2. **New Flow** (⇧⌘N / Shift+Ctrl+N).
+3. **Run**: bina khole chalao (Figure 29).
+4. **Open**: editor.
+5. **Used as an action**: jab doosra flow ise chalaye (Run flow) to iske kitne inputs aur outputs hain.
+6. **More (…)**: Run…, Duplicate, Export…, Delete Flow…. Export secret variables ki values nahi le jaata.
+
+### 7.2 Flow editor
+
+![Flow editor](images/24-flow-editor.png)
+
+1. **Flows**: wapas list par.
+2. **Tabs**: **Steps**, **Variables** (7.8), **Data** (har profile ki values, 7.9), **Schedule** (7.10),
+   **Runs** (history, 7.11).
+3. **Record**: browser mein kaam karo aur steps pao (7.7).
+4. **Step Through**: ek profile mein chalao, har step ke baad rukta hai (⇧⌘R / Shift+Ctrl+R).
+5. **Run**: profiles chuno aur chalao (⌘R / Ctrl+R).
+6. **Run strip**: abhi chal raha run, har profile ki ek chip (Figure 28).
+7. **Find an action**: palette filter karne ke liye likho (*click*, *wait*, *loop*…).
+8. **Action groups**: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, Variables and data, Files,
+   Web requests, Site data, Conditions and loops, Errors and retries, Custom and debug. **Action par click** karo
+   to selected step ke baad judta hai, ya jahan chahiye wahan **drag** karo.
+9. **Ek step.** Click karke select karo aur right side mein edit karo. Drag karke hilao. Left ka number stop point
+   lagata hai (7.6).
+10. **Ek block** (Loop, If, Try…): andar ke steps khiske hue (indented). Arrow se fold hota hai.
+11. **Branch label** (Else, If it fails…). **×** woh branch hatata hai.
+12. **+ Else if** (ya **+ Else**, **+ Case**, **+ Option**): branch jodta hai.
+13. **End loop** (End if, End try…): block yahan khatam hota hai.
+
+**Step par right-click** karo: Run from Here, Skip This Step (step rehta hai, grey, chalta nahi; *Turn This Step
+On* wapas laata hai), Stop Runs After This Step, Duplicate (⌘D), Remove Block Keep Steps, Delete (⌘⌫).
+
+**Kai steps select** karo Shift-click ya ⌘/Ctrl-click se: ek bar aata hai **Put them in a** Loop / If / Retry /
+Try / Group, ya Delete (Figure 28, marks 6 aur 7). ⌘C / ⌘V steps copy-paste (doosre flow mein bhi), ⌘Z / ⇧⌘Z undo
+aur redo.
+
+### 7.3 Step set karna
+
+Step select karo; uski settings right side ke **Step** tab mein khulti hain.
+
+![Step ki settings](images/25-step-inspector.png)
+
+1. **Step tab** (**Actions** tab palette hai).
+2. **Element kaise dhoondhein.** Ek tareeka (way) chuno: **Text** (dikhne wala text), **Label** (field ka label),
+   **Role and name** (*button* + *Sign in*), **Placeholder** (field mein grey hint), **Test ID**
+   (`data-testid`), **CSS selector** ya **XPath**.
+3. Us way ki **value** (yahan placeholder *Search*).
+4. Element ke tools:
+   - **Pick in Shop A**: us profile ke khule browser mein element par click karo, Masq ways bhar deta hai.
+   - **Test in Shop A**: khule page mein use waise hi dhoondhta hai jaise run karega, wahan scroll karta hai aur
+     6 second outline dikhata hai.
+   - **Add another way**: backups. Ways order mein try hote hain; jo pehle element dhoondh le woh jeeta.
+   - **Add a Picture**: aakhri backup ke roop mein element ki picture (7.12).
+   - **It's inside a frame**: iframe ke andar ke elements ke liye.
+   - **Use a variable**: element ek variable se aata hai, jaise loop ka har element (`{{ row }}`).
+5. **What to call it in the list** (optional): step list ke liye padhne layak naam.
+6. **{ }**: field mein variable daalta hai (`{{ name }}`).
+7. aur 8. Action ki apni settings (yahan *Clear the field first* aur *No typing mistakes*). Part 10 mein har action
+   ki settings hain.
+9. **Timing, errors and notes** (neeche).
+10. **Run from Here**: isi step se shuru hone wala run.
+11. aur 12. **Unsaved changes**, **Save Changes** (⌘S). Flows bhi khud save nahi hote.
+
+### 7.4 Timing, errors and notes (har step mein)
+
+![Timing, errors and notes](images/26-step-timing.png)
+
+1. **Give up after**: poore step ke seconds. Khaali = flow ki setting (Variables tab → How it runs).
+2. **If this step fails**: *Do what the flow does*, *Stop the flow*, *Carry on with the next step*, ya *Try
+   again* (attempts, tries ke beech seconds, aur wait same rahe, double ho ya random ho).
+3. **Pause before** aur 4. **Pause after**: step ke aas paas aaraam, seconds ya range (`1-3`).
+5. **Note**: list mein step ke saath dikhta hai.
+
+### 7.5 Conditions (If, Wait for condition, Loop while/until, Retry until)
+
+![Ek condition](images/27-condition.png)
+
+1. **Kya test karna hai**: *A value*, *An element* (exists, doesn't exist, is visible, is hidden, can be used, is
+   checked, has text), *The page* (address contains, address matches pattern, page shows text, page doesn't show
+   text) ya *Expression* (kuch bhi jo true/false ho, jaise `{{ len(items) > 3 }}`).
+2. Values ke liye **comparison**: equals, doesn't equal, is greater than, is at least, is less than, is at most,
+   contains, doesn't contain, starts with, ends with, matches pattern, is one of (comma list), is empty, isn't
+   empty, is true, is false.
+3. **not**: test ulta kar deta hai.
+4. **Dono values** (yahan `{{ price }}` aur `{{ limit }}`).
+5. **Add a Condition**: kai conditions, *All must be true* ya *Any one is enough* se judi.
+6. **Remove Block, Keep Steps**: If hata deta hai par andar ke steps rehte hain.
+
+### 7.6 Flow chalana, dekhna aur debug karna
+
+![Run sheet](images/29-run-sheet.png)
+
+1. Kin **Profiles** mein chalana hai. Har ek flow apne browser mein chalata hai, Data tab ki apni row ke saath.
+2. **Select All**.
+3. **Khula** profile apne browser ke naye tab mein chalta hai; band wala launch hota hai.
+4. **Leave the browser open afterwards** (ek profile ke saath), taaki dekh sako kahan khatam hua. Jo browser pehle
+   se khula tha woh hamesha khula rehta hai.
+
+Kai profiles hon to sheet mein **At the same time** bhi hai: ek saath kitne chalein (baaki apni baari ka wait
+karte hain). Kam ek saath = computer par halka aur kam ek jaisa dikhta hai.
+
+![Run ko follow karna](images/28-flow-running.png)
+
+1. **Profile chips.** Click karke us profile ko follow karo: steps par uske marks (✓ hua, ✕ fail, spinner abhi),
+   neeche ka log aur variables usi ke.
+2. **Pause**: abhi wala step khatam hone par rukta hai ("Pausing after this step…"). Phir **Resume**, ya **Step**
+   (ek step chalao, phir ruko).
+3. **Stop**.
+4. **Problem notice**: Masq chalane se pehle flow check karta hai (khaali text, missing element, set hone se pehle
+   use hua variable) aur
+5. **Show Step**/**Show the step** us step par le jaata hai.
+6. aur 7. **Kai steps selected**: Loop, If, Retry, Try ya Group mein daalo, ya delete karo.
+8. **Log**: har step ka result aur aapke Log messages, retries ke saath ("wasn't found. Trying again.").
+9. **Variables**: abhi unki values. Secret values kabhi nahi dikhti.
+
+**Stop points.** Step ka **number** click karo: woh laal pill ban jaata hai, aur har run us step ke baad khatam
+hota hai (scheduled bhi), banate waqt kaam ka. **Remove All** sab hata deta hai.
+
+![Stop point aur jagah par click](images/37-stop-point.png)
+
+1. Notice: *Runs end after step 2*. 2. **Remove All**. 3. Step ka number **stop point** ke roop mein.
+4. Element ki jagah **A place in the window** par click.
+5. **From the left / From the top** pixels mein, address bar ke neeche page area ke top-left se.
+6. Browser mein jagah kaise chunein: **Hover + keys** (wahan pointer rakho aur ⌘ Command aur ⇧ Shift saath dabao;
+   page par kuch press nahi hota) ya **Hover + click** (click pakad liya jaata hai, page tak nahi jaata).
+7. **Choose in Shop A** us profile ke khule browser mein chunna shuru karta hai.
+
+Debug ke aur tools: **Step Through**, **Run from Here**, **Breakpoint** action (wahan rukta hai), **Pause for me**
+action (note ke saath rukta hai), **Log message**, aur **Skip This Step** step ko bina delete kiye band karne ke
+liye.
+
+### 7.7 Flow record karna
+
+![Browser mein record](images/30-record-sheet.png)
+
+1. Kis **Profile** mein record karna hai. AliasMode Firefox record nahi kar sakta (woh flows haath se banao).
+2. **Adaptive** (recommended): jo aapka matlab tha woh rakhta hai, site ne is visit ke liye jo banaya woh nahi.
+   Addresses se bot-check tokens aur session ids hat jaate hain, buttons apni row se pehchaane jaate hain,
+   one-time code aapke liye Pause ban jaata hai, cookie banner ka Accept *Accept the cookie banner* ban jaata hai.
+3. **Standard**: jo hua bilkul wahi record karta hai.
+4. **Start Recording**. Browser mein kaam ek baar karo; har cheez ek step ban kar selected step ke baad judti hai.
+
+Type kiye passwords **secret variables** ban jaate hain, steps mein kabhi nahi dikhte. Scrolling record nahi hoti
+(run khud har element tak scroll karta hai), aur menu kholne wala hover bhi nahi: jahan menu ko chahiye wahan
+Hover step jodo.
+
+![Recording](images/31-recording.png)
+
+1. **Pause Recording**: jo steps nahi banna chahiye woh karo, phir **Resume Recording**.
+2. **Stop Recording**: steps list mein rehte hain; rakhne ke liye Save karo. Browser band karne se bhi recording
+   khatam hoti hai.
+
+### 7.8 Variables aur flow kaise chalta hai
+
+![Variables tab](images/32-variables.png)
+
+1. Variable ka **naam**. Steps ise `{{ name }}` se padhte hain. (Naye naam mein save karne wala step bhi variable
+   bana deta hai.)
+2. **Type**: Text, Number, True or false, List, Object, ya **Secret** (har jagah chhupa, bina galti type hota hai,
+   export mein nahi jaata).
+3. **Starting value**.
+4. **Per profile**: Data tab par har profile ki apni value. **Input**: jo flow ise chalata hai woh deta hai (Run
+   flow → Inputs). **Output**: flow khatam hone par wapas milta hai (Run flow ke Outputs, run ke results aur API
+   ko).
+5. Ek **Secret** variable.
+6. **Add Variable**.
+7. Poore flow ka **How it runs**: **Pace** (Careful, Normal, Quick: steps ke beech ke pause; input har pace par
+   insaan jaisa), **Wait for the page up to** (step apne element ka kitne second wait kare), **When a step fails**
+   (Stop the flow ya Carry on), **Leave browsers open when it ends** (run ne jo browsers khud khole sirf wahi band
+   hote hain).
+8. **Shared with every flow**: values jo har flow `{{ globals.name }}` se padhta hai, jaise site ka address.
+   **Save Shared Values** se alag save hoti hain.
+
+### 7.9 Data: har profile ki alag values
+
+![Data tab](images/33-data.png)
+
+1. **Stored values**: flow ne pichhle runs mein is profile mein jo store kiya (Store value action).
+2. **Per-profile value** (yahan account email). Har column ek *Per profile* variable hai.
+3. **Paste from a Spreadsheet…**: rows paste karo jinka pehla column profile ka naam ho, phir variables order mein.
+   Header row chalegi.
+4. Kisi aur profile ke liye **Add a row for** (ya *All*).
+5. **Save Data**.
+
+### 7.10 Schedules
+
+![Schedule tab](images/34-schedule.png)
+
+1. Har schedule ka **On/off**.
+2. **Kab aur kahan**, agle aur pichhle run ke saath.
+3. **Edit…** (bin delete karta hai).
+4. **Add Schedule…**.
+
+![Naya schedule](images/35-schedule-sheet.png)
+
+1. **Kind**: *On days, at a time*, *Again and again* (har N minute), ya *Once*.
+2. **Time** (ya minutes, ya date aur time).
+3. **Days**: koi tick nahi = har din.
+4. Kin **Profiles** mein.
+5. **At the same time**: ek saath kitne.
+6. **Save Schedule**.
+
+Masq khula ho tab scheduled runs shuru karta hai. Pichhla run abhi chal raha ho to naya skip hota hai.
+
+### 7.11 Runs (history)
+
+![Runs tab](images/36-runs.png)
+
+1. Ek run: kab, kitne profiles, kisne shuru kiya (*you*, *schedule*, *api*).
+2. Ek run jisme kuch fail hua.
+3. Usme **ek profile ka result**.
+4. Us profile ka **Log**. Fail hue step ke waqt ke page ka screenshot bhi rehta hai.
+
+### 7.12 Pictures (image recognition)
+
+Kuch cheezon ka koi kaam ka element nahi hota (canvas, game, remote desktop, image button). Masq unhe unke
+**dikhne** se dhoondh sakta hai.
+
+![Element dhoondhne ka ek tareeka: picture](images/38-picture.png)
+
+1. **Its picture on the screen**: kisi bhi element ka backup way. Ye tabhi dekha jaata hai jab element ka naam
+   lene wale ways kuch na dhoondh paayein, aur sirf point-and-press wale steps ke liye.
+2. **Take Again in Shop A** (khule browser mein element par click karke lo) ya **Choose Another File…**.
+3. **Find in Shop A**: kahan match hota hai dikhata hai. Kai jagah ek jaisi dikhein to numbered boxes dikhte hain:
+   jo chahiye us par click karo. **Remove Picture**.
+4. **Kitna milna chahiye**: *Closely*, *Normal* ya *Loosely*.
+5. **If several look alike, use number**: padhne ke order mein kaunsa match lena hai.
+6. Picture par click karke chuno ki **press kahan ho**.
+
+Pictures wale actions: **Mouse on a picture** (click, double click, right click, hover, move, hold, double hold,
+drag), **Wait for picture**, **If picture shows**. Sirf window mein jo dikh raha hai wahi search hota hai.
+
+### 7.13 Blocks: apne reusable steps
+
+![Blocks](images/39-blocks.png)
+
+1. **Block** *Log in*, inputs `user, password` ke saath: naam wale steps, function jaise. Jahan rakhe hain wahan
+   nahi chalte.
+2. **Return** block khatam karke values wapas deta hai.
+3. **End block**.
+4. **Wait for picture** aur 5. **If picture shows** (yahan: agar signed-in picture nahi dikh rahi…)
+6. **Run block** *Log in*: yahan se block chalata hai, inputs ke saath. Flow mein kahin se bhi, jitni baar chaho.
+
+Jo steps **kai flows** mein chahiye, unka alag flow banao aur **Run flow** action se chalao (uske variables ko
+Input aur Output mark karo).
+
+### 7.14 Scraper action aur one-time codes
+
+![Scraper action code nikaal raha hai](images/40-scraper-step.png)
+
+1. *rows* mode mein **Scrape** step: scraper ki har setting (Part 8), rows ek variable (`products`) mein.
+2. **What to do**: *Pull out one value into a variable*.
+3. **Look in**: page ka saara text (frames bhi, jahan webmail messages dikhata hai), ek element, koi text ya
+   variable, ya page address.
+4. **Find**: yahan *A code (a one-time password)*, length (`6` ya `4-8`), capitals allowed ya nahi, aur kin
+   shabdon ke paas likha hai. Aur finds: poora text, number, email address, web address, phone number, do texts
+   ke beech ka text, pattern (regular expression).
+5. **Keep looking for up to** N second, har second dobara padhta hai (aur chaho to har N second reload), us email
+   ke liye jo thodi der baad aata hai.
+6. Phir code field mein **Type `{{ otp }}`**.
+
+---
+
+## Part 8. Scrapers
+
+Scraper websites se data files mein collect karta hai: product lists, prices, articles, poore pages. Har scraper ek
+special flow hai, isliye aapke profiles mein (unke proxies ke saath), schedules par, API se chalta hai, aur
+doosre flows se bhi chalaya ja sakta hai.
+
+![Scrapers list](images/41-scrapers.png)
+
+1. **New Scraper**. 2. **Import…** (Masq export se). Har row mein addresses, kya collect karta hai aur file
+   formats; flows jaise **Run** aur **Open**.
+
+![Scraper ka setup](images/42-scraper-setup.png)
+
+1. **Addresses**, ek line mein ek. `{1-20}` matlab 1 se 20 tak har number, to `example.com/page/{1-20}` = bees
+   pages (`{01-10}` zero rakhta hai, `{0-100:10}` das-das karke ginta hai). `#` se shuru lines notes hain.
+2. **Also take addresses from a file**: text ya CSV file; usme ka har web address scrape hota hai.
+3. **Share the addresses out between profiles**: kai profiles mein chale to har ek apna hissa leta hai.
+4. **What to collect**: *Things I pick on the page* ya *Whole pages* (Figure 43).
+5. **Each item**: repeat hone wali cheez (product card, search result, table row); har ek ek row banti hai. Har
+   page ki ek row chahiye to khaali chhodo. ⌖ button page par pick karta hai.
+6. **Fields**: naam aur har item ke andar ka selector, aur
+7. **kya lena hai**: Text, Link address, Image address, An attribute, ya HTML. Field kholo (›) clean-up ke liye
+   (`$1,299.99` jaise numbers `1299.99` ban jaate hain, kisi bhi desh ke separators), *Keep only*, *Replace*,
+   *When empty* (jahan ye khaali ho woh rows skip, ads aur placeholders ke liye) aur *All the elements it finds*.
+8. **Find Items**: Masq saamne wale page par repeat hone wali cheezein aur unke andar ke fields dhoondhta hai.
+9. **Preview**: ye setup us page se kya collect karega dikhata hai, kahin jaaye bina.
+10. **Output Folder**: files kahan jaati hain.
+11. **More pages**: *Only the first page*, *Press Next for the next page*, *Press Load more on the same page*, ya
+    *Scroll down as more loads*, page limit ke saath.
+12. **Each item's own page**: har item ka link kholta hai (naye tab ya usi mein) aur wahan aur fields leta hai.
+    Saath mein **Follow links across the site** (links containing / never containing, kitne links gehra).
+13. **Pace and limits**: pages ke beech pause (`2-5` = har baar random), fail hote page ke tries (har baar zyada
+    wait), har site ka `robots.txt` follow karo (jo pages site scrapers se chhodne ko kehti hai woh skip, aur
+    uska crawl delay maana jaata hai), N rows ya pages ke baad ruko, *Before reading, wait for* ek element, ek key
+    se repeats hatao, page address aur time jodo, images download karo (profile ke proxy se). Ruk jaane ya fail
+    hone se pehle collect hui rows bhi save hoti hain, *partial* mark wali file mein.
+14. **Last run**: rows, pages, failures aur likhi gayi files. **Show in Finder/Explorer** folder kholta hai.
+
+**Save** (neeche): formats **CSV, Excel (.xlsx), JSON, JSON Lines, XML, HTML table, Markdown, SQLite**; file-name
+pattern; aur file pehle se ho to kya karein: *Make a new file*, *Add the new rows to it* ya *Replace it*.
+
+![Whole pages](images/43-scraper-pages.png)
+
+1. **Whole pages**: har page ek row banta hai, jo aap tick karo uske saath:
+2. **Title and description** (title, description, main heading, canonical address, language, author, date, share
+   image), readable text,
+3. **Text as Markdown** (headings, lists, links, tables aur images rakhta hai), headings, links, images,
+4. **Tables** (har ek CSV file mein bhi save), structured data (JSON-LD), aur emails, phones aur social links.
+
+**Scrapers CAPTCHA kabhi solve nahi karte**: bot check aaye to run aapke liye rukta hai, flows jaisa.
+
+---
+
+## Part 9. Lessons, beginner se advanced tak
+
+Har lesson ek flow banata hai. Har ek ke liye naya flow banao (**Flows → New Flow**), use lesson ka naam do (upar
+naam par click karke badlo), aur pehle ek AliasMode Chromium profile launch kar lo taaki **Pick** aur **Test** ko
+kaam karne ke liye browser mile.
+
+Steps yahan aise likhe hain: **Action ka naam**, phir uski settings *Setting: value*. Element settings batati hain
+kaunsa way element dhoondhta hai, jaise *Field: Label = `Email`* (way **Label**, value `Email`). Khiske hue
+(indented) steps upar wale block ke andar jaate hain.
+
+| Level | Lessons | Aap kar paoge |
+|---|---|---|
+| 1. Beginner | 1, 2 | Pages kholna, elements dhoondhna, type, click, text padhna, screenshot, flow record karna |
+| 2. Intermediate | 3, 4, 5 | Variables, har profile ka data, secrets, lists, loops, files, aur har mouse/keyboard action |
+| 3. Advanced | 6, 7, 8 | Sahi wait karne wale, retry karne wale, errors se sambhalne wale flows; steps reuse, data store, web APIs, schedules aur scripts se chalana, scraping |
+| 4. Expert | 9 | Lagbhag har action ko ek lambe, mazboot, multi-profile automation mein jodna |
+
+### Lesson 1 (Level 1). Pehla flow: page kholo, padho, picture lo
+
+**Aap seekhoge:** steps jodna, chalana, log padhna.
+
+1. Palette mein **Go to** click karo. *Address:* `https://example.com`; *Wait until:* The page has loaded.
+2. **Get address or title** jodo. *Read:* Title; *Save into variable:* `title`.
+3. **Log message** jodo. *Message:* `The page is called {{ title }}`; *As:* Information.
+4. **Screenshot** jodo. *Element:* khaali (poora page); *Save as:* `~/Desktop/first.png`.
+5. **Save Changes** (⌘S), phir **Run**, apna profile tick karo, *Leave the browser open afterwards* on karo, **Run**.
+
+**Check karo:** steps par hare ticks, log mein *The page is called Example Domain*, picture Desktop par. Baad mein
+yahi run **Runs** tab mein dekho.
+
+**Try karo:** address apni kisi site ka karo, dobara chalao. Step 1 aur 2 ke beech **Wait** *Seconds:* `2-5`
+jodo: har run alag time rukega.
+
+### Lesson 2 (Level 1). Site par search: elements dhoondhna, type, press, wait, read
+
+**Aap seekhoge:** elements dhoondhna (Pick, Test, ways), typing, keys, waits, recording.
+
+1. **Go to** *Address:* `https://en.wikipedia.org`.
+2. **Accept the cookie banner** *Wait for it up to:* `3` (banner na ho to kuch nahi hota).
+3. **Type text**. *Field* mein **Pick in &lt;profile&gt;** dabao aur browser mein search box par click karo. Masq
+   ways bhar deta hai (jaise *Placeholder = `Search Wikipedia`*). **Test in &lt;profile&gt;** dabao: box par outline
+   aati hai. *Text:* `Mount Everest`; *Clear the field first:* on.
+4. **Press keys** *Keys:* `Enter`.
+5. **Wait for address** *Until the address:* Contains; *Value:* `/wiki/`.
+6. **Wait for element** *Element:* CSS selector = `h1`; *Until it:* Is visible.
+7. **Read text** *Element:* CSS selector = `h1`; *Save into variable:* `heading`.
+8. **Read text** *Element:* CSS selector = `#mw-content-text p:not(.mw-empty-elt)`; *Save into variable:* `intro`.
+9. **Log message** `{{ heading }}: {{ slice(intro, 0, 120) }}…`.
+
+**Run** karo. Phir yahi **recorder** se try karo: step 1 select karo, **Record** dabao, *Adaptive* chuno, browser
+mein khud search karo, **Stop Recording** dabao. Record hue steps ko apne steps se milao.
+
+**Tips:** lambi CSS ki jagah woh ways lo jo log dekhte hain (Text, Label, Role and name, Placeholder): site
+redesign mein bhi bache rehte hain. **Add another way** se doosra way backup ke liye jodo. Click se naya page
+khulta ho to Click step par *This opens a new page* on karo.
+
+### Lesson 3 (Level 2). Kai accounts: variables, secrets, har profile ka data
+
+**Aap seekhoge:** variables, Per profile, Secret, Data tab, kai profiles mein chalana, Block aur Run block.
+
+**Variables tab:**
+
+| Name | Type | Per profile | Starting value |
+|---|---|---|---|
+| `account` | Text | on | |
+| `password` | Secret | on | |
+| `site` | Text | | `https://portal.example.com` |
+
+**Data tab:** har profile ke liye **Add a row for** karo aur uska account aur password bharo (ya **Paste from a
+Spreadsheet…** mein `Shop A, a@example.com, pass1` jaisi rows). **Save Data**.
+
+**Steps:**
+
+1. **Block** *Name:* `Log in`; *Inputs:* `user, pass`
+   1. **Go to** *Address:* `{{ site }}/login`; *Wait until:* The page is ready to use
+   2. **Type text** *Field:* Label = `Email`; *Text:* `{{ user }}`; *Clear the field first:* on
+   3. **Type text** *Field:* Label = `Password`; *Text:* `{{ pass }}` (secret values hamesha exact type hoti hain)
+   4. **Click** *Element:* Role and name = `button` `Sign in`; *This opens a new page:* on
+   5. **Wait for address** Contains `/dashboard`
+   6. **Return** *Outputs:* `ok` = `true`
+2. **If** *An element* Role and name = `link` `Sign out` *doesn't exist* (abhi sign in nahi hai) → Then:
+   1. **Run block** *Block:* `Log in`; *Inputs:* `user` = `{{ account }}`, `pass` = `{{ password }}`
+3. **Log message** `Signed in as {{ account }} in {{ profile.name }}`.
+
+Teen profiles mein *At the same time:* 2 ke saath **Run** karo. Har ek ko uski chip se follow karo. Har profile
+apni row use karta hai.
+
+**Block kyun?** Yahi login Lesson 9 mein phir chahiye. Block bulane se steps ki ek hi copy rehti hai. **Recording**
+ke dauran type kiya password apne aap Secret variable ban jaata hai.
+
+### Lesson 4 (Level 2). Lists, loops, files aur conditions
+
+**Aap seekhoge:** Read file, Loop (saare modes), If/Else, Switch, Write file, counters, Break/Continue.
+
+Ek file `~/masq/products.csv` banao:
+
+```csv
+sku,url,limit
+A100,https://shop.example.com/p/a100,25
+B200,https://shop.example.com/p/b200,40
+C300,https://shop.example.com/p/c300,15
+```
+
+1. **Read file** *File:* `~/masq/products.csv`; *As:* CSV (rows with the header's names); *Save into variable:*
+   `products`.
+2. **Set variable** *Variable:* `cheap`; *Value:* `0`.
+3. **Loop** *Repeat:* For each item in a list; *List:* `{{ products }}`; *Put each item in:* `item`; *Put the
+   position in:* `i`; *Pause between rounds:* `1-3`; *Stop after this many rounds:* `100`
+   1. **If** `{{ item.url }}` *is empty* → Then: **Continue**
+   2. **Go to** *Address:* `{{ item.url }}`
+   3. **Read text** *Element:* CSS = `.price`; *Save into variable:* `price_text`
+   4. **Set variable** `price` = `{{ number(regex_extract("[0-9][0-9.,]*", price_text)) }}` (`₹1,299.00` se
+      `1299` banta hai: pattern text mein se figures nikaalta hai, `number` unhe padhta hai)
+   5. **If** `{{ price }}` *is less than* `{{ item.limit }}`
+      - Then: **Increase or decrease** *Variable:* `cheap`; *Direction:* Up; *By:* `1`
+      - Else: **Log message** `{{ item.sku }} costs {{ price }}` *As:* Warning
+   6. **Write file** *File:* `~/masq/prices.csv`; *As:* A CSV row; *Content:* `{{ item.sku }},{{ price }},{{ now() }}`; *If the file exists:* Add to the end
+   7. **If** `{{ cheap }}` *is at least* `2` → Then: **Break**
+4. **Log message** `{{ cheap }} of {{ len(products) }} are under their limit`.
+
+**Loop ke baaki modes:** *A number of times* (*Times:* 5), *For each element on the page* (*Element:* CSS =
+`.result`; har ek `item` mein jaata hai aur andar ke steps use **Use a variable** = `{{ item }}` se use karte
+hain), *While a condition is true*, *Until a condition is true*, *For a set time* (*Repeat for:* `60` ya `45-90` s).
+Kisi bhi loop ke andar `{{ loop.round }}` 1 se ginta hai, `{{ loop.index }}` 0 se, aur `{{ loop.first }}` /
+`{{ loop.last }}` pehle aur aakhri round par true hote hain.
+
+Kai Ifs ki jagah **Switch**: **Switch** *Value:* `{{ item.sku[0] }}` → **Case** `A` … **Case** `B` …
+**Otherwise** ….
+
+### Lesson 5 (Level 2). Mouse aur keyboard drill: point, press aur type ka har tareeka
+
+**Aap seekhoge:** saare Mouse, Keyboard aur Like a person actions. Form, list aur menu wali koi bhi site lo, ya
+flow bana ke steps padho.
+
+1. **Hover** *Element:* Text = `Products`; *Stay for:* `0.5-1.5` (hover menu kholta hai)
+2. **Click** *Element:* Text = `Laptops`; *Hold while clicking:* Mac par Command, Windows/Linux par Control (link
+   naye tab mein khulta hai); phir **Wait for new tab** *Switch to it:* on
+3. **Close tab** *Close:* This tab, phir **Switch tab** *Find the tab by:* Position; *Value:* `1`
+4. **Double click** *Element:* CSS = `.product-title` (ek shabd select karta hai)
+5. **Right click** *Element:* CSS = `.product-card` (page ka apna menu, agar hai)
+6. **Click** *Click:* A place in the window; *From the left:* `120`; *From the top:* `64` (**Choose in
+   &lt;profile&gt;** → Hover + keys se chuno)
+7. **Click and hold** *Element:* Text = `Hold to confirm`; *Let go:* When the element changes (ya After a set time,
+   *Hold for:* `2-4`)
+8. **Double click and hold** *On:* A place in the window; x `480`, y `345`; *Hold for:* `1-2`
+9. **Drag** *Drag this:* CSS = `.task:first-child`; *Drop it:* On another element; *Onto:* Text = `Done` (ya *A
+   distance away*: *Right by* `200`, *Down by* `0`)
+10. **Scroll** *Scroll:* Until an element is in view; *Element:* Text = `Reviews`. Baaki modes: By a distance
+    (`600`, negative upar jaata hai), To the bottom, To the bottom and on while more loads (*Stop after* `60`),
+    For a set time (`10` ya `8-15`), To the top, Until an element appears.
+11. **Mouse on a picture** *Picture:* (page se lo); *Do:* Click (ya Double click, Right click, *Stay for* ke saath
+    Hover, Move the mouse there, Click and hold, Double click and hold, Drag doosri picture par ya kuch door)
+12. **Type text** *Field:* Label = `Quantity`; *Text:* `2`; *Clear the field first:* on; *No typing mistakes:* on
+13. **Clear field** *Field:* Label = `Coupon`
+14. **Press keys** *Keys:* `Meta+A`, phir **Press keys** *Keys:* `Backspace`; *Times:* `1`; *In this field:*
+    Label = `Notes` (Meta Mac par Command hai, baaki jagah Control ban ke jaata hai)
+15. **Select option** *Dropdown:* Label = `Country`; *Choose by:* Its text; *Option:* `India` (ya *Its value*
+    `IN`, ya *Its position* `3`)
+16. **Check or uncheck** *Checkbox or radio:* Label = `Gift wrap`; *Make it:* Checked (Unchecked, The opposite)
+17. **Upload file** *Upload button or field:* CSS = `input[type=file]`; *Files:* ek ya zyada chuno
+18. **Move the mouse** *For:* `3-6`, **Browse like a person** *Kind of page:* A shop or product page; *For:* `45-90`;
+    *Only do:* sab off (woh khud chunta hai), aur **Accept the cookie banner**.
+
+Har pointer move, click, keystroke aur scroll Masq ke human-like input se plan hota hai: insaan ki speed par
+mude hue raaste, alag alag key timing aur kabhi kabhi theek ki gayi typo, aur natural flicks mein wheel scrolling.
+
+### Lesson 6 (Level 3). Mazboot flows: sahi wait, retry, sambhalna
+
+**Aap seekhoge:** har Wait action, step timing, error policies, Retry, Try, Fail, Stop, Handle dialog.
+
+**Fixed time nahi, sahi cheez ka wait karo.** Fixed **Wait** sirf insaan jaisa dikhne ke liye hai (`2-5`). Page
+ke liye ye use karo:
+
+| Kiska wait… | Kya use karein |
+|---|---|
+| page load ho / use layak ho / network shaant ho | **Wait for page** (Has loaded, Is ready to use, Is quiet on the network) |
+| element dikhe, aaye, chhupe, use layak ho, hilna band kare | **Wait for element** |
+| koi text dikhe ya chala jaye | **Wait for text** |
+| address badle | **Wait for address** (Contains, Is exactly, Matches a pattern) |
+| kuch bhi jo condition mein likh sako | **Wait for condition** (*Check every* `0.5`) |
+| ek picture | **Wait for picture** (Shows, Is gone) |
+| download | **Wait for download** (download shuru karne wale click ke turant baad; *Save the file's path into* variable) |
+| naya tab | **Wait for new tab** (*Switch to it*) |
+| page ko milne wala API jawab | **Wait for network response** (*Address contains* `/api/cart`; status aur body save karo) |
+
+**Banao:**
+
+1. **Handle dialog** *When the page shows an alert or question:* Accept it (OK) (is run mein ab se).
+2. **Retry** *Attempts:* `4`; *Wait between attempts:* `3`; *Each wait is:* Twice the last; *Also retry until:*
+   An element `.order-number` exists
+   1. **Click** Role and name = `button` `Place order`
+   2. **Wait for network response** *Address contains:* `/api/order`; *Save the status into:* `st`; *Save the
+      body into:* `order`
+   3. **If** `{{ st }}` *is at least* `500` → Then: **Fail** *Message:* `Server error {{ st }} (try {{ attempt }})`
+3. **Try** *Put the error in:* `error`
+   - Try: **Read text** `.order-number` → `number`; `Invoice` click karne ke baad **Wait for download** → `pdf`
+   - If it fails: **Screenshot** (page) *Save as:* `~/masq/errors/{{ profile.name }}.png`; **Log message**
+     `{{ error.message }}` *As:* Error; **Stop flow** *End the run as:* Failure; *Message:* `No order number`
+   - Always, at the end: **Log message** `Done with {{ profile.name }}`
+4. Try ke step 1 par **Timing, errors and notes** kholo: *Give up after* `20`; *If this step fails:* Try again,
+   `2` tries, `5` s apart; *Pause after:* `1-2`; *Note:* `Order number shows within 20 s`.
+
+**Jaanne layak rules:** step ka time limit sirf page ka wait ginta hai, uski apni typing ya scrolling nahi. Flow
+ki *When a step fails: Carry on* setting Retry ke andar ya error pakadne wale Try ke andar kabhi nahi lagti. Bot
+check ya CAPTCHA aaye to run rukta hai aur aapko batata hai; Masq use kabhi solve nahi karta.
+
+### Lesson 7 (Level 3). Reuse aur data: sub-flows, blocks, stored values, web requests, site data, JavaScript
+
+**Aap seekhoge:** Run flow aur Return, inputs aur outputs, Store/Recall, globals, random values, lists, HTTP,
+cookies, local storage, Run JavaScript.
+
+**Ek sub-flow.** *Get emailed code* naam ka flow banao, variables `inbox` (Text, **Input**) aur `code` (Text,
+**Output**):
+
+1. **New tab** *Address:* `{{ inbox }}`
+2. **Scraper** *What to do:* Pull out one value into a variable; *Look in:* All the text on the page; *Find:* A
+   code (a one-time password); *Code length:* `6`; *Written near the words:* `code, verification`; *If there are
+   several:* Take the first; *Keep looking for up to:* `120`; *While looking, reload the page every:* `15`; *Save
+   into variable:* `code`; *If it isn't found:* The step fails
+3. **Close tab** *Close:* This tab, phir **Switch tab** *Find the tab by:* The newest tab
+4. **Return** *Outputs:* `code` = `{{ code }}`
+
+Kisi bhi flow se use karo: **Run flow** *Flow:* Get emailed code; *Inputs:* `inbox` = `https://mail.example.com`;
+*Outputs:* `code`. Phir code field mein **Type text** `{{ code }}`.
+
+**Runs ke beech yaad rakhna:** **Recall value** *Name:* `last_page`; *Save into variable:* `page`; *If nothing is
+stored yet:* `1` … baad mein **Store value** *Name:* `last_page`; *Value:* `{{ page + 1 }}`. Stored values har
+profile ki alag hoti hain aur Data tab par dikhti hain.
+
+**Har flow ke liye values:** Variables → *Shared with every flow* mein `site` = `https://shop.example.com` jodo aur
+kahin bhi `{{ globals.site }}` se padho.
+
+**Random aur lists:**
+
+- **Random number** *Pick:* A number in a range; *From* `1`; *To* `3`; *Decimal places* `0` → `qty`
+- **Random text** *Length:* `12`; *Use:* Small letters, Capital letters, Numbers, Special characters → `password`
+- **Create list** `colors` lines `red`, `green`, `blue` ke saath; **Add to list** `colors` `black`; **Remove from
+  list** `colors` *Remove:* Items equal to `green`; padho `{{ colors[0] }}`, `{{ colors[-1] }}`,
+  `{{ len(colors) }}`, `{{ random_choice(colors) }}` se.
+
+**Web API se baat:** **HTTP request** *Method:* POST; *Address:* `https://hooks.example.com/report`; *Headers:*
+`Content-Type` = `application/json`; *Body:* `{"profile": "{{ profile.name }}", "count": {{ cheap }}}`; *Send
+through:* Your own connection (ya *This profile's proxy*); *Save the status into:* `st`; *Save the response into:*
+`reply`. JSON jawab ek object hai: `{{ reply.id }}`.
+
+**Site data:** **Get cookies** (*Only the cookie named* `session`) → `cookies`; **Set cookie** `lang` = `en`;
+**Delete cookies** (khaali naam = is site ki saari); **Get local storage** `cart` → `cart`; **Set local storage**
+`tour_done` = `1`.
+
+**Jab kuch aur fit na ho to JavaScript:** **Run JavaScript** *Code:* `return [...document.querySelectorAll('.price')].map(e => e.textContent)`;
+*Save the result into:* `prices`. *Values to pass in* ke saath: `min` = `{{ limit }}`, `args.min` se padho. Ye page
+ke apne scripts se alag chalta hai, isliye page ise dekh nahi sakta.
+
+### Lesson 8 (Level 3). Bina haath lagaye: schedules, API, scrapers, run history
+
+1. Lesson 4 wale flow ka **Schedule**: Schedule tab → **Add Schedule…** → *On days, at a time*, `09:00`, Mon se
+   Fri, profiles tick karo, *At the same time:* 2 → **Save Schedule**. Us time Masq khula hona chahiye.
+2. **Har N minute:** *Again and again*, *Minutes:* `180`.
+3. **Script se:** API on karo (Part 6.3) aur `profile_ids` aur `vars` ke saath `POST /v1/flows/<id>/run` bulao,
+   phir har item done hone tak `GET /v1/runs/<run id>` check karo, aur har item ke `outputs` padho.
+4. **Ek scraper:** Scrapers → **New Scraper** → addresses `https://books.toscrape.com/catalogue/page-{1-5}.html` →
+   *Things I pick on the page* → **Find Items** (product cards aur fields dhoondhta hai) → **Preview** → *Save:*
+   CSV aur Excel → **Run**. Phir flow jaisa **Schedule** karo.
+5. **Runs** tab mein **history padho**; fail hue profile ka log aur fail hone ke pal ka screenshot dikhta hai.
+
+### Lesson 9 (Level 4). Poora automation: daily supplier sync
+
+Ye aakhri lesson hai. Ek flow **lagbhag har action** use karta hai, unki settings ke saath, jaise ek real daily
+kaam ko chahiye: har account mein supplier portal par sign in (maange to email se aaye code ke saath), CSV ke har
+product ka stock aur price check, reorder levels theek karna, invoices (download, upload, archive), report likhna,
+webhook par summary bhejna, aakhri run kab hua yaad rakhna, aur saaf safai. Ye schedule par ek saath kai profiles
+mein chalta hai.
+
+> Portal (`portal.example.com`), webmail (`mail.example.com`) aur webhook sirf examples hain. Structure rakho aur
+> apni sites ke addresses aur elements badlo. Badalte waqt ise **Step Through** aur stop points ke saath chalao.
+
+**Shuru karne se pehle**
+
+- Lesson 7 ka flow: *Get emailed code* (input `inbox`, output `code`).
+- File `~/masq/skus.csv` columns `sku,supplier,min_stock` ke saath, aur upload ke liye `~/masq/remittance.csv`.
+- *Daily supplier sync* ke variables:
+
+| Name | Type | Per profile | Input | Output | Starting value |
+|---|---|---|---|---|---|
+| `account` | Text | on | | | |
+| `password` | Secret | on | | | |
+| `inbox` | Text | on | | | `https://mail.example.com` |
+| `skus_file` | Text | | on | | `~/masq/skus.csv` |
+| `report_dir` | Text | | on | | `~/masq/reports` |
+| `low_limit` | Number | | on | | `5` |
+| `checked` | Number | | | on | `0` |
+| `failed` | List | | | on | `[]` |
+
+- Shared with every flow: `portal` = `https://portal.example.com`, `webhook` = `https://hooks.example.com/masq`.
+- How it runs: *Pace* Normal; *Wait for the page up to* `30`; *When a step fails* Stop the flow; *Leave browsers
+  open when it ends* off.
+- Data tab: har profile ki ek row, `account`, `password` aur `inbox` ke saath.
+
+**Steps.** Numbers step list ke numbers hain; khiska hua = "upar wale block ke andar". Settings ke naam wahi hain
+jo app mein dikhte hain.
+
+```text
+1  Comment            Note: Daily supplier sync. In: skus.csv. Out: checked, failed. Runs Mon-Fri 07:30.
+2  Breakpoint         (right-click → Skip This Step; turn it on while testing)
+
+3  Group              Name: Prepare
+4    Handle dialog      When the page shows an alert or question: Accept it (OK); Answer to type: yes
+5    Set download folder Folder: {{ report_dir }}/invoices
+6    Recall value       Name: last_sync; Save into variable: since; If nothing is stored yet: never
+7    Set variable       Variable: today; Value: {{ today() }}
+8    If                 A value {{ since }} starts with {{ today }}
+9      Log message        Message: Already synced today ({{ since }}); As: Warning
+10     Stop flow          End the run as: Success; Message: Nothing to do today
+11   File exists        File: {{ skus_file }}; Save into variable: has_file
+12   If                 A value {{ has_file }} is false
+13     Fail               Message: No SKU file at {{ skus_file }}
+14   Read file          File: {{ skus_file }}; As: CSV (rows with the header's names); Save into variable: rows
+15   Create list        Variable: out_of_stock; Items: (empty)
+16   Random text        Save into variable: report_id; Length: 8; Use: Capital letters A-Z, Numbers 0-9
+17   Random number      Save into variable: jitter; Pick: A number in a range; From: 2; To: 6; Decimal places: 0
+
+18 Block              Name: Log in; Inputs: user, pass
+19   Go to              Address: {{ globals.portal }}/login; Wait until: The page is ready to use
+20   Accept the cookie banner   Wait for it up to: 4
+21   Clear field        Field: Label = Email
+22   Type text          Field: Label = Email; Text: {{ user }}; No typing mistakes: on
+23   Type text          Field: Label = Password; Text: {{ pass }}        (secret: typed exactly)
+24   Check or uncheck   Checkbox or radio: Label = Keep me signed in; Make it: Unchecked
+25   Click              Click: An element; Element: Role and name = button "Sign in"; This opens a new page: on
+26   If                 An element  Placeholder = "6-digit code"  exists
+27     Run flow           Flow: Get emailed code; Inputs: inbox = {{ inbox }}; Outputs: code
+28     Type text          Field: Placeholder = 6-digit code; Text: {{ code }}; No typing mistakes: on
+29     Press keys         Keys: Enter; Times: 1
+30   Wait for address   Until the address: Contains; Value: /dashboard
+31   Return             Outputs: signed_in = true
+
+32 Retry              Attempts: 3; Wait between attempts: 5; Each wait is: Twice the last
+33   Run block          Block: Log in; Inputs: user = {{ account }}, pass = {{ password }}; Outputs: signed_in
+34 If picture shows   Picture: (the portal's "signed in" avatar); Run Then when it: Isn't showing
+35   Pause for me       Note to yourself: Sign-in didn't finish. Sign in by hand, then press Resume.
+
+36 Group              Name: Look like a person
+37   Sometimes          How often (%): 40
+38     Browse like a person   Kind of page: A feed, forum or listing; For: 30-60; Only do: Scroll and read, Move the mouse, Hover
+39   Do one of          (three options)
+40     Option 1: Move the mouse       For: 2-4
+41     Option 2: Scroll               Scroll: By a distance; Pixels: 400
+       Option 3: (empty: do nothing this time)
+42   Wait               Seconds: {{ jitter }}
+
+43 Group              Name: Session checks
+44   Get cookies        Only the cookie named: session; Save into variable: sess
+45   If                 A value {{ len(sess) }} equals 0
+46     Fail               Message: Signed in but no session cookie
+47   Get local storage  Key: prefs; Save into variable: prefs
+48   Set local storage  Key: prefs; Value: {"density":"compact","lang":"en"}
+49   Set cookie         Name: lang; Value: en; Domain: (empty for this site)
+50   Run JavaScript     Code: return document.documentElement.lang; Save the result into: page_lang
+51   Log message        Message: Session ok, page language {{ page_lang }}; As: Information
+
+52 Loop               Repeat: For each item in a list; List: {{ rows }}; Put each item in: item;
+                      Put the position in: i; Pause between rounds: 1-3; Stop after this many rounds: 500
+53   If                 A value {{ item.sku }} is empty
+54     Continue
+55   Try                Put the error in: error
+56     Go to              Address: {{ globals.portal }}/products/{{ url_encode(item.sku) }}; Wait until: The page has loaded
+57     Wait for network response  Address contains: /api/stock/; Save the status into: st; Save the body into: stock
+58     If                 A value {{ st }} is at least 400
+59       Fail               Message: Stock API answered {{ st }}
+60     Wait for element   Element: CSS selector = .price; Until it: Is visible
+61     Read text          Element: CSS selector = .price; Save into variable: price_text
+62     Set variable       Variable: price; Value: {{ number(regex_extract("[0-9][0-9.,]*", price_text)) }}
+63     Read attribute     Element: CSS selector = img.product-photo; Attribute: src; Save into variable: photo
+64     Read field value   Field: Label = Reorder level; Save into variable: reorder
+65     Switch             Value: {{ stock.status }}
+         Case in_stock:
+66         Log message        Message: {{ item.sku }} ok ({{ stock.qty }} left)
+         Case low:
+67         Group              Name: Raise the reorder level
+68           Clear field        Field: Label = Reorder level
+69           Type text          Field: Label = Reorder level; Text: {{ max(item.min_stock, low_limit) }}
+70           Select option      Dropdown: Label = Supplier; Choose by: Its text; Option: {{ item.supplier }}
+71           Click              Element: Role and name = button "Save"
+72           Wait for text      Text: Saved; Until the page: Shows the text
+         Case out:
+73         Add to list        List: out_of_stock; Item: {{ item.sku }}
+         Otherwise:
+74         Log message        Message: {{ item.sku }}: unknown status {{ stock.status }}; As: Warning
+75     Increase or decrease   Variable: checked; Direction: Up; By: 1
+76     Write file         File: {{ report_dir }}/stock-{{ today }}.csv; As: A CSV row;
+                          Content: {{ item.sku }},{{ price }},{{ stock.status }},{{ reorder }},{{ photo }};
+                          If the file exists: Add to the end
+     If it fails:
+77     Screenshot         Element: (empty for the page); Save as: {{ report_dir }}/errors/{{ item.sku }}.png
+78     Add to list        List: failed; Item: {{ item.sku }}
+79     Log message        Message: {{ item.sku }}: {{ error.message }}; As: Error
+     Always, at the end:
+80     Wait               Seconds: 0.5-1.5
+81   If                 A value {{ len(failed) }} is greater than 20
+82     Log message        Message: Too many failures, stopping the product loop; As: Error
+83     Break
+
+84 Group              Name: Invoices
+85   Go to              Address: {{ globals.portal }}/invoices; Wait until: The page has loaded
+86   Scroll             Scroll: To the bottom, and on while more loads; Stop after: 60
+87   Count elements     Elements: CSS selector = .invoice-row; Save into variable: n_invoices
+88   Read table         Rows: CSS selector = .invoice-row;
+                        Columns: number = .num (text), date = .date (text), total = .total (text), link = a (attribute href);
+                        Save into variable: invoices
+89   Read list          Elements: CSS selector = .invoice-row .status; From each, take: Its text; Save into variable: statuses
+90   Loop               Repeat: For each element on the page; Element: CSS selector = .invoice-row.unpaid;
+                        Put each item in: row; Stop after this many rounds: 10
+91     Double click       Element: Use a variable = {{ row }}                  (opens the quick view)
+92     Wait for element   Element: Text = Download PDF; Until it: Can be used
+93     Click              Element: Text = Download PDF
+94     Wait for download  Save the file's path into: pdf
+95     Log message        Message: Saved {{ pdf }}
+96     Press keys         Keys: Escape
+97   Right click        Element: CSS selector = .invoice-row:first-child       (the portal's row menu)
+98   Click              Element: Text = Upload remittance
+99   Upload file        Upload button or field: CSS selector = input[type=file]; Files: ~/masq/remittance.csv
+100  Wait for condition Condition: An element  Text = "Uploaded"  is visible; Check every: 1
+101  Drag               Drag this: CSS selector = .invoice-row.paid:first-child; Drop it: On another element; Onto: Text = Archive
+102  Click and hold     Click: An element; Element: Text = Hold to confirm; Let go: When the element changes
+103  Mouse on a picture Picture: (the green "Archived" badge); Do: Hover; Stay for: 1-2
+
+104 Group             Name: Status page and navigation
+105  Click              Element: Text = System status                       (opens in a new tab)
+106  Wait for new tab   Switch to it: on
+107  Wait for page      Until: Is quiet on the network
+108  Get address or title   Read: Title; Save into variable: status_title
+109  Wait for picture   Picture: (the "All systems normal" banner); Until it: Shows
+110  Close tab          Close: This tab
+111  Switch tab         Find the tab by: Address contains; Value: portal.example.com
+112  New tab            Address: {{ globals.portal }}/dashboard
+113  Close tab          Close: All other tabs
+114  Go to              Address: {{ globals.portal }}/settings; Wait until: The page is ready to use
+115  Go back            (to the dashboard)
+116  Go forward         (to settings again)
+117  Reload
+
+118 Group             Name: Report
+119  Set variable       Variable: report; Value: {{ {"id": report_id, "profile": profile.name, "checked": checked,
+                        "failed": failed, "out": out_of_stock, "invoices": n_invoices, "status": status_title} }}
+120  Retry              Attempts: 3; Wait between attempts: 10; Each wait is: Random around it
+121    HTTP request       Method: POST; Address: {{ globals.webhook }}; Headers: Content-Type = application/json;
+                          Body: {{ json_text(report) }}; Send through: Your own connection;
+                          Save the status into: hook_status; Save the response into: hook_reply
+122    If                 A value {{ hook_status }} is at least 300
+123      Fail               Message: Webhook answered {{ hook_status }}
+124  Write file         File: {{ report_dir }}/summary-{{ today }}.json; As: JSON; Content: {{ report }}; If the file exists: Replace it
+125  Remove from list   List: out_of_stock; Remove: Items equal to; Value: TEST-SKU      (a test row in the CSV)
+126  Store value        Name: last_sync; Value: {{ now() }}
+127  Log message        Message: {{ checked }} checked, {{ len(failed) }} failed, {{ len(out_of_stock) }} out of stock
+
+128 Group             Name: Sign out and finish
+129  Hover              Element: Role and name = button "Account"; Stay for: 0.5-1.5
+130  Click              Element: Text = Sign out; This opens a new page: on
+131  Delete cookies     Only the cookie named: (empty for all of this site)
+132  If                 A value {{ profile.tags }} contains attended
+133    If                 A value {{ len(failed) }} is greater than 0
+134      Pause for me       Note to yourself: {{ len(failed) }} products failed; look at the log, then Resume.
+135  If                 A value {{ len(failed) }} equals 0
+136    Close the browser
+     Else:
+137    Return             Outputs: checked = {{ checked }}, failed = {{ failed }}
+```
+
+**Ye aise kyun bana hai**
+
+| Steps | Idea |
+|---|---|
+| 1-2 | Comment flow ko samjhata hai; *Skip This Step* se band Breakpoint testing ke liye taiyaar hai. |
+| 3-17 | **Prepare:** dialogs apne aap answer hote hain, downloads ek folder mein, aaj pehle hi chal chuka ho to run skip (**Recall value** + **If** + **Stop flow** Success), input file na ho to saaf **Fail** message, CSV list ban jaati hai, aur **Random text/number** report id aur insaan jaisa pause dete hain. |
+| 18-31 | **Block** mein login ek hi baar hai. Exact type karta hai, *Keep me signed in* untick karta hai, aur portal code maange tabhi **doosra flow chala ke** webmail se code padhta hai. **Return** `signed_in` wapas deta hai. |
+| 32-35 | **Retry** login ko badhte waits ke saath 3 mauke deta hai. **If picture shows** aankh se check karta hai ki avatar hai; nahi hai to **Pause for me** aapse haath se poora karne ko kehta hai (attended runs). |
+| 36-42 | **Sometimes**, **Do one of**, **Browse like a person**, **Move the mouse**, **Scroll** aur random **Wait** har run ki rhythm alag banate hain. |
+| 43-51 | Session checks **cookies** aur **local storage** padhte-likhte hain, aur **Run JavaScript** woh padhta hai jo koi action nahi karta. |
+| 52-83 | Product **Loop**: **Continue** khaali rows chhodta hai, har product ka **Try** matlab ek kharab product poora run nahi rokta (**If it fails** screenshot leta hai, SKU likhta hai, error log karta hai; **Always** thoda rukta hai). Andar: **Wait for network response** page ka apna API jawab padhta hai, waits aur reads price, photo aur field value lete hain, **Switch** status ke hisaab se decide karta hai, *low* case form edit karta hai (clear, expression se type, select, save, **Wait for text**), counters aur har product ki CSV row. Bahut fail ho to **Break** loop se nikalta hai. |
+| 84-103 | **Invoices:** **Scroll** (on while more loads) se infinite scroll, **Count**, **Read table**, **Read list**, *for each element* loop jo element ko variable se use karta hai, **Wait for download**, **Right click**, **Upload file**, **Wait for condition**, **Drag**, element badalne tak **Click and hold**, aur **Mouse on a picture**. |
+| 104-117 | **Tabs aur navigation:** naye tab mein khulne wala link, **Wait for new tab**, waits, title, **Wait for picture**, tabs band aur switch karna, **New tab**, **Close tab: all others**, phir bache tab mein **Go to**, **Go back**, **Go forward** aur **Reload**. |
+| 118-127 | **Report:** ek expression se bana object (`{{ {…} }}` object apna type rakhta hai), **Retry** (random backoff) ke andar **HTTP request** se bheja, **If** aur **Fail** se check, JSON mein save, list saaf, aur **Store value** aaj ka run yaad rakhta hai. |
+| 128-137 | **Khatam:** sign out (**Hover** menu kholta hai), **Delete cookies**, sirf *attended* tag wale profiles ke liye pause, phir saaf run par **Close the browser**, warna **Return** outputs aur browser dekhne ke liye khula. |
+
+**Professional ki tarah chalao**
+
+1. Step **31** ka number click karo (stop point), ek profile mein **Step Through**, har step dekho; phir stop point
+   section dar section neeche le jao.
+2. Pehle poore run se pehle khule browser mein har element **Test** karo; zaroori elements mein doosra way jodo.
+3. 2 profiles mein *At the same time:* 2 ke saath chalao, har ek ko chip se follow karo.
+4. **Schedule**: *On days, at a time*, `07:30`, Mon-Fri, saare profiles, *At the same time:* 3.
+5. Outputs (`checked`, `failed`) **Runs** mein padho, ya API se `GET /v1/runs/<id>`.
+
+**Coverage:** upar ke steps Masq ke 87 mein se 85 actions use karte hain; sub-flow *Get emailed code* (step 27)
+**Scraper** jodta hai. Bacha hua ek, **Double click and hold**, Lesson 5 mein hai, aur Scraper ka *rows* mode
+Part 8 aur Lesson 8 mein.
+
+---
+
+## Part 10. Action reference
+
+Saare 87 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
+setting tabhi aati hai jab koi doosri setting woh value rakhe. *Seconds or a range* wali settings `2` ya `2-5`
+leti hain (range mein random time). Har text setting mein `{{ }}` expressions chal sakte hain (Part 11). Har step
+mein **Timing, errors and notes** bhi hota hai (Part 7.4). Field ke naam aur options app jaise English mein hi
+rakhe hain, taaki screen par wahi dikhe.
+
+### Browser (10)
+
+#### Go to
+
+Current tab mein ek address (URL) kholta hai. Aap chun sakte ho kitna wait kare: page poora load hone tak, page use karne layak hone tak (jaldi), ya bilkul nahi.
+
+**Example:** Go to; Address: `https://shop.example.com/login`; Wait until: The page has loaded
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Address | Text | haan | e.g. `https://example.com` |  |
+| Wait until | Ek option |  | **The page has loaded**, The page is ready to use, Don't wait |  |
+
+#### Go back
+
+Tab ki history mein ek page peeche jaata hai, bilkul browser ke Back button jaisa.
+
+**Example:** Go back
+
+Is action mein koi setting nahi hai.
+
+#### Go forward
+
+Tab ki history mein ek page aage jaata hai.
+
+**Example:** Go forward
+
+Is action mein koi setting nahi hai.
+
+#### Reload
+
+Khula hua page reload (refresh) karta hai.
+
+**Example:** Reload
+
+Is action mein koi setting nahi hai.
+
+#### New tab
+
+Naya tab kholta hai aur usi ko current tab bana deta hai. Address doge to woh page khulega, khaali chhodoge to blank tab.
+
+**Example:** New tab; Address: `https://mail.example.com`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Address | Text |  | e.g. `Leave empty for a blank tab` |  |
+
+#### Switch tab
+
+Doosre tab ko current tab banata hai. Tab ko dhoondo: sabse naya tab, position se (1 = pehla), ya title/address ke kisi hisse se.
+
+**Example:** Switch tab; Find the tab by: Address contains; Value: `mail.example.com`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Find the tab by | Ek option |  | **The newest tab**, Position (1 is the first), Title contains, Address contains |  |
+| Value | Text | haan |  | Find the tab by = Position (1 is the first) / Title contains / Address contains |
+
+#### Close tab
+
+Current tab band karta hai, ya current ko chhod kar baaki sab tabs.
+
+**Example:** Close tab; Close: All other tabs
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Close | Ek option |  | **This tab**, All other tabs |  |
+
+#### Close the browser
+
+Is profile ke liye flow yahin khatam karta hai aur browser band kar deta hai, chahe browser run se pehle khula tha ya 'open rakho' bola gaya tha. Iske baad wale steps nahi chalte.
+
+**Example:** Close the browser
+
+Is action mein koi setting nahi hai.
+
+#### Handle dialog
+
+Ab se aane wale alert, confirm aur prompt boxes ka kya karna hai: accept (OK) ya dismiss (Cancel). Agar prompt kuch text maange to 'Answer' mein likh do. Ye step na ho to har dialog dismiss hota hai.
+
+**Example:** Handle dialog; When the page shows an alert or question: Accept it (OK); Answer to type: `yes`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| When the page shows an alert or question | Ek option |  | **Accept it (OK)**, Dismiss it (Cancel) |  |
+| Answer to type, if it asks for one | Text |  |  |  |
+
+#### Set download folder
+
+Is run mein page jo files download kare, woh kis folder mein save hon, ye set karta hai.
+
+**Example:** Set download folder; Folder: `~/Downloads/invoices`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Folder | File ya folder | haan |  |  |
+
+### Mouse (9)
+
+#### Click
+
+Kisi element par click karta hai, ya window ki kisi jagah par (page area ke top-left corner se pixels mein). Click karte waqt Shift, Option/Alt, Command ya Control daba sakte ho. Agar click se naya page khulta hai to "This opens a new page" on karo, taaki agla step us page ka wait kare.
+
+**Example:** Click; Click: An element; Element: Role and name = button, `Sign in`; This opens a new page: on
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Click | Ek option |  | **An element**, A place in the window |  |
+| Element | Element | haan |  | Click = An element |
+| From the left (pixels) | Number | haan |  | Click = A place in the window |
+| From the top (pixels) | Number | haan |  | Click = A place in the window |
+| Hold while clicking | Kai options |  | Shift, Option, Command, Control |  |
+| This opens a new page | On/off |  |  |  |
+
+#### Double click
+
+Element ya window ki kisi jagah par double click karta hai.
+
+**Example:** Double click; Element: Text = `Untitled document`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Double click | Ek option |  | **An element**, A place in the window |  |
+| Element | Element | haan |  | Double click = An element |
+| From the left (pixels) | Number | haan |  | Double click = A place in the window |
+| From the top (pixels) | Number | haan |  | Double click = A place in the window |
+
+#### Right click
+
+Element ya jagah par right click karta hai (page ka apna context menu khulta hai).
+
+**Example:** Right click; Element: CSS selector = `.file-row:first-child`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Right click | Ek option |  | **An element**, A place in the window |  |
+| Element | Element | haan |  | Right click = An element |
+| From the left (pixels) | Number | haan |  | Right click = A place in the window |
+| From the top (pixels) | Number | haan |  | Right click = A place in the window |
+
+#### Click and hold
+
+Element ya jagah par mouse button daba ke rakhta hai: ek tay time tak (2-4 jaisa range doge to random time), ya jab tak dekha ja raha element badal na jaye (text, look, size, jagah, ya gayab ho jaye). Agar pehle bot check aa jaye to run aapke liye ruk jaata hai.
+
+**Example:** Click and hold; Element: Text = `Hold to confirm`; Let go: When the element changes
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Hold | Ek option |  | **An element**, A place in the window |  |
+| Element | Element | haan |  | Hold = An element |
+| From the left (pixels) | Number | haan |  | Hold = A place in the window |
+| From the top (pixels) | Number | haan |  | Hold = A place in the window |
+| Let go | Ek option |  | **After a set time**, When the element changes |  |
+| Hold for | Seconds ya range (2-5) |  | e.g. `2` | Let go = After a set time |
+| Watch | Element |  |  | Let go = When the element changes |
+
+#### Double click and hold
+
+Ek click, phir doosra press jo daba hi rehta hai (double click jaisa, par doosra press hold). Options Click and hold jaise hi.
+
+**Example:** Double click and hold; On: A place in the window; x `480`, y `345`; Hold for: `1-2`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Hold | Ek option |  | **An element**, A place in the window |  |
+| Element | Element | haan |  | Hold = An element |
+| From the left (pixels) | Number | haan |  | Hold = A place in the window |
+| From the top (pixels) | Number | haan |  | Hold = A place in the window |
+| Let go | Ek option |  | **After a set time**, When the element changes |  |
+| Hold for | Seconds ya range (2-5) |  | e.g. `2` | Let go = After a set time |
+| Watch | Element |  |  | Let go = When the element changes |
+
+#### Mouse on a picture
+
+Picture par mouse action karta hai: Masq window mein dikh rahe hisse mein woh picture dhoondhta hai (page use kahin bhi rakhe) aur us par action karta hai. Actions: click, double click, right click, hover, wahan mouse le jaana, click and hold, double click and hold, ya drag (doosri picture par, ya kuch pixels door). Editor mein picture par click karke choose karo ki press kahan ho.
+
+**Example:** Mouse on a picture; Picture: (taken from the page); Do: Drag; Drop it: On another picture; Onto: (second picture)
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Picture | Picture | haan |  |  |
+| Do | Ek option |  | **Click**, Double click, Right click, Hover, Move the mouse there, Click and hold, Double click and hold, Drag |  |
+| Stay for | Seconds ya range (2-5) |  | e.g. `0.5-1.5` | Do = Hover |
+| Let go | Ek option |  | **After a set time**, When the element changes | Do = Click and hold / Double click and hold |
+| Hold for | Seconds ya range (2-5) |  | e.g. `2` | Let go = After a set time |
+| Watch | Element |  |  | Let go = When the element changes |
+| Drop it | Ek option |  | **On another picture**, A distance away | Do = Drag |
+| Onto | Picture | haan |  | Drop it = On another picture |
+| Right by (pixels) | Number |  |  | Drop it = A distance away |
+| Down by (pixels) | Number |  |  | Drop it = A distance away |
+
+#### Hover
+
+Pointer ko element par le jaata hai aur kuch der wahin rakhta hai (seconds ya range). Hover se khulne wale menu kholne ke kaam aata hai.
+
+**Example:** Hover; Element: Text = `Account`; Stay for: `0.5-1.5`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Element | Element | haan |  |  |
+| Stay for | Seconds ya range (2-5) |  | e.g. `0.5-1.5` |  |
+
+#### Drag
+
+Element ko drag karke doosre element par drop karta hai, ya kuch pixels door (right aur down; negative = left/up).
+
+**Example:** Drag; Drag this: CSS = `.card#42`; Drop it: On another element; Onto: Text = `Done`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Drag this | Element | haan |  |  |
+| Drop it | Ek option |  | **On another element**, A distance away |  |
+| Onto | Element | haan |  | Drop it = On another element |
+| Right by (pixels) | Number |  |  | Drop it = A distance away |
+| Down by (pixels) | Number |  |  | Drop it = A distance away |
+
+#### Scroll
+
+Insaan ki tarah mouse wheel se scroll karta hai. Modes: jab tak element dikhne na lage; kuch pixels; bottom tak (bottom aate hi rukta hai); bottom tak aur jab tak naya content load ho (feeds ke liye, time limit ke saath); tay time tak; top tak; jab tak koi element aa na jaye.
+
+**Example:** Scroll; Scroll: To the bottom, and on while more loads; Stop after: `90`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Scroll | Ek option |  | **Until an element is in view**, By a distance, To the bottom, To the bottom, and on while more loads, For a set time, To the top, Until an element appears |  |
+| Element | Element | haan |  | Scroll = Until an element is in view / Until an element appears |
+| Pixels (negative scrolls up) | Number | haan |  | Scroll = By a distance |
+| Scroll for | Seconds ya range (2-5) | haan | e.g. `10 or 8-15` | Scroll = For a set time |
+| Stop after | Seconds ya range (2-5) |  | e.g. `60` | Scroll = To the bottom, and on while more loads |
+
+### Like a person (insaan jaisa) (3)
+
+#### Browse like a person
+
+Khule page par ek visitor ki tarah behave karta hai jitni der aap bolo: padhna aur scroll, pointer ghumana, hover, text select, click, right click, same site ke links kholna aur wapas aana, calculator ke number fields use karna, video dekhna. Page ka type chuno taaki uske hisaab se behave kare. Pakke rules (option nahi): kabhi ad click nahi, form submit nahi, sign in/kharidna/post/download nahi, aur site se bahar nahi jaata.
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Browse like a person; Kind of page: An article or blog; For: `45-90`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Kind of page | Ek option |  | **Any page**, An article or blog, A shop or product page, A calculator or tool, A video page, A feed, forum or listing |  |
+| For | Seconds ya range (2-5) |  | e.g. `45-90` |  |
+| Only do | Kai options |  | Scroll and read, Move the mouse, Hover, Select text, Click, Right-click, Open links, Use number fields, Watch |  |
+
+#### Move the mouse
+
+Pointer page par bina kisi target ke ghoomta hai: chhote drift, kabhi lamba move, beech mein ruk ruk ke.
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Move the mouse; For: `3-6`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| For | Seconds ya range (2-5) |  | e.g. `3-6` |  |
+
+#### Accept the cookie banner
+
+Agar page par cookie/consent banner hai to Accept dabata hai. Banner na ho to bhi theek hai, flow aage chalta hai.
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Accept the cookie banner; Wait for it up to: `3`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Wait for it up to | Seconds ya range (2-5) |  | e.g. `3` |  |
+
+### Keyboard (6)
+
+#### Type text
+
+Field mein insaan jaisi speed se text type karta hai, kabhi chhoti galti karke theek bhi karta hai. Pehle se likha hata ke likhna ho to "Clear the field first" on karo; bilkul exact value ke liye "No typing mistakes" (secret values par hamesha on). Text mein variables daal sakte ho, jaise `{{ email }}`.
+
+**Example:** Type text; Field: Label = `Email`; Text: `{{ account }}`; Clear the field first: on
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Field | Element | haan |  |  |
+| Text | Text | haan |  |  |
+| Clear the field first | On/off |  |  |  |
+| No typing mistakes | On/off |  |  |  |
+
+#### Press keys
+
+Keys ya key combos dabata hai, jitni baar bolo; chaho to pehle kisi field mein. Naam: Enter, Tab, Escape, Backspace, ArrowDown, aur combos jaise Meta+A ya Control+Shift+K. Windows/Linux par Meta+key apne aap Control+key ban jaata hai.
+
+**Example:** Press keys; Keys: `Enter`; Times: `1`; In this field: Placeholder = `Search`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Keys | Keys | haan | e.g. `Enter, Tab, Meta+A` |  |
+| Times | Number |  | e.g. `1` |  |
+| In this field (optional) | Element |  |  |  |
+
+#### Clear field
+
+Text field ko khaali karta hai.
+
+**Example:** Clear field; Field: Label = `Coupon code`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Field | Element | haan |  |  |
+
+#### Select option
+
+Dropdown mein option chunta hai: uske text se, value se, ya position se (1 = pehla).
+
+**Example:** Select option; Dropdown: Label = `Country`; Choose by: Its text; Option: `India`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Dropdown | Element | haan |  |  |
+| Choose by | Ek option |  | **Its text**, Its value, Its position (1 is the first) |  |
+| Option | Text | haan |  |  |
+
+#### Check or uncheck
+
+Checkbox ya radio ko checked, unchecked, ya ulta (toggle) karta hai.
+
+**Example:** Check or uncheck; Checkbox or radio: Label = `Remember me`; Make it: Checked
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Checkbox or radio | Element | haan |  |  |
+| Make it | Ek option |  | **Checked**, Unchecked, The opposite |  |
+
+#### Upload file
+
+Is computer ki files ko upload button ya file field mein daalta hai.
+
+**Example:** Upload file; Upload button or field: CSS = `input[type=file]`; Files: `~/reports/stock.csv`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Upload button or field | Element | haan |  |  |
+| Files | Files | haan |  |  |
+
+### Wait (intezaar) (10)
+
+#### Wait
+
+Kuch seconds rukta hai. 2-5 jaisa range doge to us range mein random time rukega, taaki har run ek jaisa na dikhe.
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Wait; Seconds: `2-5`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Seconds | Seconds ya range (2-5) | haan | e.g. `2 or 2-5` |  |
+
+#### Wait for element
+
+Tab tak rukta hai jab tak element dikhne lage, page par aa jaye, chhup jaye/gayab ho jaye, use karne layak ho (enabled), ya hilna band kar de.
+
+**Example:** Wait for element; Element: Text = `Added to your cart`; Until it: Is visible
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Element | Element | haan |  |  |
+| Until it | Ek option |  | **Is visible**, Exists on the page, Is hidden or gone, Can be used, Stops moving |  |
+
+#### Wait for picture
+
+Tab tak rukta hai jab tak window mein picture dikh na jaye, ya chali na jaye. Step ka time limit wait khatam karta hai.
+
+**Example:** Wait for picture; Picture: (logo); Until it: Shows
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Picture | Picture | haan |  |  |
+| Until it | Ek option |  | **Shows**, Is gone |  |
+
+#### Wait for text
+
+Tab tak rukta hai jab tak page par koi text dikhe, ya dikhna band ho.
+
+**Example:** Wait for text; Text: `Order placed`; Until the page: Shows the text
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Text | Text | haan |  |  |
+| Until the page | Ek option |  | **Shows the text**, No longer shows the text |  |
+
+#### Wait for address
+
+Tab tak rukta hai jab tak address mein koi text ho, address exactly woh ho, ya pattern (regex) match kare.
+
+**Example:** Wait for address; Until the address: Contains; Value: `/dashboard`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Until the address | Ek option |  | **Contains**, Is exactly, Matches a pattern |  |
+| Value | Text | haan |  |  |
+
+#### Wait for page
+
+Tab tak rukta hai jab tak page load ho, use karne layak ho, ya network shaant ho jaye.
+
+**Example:** Wait for page; Until: Is quiet on the network
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Until | Ek option |  | **Has loaded**, Is ready to use, Is quiet on the network |  |
+
+#### Wait for condition
+
+Ek condition baar baar check karta hai (default har 0.5 s) aur true hote hi aage badhta hai.
+
+**Example:** Wait for condition; Condition: An element `.spinner` is hidden; Check every: `1`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Condition | Condition | haan |  |  |
+| Check every | Seconds ya range (2-5) |  | e.g. `0.5` |  |
+
+#### Wait for download
+
+Download poora hone ka wait karta hai aur file ka path variable mein save kar sakta hai. Download shuru karne wale step ke turant baad lagao.
+
+**Example:** Wait for download; Save the file's path into: `invoice_file`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Save the file's path into | Variable ka naam |  |  |  |
+
+#### Wait for new tab
+
+Naye tab ke khulne ka wait karta hai (jaise new tab mein khulne wale link ke click ke baad) aur us par switch karta hai, jab tak aap off na karo.
+
+**Example:** Wait for new tab; Switch to it: on
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Switch to it | On/off |  | default **True** |  |
+
+#### Wait for network response
+
+Aise network response ka wait karta hai jiske address mein koi text ho, aur uska status aur body save kar sakta hai. Request karne wale step ke turant baad lagao; us step ke shuru hone ke baad ka pehla matching response leta hai.
+
+**Example:** Wait for network response; Address contains: `/api/cart`; Save the status into: `cart_status`; Save the body into: `cart`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Address contains | Text | haan |  |  |
+| Save the status into | Variable ka naam |  |  |  |
+| Save the body into | Variable ka naam |  |  |  |
+
+### Read from page (page se padhna) (9)
+
+#### Read text
+
+Element ka dikh raha text ek variable mein padhta hai.
+
+**Example:** Read text; Element: CSS = `.price`; Save into variable: `price`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Element | Element | haan |  |  |
+| Save into variable | Variable ka naam | haan |  |  |
+
+#### Read attribute
+
+Element ka koi attribute (href, src, data-id, …) variable mein padhta hai.
+
+**Example:** Read attribute; Element: Text = `Download invoice`; Attribute: `href`; Save into variable: `invoice_url`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Element | Element | haan |  |  |
+| Attribute | Text | haan | e.g. `href` |  |
+| Save into variable | Variable ka naam | haan |  |  |
+
+#### Read field value
+
+Form field mein jo bhara hai woh variable mein padhta hai.
+
+**Example:** Read field value; Field: Label = `Quantity`; Save into variable: `qty`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Field | Element | haan |  |  |
+| Save into variable | Variable ka naam | haan |  |  |
+
+#### Read list
+
+Jitne elements match karein sab padhta hai, har ek se text, attribute ya HTML leke ek list banata hai.
+
+**Example:** Read list; Elements: CSS = `.result a`; From each, take: An attribute; Attribute: `href`; Save into variable: `links`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Elements (all that match) | Element | haan |  |  |
+| From each, take | Ek option |  | **Its text**, An attribute, Its HTML |  |
+| Attribute | Text |  | e.g. `href` | From each, take = An attribute |
+| Save into variable | Variable ka naam | haan |  |  |
+
+#### Read table
+
+Repeat hone wali rows (table rows, cards) ko objects ki list mein padhta hai. Har column ka naam, row ke andar ka selector, aur text ya attribute lena hai, ye do.
+
+**Example:** Read table; Rows: CSS = `table#orders tbody tr`; Columns: `id` = `td:nth-child(1)`, `total` = `td.total`; Save into variable: `orders`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Rows (all that match) | Element | haan |  |  |
+| Columns | Columns | haan |  |  |
+| Save into variable | Variable ka naam | haan |  |  |
+
+#### Count elements
+
+Jitne elements match karein unhe ginta hai aur number save karta hai.
+
+**Example:** Count elements; Elements: CSS = `.cart-item`; Save into variable: `items_in_cart`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Elements | Element | haan |  |  |
+| Save into variable | Variable ka naam | haan |  |  |
+
+#### Get address or title
+
+Page ka address, title ya poora dikh raha text variable mein padhta hai.
+
+**Example:** Get address or title; Read: Title; Save into variable: `title`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Read | Ek option |  | **Address**, Title, Visible text |  |
+| Save into variable | Variable ka naam | haan |  |  |
+
+#### Screenshot
+
+Page ya ek element ki picture leta hai. Chaho to save karne ki jagah chuno aur file ka path variable mein rakho.
+
+**Example:** Screenshot; Element: (empty for the page); Save as: `~/shots/{{ profile.name }}.png`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Element (empty for the page) | Element |  |  |  |
+| Save as (optional) | File ya folder |  |  |  |
+| Save the file's path into | Variable ka naam |  |  |  |
+
+#### Scraper
+
+Flow ke andar Scraper. Mode 1, Scrape rows: scraper ki har setting (items aur fields, next pages, har item ka page, site ke links, 8 formats mein files), abhi khule page se ya addresses ki list se; rows ek variable mein jaati hain. Mode 2, Pull out one value: page ke text, ek element, variable ya address mein se ek cheez nikaalta hai: poora text, one-time code (OTP), number, email, link, phone, do texts ke beech ka text, ya regex pattern; wait karte hue baar baar dekh sakta hai aur reload bhi kar sakta hai (email se aane wale code ke liye).
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Scraper; What to do: Pull out one value into a variable; Look in: All the text on the page; Find: A code (a one-time password); Code length: `6`; Keep looking for up to: `90`; While looking, reload the page every: `15`; Save into variable: `otp`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| What to do | Ek option |  | **Scrape rows (every scraper setting)**, Pull out one value into a variable |  |
+| Start from | Ek option |  | The page open now, **These addresses** | What to do = Scrape rows (every scraper setting) |
+| Addresses | Text |  |  | Start from = These addresses |
+| Save the rows into variable | Variable ka naam |  | default **scraped** | What to do = Scrape rows (every scraper setting) |
+| Look in | Ek option |  | **All the text on the page**, One element, Some text or a variable, The page address | What to do = Pull out one value into a variable |
+| Element | Element | haan |  | Look in = One element |
+| From it, read | Ek option |  | **Its text**, Its value (a field), An attribute, Its HTML | Look in = One element |
+| Attribute | Text | haan | e.g. `href` | From it, read = An attribute |
+| Text | Text | haan | e.g. `{{ email_body }}` | Look in = Some text or a variable |
+| Find | Ek option |  | **All of it**, A code (a one-time password), A number, An email address, A web address, A phone number, The text between two pieces of text, A pattern (regular expression) | What to do = Pull out one value into a variable |
+| Code length | Text |  | e.g. `4-8` | Find = A code (a one-time password) |
+| The code can have capital letters too (like A7K2Q9) | On/off |  |  | Find = A code (a one-time password) |
+| Written near the words | Text |  | e.g. `code, OTP, verification, PIN…` | Find = A code (a one-time password) |
+| After | Text | haan | e.g. `Your code is` | Find = The text between two pieces of text |
+| Up to | Text |  | e.g. `The end of the line` | Find = The text between two pieces of text |
+| Pattern | Text | haan | e.g. `Order (\d+)` | Find = A pattern (regular expression) |
+| If there are several | Ek option |  | **Take the first**, Take the last, Take them all, as a list | What to do = Pull out one value into a variable |
+| Keep looking for up to (seconds) | Seconds ya range (2-5) |  | e.g. `0` | What to do = Pull out one value into a variable |
+| While looking, reload the page every (seconds) | Seconds ya range (2-5) |  | e.g. `Never` | Look in = All the text on the page / One element |
+| Save into variable | Variable ka naam | haan | e.g. `code` | What to do = Pull out one value into a variable |
+| If it isn't found | Ek option |  | **The step fails**, Leave the variable empty and go on | What to do = Pull out one value into a variable |
+
+### Variables and data (9)
+
+#### Set variable
+
+Variable ko text, number, ya expression (jaise `{{ count + 1 }}`) par set karta hai. Naye naam mein save karoge to naya variable ban jaata hai.
+
+**Example:** Set variable; Variable: `report_name`; Value: `stock-{{ today() }}.csv`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Variable | Variable ka naam | haan |  |  |
+| Value | Text |  |  |  |
+
+#### Increase or decrease
+
+Number variable ko kisi amount se badhata ya ghatata hai (khaali ho to 1). Khaali variable 0 se ginti shuru karta hai.
+
+**Example:** Increase or decrease; Variable: `done`; Direction: Up; By: `1`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Variable | Variable ka naam | haan |  |  |
+| Direction | Ek option |  | **Up**, Down |  |
+| By | Number |  | e.g. `1` |  |
+
+#### Random number
+
+Random number banata hai: range mein (From aur To dono aa sakte hain; decimal places set karo, 0 = whole number), ya aapke diye numbers mein se ek, barabar chance ke saath.
+
+**Example:** Random number; Save into variable: `qty`; Pick: A number in a range; From `1`; To `3`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Save into variable | Variable ka naam | haan |  |  |
+| Pick | Ek option |  | **A number in a range**, One of my numbers |  |
+| From | Number |  | e.g. `1` | Pick = A number in a range |
+| To | Number |  | e.g. `100` | Pick = A number in a range |
+| Decimal places | Number |  | e.g. `0` | Pick = A number in a range |
+| Numbers | Text | haan | e.g. `5, 10, 25` | Pick = One of my numbers |
+
+#### Random text
+
+Secure generator se random string banata hai, password, username ya code ke liye. Kaunse characters chahiye tick karo (har ticked type kam se kam ek baar aata hai, password rules ke liye sahi), ya apne characters do.
+
+**Example:** Random text; Save into variable: `ref`; Length: `10`; Use: Capital letters, Numbers
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Save into variable | Variable ka naam | haan |  |  |
+| Length | Number |  | e.g. `12` |  |
+| Use | Kai options |  | Small letters a-z, Capital letters A-Z, Numbers 0-9, Special characters !@#$% |  |
+| Only these characters | Text |  | e.g. `abc123` |  |
+
+#### Create list
+
+Apne items se list banata hai, ek line = ek item (khaali lines skip; line mein `{{ }}` chalega). Items aise padho: `{{ colors[0] }}` (pehla), `{{ colors[-1] }}` (aakhri), `{{ len(colors) }}` (kitne).
+
+**Example:** Create list; Variable: `colors`; Items: `red` / `green` / `blue` (one per line)
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Variable | Variable ka naam | haan |  |  |
+| Items, one per line | Text |  | e.g. `red green blue` |  |
+
+#### Add to list
+
+List variable ke end mein ek item jodta hai.
+
+**Example:** Add to list; List: `failed`; Item: `{{ item.sku }}`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| List | Variable ka naam | haan |  |  |
+| Item | Text |  |  |  |
+
+#### Remove from list
+
+List se woh items hatata hai jo kisi value ke barabar hon, ya kisi position (0 se) wala item.
+
+**Example:** Remove from list; List: `queue`; Remove: The item at position; Value: `0`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| List | Variable ka naam | haan |  |  |
+| Remove | Ek option |  | **Items equal to**, The item at position |  |
+| Value | Text | haan |  |  |
+
+#### Store value
+
+Is profile ke liye ek value runs ke beech yaad rakhta hai: counter, aakhri handle kiya item, date. Wapas padhne ke liye Recall value.
+
+**Example:** Store value; Name: `last_sync`; Value: `{{ now() }}`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Name | Text | haan |  |  |
+| Value | Text |  |  |  |
+
+#### Recall value
+
+Store value se rakhi value ko variable mein padhta hai; abhi kuch store na ho to default deta hai.
+
+**Example:** Recall value; Name: `last_sync`; Save into variable: `since`; If nothing is stored yet: `never`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Name | Text | haan |  |  |
+| Save into variable | Variable ka naam | haan |  |  |
+| If nothing is stored yet | Text |  |  |  |
+
+### Files (3)
+
+#### Read file
+
+Is computer se file padhta hai: poora text, har line ek list item, CSV (header ke naam wali rows), ya JSON.
+
+**Example:** Read file; File: `~/data/products.csv`; As: CSV; Save into variable: `products`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| File | File ya folder | haan |  |  |
+| As | Ek option |  | **The whole text**, Each line as a list item, CSV (rows with the header's names), JSON |  |
+| Save into variable | Variable ka naam | haan |  |  |
+
+#### Write file
+
+File mein text, ek CSV row, ya JSON likhta hai: end mein jodke, ya poori file replace karke.
+
+**Example:** Write file; File: `~/reports/stock.csv`; As: A CSV row; Content: `{{ item.sku }},{{ price }}`; If the file exists: Add to the end
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| File | File ya folder | haan |  |  |
+| As | Ek option |  | **Text**, A CSV row, JSON |  |
+| Content | Text |  |  |  |
+| If the file exists | Ek option |  | **Add to the end**, Replace it |  |
+
+#### File exists
+
+True ya false save karta hai: kya computer par woh file hai?
+
+**Example:** File exists; File: `~/data/skip.txt`; Save into variable: `has_skip`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| File | File ya folder | haan |  |  |
+| Save into variable | Variable ka naam | haan |  |  |
+
+### Web requests (1)
+
+#### HTTP request
+
+Web request bhejta hai (GET, POST, PUT, PATCH, DELETE), headers aur body ke saath, is profile ke proxy se ya aapke apne connection se. JSON jawab ek object ban jaata hai jise dots se padh sakte ho (`{{ reply.data.id }}`).
+
+**Example:** HTTP request; Method: POST; Address: `https://hooks.example.com/stock`; Body: `{{ json_text(report) }}`; Send through: Your own connection; Save the response into: `reply`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Method | Ek option |  | **GET**, POST, PUT, PATCH, DELETE |  |
+| Address | Text | haan |  |  |
+| Headers | Naam aur value ke jode |  |  |  |
+| Body | Text |  |  |  |
+| Send through | Ek option |  | **This profile's proxy**, Your own connection |  |
+| Save the status into | Variable ka naam |  |  |  |
+| Save the response into | Variable ka naam |  |  |  |
+
+### Site data (cookies, storage) (5)
+
+#### Get cookies
+
+Is site ki cookies (ya naam se sirf ek) variable mein padhta hai.
+
+**Example:** Get cookies; Only the cookie named: `session`; Save into variable: `sess`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Only the cookie named | Text |  |  |  |
+| Save into variable | Variable ka naam | haan |  |  |
+
+#### Set cookie
+
+Is site ya kisi aur domain ke liye cookie set karta hai.
+
+**Example:** Set cookie; Name: `lang`; Value: `en`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Name | Text | haan |  |  |
+| Value | Text |  |  |  |
+| Domain (empty for this site) | Text |  |  |  |
+
+#### Delete cookies
+
+Naam se ek cookie, ya is site ki saari cookies delete karta hai.
+
+**Example:** Delete cookies; Only the cookie named: (empty = all of this site)
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Only the cookie named (empty for all of this site) | Text |  |  |  |
+
+#### Get local storage
+
+Site ke local storage se ek key padhta hai.
+
+**Example:** Get local storage; Key: `cart`; Save into variable: `cart_json`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Key | Text | haan |  |  |
+| Save into variable | Variable ka naam | haan |  |  |
+
+#### Set local storage
+
+Site ke local storage mein ek key likhta hai.
+
+**Example:** Set local storage; Key: `seen_tour`; Value: `1`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Key | Text | haan |  |  |
+| Value | Text |  |  |  |
+
+### Conditions and loops (12)
+
+#### If
+
+Conditions true hon to Then wale steps chalata hai; baaki cases ke liye Else if branches aur Else jodo. Conditions values compare karti hain, element check karti hain, ya page check karti hain; kai conditions ko 'All must be true' ya 'Any one is enough' se jodo, aur 'not' se ulta karo.
+
+Branches wala block: Then, Else if, Else.
+
+**Example:** If; `{{ price }}` is less than `{{ limit }}` → Then … / Else …
+
+Is action mein koi setting nahi hai.
+
+#### If picture shows
+
+Window mein picture dikh rahi ho (ya na dikh rahi ho) to Then, warna Else. Picture ek hi baar dekhi jaati hai, jab step aata hai.
+
+Branches wala block: Then, Else.
+
+**Example:** If picture shows; Picture: (Sign in button); Run Then when it: Shows
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Picture | Picture | haan |  |  |
+| Run Then when it | Ek option |  | **Shows**, Isn't showing |  |
+
+#### Switch
+
+Ek value ko kai Cases se milata hai aur pehla matching case chalata hai; koi match na ho to Otherwise.
+
+Branches wala block: Case, Otherwise.
+
+**Example:** Switch on `{{ stock }}`; Case `In stock` … ; Case `Low` … ; Otherwise …
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Value | Text | haan |  |  |
+
+#### Loop
+
+Andar ke steps repeat karta hai: kitni baar; list ke har item ke liye; page ke har element ke liye; jab tak condition true ho; jab tak true na ho jaye; ya tay time tak. Har item aur uski position variables mein rakho, rounds ke beech pause do, aur max rounds limit lagao. Andar `{{ loop.index }}`, `{{ loop.round }}`, `{{ loop.first }}`, `{{ loop.last }}` milte hain.
+
+Branches wala block: Do. Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Loop; Repeat: For each item in a list; List: `{{ products }}`; Put each item in: `item`; Pause between rounds: `1-3`; Stop after this many rounds: `200`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Repeat | Ek option |  | **A number of times**, For each item in a list, For each element on the page, While a condition is true, Until a condition is true, For a set time |  |
+| Repeat for | Seconds ya range (2-5) | haan | e.g. `60 or 45-90` | Repeat = For a set time |
+| Times | Number | haan |  | Repeat = A number of times |
+| List | Text | haan | e.g. `{{ items }}` | Repeat = For each item in a list |
+| Element | Element | haan |  | Repeat = For each element on the page |
+| Condition | Condition | haan |  | Repeat = While a condition is true / Until a condition is true |
+| Put each item in | Variable ka naam |  | e.g. `item` | Repeat = For each item in a list / For each element on the page |
+| Put the position in (optional) | Variable ka naam |  |  |  |
+| Pause between rounds | Seconds ya range (2-5) |  | e.g. `1-3` |  |
+| Stop after this many rounds | Number |  |  |  |
+
+#### Break
+
+Jis loop mein hai usse bahar nikal jaata hai.
+
+**Example:** Break
+
+Is action mein koi setting nahi hai.
+
+#### Continue
+
+Is round ke baaki steps chhod ke loop ke agle round par jaata hai.
+
+**Example:** Continue
+
+Is action mein koi setting nahi hai.
+
+#### Sometimes
+
+Andar ke steps kabhi kabhi hi chalata hai: 30 matlab lagbhag 10 mein 3 baar.
+
+Branches wala block: Do. Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Sometimes; How often (%): `30`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| How often (%) | Number |  | e.g. `50` |  |
+
+#### Do one of
+
+Apne options mein se ek random (barabar chance) chalata hai, taaki har run ek jaisa na ho. Khaali option = is baar kuch nahi.
+
+Branches wala block: Option. Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Do one of; Option 1: Hover over menu; Option 2: Scroll by 400; Option 3: (empty)
+
+Is action mein koi setting nahi hai.
+
+#### Group
+
+Steps ko ek naam ke neeche jod deta hai, taaki fold ho sakein aur lamba flow padhne mein aasan ho. Chalne ke tareeqe mein kuch nahi badalta.
+
+Branches wala block: Steps. Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Group; Name: `Open the product page`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Name | Text |  | e.g. `Log in` |  |
+
+#### Block
+
+Naam wala steps ka block, function jaisa: tabhi chalta hai jab koi Run block step use bulaye, flow mein kahin se bhi, jitni baar chaho. Flow ke variables dekh aur badal sakta hai; inputs sirf chalte waqt variables hote hain. Return step use khatam karta hai aur values wapas deta hai.
+
+Branches wala block: Steps. Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Block; Name: `Log in`; Inputs: `user, password`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Name | Text | haan | e.g. `Log in` |  |
+| Inputs | Text |  | e.g. `user, password` |  |
+
+#### Run block
+
+Is flow ke Block ko naam se bulata hai, inputs ke saath, aur Return jo wapas de woh variables mein save karta hai.
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Run block; Block: `Log in`; Inputs: user = `{{ account }}`, password = `{{ secret }}`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Block | Block ka naam | haan |  |  |
+| Inputs | Naam aur value ke jode |  |  |  |
+| Outputs | Variables ke naam |  |  |  |
+
+#### Stop flow
+
+Run ko yahin success ya failure ke roop mein khatam karta hai, message ke saath.
+
+**Example:** Stop flow; End the run as: Success; Message: `Nothing new today`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| End the run as | Ek option |  | **Success**, Failure |  |
+| Message | Text |  |  |  |
+
+### Errors and retries (3)
+
+#### Retry
+
+Andar ka koi step fail ho to steps dobara try karta hai, kuch attempts tak, beech mein wait karke (same wait, pichhle ka double, ya uske aas paas random). Condition true hone tak bhi retry kar sakta hai. `{{ attempt }}` attempt number hai.
+
+Branches wala block: Try these steps. Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Retry; Attempts: `3`; Wait between attempts: `2`; Each wait is: Twice the last
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Attempts | Number |  | e.g. `3` |  |
+| Wait between attempts | Seconds ya range (2-5) |  | e.g. `2` |  |
+| Each wait is | Ek option |  | **The same**, Twice the last, Random around it |  |
+| Also retry until (optional) | Condition |  |  |  |
+
+#### Try
+
+Try ke steps chalata hai; koi fail ho to "If it fails" chalata hai, error ek variable mein (`{{ error.message }}`); "Always, at the end" dono haalat mein chalta hai.
+
+Branches wala block: Try, If it fails, Always, at the end. Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Try; Put the error in: `error` → If it fails: Screenshot, Log `{{ error.message }}`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Put the error in | Variable ka naam |  | e.g. `error` |  |
+
+#### Fail
+
+Run ko (ya uske bahar ke Try ko) aapke message ke saath fail karta hai.
+
+**Example:** Fail; Message: `Price missing for {{ item.sku }}`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Message | Text | haan |  |  |
+
+### Custom and debug (7)
+
+#### Run flow
+
+Doosre saved flow ko ek action ki tarah chalata hai, same browser mein, inputs ke saath, aur uske outputs variables mein save karta hai. Us flow ke Variables tab mein variables ko Input aur Output mark karo.
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Run flow; Flow: `Log in`; Inputs: email = `{{ account }}`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Flow | Flow | haan |  |  |
+| Inputs | Naam aur value ke jode |  |  |  |
+| Outputs | Variables ke naam |  |  |  |
+
+#### Return
+
+Is flow (ya jis Block mein hai) ko khatam karke values wapas deta hai jisne ise chalaya.
+
+**Example:** Return; Outputs: total = `{{ len(rows) }}`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Outputs | Naam aur value ke jode |  |  |  |
+
+#### Run JavaScript
+
+Page mein aapka JavaScript chalata hai, page ke apne scripts se alag taaki page use dekh na sake. Pass ki values `args.name` se milti hain; value save karni ho to `return` karo.
+
+**Example:** Run JavaScript; Code: `return document.querySelectorAll('.row').length`; Save the result into: `rows`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Code | Code | haan | e.g. `return document.title` |  |
+| Values to pass in (as args) | Naam aur value ke jode |  |  |  |
+| Save the result into | Variable ka naam |  |  |  |
+
+#### Pause for me
+
+Run rok deta hai aur aapka note dikhata hai, taaki aap haath se kuch kar sako (CAPTCHA, koi check). Aage badhne ke liye run strip par Resume dabao.
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Pause for me; Note to yourself: `Solve the check, then Resume`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Note to yourself | Text |  | e.g. `Check the page, then resume` |  |
+
+#### Log message
+
+Run ke log mein ek line likhta hai: information, warning ya error.
+
+**Example:** Log message; Message: `{{ item.sku }}: {{ price }}`; As: Information
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Message | Text | haan |  |  |
+| As | Ek option |  | **Information**, Warning, Error |  |
+
+#### Comment
+
+Step list mein ek note. Flow chalne par kuch nahi karta.
+
+**Example:** Comment; Note: `Prices are read in the shop's own currency`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Note | Text |  |  |  |
+
+#### Breakpoint
+
+Run ko yahin rok deta hai (bina note), taaki flow banate waqt page aur variables dekh sako; aage ke liye Resume ya Step dabao. Ye har run ko rokta hai, scheduled runs ko bhi, isliye testing ke baad hata do.
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Breakpoint
+
+Is action mein koi setting nahi hai.
+
+---
+
+## Part 11. Expressions
+
+`{{ }}` ke andar jo bhi hai woh step chalte waqt calculate hota hai. Lagbhag har field mein chalta hai.
+
+- `{{ price }}`: ek variable. `{{ item.sku }}`: object ki key. `{{ rows[0] }}`, `{{ rows[-1] }}`: list items (0
+  se; -1 aakhri). `{{ text[0:10] }}`: ek slice.
+- Hisaab `+ - * / // %`. `+` numbers jodta hai aur text milata hai: `{{ "Order " + id }}`.
+- Comparisons `== != < <= > >=`, `and`, `or`, `not`, `in`; aur `{{ "yes" if ok else "no" }}`.
+- Lists `[1, 2]` aur objects `{"a": 1}`.
+- Jo field sirf ek `{{ }}` ho woh value ka type rakhta hai (`{{ rows }}` list hi rehta hai); text ke saath mila to
+  text ban jaata hai.
+
+**Built-in values**
+
+| Value | Kya hai |
+|---|---|
+| `profile.name`, `profile.id`, `profile.tags`, `profile.notes` | Jis profile mein flow chal raha hai |
+| `run.id`, `run.started`, `run.index`, `run.of` | Ye run; `index`/`of` = run ke profiles mein is profile ki jagah (kaam baantne ke liye) |
+| `loop.index`, `loop.round`, `loop.first`, `loop.last` | Abhi ka loop round |
+| `attempt` | Retry ke andar attempt number (1, 2, 3…) |
+| `error.message`, `error.type`, `error.step` | Try ke *If it fails* mein (*Put the error in* mein jo naam diya) |
+| `globals.<name>` | Har flow ke saath share ki values |
+| `true`, `false`, `null` | Constants |
+
+**Functions**
+
+| Kism | Functions |
+|---|---|
+| Text | `len(x)`, `lower(x)`, `upper(x)`, `title(x)`, `trim(x)`, `replace(x, a, b)`, `split(x, sep)`, `lines(x)`, `join(list, sep)`, `contains(x, y)`, `starts_with(x, y)`, `ends_with(x, y)`, `slice(x, start, end)`, `pad_left(x, n, ch)`, `pad_right(x, n, ch)`, `format("{} of {}", a, b)` |
+| Patterns | `regex_test(p, x)`, `regex_extract(p, x)`, `regex_extract_all(p, x)`, `regex_replace(p, x, r)` |
+| Numbers | `number(x)` (`1299.5`, `1,299.50`, `1,00,000` padhta hai; currency sign pehle `regex_extract("[0-9][0-9.,]*", x)` se hatao), `int(x)`, `float(x)`, `round(x, n)`, `abs(x)`, `floor(x)`, `ceil(x)`, `min(…)`, `max(…)`, `sum(list)` |
+| Lists aur objects | `first(list)`, `last(list)`, `sort(list, key, reverse)`, `reverse(x)`, `unique(list)`, `range(a, b)`, `index_of(x, y)`, `count(x, y)`, `keys(o)`, `values(o)`, `get(o, key, default)`, `has(o, key)` |
+| Checks aur conversion | `is_empty(x)`, `default(x, d)`, `type_of(x)`, `text(x)`, `bool(x)`, `json_parse(x)`, `json_text(x, pretty)` |
+| Dates | `now()`, `now("%H:%M")`, `today()`, `timestamp()`, `format_date(d, fmt)`, `parse_date(x, fmt)`, `add_time(d, days, hours, minutes, seconds)`, `days_between(a, b)` |
+| Random | `random_int(a, b)`, `random_float(a, b)`, `random_choice(list)`, `shuffle(list)`, `uuid()` |
+| Web | `url_encode(x)`, `url_decode(x)`, `url_part(url, "host")` (scheme, host, port, path, query, hash, origin) |
+
+Examples: `{{ round(number(price_text) * 1.18, 2) }}`, `{{ format_date(add_time(now(), days=7), "%d %b") }}`,
+`{{ regex_extract("Order ([0-9]+)", page_text) }}`, `{{ default(item.qty, 1) }}`.
+
+---
+
+## Part 12. Keyboard shortcuts
+
+Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
+
+| Keys | Kya karta hai |
+|---|---|
+| ⌘N | New Profile |
+| ⇧⌘N | New Flow |
+| ⌘S | Jis page par ho use save |
+| ⌘F | Profiles dhoondho (search) |
+| ⇧⌘L | Khula profile, ya tick kiye profiles launch |
+| ⌘R | Run… (khula flow) |
+| ⇧⌘R | Step Through… |
+| ⌘Z / ⇧⌘Z | Flow mein Undo / Redo |
+| ⌘C / ⌘V | Steps copy / paste (doosre flow mein bhi) |
+| ⌘A | Saare steps select |
+| ⌘D | Selected step duplicate |
+| ⌘⌫ | Selected steps delete |
+| Return / Esc | Kisi bhi sheet mein default button / Cancel |
+
+---
+
+## Part 13. Problems aur FAQ
+
+| Problem | Kya karein |
+|---|---|
+| "All license keys are in use" | Har khula CloakBrowser ya Clearcote profile ek key leta hai. Ek band karo, Settings → Licenses mein keys jodo, ya AliasMode profiles use karo (key nahi chahiye). |
+| Key par *Invalid* | Server ne mana kar diya (expire ya galat). Hatao aur sahi key paste karo. |
+| *The browser didn't start: the proxy didn't connect* | Network tab par **Test Proxy**; address ka format check karo; rotating proxy ke liye **New Session**. SOCKS4 supported nahi hai. |
+| Step kehta hai element *wasn't found* | Page kholo, step par **Test** karo; dobara **Pick** karo; aur way jodo; *Give up after* badhao; uske pehle **Wait for element** jodo. |
+| Click se kuch nahi hota | Element dhaka ho sakta hai ya abhi hil raha ho: **Wait for element** *Stops moving* ya *Can be used* jodo; navigate karta ho to *This opens a new page* on karo. |
+| Flow bot check / CAPTCHA par rukta hai | Jaan bujh kar: Masq rukta hai aur kabhi solve nahi karta. Browser mein khud solve karo, phir **Resume**. |
+| Scheduled run nahi hua | Us time Masq khula hona chahiye; schedule on hona chahiye; pichhla run shayad abhi chal raha tha. |
+| Masq kehta hai already open hai | Ek data folder ko ek time par ek hi Masq use kar sakta hai. Doosri window band karo. |
+| Kisi profile mein recording nahi hoti | AliasMode Firefox record nahi kar sakta; Chromium wala profile use karo. |
+| Sync ek profile chhod deta hai | AliasMode Firefox mirror nahi hota. |
+| macOS kehta hai app khul nahi sakta | System Settings → Privacy & Security → **Open Anyway** ([INSTALL.md](../INSTALL.md) dekho). |
+| Mera data kahan hai? | macOS `~/Library/Application Support/Masq`, Windows `%APPDATA%\Masq`, Linux `~/.local/share/Masq`. Har profile ka folder uske Data tab par hai. |
+
+**Masq ye kabhi nahi karta**, jaan bujh kar: CAPTCHA ya bot check solve karna, ads click karna, aur (warm-up aur
+Browse like a person mein) sign in, form bharna, kharidna, post ya download karna. Sirf woh accounts aur sites
+automate karo jinki aapko ijazat hai.
