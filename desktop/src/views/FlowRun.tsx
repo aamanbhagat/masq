@@ -345,7 +345,9 @@ export function RunStrip({ run }: { run: RunSummary }) {
                   title="Pause the run after the step going on now"
                   onClick={() => {
                     setPausing(watchedKey);
-                    flows.control("pause", run.id, watched.profile_id);
+                    void flows.control("pause", run.id, watched.profile_id).then((ok) => {
+                      if (!ok) setPausing(undefined);
+                    });
                   }}
                 >
                   Pause

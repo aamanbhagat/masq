@@ -111,3 +111,24 @@ def test_a_value_from_text_is_saved_and_a_missing_one_fails_or_is_left_empty():
     assert e.value.kind == "not_found" and "no code" in str(e.value.message)
     asyncio.run(extract.run_step(run, w, {"from": "var", "text": "nothing", "find": "email", "into": "m", "which": "all", "missing": "empty"}))
     assert run.vars["m"] == []
+
+
+# ---- fixes from the 2026-12-04 review -------------------------------------------------------
+
+def test_a_code_in_two_spaced_groups_is_one_code():
+    assert v("Your code is 1234 5678", "code") == ["12345678"], "not 1234 first"
+    assert v("Your code: 123 456", "code") == ["123456"]
+    assert v("Your code is 1234 5678", "code", digits="4") == ["1234", "5678"], "too long joined: the groups are their own"
+
+
+def test_a_code_after_a_letter_and_a_dash_is_found_with_letters_on():
+    assert v("G-724093 is your Google verification code.", "code", letters=True) == ["724093"]
+    assert v("Your code is A7K2Q9. VERIFY now", "code", letters=True, digits="6") == ["A7K2Q9"]
+    assert v("Shipped 2026-12-05, code 4417", "code", letters=True) == ["4417"], "a date's last part isn't a code"
+
+
+def test_phone_numbers_keep_their_brackets_and_dates_are_not_phones():
+    assert v("Call (555) 010-7788 today", "phone") == ["(555) 010-7788"]
+    assert v("Call +1 (555) 010-7788.", "phone") == ["+1 (555) 010-7788"]
+    assert v("Sent 2026-12-05 10:30, or 05.12.2026", "phone") == []
+    assert v("On 2026-12-05 call 0049 30 1234567", "phone") == ["0049 30 1234567"]

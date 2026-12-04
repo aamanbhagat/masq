@@ -274,7 +274,10 @@
   line-height: 18px;
   text-align: center;
 }
-.fe-number:hover > span {
+.fe-number:disabled {
+  cursor: default;
+}
+.fe-number:hover:enabled > span {
   background: var(--bad-soft);
   color: var(--bad);
 }
@@ -324,6 +327,8 @@
 }
 .fe-picturebig img {
   display: block;
+  /* "Larger" even for a picture of a small icon; contain keeps its shape whatever box the limits give. */
+  min-height: 96px;
   max-width: 100%;
   max-height: 60vh;
   object-fit: contain;

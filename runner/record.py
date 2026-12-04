@@ -33,6 +33,7 @@ MADE_JS = r"""const made = (s) => { s = String(s || '');
 # Describes an element in the ways a flow can find it again. Runs in our isolated world.
 DESCRIBE_JS = r"""(el) => {
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const lines = (e) => (e.innerText || '').replace(/\r\n?/g, '\n').replace(/ /g, ' ');
   // An element's text as a run's finders read it: as written. innerText gives it as drawn, which a style may have
   // put in capitals; where the two differ by more than case (text that isn't shown) the drawn one is kept.
   const shown = (e) => { const drawn = clean(e.innerText), written = clean(e.textContent); return drawn.toLowerCase() === written.toLowerCase() ? written : drawn; };
@@ -93,7 +94,8 @@ DESCRIBE_JS = r"""(el) => {
   const secret = tag === 'input' && (type === 'password' || /^cc-|one-time-code|current-password|new-password/.test((el.getAttribute('autocomplete') || '').toLowerCase())
     || secrets.has(el) || (field && /passw|pwd/i.test((el.getAttribute('name') || '') + ' ' + el.id)));
   if (secret) secrets.add(el);
-  return { target, tag, type, field, secret, role, checked: !!el.checked, value: 'value' in el ? String(el.value) : el.isContentEditable ? clean(el.innerText) : '',
+  // A text box that isn't a field (contenteditable) keeps its lines: a run types each line end as Enter.
+  return { target, tag, type, field, secret, role, checked: !!el.checked, value: 'value' in el ? String(el.value) : el.isContentEditable ? lines(el) : '',
            option: tag === 'select' && el.selectedOptions[0] ? clean(el.selectedOptions[0].textContent) : '', files: tag === 'input' && type === 'file' ? [...el.files].map((f) => f.name) : [] };
 }"""
 
@@ -133,8 +135,30 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
   // The key is recorded, so the click would happen twice when played back. A double click's second press is the
   // double click; a third press on top of it adds nothing a run can do.
   on('click', (e) => { if (dragged) { dragged = false; return; } if (e.isTrusted && e.button === 0 && e.detail > 0 && e.detail < 3) send({ t: e.detail === 2 ? 'dbl' : 'click', el: describe(pressed(top(e))), m: mods(e).split('+').filter(Boolean) }); });
+  // The browser's own drag and drop (draggable="true") ends with no mouseup or click: the drop, or where the pointer
+  // let go, ends the drag instead.
+  let lift = null;
+  on('dragstart', (e) => { if (!e.isTrusted) return; const el = top(e);
+    lift = { x: down ? down.x : e.clientX, y: down ? down.y : e.clientY, el, d: describe(el), to: null }; down = null; });
+  on('drop', (e) => { if (e.isTrusted && lift) lift.to = { x: e.clientX, y: e.clientY, el: top(e), d: describe(pressed(top(e))) }; });   // as it was before the page took the drop
+  on('dragend', (e) => {
+    if (!e.isTrusted || !lift) return;
+    const l = lift, end = l.to || { x: e.clientX, y: e.clientY };
+    lift = null;
+    const dx = end.x - l.x, dy = end.y - l.y;
+    if (l.to || Math.hypot(dx, dy) > 8) send({ t: 'drag', el: l.d, dx: Math.round(dx), dy: Math.round(dy), to: l.to && l.to.el !== l.el ? l.to.d : null });
+  });
   on('contextmenu', (e) => { if (e.isTrusted) send({ t: 'right', el: describe(pressed(top(e))) }); });
-  on('input', (e) => { const d = describe(top(e)); if (e.isTrusted && d.field) send({ t: 'input', el: d }); });   // text only: boxes and dropdowns report a change
+  // A field's text when it was last reported. One the page has emptied since (a tag or a message it took on Enter or
+  // a comma) starts a new entry: what is typed next goes after what the page left, not in place of the last entry.
+  const said = new WeakMap();
+  const holds = (el) => 'value' in el ? String(el.value) : el.isContentEditable ? (el.innerText || '') : '';
+  let emptied = null;
+  on('beforeinput', (e) => { const el = top(e), was = said.get(el);
+    emptied = e.isTrusted && was !== undefined && was.trim() !== '' && holds(el).trim() === '' ? el : null; });
+  on('input', (e) => { const el = top(e), d = describe(el);   // text only: boxes and dropdowns report a change
+    if (e.isTrusted && d.field) { send({ t: 'input', el: d, fresh: emptied === el }); said.set(el, d.value); }
+    emptied = null; });
   on('change', (e) => { const el = top(e); if (e.isTrusted) send({ t: 'change', el: describe(el) }); });
   on('keydown', (e) => {
     if (!e.isTrusted || e.repeat || e.isComposing || ['Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Dead', 'Process'].includes(e.key)) return;
@@ -142,12 +166,16 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
     // Arrows move within the text, except up and down in a one-line field: there they walk a list of suggestions,
     // and the Enter that follows chooses whichever they stopped on.
     const walks = (e.key === 'ArrowUp' || e.key === 'ArrowDown') && d.tag === 'input' && ['', 'text', 'search', 'email', 'url', 'tel'].includes(d.type);
-    const typing = d.field && !e.metaKey && !e.ctrlKey && (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete' || (e.key === 'Enter' && d.tag === 'textarea') || (e.key.startsWith('Arrow') && !walks));
+    const lined = d.field && (d.tag === 'textarea' || el.isContentEditable);   // a text of many lines
+    const typing = d.field && !e.metaKey && !e.ctrlKey && (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete' || (e.key === 'Enter' && lined) || (e.key.startsWith('Arrow') && !walks));
     // Paste, cut, copy, undo and select-all in a field: what they do to its text is recorded as typing. Pressed again
     // on playback, Paste would put that computer's clipboard in the page.
     const editing = d.field && (e.metaKey || e.ctrlKey) && ['v', 'x', 'c', 'z', 'a', 'y'].includes(e.key.toLowerCase());
     const name = e.key === ' ' ? 'Space' : e.key === ',' ? 'Comma' : e.key === '+' ? 'Plus' : e.key.length === 1 ? e.key.toUpperCase() : e.key;   // "," and "+" join keys in a step
-    if (!typing && !editing && d.tag !== 'select') send({ t: 'key', key: combo + name, el: d });
+    // Enter in a text of many lines starts a new line, which is part of the text (a run types it as Enter), unless
+    // the page took the key for itself (to send a message, say): then it is a key of its own.
+    if (typing && e.key === 'Enter') setTimeout(() => { if (e.defaultPrevented) send({ t: 'key', key: combo + name, el: d }); }, 0);
+    else if (!typing && !editing && d.tag !== 'select') send({ t: 'key', key: combo + name, el: d });
   });
 })()"""
 
@@ -282,12 +310,27 @@ class Steps:
     def resumed(self, ev: dict, now: float, tab: int) -> None:
         """The recording carries on after the last step it made. Nothing done before the pause caused what comes
         next; and if the person went to another tab or page meanwhile, the flow goes there too, so a run that
-        follows the steps is where the person was when they carried on."""
+        follows the steps is where the person was when they carried on. Tabs closed and opened meanwhile (`closed`:
+        their numbers then, from 0, of the `count` open at the pause; `opened`: their addresses) are closed and
+        opened by the flow as well, or the tab numbers of later steps would name other tabs in a run."""
         self.paused, self.clock = False, now
         self.acted_at, self.fresh = -1e9, None
+        count = int(ev.get("count") or self.tab + 1)
+        for i in sorted((int(c) for c in ev.get("closed") or []), reverse=True):
+            if i != self.tab:
+                self.add("switch_tab", by="index", value=str(i + 1))
+            self.add("close_tab")              # a run is then on the last tab left, as the browser is
+            count -= 1
+            self.tab = max(0, count - 1)
+        opened = [str(u or "") for u in ev.get("opened") or []]
+        for u in opened:
+            self.add("new_tab", url=literal(u) if recordable(u) else None)
+            count += 1
+            self.tab = count - 1
         self.follow_tab({"t": "nav", "front": True}, tab)
         url, last = ev.get("url") or "", self.last
-        if recordable(url) and url != self.paused_url and not (last and last["type"] == "goto" and last["p"].get("url") == url):
+        new = tab >= count - len(opened)      # a tab opened meanwhile: its New tab step goes to its address
+        if recordable(url) and not new and url != self.paused_url and not (last and last["type"] == "goto" and last["p"].get("url") == url):
             self.add("goto", url=literal(url))
 
     def turn(self, ev: dict, now: float, tab: int) -> None:
@@ -320,15 +363,18 @@ class Steps:
                 name = self.secret_for(el)
                 self.out({"op": "var", "var": {"name": name, "type": "secret", "default": el.get("typed", text)}})
                 text = "{{ " + name + " }}"
-            if last and last["type"] == "wait_load" and len(self.steps) > 1 and self.steps[-2]["type"] == "type" and self.same(self.steps[-2], el):
+            # A field the page emptied since its last report (a tag taken on a comma or Enter) holds a new entry:
+            # a step of its own, typed after what the page left there (clearing could take a tag away again).
+            fresh = bool(ev.get("fresh"))
+            if not fresh and last and last["type"] == "wait_load" and len(self.steps) > 1 and self.steps[-2]["type"] == "type" and self.same(self.steps[-2], el):
                 self.remove(last)            # a page that rewrites its address while it is typed in: one Type step, one wait after it
                 last = self.last
-            if last and last["type"] == "type" and self.same(last, el):
+            if not fresh and last and last["type"] == "type" and self.same(last, el):
                 self.update(last, text=text)
             else:
                 if last and last["type"] == "click" and self.same(last, el):
                     self.remove(last)        # Type text clicks the field itself
-                self.add("type", target=target, text=text, clear=True)
+                self.add("type", target=target, text=text, clear=not fresh)
             self.acted_at = now
         elif kind == "change":               # a text field's change (on leaving it) is no step: its typing was
             if el.get("tag") == "select":
@@ -383,7 +429,11 @@ class Steps:
             elif not (last and last["type"] == "goto" and last["p"].get("url") == url):
                 self.add("goto", url=url)
         elif kind == "tab_open":
-            opened = now - self.acted_at < 3.0 and last is not None
+            # The page opened it (a link to a new tab, a popup) when the browser says it has an opener: a run waits
+            # for the page to open it again. One the person opened (⌘T, the + button) has none, however soon after
+            # a step: a run opens it. Without word from the browser, one opened just after a step is the page's.
+            opener = ev.get("opener")
+            opened = bool(opener) if opener is not None else now - self.acted_at < 3.0 and last is not None
             if opened:
                 self.add("wait_tab", switch=True)
             else:
@@ -417,9 +467,11 @@ class Recorder:
         self.ctx, self.emit = ctx, emit
         self.pages: list[Any] = []
         self.sessions: dict[Any, Any] = {}
+        self.frames: dict[str, tuple[Any, Any]] = {}    # a frame from another site's CDP target -> (its tab, its session)
         self.listening: list[tuple[Any, str, Any]] = []    # what this recording listens to on each tab, taken off at stop
         self.on = False
         self.held = False                   # paused by the person (Steps.paused follows, in report order)
+        self.before: list[Any] = []         # the tabs open when the person paused
         self.switching = asyncio.Lock()
         # A binding of this recording's own. A document recorded before keeps that recording's script (its world
         # outlives the session that made it), and a binding of the same name would wake it: every press would be
@@ -452,12 +504,13 @@ class Recorder:
             self.ctx.remove_listener("page", self.on_page)
         except Exception:
             pass
-        for cdp in list(self.sessions.values()):
+        for cdp in list(self.sessions.values()) + [cdp for _p, cdp in self.frames.values()]:
             try:
                 await cdp.detach()                       # takes the binding and the per-document script with it
             except Exception:
                 pass
         self.sessions.clear()
+        self.frames.clear()
         for page, event, handler in self.listening:
             try:
                 page.remove_listener(event, handler)
@@ -477,7 +530,14 @@ class Recorder:
             if self.on and on != self.held:
                 self.held = on
                 page = await self.front()
-                self.report({"t": "pause" if on else "resume", "url": page.url if page else None}, self.index(page) if page else self.steps.tab)
+                live = [p for p in self.pages if not p.is_closed()]
+                ev: dict = {"t": "pause" if on else "resume", "url": page.url if page else None}
+                if on:
+                    self.before = live
+                else:
+                    ev.update(count=len(self.before), closed=[i for i, p in enumerate(self.before) if p not in live],
+                              opened=[p.url for p in live if p not in self.before])
+                self.report(ev, self.index(page) if page else self.steps.tab)
         return {"recording": self.on, "paused": self.held}
 
     def index(self, page: Any) -> int:
@@ -491,6 +551,13 @@ class Recorder:
         self.sessions[page] = cdp
         cdp.on("Runtime.bindingCalled", lambda ev: ev.get("name") == self.binding and self.on and self.take(page, ev.get("payload")))
         self.watch(page, cdp)
+        await self.inject(cdp)
+        await self.bind(page)
+        for frame in page.frames[1:]:                    # frames from other sites already open
+            await self.frame(page, frame)
+
+    async def inject(self, cdp: Any) -> None:
+        """The capture script in every document the session `cdp` reaches, open now or to come."""
         await cdp.send("Page.enable")                    # needed for the per-document script to apply
         await cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": self.script, "worldName": self.world})
         tree = await cdp.send("Page.getFrameTree")
@@ -503,7 +570,36 @@ class Recorder:
                 await cdp.send("Runtime.evaluate", {"expression": self.script, "contextId": w["executionContextId"]})
             except Exception:
                 pass
-        await self.bind(page)
+
+    async def frame(self, page: Any, frame: Any) -> None:
+        """A frame of tab `page`. One from another site (a payment form, a sign-in box) runs in a process of its own,
+        which the tab's session doesn't reach: it gets a session, script and binding of its own, and what is done in
+        it is reported as from the tab, found by the frame as in any other. One in the tab's process has no session
+        of its own, and the tab's covers it."""
+        if page not in self.sessions or frame.is_detached():
+            return
+        try:
+            cdp = await self.ctx.new_cdp_session(frame)
+        except Exception:
+            return
+        try:
+            target = (await cdp.send("Target.getTargetInfo"))["targetInfo"]["targetId"]
+        except Exception:
+            target = None
+        if target is None or target in self.frames or page not in self.sessions:
+            try:                                          # one this recording already has, or the tab is gone
+                await cdp.detach()
+            except Exception:
+                pass
+            return
+        self.frames[target] = (page, cdp)
+        cdp.on("Runtime.bindingCalled", lambda ev: ev.get("name") == self.binding and self.on and self.take(page, ev.get("payload")))
+        cdp.on("Page.domContentEventFired", lambda _ev: asyncio.ensure_future(self.bind_in(cdp)))   # a new document is a new world
+        try:
+            await self.inject(cdp)
+            await self.bind_in(cdp)
+        except Exception:
+            pass
 
     def take(self, page: Any, payload: Any) -> None:
         """A report the page's script sent."""
@@ -525,6 +621,8 @@ class Recorder:
         """The tab's own events the recording follows. Set up before the tab's CDP events are turned on."""
         self.listen(page, "domcontentloaded", lambda _p: asyncio.ensure_future(self.bind(page)))   # a new document is a new world
         self.listen(page, "close", lambda _p: self.on_close(page))
+        # A frame that goes to another site moves to a process of its own (its own CDP target).
+        self.listen(page, "framenavigated", lambda f: f != page.main_frame and asyncio.ensure_future(self.frame(page, f)))
         self.follow(page, cdp)
 
     def follow(self, page: Any, cdp: Any) -> None:
@@ -543,17 +641,31 @@ class Recorder:
     async def bind(self, page: Any) -> None:
         cdp = self.sessions.get(page)
         if cdp:
-            try:
-                await cdp.send("Runtime.addBinding", {"name": self.binding, "executionContextName": self.world})
-            except Exception:
-                pass
+            await self.bind_in(cdp)
+
+    async def bind_in(self, cdp: Any) -> None:
+        try:
+            await cdp.send("Runtime.addBinding", {"name": self.binding, "executionContextName": self.world})
+        except Exception:
+            pass
 
     def on_page(self, page: Any) -> None:
         if not self.on:
             return
         self.pages.append(page)
-        self.report({"t": "tab_open", "tab": self.index(page), "url": page.url}, self.steps.tab)
-        asyncio.ensure_future(self.attach(page))
+        asyncio.ensure_future(self.opened(page))
+
+    async def opened(self, page: Any) -> None:
+        """A new tab. Whether the page opened it (a link to a new tab, a popup) or the person did (⌘T, the + button)
+        is what the browser says of its opener."""
+        try:
+            opener: bool | None = await page.opener() is not None
+        except Exception:
+            opener = None
+        if not self.on or page not in self.pages:
+            return
+        self.report({"t": "tab_open", "tab": self.index(page), "url": page.url, "opener": opener}, self.steps.tab)
+        await self.attach(page)
 
     def on_close(self, page: Any) -> None:
         if not self.on or page not in self.pages:
@@ -561,6 +673,9 @@ class Recorder:
         closed = [p for p in self.pages if p is page or not p.is_closed()].index(page)    # which tab it was
         self.pages.remove(page)
         self.sessions.pop(page, None)
+        for target, (p, _cdp) in list(self.frames.items()):
+            if p is page:
+                del self.frames[target]
         live = [p for p in self.pages if not p.is_closed()]
         self.report({"t": "tab_close", "tab": max(0, len(live) - 1), "closed": closed}, self.steps.tab)
 
@@ -824,8 +939,9 @@ POINT_WORLD = "masq-point"
 
 # Runs in our own world in each frame of the tab (nothing is added to the page). Reports where the pointer is, in
 # CSS pixels of the whole window, and when the person chose: `keys` waits for Shift with ⌘ (or Ctrl) held, `click`
-# for a press, which never reaches the page. A frame from another site gets no script, so the pointer over it is
-# reported as unknown rather than left where it was last seen.
+# for a press, which never reaches the page. A frame from another site gets no script: while picking, the pointer
+# passes through it (pointer-events: none, put back after) to the document around it. Should one still take the
+# pointer, it is reported as unknown rather than left where it was last seen.
 POINT_JS = r"""(binding, mode) => {
   if (globalThis.__masqPoint) globalThis.__masqPoint.stop(true);
   const offset = () => {
@@ -840,14 +956,48 @@ POINT_JS = r"""(binding, mode) => {
   };
   const send = (o) => { const f = globalThis[binding]; if (typeof f === "function") f(JSON.stringify(o)); };
   const where = (e) => { const o = offset(); return o ? [e.clientX + o[0], e.clientY + o[1]] : null; };
-  let down = false, ending = false;
+  let down = false, ending = false, done = false;
   const on = [];
   const listen = (type, fn) => { addEventListener(type, fn, true); on.push([type, fn]); };
-  const off = () => { for (const [t, fn] of on) removeEventListener(t, fn, true); on.length = 0; delete globalThis.__masqPoint; };
+  // While picking, the pointer passes through a frame this script can't reach into (one from another site) to this
+  // document, which says where it is and keeps the press from reaching the frame. Each gets its own pointer-events
+  // back after.
+  const shut = new Map();
+  const frameish = (el) => el && el.nodeType === 1 && (el.tagName === "IFRAME" || el.tagName === "FRAME");
+  const shield = (f) => {
+    if (done || !frameish(f) || shut.has(f)) return shut.has(f);
+    let inside = false;
+    try { inside = !!f.contentDocument; } catch (x) {}
+    if (inside) return false;
+    try {
+      shut.set(f, [f.style.getPropertyValue("pointer-events"), f.style.getPropertyPriority("pointer-events"), f.hasAttribute("style")]);
+      f.style.setProperty("pointer-events", "none", "important");
+      return true;
+    } catch (x) { shut.delete(f); return false; }
+  };
+  const later = (f) => { if (frameish(f)) { shield(f); f.addEventListener("load", () => shield(f), { once: true }); } };
+  const scan = (root) => { if (root.querySelectorAll) for (const f of root.querySelectorAll("iframe, frame")) later(f); };
+  scan(document);
+  const added = new MutationObserver((list) => { for (const m of list) for (const n of m.addedNodes) { later(n); scan(n); } });
+  added.observe(document, { childList: true, subtree: true });
+  const off = () => {
+    done = true;
+    for (const [t, fn] of on) removeEventListener(t, fn, true); on.length = 0;
+    added.disconnect();
+    for (const [f, [value, priority, had]] of shut) {
+      try {
+        if (value) f.style.setProperty("pointer-events", value, priority); else f.style.removeProperty("pointer-events");
+        if (!had && !f.getAttribute("style")) f.removeAttribute("style");
+      } catch (x) {}
+    }
+    shut.clear();
+    delete globalThis.__masqPoint;
+  };
   listen("mousemove", (e) => send({ t: "move", at: where(e) }));
   listen("mouseover", (e) => {
-    const el = e.target;
-    if (el && (el.tagName === "IFRAME" || el.tagName === "FRAME")) {
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
+    // One shielded only now (added in a shadow tree, say) gives the pointer back to this document from here on.
+    if (frameish(el) && !shield(el)) {
       let inside = false;
       try { inside = !!el.contentDocument; } catch (x) {}
       if (!inside) send({ t: "move", at: null });

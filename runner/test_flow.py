@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 
 import pytest
@@ -246,6 +247,9 @@ def test_a_stop_point_ends_the_run_after_its_step():
     # A skipped step's stop point doesn't count.
     result, out, _ = run([st("set", name="a", value="1", _stop_here=True, _disabled=True), st("set", name="b", value="2")])
     assert out["b"] == "2"
+    # A comment does nothing, but a stop point on it still ends the run.
+    result, out, _ = run([st("set", name="a", value="1"), st("comment", text="check here", _stop_here=True), st("set", name="b", value="2")])
+    assert result["status"] == "ok" and out["a"] == "1" and "b" not in out
 
 
 def test_timeouts_name_the_limit():
@@ -254,6 +258,47 @@ def test_timeouts_name_the_limit():
     result, out, _ = run([st("group", [br("body", [st("wait", seconds="5")])], _timeout="0.05", _on_error={"mode": "continue"}), st("set", name="went_on", value="yes")])
     assert result["status"] == "ok" and out["went_on"] == "yes"
 
+
+
+def test_a_page_wait_of_0_looks_once_and_an_inner_timeout_is_named():
+    looks = []
+
+    async def look(r, step, p):
+        r.waiting_for, r.waiting_missing = "the button to appear", True
+        while True:
+            looks.append(1)
+            await r.sleep(0.12)
+
+    async def frozen(r, step, p):
+        raise asyncio.TimeoutError()
+
+    def go(kind, timeout):
+        r = Run({"steps": [st(kind, _timeout=timeout)]}, handlers={**flow.CORE, "look": look, "frozen": frozen}, emit=lambda e: None, values={}, flows={})
+        return asyncio.run(r.run())
+
+    result = go("look", "0")
+    assert result["error"]["type"] == "not_found" and "0 seconds" in result["error"]["message"] and len(looks) == 1
+    result = go("frozen", "")
+    assert result["error"]["type"] == "timeout" and "didn't answer" in result["error"]["message"]
+
+
+def test_templates_hold_braces_and_strings_of_their_own():
+    look = {"n": 2, "d": {"a": {"b": 5}}}.__getitem__
+    assert render('{{ {"a": {"b": 1}}["a"]["b"] }}', look) == 1
+    assert render('x {{ d["a"]["b"] }} y {{ n }}', look) == "x 5 y 2"
+    assert render('{{ "}}" }} and {{ "{{" }}', look) == "}} and {{"
+    assert render("{{ n }}} {{}} {", look) == "2} {{}} {"
+    assert render(" {{ d }} ", look) == {"a": {"b": 5}}
+    assert flow.template_names('{{ {"k": n}["k"] }}') == {"n"}
+
+
+def test_numbers_and_replacements_that_grow_too_big_are_refused():
+    look = {"n": 10 ** 2000, "t": "a" * 1000}.__getitem__
+    with pytest.raises(ExprError, match="too big"):
+        evaluate("n * n", look)
+    with pytest.raises(ExprError, match="too large"):
+        evaluate('regex_replace("a", t, "' + "x" * 300 + '")', look)
+    assert evaluate("2 * 21", look) == 42
 
 def test_wait_ranges_and_bad_times():
     r = Run({"steps": []}, handlers=flow.CORE, emit=lambda e: None)
@@ -578,3 +623,50 @@ def test_until_lets_stop_and_the_limit_end_one_long_call():
     with pytest.raises(flow.Stopped):
         asyncio.run(stopped_soon())
     assert time.monotonic() - started < 1.5
+
+
+def test_carry_on_for_the_flow_leaves_retry_and_try_blocks_working():
+    # With the flow set to carry on after a failed step, a step inside a Retry or a Try that catches still fails to
+    # its block: retried, and caught. Outside them, the flow carries on.
+    steps = [st("set", name="n", value="0"),
+             st("retry", [br("body", [st("set", name="n", value="{{ n + 1 }}"),
+                                      st("if", [br("then", [st("fail", message="not yet")], cond=rows(("{{ n }}", "lt", "3")))])])], attempts="5", delay="0"),
+             st("try", [br("try", [st("fail", message="boom"), st("set", name="after_fail", value="ran")]),
+                        br("catch", [st("set", name="caught", value="{{ error.message }}")])]),
+             st("fail", message="outside"), st("set", name="end", value="yes")]
+    result, out, _ = run(steps, flow={"settings": {"on_error": "continue"}})
+    assert result["status"] == "ok" and out["n"] == 3 and out["caught"] == "boom" and "after_fail" not in out and out["end"] == "yes", out
+
+
+def test_secrets_stay_hidden_across_the_preview_cut_and_as_numbers():
+    pw = "hunter2-S3cret-Passw0rd"
+    steps = [st("set", name="body", value="x" * 185 + "{{ pw }}"), st("set", name="pin", value="{{ int('626291') }}"),
+             st("log", message="pin is {{ pin }}"), st("set", name="steps", value="1")]
+    result, out, events = run(steps, {"pw": pw}, flow={"vars": [{"name": "pin", "type": "secret"}], "outputs": ["pin"]}, secrets=[pw])
+    text = json.dumps(events)
+    assert "hunter2" not in text and "626291" not in text, text
+    assert result["outputs"]["pin"] == "•••" and out["pin"] == 626291
+    # A secret that looks like an event's own field doesn't change the event.
+    result, _, events = run([st("set", name="a", value="ok")], {"s": "step_start"}, secrets=["step_start", "ok"])
+    assert any(e["t"] == "step_start" for e in events) and result["status"] == "ok"
+
+
+def test_a_stop_point_on_a_break_ends_the_run_and_a_timed_out_pause_lets_the_run_go_on():
+    loop = st("loop", [br("body", [st("break", _stop_here=True)])], mode="times", count="3")
+    result, out, _ = run([loop, st("set", name="after", value="1")])
+    assert result["status"] == "ok" and "after" not in out
+    started = time.monotonic()
+    result, out, events = run([st("pause", _timeout="0.2", _on_error={"mode": "continue"}), st("set", name="b", value="1")])
+    assert result["status"] == "ok" and out["b"] == "1" and time.monotonic() - started < 5
+    assert [e["t"] for e in events if e["t"] in ("paused", "resumed")] == ["paused", "resumed"]
+
+
+def test_numbers_with_commas_and_expressions_that_used_to_end_in_python_errors():
+    assert flow.to_number("1,299") == 1299 and flow.to_number("1,00,000") == 100000 and flow.to_number("-12,345.5") == -12345.5
+    with pytest.raises(flow.ExprError):
+        flow.to_number("0,5")
+    for src in ("[1] in {'a': 1}", "x[::0]"):
+        with pytest.raises(flow.ExprError):
+            flow.evaluate(src, lambda n: [1, 2])
+    result, _, _ = run([st("try", [br("try", [st("fail", message="x")]), br("catch", [])], **{"as": "profile"})])
+    assert result["status"] == "failed" and "reserved" in result["error"]["message"]

@@ -364,7 +364,7 @@ function Extras({ step, spec, flows }: { step: Step; spec: Action; flows: FlowMo
       <div className="fi-field">
         <div className="fi-text2">Give up after</div>
         <div className="fi-caption fi-text2">
-          {wholeStep ? "Seconds for the whole step. Empty means no limit." : "Seconds to wait for the page (for an element to appear). Empty uses the flow's setting."}
+          {wholeStep ? "Seconds for the whole step. Empty or 0 means no limit." : "Seconds to wait for the page (for an element to appear). 0 looks once without waiting; empty uses the flow's setting."}
         </div>
         <Input aria-label="Give up after" {...meta("timeout", "timeout")} prompt={wholeStep ? "No limit" : textOf(limit)} />
       </div>

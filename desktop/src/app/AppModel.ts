@@ -271,6 +271,7 @@ export class AppModel {
         if (!s || typeof s.id !== "string") return;
         this.statuses = { ...this.statuses, [s.id]: s };
         if (s.status === "error" && s.error) this.notify(s.error, true);
+        if (s.status === "stopped" || s.status === "error") this.flows.browserClosed(s.id);
         if (s.status === "running") void this.attempt(() => this.reload()); // its "last launched" changed
         break;
       }
@@ -821,7 +822,7 @@ export class AppModel {
         if (!k || k.free !== 0) return undefined;
         return k.valid === 0
           ? { label: "No Valid Key", why: "None of your license keys are valid. Check them in Settings." }
-          : { label: "No Free Key", why: `All ${plural(k.valid, "license key")} are in use. Stop a profile to launch another.` };
+          : { label: "No Free Key", why: `${k.valid === 1 ? "Your license key is" : `All ${plural(k.valid, "license key")} are`} in use. Stop a profile to launch another.` };
       }
       case "clearcote": {
         if (this.clearcoteKeyCount === 0) return { label: "Needs a Key", why: "Add a Clearcote license key in Settings to launch Clearcote profiles." };
@@ -831,7 +832,7 @@ export class AppModel {
         if (k.free === 0) {
           return {
             label: "No Free Seat",
-            why: `All ${k.valid} Clearcote key${k.valid === 1 ? " is" : "s are"} in use. Stop a Clearcote profile to launch another, or add a key in Settings.`,
+            why: `${k.valid === 1 ? "Your Clearcote key is" : `All ${k.valid} Clearcote keys are`} in use. Stop a Clearcote profile to launch another, or add a key in Settings.`,
           };
         }
         return undefined;
@@ -887,7 +888,10 @@ export class AppModel {
     this.guarded(() => {
       this.run(async () => {
         const fields = await this.api.defaultProfile();
-        fields.name = `Profile ${this.profiles.length + 1}`;
+        // The first free number: a count would repeat a name after a delete, and the Data tab matches rows by name.
+        let n = 1;
+        while (this.profiles.some((x) => x.name === `Profile ${n}`)) n++;
+        fields.name = `Profile ${n}`;
         if (this.sidebar.kind === "group") fields.group_id = this.sidebar.id;
         const p = await this.api.createProfile(fields);
         this.profiles = [...this.profiles, p];

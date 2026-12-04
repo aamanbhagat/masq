@@ -62,12 +62,26 @@ def emit(obj: dict) -> None:
 
 
 _LOGIN_IN_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]*@")
+# A proxy written without a scheme (`user:pass@host:port`), which Masq accepts too.
+_LOGIN_BARE = re.compile(r"(?<![\w/@:.-])[^\s/@:'\"(]+:[^\s/@'\"]*@(?=[\w.-]+:\d+)")
 
 
 def redact(text: str) -> str:
     """A proxy's login must never reach the app (an error shown to the person, a warm-up's log): browsers and
     Playwright repeat the command line, proxy address and all, in their launch errors."""
-    return _LOGIN_IN_URL.sub(r"\1•••@", text)
+    return _LOGIN_BARE.sub("•••@", _LOGIN_IN_URL.sub(r"\1•••@", text))
+
+
+def redact_errors(d: dict) -> dict:
+    """A flow's event or result with its error texts redacted (the data a flow made is left as it is)."""
+    out = dict(d)
+    for key in ("error", "message"):
+        v = out.get(key)
+        if isinstance(v, str):
+            out[key] = redact(v)
+        elif isinstance(v, dict) and isinstance(v.get("message"), str):
+            out[key] = {**v, "message": redact(v["message"])}
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -416,7 +430,9 @@ async def read_stdin_lines(session: Session) -> None:
 
     def follower() -> Any:
         import sync as syncmod
-        return sync.setdefault("follower", syncmod.Follower(session.ctx))
+        if "follower" not in sync:          # made once: each one starts a task of its own
+            sync["follower"] = syncmod.Follower(session.ctx)
+        return sync["follower"]
 
     async def flow_run(msg: dict) -> dict:
         """Runs a flow in this browser. Steps and the log stream out as `flow` events; the reply is the result."""
@@ -425,7 +441,7 @@ async def read_stdin_lines(session: Session) -> None:
         run_id = str(msg.get("run_id") or "")
         page = await session.ctx.new_page() if msg.get("new_tab") else None
         run, world = await actions.run_flow(session.ctx, session.profile, session.state_dir, engine_of(session.profile), msg,
-                                            lambda e: emit({"event": "flow", "run": run_id, **e}), page=page)
+                                            lambda e: emit({"event": "flow", "run": run_id, **redact_errors(e)}), page=page)
         flows[run_id] = run
         if run_id in early_stops:
             early_stops.discard(run_id)
@@ -443,7 +459,7 @@ async def read_stdin_lines(session: Session) -> None:
                     pass
             if world.store_changed:
                 result["store"] = world.store
-            return result
+            return redact_errors(result)
         finally:
             flows.pop(run_id, None)
             world.stop()

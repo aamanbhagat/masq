@@ -51,6 +51,16 @@ export interface Live {
 }
 
 /** Swift `Live()`. */
+/** Data rows as they are kept: a cell left empty holds nothing, and a row with nothing in it isn't stored. */
+export function filledRows(rows: Record<string, Record<string, string>>): Record<string, Record<string, string>> {
+  const out: Record<string, Record<string, string>> = {};
+  for (const [id, row] of Object.entries(rows)) {
+    const kept = Object.fromEntries(Object.entries(row).filter(([, v]) => v !== ""));
+    if (Object.keys(kept).length > 0) out[id] = kept;
+  }
+  return out;
+}
+
 export function newLive(): Live {
   return { states: {}, lines: [], vars: [] };
 }
@@ -135,7 +145,7 @@ export class FlowModel {
   live: Live = newLive();
   showLog = false;
   /** `at`: where the next recorded step goes (after the last one); `paused`: the person paused the recording. */
-  recording: { profileId: string; at: Loc; paused: boolean } | undefined = undefined;
+  recording: { profileId: string; at: Loc; paused: boolean; after?: string; trail?: string[] } | undefined = undefined;
   /** The profile whose browser is waiting for a click on an element. */
   picking: string | undefined = undefined;
   /** A scraper's try-out on an open page: the profile it looks in, what it found there. */
@@ -246,6 +256,7 @@ export class FlowModel {
       this.preview = undefined;
       this.detected = [];
       this.detectedAt = 0;
+      this.blockRename = undefined;
     }
   }
 
@@ -266,7 +277,7 @@ export class FlowModel {
     return this.rowsOf(this.dataStored);
   }
   get dataDirty(): boolean {
-    return this.dataFor !== undefined && this.dataFor === this.selectedID && !deepEqual(this.dataRows, this.dataSavedRows);
+    return this.dataFor !== undefined && this.dataFor === this.selectedID && !deepEqual(filledRows(this.dataRows), filledRows(this.dataSavedRows));
   }
 
   /** The values every flow shares, as edited (views may change the rows in place or replace the list), and as saved
@@ -317,11 +328,12 @@ export class FlowModel {
     const id = this.dataFor;
     if (id === undefined || !this.dataDirty) return true;
     try {
-      await this.api.saveFlowInputs(id, this.dataRows);
+      const sent = cloneJSON(this.dataRows);
+      await this.api.saveFlowInputs(id, sent);
       const got = await this.api.flowInputs(id);
       if (this.selectedID === id) {
         this.dataStored = got;
-        this.dataRows = this.rowsOf(got);
+        if (deepEqual(this.dataRows, sent)) this.dataRows = this.rowsOf(got); // else: typed in meanwhile, kept
       }
       this.notify("Data saved");
       return true;
@@ -458,6 +470,7 @@ export class FlowModel {
     this.future = [...this.future, current];
     this.mergeKey = "";
     this.draft = to;
+    this.saveError = undefined;
     this.selected = this.selected.filter((id) => findStep(to.steps, id) !== undefined); // steps the undo took away aren't selected
   }
 
@@ -470,6 +483,7 @@ export class FlowModel {
     this.past = [...this.past, current];
     this.mergeKey = "";
     this.draft = to;
+    this.saveError = undefined;
     this.selected = this.selected.filter((id) => findStep(to.steps, id) !== undefined); // steps the redo took away aren't selected
   }
 
@@ -488,7 +502,8 @@ export class FlowModel {
       const saved = await this.api.saveFlow(d);
       this.flows = this.flows.map((f) => (f.id === saved.id ? saved : f)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "accent" }));
       this.base = saved;
-      this.draft = saved;
+      // An edit made while the save was out (a recorded step) stays, as an unsaved change.
+      if (this.draft === d) this.draft = saved;
       this.saveError = undefined;
       this.notify(flowIsScraper(saved) ? "Scraper saved" : "Flow saved");
       // Problems shown from the last check are looked at again, so the ones just fixed go.
@@ -511,6 +526,9 @@ export class FlowModel {
 
   discard(): void {
     this.draft = this.base;
+    this.blockRename = undefined;
+    const kept = this.base;
+    this.selected = kept ? this.selected.filter((id) => findStep(kept.steps, id) !== undefined) : [];
     this.past = [];
     this.future = [];
     this.mergeKey = "";
@@ -525,6 +543,8 @@ export class FlowModel {
         try {
           const made = await this.api.saveFlow(newFlow(this.freeName("Flow")));
           this.flows = [...this.flows, made];
+          this.cancelPick(); // a pick or a recording still going would land in the new flow
+          this.stopRecording();
           if (this.app) this.app.sidebar = { kind: "flows" };
           this.selectedID = made.id;
           this.tab = "steps";
@@ -544,6 +564,8 @@ export class FlowModel {
         try {
           const made = await this.api.saveFlow(newScraperFlow(this.freeName("Scraper")));
           this.flows = [...this.flows, made];
+          this.cancelPick();
+          this.stopRecording();
           if (this.app) this.app.sidebar = { kind: "scrapers" };
           this.selectedID = made.id;
           this.tab = "steps";
@@ -613,7 +635,7 @@ export class FlowModel {
   async exportFlow(id: string): Promise<void> {
     const flow = this.flows.find((f) => f.id === id);
     if (!flow) return;
-    const name = flow.name.replaceAll("/", "-").replaceAll(":", "-");
+    const name = flow.name.replace(/[/\\:*?"<>|]/g, "-");
     const path = await chooseSaveFile({ defaultPath: `${name}.masqflow.json`, filters: [{ name: "JSON", extensions: ["json"] }] });
     if (path) await this.exportFlowTo(id, path);
   }
@@ -645,6 +667,7 @@ export class FlowModel {
   /** Adds the flows in exported files as new flows; nothing already here is replaced (Swift `importFlows(from:)`). */
   async importFlowsFrom(paths: string[]): Promise<void> {
     let made = 0, scrapersMade = 0;
+    const failed: string[] = [];
     for (const path of paths) {
       try {
         const found = flowsInFile(await readTextFile(path), this.flows.map((f) => f.name));
@@ -654,13 +677,15 @@ export class FlowModel {
           else made++;
         }
       } catch (e) {
-        if (e instanceof NotAFlowFile) this.notify(`${path.split(/[\\/]/).pop() ?? path} isn't a flow exported from Masq.`, true);
-        else this.notify(errorText(e), true);
+        const file = path.split(/[\\/]/).pop() ?? path;
+        failed.push(e instanceof NotAFlowFile ? `${file} isn't a flow exported from Masq.` : `${file}: ${errorText(e)}`);
       }
     }
     await this.load();
+    // One notice for the whole import, so what failed isn't covered at once by what worked.
     const parts = [made > 0 ? plural(made, "flow") : undefined, scrapersMade > 0 ? plural(scrapersMade, "scraper") : undefined].filter((p): p is string => p !== undefined);
-    if (parts.length > 0) this.notify("Imported " + parts.join(" and "));
+    const said = [...(parts.length > 0 ? ["Imported " + parts.join(" and ") + "."] : []), ...failed];
+    if (said.length > 0) this.notify(said.join(" "), failed.length > 0);
   }
 
   deleteFlow(id: string): void {
@@ -757,23 +782,43 @@ export class FlowModel {
     this.selected = [ids[Math.min(Math.max(0, i + dir), ids.length - 1)]];
   }
 
+  /** The step commands (select all, delete, copy, paste, move, wrap) work on a flow's steps. A scraper is a flow with
+   *  one hidden step: they would change that. */
+  private get stepsEditable(): boolean {
+    return this.draft !== undefined && !flowIsScraper(this.draft);
+  }
+
   nudgeSelection(dir: number): void {
     const primary = this.primary;
-    if (primary === undefined) return;
+    if (primary === undefined || !this.stepsEditable) return;
     this.change(nudge(this.steps, primary, dir), "nudge");
+    this.reveal(primary); // moved into a closed block: it is opened, so the step stays in sight
+  }
+
+  /** Opens the blocks around a step. */
+  private reveal(id: string): void {
+    const open = new Set(this.collapsed);
+    let at = locate(this.steps, id);
+    while (at?.parent !== undefined) {
+      open.delete(at.parent);
+      at = locate(this.steps, at.parent);
+    }
+    if (open.size !== this.collapsed.size) this.collapsed = open;
   }
 
   selectAll(): void {
+    if (!this.stepsEditable) return;
     this.selected = this.rows.map(rowStep).filter((s): s is Step => s !== undefined).map((s) => s.id);
   }
 
   deleteSteps(ids: string[]): void {
-    if (ids.length === 0) return;
+    if (ids.length === 0 || !this.stepsEditable) return;
     this.change(remove(this.steps, ids));
     this.selected = [];
   }
 
   duplicateSteps(ids: string[]): void {
+    if (!this.stepsEditable) return;
     const [out, copies] = duplicate(this.steps, ids);
     if (copies.length === 0) return;
     this.change(out);
@@ -808,6 +853,7 @@ export class FlowModel {
 
   /** Copies the selected steps to the clipboard as text, so they can be pasted into any flow. */
   copySteps(): void {
+    if (!this.stepsEditable) return;
     const picked = roots(this.steps, this.selected);
     if (picked.length === 0) return;
     void copyText(jsonText(picked)).catch(() => {});
@@ -815,7 +861,9 @@ export class FlowModel {
 
   /** Pastes copied steps after the selected one. */
   async pasteSteps(): Promise<void> {
+    if (!this.stepsEditable) return;
     const list = asArray(parseJSON(await readClipboard()));
+    if (!this.stepsEditable) return; // another flow opened meanwhile
     if (!list || list.length === 0) return;
     let copied: Step[];
     try {
@@ -844,11 +892,13 @@ export class FlowModel {
     if (target && first && first.steps.length === 0) at = { parent: target.id, branch: 0, index: 0 };
     this.change(insert(this.steps, at, [step]));
     this.selected = [step.id];
+    this.reveal(step.id);
     this.tab = "steps";
   }
 
   /** Puts the selected steps inside a new block of this kind. */
   wrapSelection(type: string): void {
+    if (!this.stepsEditable) return;
     const block = this.catalog.newStep(type);
     const out = wrap(this.steps, this.selected, block);
     if (deepEqual(out, this.steps)) {
@@ -884,13 +934,7 @@ export class FlowModel {
     this.tab = "steps";
     this.selected = [id];
     this.inspectorShowsStep = true;
-    const open = new Set(this.collapsed);
-    let at = locate(this.steps, id);
-    while (at?.parent !== undefined) {
-      open.delete(at.parent);
-      at = locate(this.steps, at.parent);
-    }
-    this.collapsed = open;
+    this.reveal(id);
   }
 
   /** A step's setting, for a field to show (the read side of Swift's `param(_:_:)` binding). */
@@ -1084,9 +1128,10 @@ export class FlowModel {
       const item = r.items.find((i) => i.profile_id === profile);
       if (!item || this.watching?.run !== run || this.watching.profile !== profile) return;
       this.live.current = item.status === "running" || item.status === "paused" ? item.step ?? undefined : undefined;
-      if (this.live.lines.length === 0) {
-        this.live.lines = item.log.map((l) => ({ id: crypto.randomUUID(), at: parseDate(l.at) ?? new Date(), level: l.level, message: l.message, step: l.step ?? undefined }));
-      }
+      // What was stored comes first; lines that came live while asking (the newest) stay after it.
+      const stored = item.log.map((l) => ({ id: crypto.randomUUID(), at: parseDate(l.at) ?? new Date(), level: l.level, message: l.message, step: l.step ?? undefined }));
+      const seen = new Set(stored.map((l) => `${l.at.getTime()} ${l.message}`));
+      this.live.lines = [...stored, ...this.live.lines.filter((l) => !seen.has(`${l.at.getTime()} ${l.message}`))];
     })();
   }
 
@@ -1102,7 +1147,9 @@ export class FlowModel {
     if (!d) return;
     void (async () => {
       try {
-        this.problems = await this.api.checkFlow(d);
+        const found = await this.api.checkFlow(d);
+        if (this.draft?.id !== d.id) return; // another flow opened meanwhile
+        this.problems = found;
         if (this.problems.length > 0) {
           this.tab = "steps";
           this.notify(`Fix ${plural(this.problems.length, "problem")} before running.`, true);
@@ -1153,8 +1200,15 @@ export class FlowModel {
     await this.loadRuns();
   }
 
-  control(op: string, run: string, profile: string): void {
-    this.api.controlRun(run, profile, op).catch((e) => this.notify(errorText(e), true));
+  /** Whether the runner took it (what went wrong is shown). */
+  control(op: string, run: string, profile: string): Promise<boolean> {
+    return this.api.controlRun(run, profile, op).then(
+      () => true,
+      (e) => {
+        this.notify(errorText(e), true);
+        return false;
+      },
+    );
   }
 
   stopRun(run: string): void {
@@ -1166,7 +1220,7 @@ export class FlowModel {
   /** Throws what the core said. */
   async startRecording(profileId: string, adaptive: boolean): Promise<void> {
     const at = this.placeAfterSelection();
-    this.recording = { profileId, at, paused: false };
+    this.recording = { profileId, at, paused: false, after: this.primary, trail: [] };
     try {
       await this.api.recordStart(profileId, this.draft?.vars.map((v) => v.name) ?? [], adaptive);
       this.notify("Recording. Do the task in the browser, then press Stop Recording.");
@@ -1201,11 +1255,27 @@ export class FlowModel {
       }, `rec.${v.name}`);
       return;
     }
+    // A new step goes after the last recorded step still in the flow, wherever edits, Undo or a pause moved it;
+    // with none left, after the step that was selected when recording started.
     let at = rec.at;
+    if (ev.op === "add") {
+      const anchor = [...(rec.trail ?? [])].reverse().find((id) => findStep(this.steps, id) !== undefined) ?? (rec.trail?.length ? rec.after : undefined);
+      const was = anchor !== undefined ? locate(this.steps, anchor) : undefined;
+      if (was) at = { parent: was.parent, branch: was.branch, index: was.index + 1 };
+    }
+    const from = at;
     this.edit((f) => {
-      [f.steps, at] = applyRecorded(f.steps, { op: ev.op, step: ev.step, id: ev.id, p: ev.p, at: rec.at });
+      [f.steps, at] = applyRecorded(f.steps, { op: ev.op, step: ev.step, id: ev.id, p: ev.p, at: from });
     }, ev.op === "update" ? `rec.${ev.id ?? ""}` : undefined);
-    this.recording = { ...rec, at };
+    const trail = ev.op === "add" && ev.step ? [...(rec.trail ?? []), ev.step.id].slice(-200) : rec.trail;
+    this.recording = { ...rec, at, trail };
+  }
+
+  /** A profile's browser closed: a recording in it has ended. */
+  browserClosed(profileId: string): void {
+    if (this.recording?.profileId !== profileId) return;
+    this.recording = undefined;
+    this.notify("The browser being recorded in closed, so the recording ended. The steps recorded are kept.");
   }
 
   /** Pauses (`on`) or resumes the recording. Resumed, steps go on after the last one recorded. */
@@ -1296,14 +1366,15 @@ export class FlowModel {
   }
 
   async scrapePreview(): Promise<void> {
-    const id = this.lookProfile?.id, d = this.draft, spec = this.scraperSpec;
+    const id = this.lookProfile?.id, d = this.draft, spec = this.scraperSpec, step = this.scraperStepID;
     if (id === undefined || !d || !spec) return;
     this.looking = true;
+    const same = () => this.draft?.id === d.id && this.scraperStepID === step; // the same scraper still open
     try {
       const got = await this.api.scrapePreview(id, spec);
-      if (this.draft?.id === d.id) this.preview = got;
+      if (same()) this.preview = got;
     } catch (e) {
-      if (this.draft?.id === d.id) this.notify(errorText(e), true);
+      if (same()) this.notify(errorText(e), true);
     } finally {
       this.looking = false;
     }
@@ -1311,13 +1382,13 @@ export class FlowModel {
 
   /** Looks for repeating items on the page and takes the best guess (undo brings the earlier setup back). */
   async scrapeDetect(): Promise<void> {
-    const id = this.lookProfile?.id, asked = this.draft?.id;
+    const id = this.lookProfile?.id, asked = this.draft?.id, step = this.scraperStepID;
     if (id === undefined || asked === undefined) return;
     this.looking = true;
     try {
       const got = await this.api.scrapeDetect(id);
       this.looking = false;
-      if (this.draft?.id !== asked) return; // left for another flow meanwhile
+      if (this.draft?.id !== asked || this.scraperStepID !== step) return; // left for another flow or Scraper step meanwhile
       this.detected = got.found;
       if (got.found.length === 0) {
         this.notify("Found no repeating items on that page. Pick an item yourself, or collect the whole page.", true);

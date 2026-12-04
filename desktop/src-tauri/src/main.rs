@@ -229,6 +229,69 @@ fn mac_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
 #[cfg(target_os = "macos")]
 const QUIT: &str = "quit";
 
+/// The Dock's Quit (and any other `terminate:`) ends a Tauri app at once: its window layer has no
+/// `applicationShouldTerminate:`, so unsaved changes were lost without a question. This gives its app delegate one
+/// that closes the window instead, as Quit in the menu does; the app ends when the window is gone. Logging out,
+/// restarting or shutting down still quits straight away, so the Mac is never held up.
+#[cfg(target_os = "macos")]
+mod dock_quit {
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2::{class, ffi, msg_send, sel};
+    use std::sync::OnceLock;
+    use tauri::{AppHandle, Manager};
+
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+    const CANCEL: usize = 0; // NSTerminateCancel
+    const NOW: usize = 1; // NSTerminateNow
+
+    /// Whether the quit comes from the Mac logging out, restarting or shutting down (the Apple event's quit reason).
+    fn system_ending() -> bool {
+        const WHY: u32 = u32::from_be_bytes(*b"why?");
+        unsafe {
+            let manager: *mut AnyObject = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+            let event: *mut AnyObject = if manager.is_null() { std::ptr::null_mut() } else { msg_send![manager, currentAppleEvent] };
+            if event.is_null() {
+                return false;
+            }
+            let why: *mut AnyObject = msg_send![event, attributeDescriptorForKeyword: WHY];
+            if why.is_null() {
+                return false;
+            }
+            let code: u32 = msg_send![why, enumCodeValue];
+            [*b"logo", *b"rlgo", *b"rrst", *b"rsdn", *b"rest", *b"shut"].iter().any(|c| u32::from_be_bytes(*c) == code)
+        }
+    }
+
+    extern "C-unwind" fn should_terminate(_this: &AnyObject, _cmd: Sel, _sender: *mut AnyObject) -> usize {
+        if system_ending() {
+            return NOW;
+        }
+        match APP.get().and_then(|app| app.get_webview_window("main")) {
+            Some(window) => {
+                let _ = window.close(); // asks about unsaved changes first
+                CANCEL
+            }
+            None => NOW,
+        }
+    }
+
+    pub fn install(app: &AppHandle) {
+        let _ = APP.set(app.clone());
+        // The class of the app's own delegate (tao's), whatever it is called.
+        let delegate: &AnyClass = unsafe {
+            let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let object: *mut AnyObject = if ns_app.is_null() { std::ptr::null_mut() } else { msg_send![ns_app, delegate] };
+            match object.as_ref() {
+                Some(object) => object.class(),
+                None => return,
+            }
+        };
+        let imp: Imp = unsafe { std::mem::transmute(should_terminate as extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize) };
+        // "Q@:@": returns an NSUInteger, takes self, the selector and the sender. Does nothing if one is there already.
+        unsafe { ffi::class_addMethod(delegate as *const AnyClass as *mut AnyClass, sel!(applicationShouldTerminate:), imp, c"Q@:@".as_ptr()) };
+    }
+}
+
 fn main() {
     let core = Arc::new(Core::default());
     let builder = tauri::Builder::default();
@@ -250,6 +313,8 @@ fn main() {
         .setup({
             let core = core.clone();
             move |app| {
+                #[cfg(target_os = "macos")]
+                dock_quit::install(app.handle());
                 if let Err(why) = start_core(app.handle(), &core) {
                     *core.failure.lock().unwrap() = Some(why);
                 }

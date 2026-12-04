@@ -208,7 +208,7 @@
    "type": "dialog",
    "group": "browser",
    "label": "Handle dialog",
-   "summary": "{action} the next dialog",
+   "summary": "Handle the next dialog: {action}",
    "fields": [
     {
      "key": "action",
@@ -1265,7 +1265,7 @@
    "type": "check",
    "group": "keyboard",
    "label": "Check or uncheck",
-   "summary": "{state} {target}",
+   "summary": "Make {target} {state}",
    "fields": [
     {
      "key": "target",
@@ -1424,11 +1424,11 @@
      "options": [
       [
        "has",
-       "Shows it"
+       "Shows the text"
       ],
       [
        "lacks",
-       "No longer shows it"
+       "No longer shows the text"
       ]
      ],
      "default": "has"
@@ -1473,7 +1473,7 @@
    "type": "wait_load",
    "group": "wait",
    "label": "Wait for page",
-   "summary": "Wait until the page is {state}",
+   "summary": "Wait until the page {state}",
    "fields": [
     {
      "key": "state",
@@ -1482,15 +1482,15 @@
      "options": [
       [
        "load",
-       "It has loaded"
+       "Has loaded"
       ],
       [
        "dom",
-       "It is ready to use"
+       "Is ready to use"
       ],
       [
        "quiet",
-       "The network is quiet"
+       "Is quiet on the network"
       ]
      ],
      "default": "load"
@@ -1757,7 +1757,7 @@
       ],
       [
        "text",
-       "All visible text"
+       "Visible text"
       ]
      ],
      "default": "url"

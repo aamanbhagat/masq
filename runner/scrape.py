@@ -23,6 +23,7 @@ import itertools
 import json
 import os
 import random
+import math
 import re
 import sqlite3
 import sys
@@ -47,6 +48,13 @@ MAX_ROWS = 200_000
 DEFAULT_FOLDER = "~/Documents/Masq Scrapes"
 DEFAULT_NAME = "{scraper} {date} {time}"
 
+
+
+def first_line(e: BaseException) -> str:
+    """An error's first line, or its kind when it has no text (a timeout has none). As flow.first_line: this file
+    doesn't import the flow engine."""
+    text = str(e).strip()
+    return text.splitlines()[0] if text else type(e).__name__
 
 class ScrapeError(Exception):
     pass
@@ -85,7 +93,7 @@ def spec_of(p: dict) -> dict:
 def _int(v: Any, default: int) -> int:
     try:
         return int(float(str(v).strip())) if str(v).strip() not in ("", "None") else default
-    except ValueError:
+    except (ValueError, OverflowError):      # "inf", "1e999"
         return default
 
 
@@ -196,9 +204,18 @@ def urls_from_file(path: str) -> list[str]:
     """Addresses from a text or CSV file: every cell that is a web address."""
     p = Path(path).expanduser()
     try:
-        text = p.read_text(encoding="utf-8-sig")
+        data = p.read_bytes()
     except OSError as e:
         raise ScrapeError(f"Couldn't read {p}: {e.strerror or e}")
+    # Saved by Excel: UTF-16 with its mark ("Unicode Text"), or on Windows its code page. Addresses are plain ASCII,
+    # so the last guess can't spoil them.
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("cp1252", errors="replace")
     found: list[str] = []
     suffix = p.suffix.lower()
     rows = csv.reader(io.StringIO(text), delimiter="\t" if suffix == ".tsv" else ",") if suffix in (".csv", ".tsv") else ([line] for line in text.splitlines())
@@ -243,9 +260,15 @@ def number_at(text: str, m: re.Match) -> int | float | None:
     if s[:1] in ".,":
         s = "0." + s[1:]
     # The sign may stand before a currency mark ("-$12.50"), be a real minus (U+2212), or be accounting brackets.
+    # A dash is a minus only when it touches the number (or its currency mark) and doesn't join two words or numbers:
+    # "SKU-42", "10-20", "COVID-19" and "Size M - $19.99" have none.
+    lead = text[:m.start()].rstrip(_CURRENCY)
+    dash = lead[-1:] in ("-", "\u2212", "\u2012", "\u2013") and (len(lead) == 1 or not lead[-2].isalnum())
     before = text[:m.start()].rstrip(" \u00a0" + _CURRENCY)
     after = text[m.end():].lstrip(" \u00a0" + _CURRENCY)
-    neg = before.endswith(("-", "\u2212", "\u2012", "\u2013")) or (before.endswith("(") and after.startswith(")"))
+    # Brackets are an accountant's minus round money ("($5)", "(1,234.00)"), not round a count ("(128) reviews").
+    money = any(c in _CURRENCY for c in text[len(before):m.start()] + text[m.end():len(text) - len(after)]) or bool(re.search(r"[.,]\d{1,2}$", m.group(0)))
+    neg = dash or (before.endswith("(") and after.startswith(")") and money)
     dot, comma = s.rfind("."), s.rfind(",")
     if dot >= 0 and comma >= 0:
         dec = "." if dot > comma else ","
@@ -265,7 +288,9 @@ def number_at(text: str, m: re.Match) -> int | float | None:
 def clean(value: Any, f: dict) -> Any:
     """A field's value after its clean-up: keep a pattern's match, read it as a number, or a default when empty."""
     if isinstance(value, list):
-        return [clean(v, {**f, "default": None}) for v in value]
+        out = [clean(v, {**f, "default": None}) for v in value]
+        # "Every match" that found nothing is as empty as a missing value: it gets the default too.
+        return out if out or f.get("default") in (None, "") else f["default"]
     if isinstance(value, (bool, int, float)) and not f.get("number"):
         return value
     v = value if value is not None else ""
@@ -309,7 +334,8 @@ def key_of(row: dict, dedupe: str) -> str:
     holds, so a row read back from a CSV ("1") matches the same row freshly scraped (1)."""
     names = [n.strip() for n in str(dedupe or "").split(",") if n.strip()]
     if dedupe == "row" or not names:
-        return json.dumps({k: str(flat(v)) for k, v in row.items()}, sort_keys=True, ensure_ascii=False)
+        # An empty value counts as none: a row read back from a file has "" for a column this row doesn't have.
+        return json.dumps({k: t for k, v in row.items() if (t := str(flat(v))) not in ("", "None")}, sort_keys=True, ensure_ascii=False)
     return json.dumps([str(flat(row.get(n))) for n in names], ensure_ascii=False)
 
 
@@ -394,6 +420,11 @@ def _x(v: Any) -> str:
     return xml_escape(_XML_BAD.sub("", str(v)))
 
 
+def _xa(v: Any) -> str:
+    """An XML attribute value, quoted."""
+    return '"' + xml_escape(_XML_BAD.sub("", str(v)), {'"': "&quot;"}) + '"'
+
+
 def inert(v: Any) -> Any:
     """A CSV cell a spreadsheet won't run: page text starting =, +, - or @ would be read as a formula
     (=HYPERLINK(...) sending your data away), so it gets a leading '. Numbers stay numbers."""
@@ -447,7 +478,8 @@ def write_rows(path: Path, fmt: str, rows: list[dict], title: str = "") -> None:
             tags[c] = t
         parts = ['<?xml version="1.0" encoding="UTF-8"?>\n<rows>\n']
         for r in rows:
-            parts.append("  <row>" + "".join(f"<{tags[c]}>{_x(flat(r.get(c)))}</{tags[c]}>" for c in cols) + "</row>\n")
+            # The column's own name goes with a tag that had to differ from it, so reading the file back gets it.
+            parts.append("  <row>" + "".join(f"<{tags[c]}{'' if tags[c] == c else ' name=' + _xa(c)}>{_x(flat(r.get(c)))}</{tags[c]}>" for c in cols) + "</row>\n")
         parts.append("</rows>\n")
         tmp.write_text("".join(parts), encoding="utf-8")
 
@@ -543,7 +575,9 @@ def read_rows(path: Path, fmt: str) -> list[dict]:
         return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
     if fmt == "csv":
         csv.field_size_limit(2**31 - 1)          # a page's whole text in one cell is longer than csv's default limit (sys.maxsize overflows a C long on Windows)
-        return [dict(r) for r in csv.DictReader(io.StringIO(path.read_text(encoding="utf-8-sig")))]
+        # The ' put before text a spreadsheet would run (see inert) comes off again, so the row reads as it was scraped.
+        return [{k: (v[1:] if isinstance(v, str) and v[:1] == "'" and v[1:2] in ("=", "+", "-", "@", "\t", "\r") else v) for k, v in r.items()}
+                for r in csv.DictReader(io.StringIO(path.read_text(encoding="utf-8-sig")))]
     if fmt == "sqlite":
         con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
@@ -553,7 +587,7 @@ def read_rows(path: Path, fmt: str) -> list[dict]:
         finally:
             con.close()
     if fmt == "xml":
-        return [{child.tag: child.text or "" for child in row} for row in ET.parse(path).getroot()]
+        return [{child.get("name") or child.tag: child.text or "" for child in row} for row in ET.parse(path).getroot()]
     if fmt == "xlsx":
         ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
         with zipfile.ZipFile(path) as z:
@@ -562,9 +596,22 @@ def read_rows(path: Path, fmt: str) -> list[dict]:
             shared = ["".join(t.text or "" for t in si.iter(f"{{{ns['m']}}}t"))
                       for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns)] if "xl/sharedStrings.xml" in z.namelist() else []
         table = []
+        def column(ref: str | None) -> int | None:
+            """The 0-based column of a cell reference ("C2" -> 2)."""
+            letters = re.match(r"[A-Z]+", ref or "")
+            if not letters:
+                return None
+            n = 0
+            for ch in letters.group(0):
+                n = n * 26 + ord(ch) - 64
+            return n - 1
+
         for row in root.iter(f"{{{ns['m']}}}row"):
-            cells = []
+            cells: list = []
             for c in row.findall("m:c", ns):
+                at = column(c.get("r"))          # Excel leaves empty cells out: each cell goes where it says it is
+                if at is not None and at > len(cells):
+                    cells.extend([""] * (at - len(cells)))
                 t = c.find("m:is/m:t", ns)
                 v = c.find("m:v", ns)
                 if t is not None:
@@ -619,7 +666,7 @@ def save_outputs(rows: list[dict], o: dict, *, stem: str, dedupe: str, title: st
                     earlier = read_rows(paths[f], f)
                     break
                 except Exception as e:
-                    unread.append(f"{paths[f].name} ({str(e).splitlines()[0] if str(e) else type(e).__name__})")
+                    unread.append(f"{paths[f].name} ({first_line(e)})")
         if earlier is None and unread:
             # Writing now would replace what is there with only this run's rows.
             raise ScrapeError(f"Couldn't read the rows already in {', '.join(unread)}, so nothing was added to it. "
@@ -638,7 +685,7 @@ def save_outputs(rows: list[dict], o: dict, *, stem: str, dedupe: str, title: st
             write_rows(p, f, total, title)
             files.append(str(p))
         except Exception as e:
-            failed.append(f"{p.name}: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+            failed.append(f"{p.name}: {first_line(e)}")
     if failed and not files:
         raise ScrapeError("Couldn't save the rows: " + "; ".join(failed))
     return files, len(total), added, failed
@@ -741,7 +788,9 @@ PAGE_JS = "(want) => {" + _HELPERS + r"""
     for (const s of document.querySelectorAll('script[type="application/ld+json"]')) { try { const v = JSON.parse(s.textContent); out.jsonld.push(...(Array.isArray(v) ? v : [v])); } catch (e) {} } }
   if (has('contacts')) { const text = document.body.innerText + ' ' + Array.from(document.querySelectorAll('a[href^="mailto:"], a[href^="tel:"]')).map((a) => { const h = a.getAttribute('href'); try { return decodeURIComponent(h); } catch (e) { return h; } }).map((h) => h.replace(/^(mailto|tel):/, ' ')).join(' ');
     out.emails = Array.from(new Set((text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}/g) || []).map((e) => e.toLowerCase()))).filter((e) => !/\.(png|jpe?g|gif|webp|svg)$/.test(e)).slice(0, 200);
-    out.phones = Array.from(new Set((text.match(/(?:\+|\b00)?\d[\d\s().-]{7,}\d/g) || []).map((p) => p.replace(/\s+/g, ' ').trim()).filter((p) => p.replace(/\D/g, '').length >= 8 && p.replace(/\D/g, '').length <= 15))).slice(0, 100);
+    // A number in brackets keeps its opening one ("(555) 010-7788"); a date (2026-12-05, 05.12.2026) isn't a phone.
+    const date = /^(\d{4}([-.])\d{1,2}\2\d{1,2}|\d{1,2}([-.])\d{1,2}\3\d{4})(?!\d)/;
+    out.phones = Array.from(new Set((text.match(/(?:\+|\b00|\()?\d[\d\s().-]{7,}\d/g) || []).map((p) => p.replace(/\s+/g, ' ').trim()).filter((p) => p.replace(/\D/g, '').length >= 8 && p.replace(/\D/g, '').length <= 15 && !date.test(p.replace(/^\(/, ''))))).slice(0, 100);
     const social = /(?:facebook|instagram|twitter|x|linkedin|youtube|tiktok|github|pinterest|t)\.(?:com|me)\//i;
     out.social = Array.from(new Set(Array.from(document.querySelectorAll('a[href]')).map((a) => a.href).filter((u) => social.test(u)))).slice(0, 50); }
   if (has('markdown')) {
@@ -784,6 +833,32 @@ HTML_JS = "() => (document.doctype ? '<!doctype ' + document.doctype.name + '>\\
 
 LINKS_JS = "() => Array.from(document.querySelectorAll('a[href]')).map((a) => a.href).filter((u) => /^https?:/.test(u))"
 
+# How tall a page is and how much text it holds: a whole page read again after Load more counts as changed by these.
+SIZE_JS = "() => [document.documentElement.scrollHeight, ((document.body || document.documentElement).innerText || '').length]"
+
+# The box a list scrolls in when it isn't the window: the nearest ancestor of the first item that scrolls, or with no
+# items (or none of theirs scrolls), the largest box that does when the window itself can't scroll. Its part in the
+# window, its scroll position and its height. A small box beside a page that scrolls (a chat, a menu) isn't it.
+AREA_JS = "(items) => {" + _HELPERS + r"""
+  const scrolls = (el) => el && el !== document.body && el !== document.documentElement && el.scrollHeight > el.clientHeight + 2
+    && /(auto|scroll|overlay)/.test(getComputedStyle(el).overflowY);
+  let box = null;
+  if (items) { let first = null; try { first = qa(document, items)[0]; } catch (e) {}
+    for (let e = first && first.parentElement; e; e = e.parentElement) if (scrolls(e)) { box = e; break; } }
+  const root = document.scrollingElement || document.documentElement;
+  if (!box && root.scrollHeight <= innerHeight + 2) {
+    let most = innerWidth * innerHeight * 0.25;
+    for (const e of document.querySelectorAll('body *')) { if (!scrolls(e)) continue; const r = e.getBoundingClientRect();
+      const a = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+      if (a > most) { most = a; box = e; } }
+  }
+  if (!box) return null;
+  const r = box.getBoundingClientRect();
+  const x0 = Math.max(0, r.left), y0 = Math.max(0, r.top), x1 = Math.min(innerWidth, r.right), y1 = Math.min(innerHeight, r.bottom);
+  if (x1 - x0 < 24 || y1 - y0 < 24) return null;
+  return { top: box.scrollTop, height: box.scrollHeight, box: [x0, y0, x1, y1] };
+}"""
+
 # How a picked element is turned into a selector, and how a page's repeating items are found. `made` is the
 # recorder's test for class names a build tool generated (they change with every release of a site).
 _SELECTORS = r"""
@@ -822,12 +897,14 @@ _SELECTORS = r"""
     sel = (goodId(p) ? '#' + CSS.escape(p.id) : unique(p)) + ' > ' + s;
     return sel;
   };
+  // An SVG icon (and anything else outside HTML) has no innerText: its textContent stands in.
+  const said = (el) => String(el.innerText ?? el.textContent ?? '');
   const guess = (el, taken) => {
-    const tag = el.localName; let take = 'text', name = '';
-    if (tag === 'img' || (!el.innerText.trim() && el.querySelector('img'))) { take = 'image'; name = 'image'; }
-    else if (tag === 'a' && !el.innerText.trim()) { take = 'link'; name = 'link'; }
+    const tag = el.localName, text = said(el).trim(); let take = 'text', name = '';
+    if (tag === 'img' || (!text && el.querySelector('img'))) { take = 'image'; name = 'image'; }
+    else if (tag === 'a' && !text) { take = 'link'; name = 'link'; }
     else if (/^h[1-6]$/.test(tag) || el.closest('h1,h2,h3,h4')) name = 'title';
-    else if (/[$€£¥₹₽]|\b\d+[.,]\d{2}\b|\bprice\b/i.test(el.innerText + ' ' + el.className)) name = 'price';
+    else if (/[$€£¥₹₽]|\b\d+[.,]\d{2}\b|\bprice\b/i.test(text + ' ' + (el.getAttribute('class') || ''))) name = 'price';
     else if (tag === 'time') name = 'date';
     if (!name) { const word = stable(el).map((c) => c.split(/[-_]+/).filter((w) => w.length > 2 && !/^(item|card|text|wrap|inner|container|content|col|row)$/i.test(w)).pop()).find(Boolean);
       name = word ? word.toLowerCase() : 'text'; }
@@ -838,7 +915,7 @@ _SELECTORS = r"""
 
 PICK_JS = "function(arg) { const el = this.nodeType === 1 ? this : this.parentElement;" + _SELECTORS + r"""
   arg = arg || {};
-  const sample = (e) => (e.innerText || e.getAttribute('alt') || e.getAttribute('href') || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+  const sample = (e) => (said(e) || e.getAttribute('alt') || e.getAttribute('href') || '').trim().replace(/\s+/g, ' ').slice(0, 80);
   if (arg.mode === 'items') {
     let item = el, best = null;
     for (let e = el; e && e.parentElement && e !== document.body; e = e.parentElement) {
@@ -946,6 +1023,7 @@ class Robots:
         product = (agent.split("/")[0].split() or ["*"])[0].lower()
         groups: list[tuple[list[str], list[tuple[bool, str]], float]] = []
         agents: list[str] | None = None
+        ruled = False
         for raw in text.splitlines():
             line = raw.split("#", 1)[0].strip()
             if ":" not in line:
@@ -953,16 +1031,23 @@ class Robots:
             key, value = (x.strip() for x in line.split(":", 1))
             key = key.lower()
             if key == "user-agent":
-                if agents is None or groups[-1][1] or groups[-1][2]:
+                # A User-agent line after a group's rules starts a new group, even when those rules said nothing
+                # ("Disallow:" allows everything): it is not one more name for the group before.
+                if agents is None or ruled:
                     agents = []
                     groups.append((agents, [], 0.0))
+                    ruled = False
                 agents.append(value.lower())
             elif groups and key in ("allow", "disallow"):
+                ruled = True
                 if value:                       # an empty Disallow allows everything
                     groups[-1][1].append((key == "allow", value))
             elif groups and key == "crawl-delay":
+                ruled = True
                 try:
-                    groups[-1] = (groups[-1][0], groups[-1][1], float(value))
+                    delay = float(value)
+                    if math.isfinite(delay):    # a site asking for hours between pages gets a minute
+                        groups[-1] = (groups[-1][0], groups[-1][1], min(max(delay, 0.0), 60.0))
                 except ValueError:
                     pass
         mine = [g for g in groups if product in g[0]] or [g for g in groups if "*" in g[0]]
@@ -995,6 +1080,8 @@ class Net:
         # httpx needs the scheme the browser takes as given: host:port is an http proxy there too.
         self.proxy = (proxy if "://" in proxy else f"http://{proxy}") if proxy else None
         self.agent = agent
+        # The web client can't go through a SOCKS4 proxy (the browser can): nothing is fetched outside the browser then.
+        self.socks4 = bool(self.proxy and self.proxy.lower().startswith("socks4"))
         self.robots: dict[str, Robots | None] = {}
         self._client: Any = None
 
@@ -1011,7 +1098,7 @@ class Net:
 
     async def allowed(self, url: str) -> bool:
         u = urlparse(url)
-        if u.scheme not in ("http", "https"):
+        if u.scheme not in ("http", "https") or self.socks4:
             return True
         origin = f"{u.scheme}://{u.netloc}"
         if origin not in self.robots:
@@ -1033,11 +1120,14 @@ class Net:
 
     async def download(self, url: str, folder: Path, referer: str) -> str:
         """Saves an image (named by its address, so the same one is kept once) and returns its path in `folder`."""
+        if self.socks4:
+            raise RuntimeError("images can't be saved through a SOCKS4 proxy")
         ext = os.path.splitext(urlparse(url).path)[1].lower()
         ext = ext if re.fullmatch(r"\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)", ext) else ""
         name = hashlib.sha1(url.encode()).hexdigest()[:20]
         for done in folder.glob(name + ".*"):
-            return done.name
+            if done.suffix != ".part":                    # one left half-saved by a run that was killed isn't it
+                return done.name
         client = await self.client()
         async with client.stream("GET", url, headers={"Referer": referer, "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"}) as r:
             if r.status_code >= 400:
@@ -1099,9 +1189,11 @@ def _matches(url: str, pattern: str) -> bool:
                     return True
             except re.error:                    # problems() names a bad pattern before a run
                 continue
-        elif any(ch in part for ch in "*?"):
-            import fnmatch
-            if fnmatch.fnmatch(url, part if part.startswith(("http", "*")) else "*" + part):
+        elif "*" in part:
+            # Only * stands for anything: a ? is part of an address (/list?page=). Anywhere in the address, unless
+            # the pattern starts with http; the same on every system (fnmatch ignored case on Windows only).
+            rx = ".*".join(re.escape(x) for x in part.split("*"))
+            if (re.match(rx, url) if part.startswith("http") else re.search(rx, url)):
                 return True
         elif part in url:
             return True
@@ -1113,8 +1205,27 @@ def _fatal(e: BaseException) -> bool:
     return type(e).__name__ == "Stopped"
 
 
+def _closed(page: Any) -> bool:
+    try:
+        return bool(page.is_closed())
+    except Exception:
+        return False
+
+
+MOVED_GRACE = 5.0     # seconds a page whose address changed is given to change what it shows too
+
+
+def only_moved(before: str, now: str) -> bool:
+    """Two signatures (see Scrape.signature) where only the address differs: the items haven't changed (yet)."""
+    url_a, _sep, shows_a = before.partition("\n")
+    url_b, _sep, shows_b = now.partition("\n")
+    return bool(shows_a) and shows_a == shows_b and url_a != url_b
+
+
 def _normal(url: str) -> str:
-    return url.split("#", 1)[0]
+    """An address without its #part, unless that part is the page itself (an app's route: #/product/2, #!/a)."""
+    base, _sep, frag = url.partition("#")
+    return url if frag.startswith(("/", "!")) else base
 
 
 class Scrape:
@@ -1145,14 +1256,25 @@ class Scrape:
     async def tools(self) -> tuple[Any, Any, Any]:
         return await self.w.tools()
 
+    def tab_gone(self) -> None:
+        """Ends the run when the tab it reads in has closed (the site closed it, or the person did): every address
+        left would fail the same way, each after its pace and retries."""
+        if _closed(self.w.page):
+            raise ScrapeError("The tab the scraper was reading in closed, so the scrape stopped there. Keep that tab open while it runs.")
+
+    async def allowed(self, url: str) -> bool:
+        """robots.txt lets this address be read. Fetching it may take up to 30 s: Stop still ends the wait."""
+        if self.net is None:
+            return True
+        return await self.run.until(self.net.allowed(url), limit=False)
+
     async def pace(self, url: str) -> None:
         if self.first_visit:
             self.first_visit = False
             return
-        wait = self.run.seconds(self.s.get("pace") or "2-5", 3.0)
-        if self.net is not None:
-            wait = max(wait, self.net.delay(url))
-        await self.run.sleep(wait * self.w.pace)
+        wait = self.run.seconds(self.s.get("pace") or "2-5", 3.0) * self.w.pace
+        # The flow's speed shortens the scraper's own pace, never the wait robots.txt asks for (as on next pages).
+        await self.run.sleep(max(wait, self.net.delay(url)) if self.net is not None else wait)
 
     async def open(self, url: str) -> None:
         """Opens an address and waits for what the setup says to wait for. Retries the way a person would."""
@@ -1179,7 +1301,8 @@ class Scrape:
             except Exception as e:
                 if _fatal(e):
                     raise
-                last = str(e).splitlines()[0] if str(e) else type(e).__name__
+                self.tab_gone()
+                last = first_line(e)
                 if re.search(r"answered 4(0[0-9]|1[0-9])", last):
                     break                                   # not found, gone, forbidden: trying again won't help
                 if attempt < self.retries:
@@ -1241,7 +1364,8 @@ class Scrape:
         try:
             if "screenshot" in want:
                 path = folder / (base + ".png")
-                await asyncio.wait_for(page.screenshot(path=str(path), full_page=True), 60)
+                # A long page takes a while to photograph: Stop still ends the wait.
+                await self.run.until(asyncio.wait_for(page.screenshot(path=str(path), full_page=True), 60), limit=False)
                 out["screenshot_file"] = str(path)
             if "html" in want:
                 path = folder / (base + ".html")
@@ -1260,7 +1384,9 @@ class Scrape:
                     path.write_text(got.get("text") or "", encoding="utf-8")
                     out["text_file"] = str(path)
         except Exception as e:
-            self.log(f"Couldn't save the page's files: {str(e).splitlines()[0]}", "warn")
+            if _fatal(e):
+                raise
+            self.log(f"Couldn't save the page's files: {first_line(e)}", "warn")
         return out
 
     def stamp(self, rows: list[dict], url: str) -> list[dict]:
@@ -1291,12 +1417,20 @@ class Scrape:
 
     # ---- next pages on one listing ----
     async def signature(self) -> str:
+        """What the page shows now, to tell when Next or Load more changed it: its address, then on a line of its own
+        the first items and how many there are. A whole page read also counts its height and the length of its text:
+        what loads below doesn't change its first lines."""
         _page, _hands, d = await self.tools()
+        url = self.w.page.url
+        whole = self.s["collect"] == "page"
         try:
-            got = await extract(d, str(self.s.get("items") or ""), [{"name": "t", "sel": "", "take": "text"}], limit=3)
-            return self.w.page.url + "|" + json.dumps(got.get("rows"))[:2000] + f"|{got.get('items')}"
+            got = await extract(d, "" if whole else str(self.s.get("items") or ""), [{"name": "t", "sel": "", "take": "text"}], limit=3)
+            shows = json.dumps(got.get("rows"))[:2000] + f"|{got.get('items')}"
+            if whole:
+                shows += f"|{await d.call(SIZE_JS, None, timeout=10.0)}"
+            return url + "\n" + shows
         except Exception:
-            return self.w.page.url
+            return url
 
     async def can_press(self, sel: str) -> bool:
         import dom as domlib
@@ -1310,17 +1444,28 @@ class Scrape:
         return not state
 
     async def changed(self, before: str, seconds: float = 15.0) -> bool:
+        """The page shows something else than `before` (a signature) within `seconds`."""
         end = time.monotonic() + seconds
+        moved = 0.0                                       # when only the address had changed
         while time.monotonic() < end:
             await self.run.sleep(0.4)
             try:
                 await self.w.page.wait_for_load_state("domcontentloaded", timeout=5000)
             except Exception:
                 pass
-            if await self.signature() != before:
-                await self.w.landed(self.run, "none")
-                await self.ready()
-                return True
+            now = await self.signature()
+            if now == before:
+                continue
+            if only_moved(before, now):
+                # A site that sets ?page=2 first and swaps the items a moment later: read now, page 1's items would
+                # be taken for page 2's. The items get a few seconds more to change.
+                moved = moved or time.monotonic()
+                if time.monotonic() - moved < MOVED_GRACE:
+                    end = max(end, moved + MOVED_GRACE + 0.5)
+                    continue
+            await self.w.landed(self.run, "none")
+            await self.ready()
+            return True
         return False
 
     async def listing(self, url: str, depth: int, queue: deque) -> None:
@@ -1331,30 +1476,46 @@ class Scrape:
         sel = str(nxt.get("sel") or "").strip()
         merged: set[str] = set()
         read = 0          # items already read from this growing page
+        grows = how in ("scroll", "more")
+        whole = self.s["collect"] == "page"
+        page_at: int | None = None                        # where a whole page read as it grows has its one row
 
         for n in range(rounds):
             await self.run.gate()
             rows = await self.this_page()
-            if how in ("scroll", "more"):
+            if grows:
+                self.pages -= 1 if n else 0                  # one page, read again as it grows
+            if grows and whole:
+                # A whole page is one row however often it is read: the later read, with what loaded since,
+                # replaces the earlier one.
+                if page_at is not None and page_at < len(self.rows):
+                    self.rows[page_at] = rows[0]
+                    rows = []
+                else:
+                    page_at = len(self.rows)
+            elif grows:
                 # The page grows below what was read: the new rows are the ones past those, even when two hold the
                 # same values (30 products at $19.99). A page that drops items it had (a virtual list) is told
                 # apart by what the rows hold instead.
                 key = lambda r: json.dumps({a: b for a, b in r.items() if a not in META_COLUMNS}, sort_keys=True, default=str)
-                fresh = rows[read:] if len(rows) >= read else [r for r in rows if key(r) not in merged]
+                grown = len(rows) >= read and all(key(r) in merged for r in rows[:read])    # the rows read before are still first
+                fresh = rows[read:] if grown else [r for r in rows if key(r) not in merged]
                 read = len(rows)
                 merged.update(key(r) for r in fresh)
                 rows = fresh
-                self.pages -= 1 if n else 0                  # one page, read again as it grows
             self.add(rows)
+            if how == "click":
+                await self.queue_links(queue, depth, url)  # each page's own links, before Next leaves it
             where = f"Page {self.pages}" if how in ("none", "click") else f"Page {self.pages}, round {n + 1}"
-            self.log(f"{where} ({urlparse(self.w.page.url).netloc}): {len(rows)} new row{'s' if len(rows) != 1 else ''}, {len(self.rows)} in all.")
+            got = "read again with what loaded since" if grows and whole and n else f"{len(rows)} new row{'s' if len(rows) != 1 else ''}"
+            self.log(f"{where} ({urlparse(self.w.page.url).netloc}): {got}, {len(self.rows)} in all.")
             if self.full() or self.pages >= self.max_pages or how == "none" or n == rounds - 1:
                 break
-            before = await self.signature()
             if how == "scroll":
                 if not await self.scroll_more():
                     break
                 continue
+            before = await self.signature()
             if not sel or not await self.can_press(sel):
                 if n == 0 and sel:
                     self.log(f"No {sel} to go on with on this page.", "info")
@@ -1364,39 +1525,71 @@ class Scrape:
                 pause = max(pause, self.net.delay(self.w.page.url))
             await self.run.sleep(pause)
             try:
-                await self.w.press_at(self.run, sel)
+                # Bounded: a button covered by a sticky bar, or gone since it was seen, would otherwise be waited
+                # for until Stop (a scrape has no step time limit), and the rows read would never be saved.
+                await asyncio.wait_for(self.w.press_at(self.run, sel), 45)
+            except asyncio.TimeoutError:
+                self.log(f"Couldn't press {sel}: it stayed covered or out of reach for 45 s, so the next pages stop here.", "warn")
+                break
             except Exception as e:
-                self.log(f"Couldn't press {sel}: {str(e).splitlines()[0]}", "warn")
+                if self.run.stop_requested:
+                    raise
+                self.log(f"Couldn't press {sel}: {first_line(e)}", "warn")
                 break
             if not await self.changed(before):
                 self.log("Pressing it changed nothing, so that was the last page." if how == "click" else "Nothing more loaded.")
                 break
             here = _normal(self.w.page.url)
             self.seen_pages.add(here)                     # a crawl doesn't open this page again later
-            if self.net is not None and self.s.get("robots", True) is not False and not await self.net.allowed(here):
+            if self.s.get("robots", True) is not False and not await self.allowed(here):
                 self.log(f"robots.txt asks robots not to read {here}, so the next pages stop here.", "info")
                 break
-            if how == "click":
-                await self.queue_links(queue, depth, url)  # each page's own links, not only the last one's
+
+    async def scroll_area(self, d: Any) -> dict | None:
+        """The box the items scroll in when it isn't the window (see AREA_JS), or None."""
+        try:
+            return await d.call(AREA_JS, "" if self.s["collect"] == "page" else str(self.s.get("items") or ""), timeout=10.0)
+        except Exception:
+            return None
+
+    async def wheel_down(self, hands: Any, height: float) -> None:
+        """A few turns of the wheel, each most of `height` (the window's, or the box's the list scrolls in)."""
+        for _ in range(self.w.rng.randint(2, 4)):
+            await hands.wheel(height * self.w.rng.uniform(0.6, 0.9))
+            await self.run.sleep(self.w.rng.uniform(0.25, 0.7))
+
+    async def grew(self, d: Any, before: dict, area: dict | None) -> bool:
+        """After wheeling: the page (or the box its items scroll in) moved down or grew. Waits a moment for
+        content that loads as you scroll."""
+        def more(now: dict, inner: dict | None) -> bool:
+            return now["height"] > before["height"] + 2 or bool(area and inner and inner["height"] > area["height"] + 2)
+        end = time.monotonic() + self.w.rng.uniform(2.0, 3.5)
+        while True:
+            now, inner = await d.view(), (await self.scroll_area(d) if area else None)
+            if more(now, inner) or time.monotonic() >= end:
+                break
+            await self.run.sleep(0.3)
+        return more(now, inner) or now["y"] > before["y"] + 2 or bool(area and inner and inner["top"] > area["top"] + 2)
 
     async def scroll_more(self) -> bool:
-        """Wheels on down like a person; True if the page grew or moved (more to read)."""
+        """Wheels on down like a person; True if the page grew or moved (more to read). A list in a box that
+        scrolls by itself (the window doesn't, or not the list) is wheeled with the pointer over that box, as a
+        person puts it there first: the window's wheel would move nothing."""
         import actions
         page, hands, d = await self.tools()
         view = await self.w.pointer(hands, d)
         await actions.over_page(self.w, hands, view)
-        before = await d.view()
-        for _ in range(self.w.rng.randint(2, 4)):
-            await hands.wheel(view["h"] * self.w.rng.uniform(0.6, 0.9))
-            await self.run.sleep(self.w.rng.uniform(0.25, 0.7))
-        end = time.monotonic() + self.w.rng.uniform(2.0, 3.5)
-        while time.monotonic() < end:                  # content that loads as you scroll
-            now = await d.view()
-            if now["height"] > before["height"] + 2:
-                break
-            await self.run.sleep(0.3)
-        now = await d.view()
-        return now["y"] > before["y"] + 2 or now["height"] > before["height"] + 2
+        before, area = await d.view(), await self.scroll_area(d)
+        height = view["h"]
+        if area is not None:
+            x0, y0, x1, y1 = area["box"]
+            x, y = hands.pos or (-1.0, -1.0)
+            if not (x0 + 4 < x < x1 - 4 and y0 + 4 < y < y1 - 4):
+                rng = self.w.rng
+                await hands.move_to(x0 + (x1 - x0) * rng.uniform(0.3, 0.7), y0 + (y1 - y0) * rng.uniform(0.3, 0.7), 300)
+            height = y1 - y0
+        await self.wheel_down(hands, height)
+        return await self.grew(d, before, area)
 
     # ---- a site's other pages ----
     async def queue_links(self, queue: deque, depth: int, origin: str) -> None:
@@ -1408,12 +1601,14 @@ class Scrape:
             links = await d.call(LINKS_JS, None, timeout=15.0) or []
         except Exception:
             return
+        landed = self.w.page.url
         skip = re.compile(r"\.(pdf|zip|rar|7z|gz|dmg|exe|mp4|mp3|mov|avi|png|jpe?g|gif|webp|svg|css|js|xml|ico|woff2?)(\?|$)", re.I)
         for link in links:
             link = _normal(link)
             if link in self.seen_pages or skip.search(link):
                 continue
-            if c.get("same_site", True) is not False and not _same_site(link, origin):
+            # The site is the one asked for or the one landed on: a.test that sent the browser to www.a-shop.test.
+            if c.get("same_site", True) is not False and not (_same_site(link, origin) or _same_site(link, landed)):
                 continue
             if not _matches(link, str(c.get("match") or "")) or (c.get("skip") and _matches(link, str(c["skip"]))):
                 continue
@@ -1440,7 +1635,7 @@ class Scrape:
             await self.run.gate()
             link = _normal(row[field])
             if link not in done:
-                if self.net is not None and self.s["robots"] and not await self.net.allowed(link):
+                if self.s["robots"] and not await self.allowed(link):
                     self.log(f"Skipped {link}: the site's robots.txt asks scrapers not to open it.", "warn")
                     done[link] = {}
                     continue
@@ -1459,17 +1654,20 @@ class Scrape:
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    if _fatal(e) or self.s["on_error"] == "stop":
+                    if _fatal(e):
+                        raise
+                    self.tab_gone()
+                    if self.s["on_error"] == "stop":
                         raise
                     self.failed.append(link)
-                    self.log(f"Item page {i}: {str(e).splitlines()[0]}", "warn")
+                    self.log(f"Item page {i}: {first_line(e)}", "warn")
                     done[link] = {}
             row.update(done[link])
             if i % 10 == 0 or i == len(todo):
                 self.log(f"Item pages: {i} of {len(todo)} done.")
 
     async def images(self) -> None:
-        if not self.s["output"].get("images") or not self.s["output"]["save"] or self.net is None:
+        if not self.s["output"].get("images") or not self.s["output"]["save"] or self.net is None or self.net.socks4:
             return
         names = [f["name"] for f in self.s["fields"] + (self.s["follow"].get("fields") or []) if f.get("take") == "image" and f.get("name")]
         if self.s["collect"] == "page" and "images" in self.s["page"]:
@@ -1488,14 +1686,19 @@ class Scrape:
                         continue
                     await self.run.gate()
                     try:
-                        saved.append(str(folder / await self.net.download(u, folder, row.get("page_url") or u)))
+                        # Up to 30 s for a slow server: Stop still ends the wait (and the half-saved file goes).
+                        file_name = await self.run.until(self.net.download(u, folder, row.get("page_url") or u), limit=False)
+                        saved.append(str(folder / file_name))
                         count += 1
                     except asyncio.CancelledError:
                         raise
                     except Exception as e:
+                        if _fatal(e):
+                            raise
                         failed += 1
                         if failed <= 5:
-                            self.log(f"Couldn't save the image {u}: {str(e).splitlines()[0] or type(e).__name__}", "warn")
+                            from runner import redact
+                            self.log(redact(f"Couldn't save the image {u}: {first_line(e)}"), "warn")
                 if saved:
                     row[name + "_file"] = saved if isinstance(value, list) else saved[0]
         self.log(f"Saved {count} image{'s' if count != 1 else ''} in {folder.name}{f' ({failed} failed)' if failed else ''}.")
@@ -1536,6 +1739,9 @@ class Scrape:
         except Exception:
             agent = ""
         self.net = Net(self.w.profile, agent or "Mozilla/5.0")
+        if self.net.socks4:
+            self.log("This profile's proxy is SOCKS4, which robots.txt and image downloads can't go through: robots.txt "
+                     "isn't checked and no images are saved. A SOCKS5 or HTTP proxy does both.", "warn")
         queue: deque = deque((u, 0) for u in urls)
         self.seen_pages.update(u for u, _ in queue)
         what = "the page open now" if here else f"{len(urls)} address{'es' if len(urls) != 1 else ''}"
@@ -1546,7 +1752,7 @@ class Scrape:
                 await self.run.gate()
                 if here and depth == 0:
                     first = True                  # already open, as the flow left it: read it as it is
-                elif s["robots"] and not await self.net.allowed(url):
+                elif s["robots"] and not await self.allowed(url):
                     self.log(f"Skipped {url}: the site's robots.txt asks scrapers not to open it.", "warn")
                     continue
                 else:
@@ -1559,16 +1765,18 @@ class Scrape:
                         await self.pace(url)
                         await self.open(url)
                     await self.listing(url, depth, queue)
-                    await self.queue_links(queue, depth, url)
+                    if (self.s["next"].get("how") or "none") != "click":    # with Next, each page queued its own
+                        await self.queue_links(queue, depth, url)
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
                     if _fatal(e):
                         raise
+                    self.tab_gone()
                     if s["on_error"] == "stop":
-                        raise ScrapeError(str(e).splitlines()[0])
+                        raise ScrapeError(first_line(e))
                     self.failed.append(url)
-                    self.log(f"Skipped {url}: {str(e).splitlines()[0]}", "warn")
+                    self.log(f"Skipped {url}: {first_line(e)}", "warn")
             if queue and self.pages >= self.max_pages:
                 self.log(f"Stopped at the limit of {self.max_pages} pages; {len(queue)} more were waiting.", "warn")
             await self.details()
@@ -1590,7 +1798,7 @@ class Scrape:
             except Exception as e:
                 if _fatal(e):
                     raise
-                self.log(f"Couldn't go back to {start}: {str(e).splitlines()[0] if str(e) else type(e).__name__}", "warn")
+                self.log(f"Couldn't go back to {start}: {first_line(e)}", "warn")
         took = time.time() - self.started
         pages = f"{self.pages} page{'s' if self.pages != 1 else ''}"
         failed = f" {len(self.failed)} page{'s' if len(self.failed) != 1 else ''} failed." if self.failed else ""
@@ -1660,10 +1868,32 @@ async def _front_dom(ctx: Any, engine: str) -> tuple[Any, Any]:
     return page, d
 
 
+async def _done(d: Any) -> None:
+    """Lets go of the page's CDP session (with it goes the script it put in every new document)."""
+    if getattr(d, "cdp", None) is not None:
+        try:
+            await d.cdp.detach()
+        except Exception:
+            pass                                          # the tab closed meanwhile
+        d.cdp = None
+
+
+SLOW = "The page took more than 30 seconds to answer, so nothing was read from it. Try again once it has loaded."
+
+
 async def preview(ctx: Any, engine: str, p: dict) -> dict:
     """What the scraper would collect from the page in front, without going anywhere: the first rows,
     how many items match, and how many of them each field found something in."""
     page, d = await _front_dom(ctx, engine)
+    try:
+        return await _preview(page, d, p)
+    except asyncio.TimeoutError:
+        raise ScrapeError(SLOW) from None             # a timeout has no text: the app would show an empty error
+    finally:
+        await _done(d)
+
+
+async def _preview(page: Any, d: Any, p: dict) -> dict:
     s = spec_of(p)
     about = {"url": page.url, "title": await page.title()}
     if s["collect"] == "page":
@@ -1687,8 +1917,13 @@ async def detect(ctx: Any, engine: str) -> dict:
     """Repeating items on the page in front (product cards, results, table rows) with the fields inside them,
     best first."""
     page, d = await _front_dom(ctx, engine)
-    got = await d.call(DETECT_JS, None, timeout=30.0) or []
-    return {"url": page.url, "title": await page.title(), "found": got}
+    try:
+        got = await d.call(DETECT_JS, None, timeout=30.0) or []
+        return {"url": page.url, "title": await page.title(), "found": got}
+    except asyncio.TimeoutError:
+        raise ScrapeError(SLOW) from None
+    finally:
+        await _done(d)
 
 
 async def pick(ctx: Any, mode: str, within: str, taken: list[str], timeout: float = 120.0) -> dict | None:

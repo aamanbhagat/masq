@@ -24,3 +24,333 @@ def test_capture_script_only_reports_real_input():
     for event in ("mousemove", "mousedown", "wheel", "keydown", "change"):
         assert event in js
     assert js.count("isTrusted") >= 5
+
+
+# --- fakes: just enough of Playwright and CDP to drive Leader and Follower without a browser ---
+
+import asyncio
+import json
+import shutil
+import subprocess
+
+
+class FakeCDP:
+    def __init__(self, browser=None, fail=(), slow=None):
+        self.browser = browser or FakeWindow()
+        self.sent: list[tuple[float, str, dict]] = []
+        self.handlers: dict[str, list] = {}
+        self.fail, self.slow = set(fail), slow or {}
+        self.detached = False
+
+    def on(self, event, handler):
+        self.handlers.setdefault(event, []).append(handler)
+
+    def fire(self, event, payload):
+        for h in self.handlers.get(event, []):
+            h(payload)
+
+    async def send(self, method, params=None):
+        params = params or {}
+        self.sent.append((asyncio.get_event_loop().time(), method, params))
+        if method in self.slow:
+            await asyncio.sleep(self.slow[method])
+        if method in self.fail:
+            raise RuntimeError(method + " failed")
+        if method == "Browser.getWindowForTarget":
+            return {"windowId": 1, "bounds": {"width": self.browser.w, "height": self.browser.h}}
+        if method == "Browser.setWindowBounds":
+            b = params["bounds"]
+            if "width" in b:
+                self.browser.w, self.browser.h = min(b["width"], self.browser.max_w), min(b["height"], self.browser.max_h)
+            return {}
+        if method == "Page.getLayoutMetrics":
+            return {"cssLayoutViewport": {"clientWidth": self.browser.w, "clientHeight": self.browser.h - self.browser.bars}}
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "F"}}}
+        if method == "Page.createIsolatedWorld":
+            return {"executionContextId": 7}
+        if method == "Runtime.callFunctionOn":
+            return {"result": {"value": {"x": 50.0, "y": 60.0}}}
+        return {}
+
+    async def detach(self):
+        self.detached = True
+
+    def mouse(self, kind=None):
+        return [(t, p) for t, m, p in self.sent if m == "Input.dispatchMouseEvent" and (kind is None or p["type"] == kind)]
+
+
+class FakeWindow:
+    def __init__(self, w=1400, h=900, max_w=10000, max_h=10000, bars=85):
+        self.w, self.h, self.max_w, self.max_h, self.bars = w, h, max_w, max_h, bars
+
+
+class FakeKeyboard:
+    def __init__(self, log, name):
+        self.log, self.name = log, name
+
+    async def down(self, key):
+        if len(key) == 1 and not key.isascii():
+            raise ValueError("Unknown key: " + key)
+        self.log.append((self.name, "down", key))
+
+    async def up(self, key):
+        self.log.append((self.name, "up", key))
+
+    async def insert_text(self, text):
+        self.log.append((self.name, "text", text))
+
+
+class FakePage:
+    def __init__(self, log, name, url="https://a.example/"):
+        self.name, self.url, self.log = name, url, log
+        self.keyboard = FakeKeyboard(log, name)
+        self.listeners: list[tuple[str, object]] = []
+        self.main_frame = object()
+        self.closed = False
+
+    def is_closed(self):
+        return self.closed
+
+    def on(self, event, handler):
+        self.listeners.append((event, handler))
+
+    def remove_listener(self, event, handler):
+        self.listeners.remove((event, handler))
+
+    async def bring_to_front(self):
+        self.log.append((self.name, "front", None))
+
+
+class FakeCtx:
+    def __init__(self, n=1, **cdp):
+        self.log: list = []
+        self.pages = [FakePage(self.log, i) for i in range(n)]
+        self.window = FakeWindow()
+        self.cdp_args = cdp
+        self.sessions: list[FakeCDP] = []
+        self.listeners: list = []
+
+    async def new_cdp_session(self, page):
+        s = FakeCDP(self.window, **self.cdp_args)
+        self.sessions.append(s)
+        return s
+
+    def on(self, event, handler):
+        self.listeners.append((event, handler))
+
+    def remove_listener(self, event, handler):
+        self.listeners.remove((event, handler))
+
+
+async def settle(f, extra=0.0):
+    """Waits until the follower has done everything queued."""
+    while not f.queue.empty():
+        await asyncio.sleep(0.005)
+    await asyncio.sleep(0.02 + extra)
+
+
+def follow(ctx, actions, extra=0.0):
+    async def go():
+        f = sync.Follower(ctx)
+        for a in actions:
+            f.push(a)
+        await settle(f, extra)
+        return f
+    return asyncio.run(go())
+
+
+# --- 1. the tab in front ---
+
+def test_followers_never_bring_a_tab_to_the_front():
+    # Bringing a tab to the front raises that browser's window over the main one and takes the keyboard:
+    # what the person types next would go to a follower and not be mirrored. Input goes to the right tab by number.
+    assert "visibilitychange" not in sync.CAPTURE_JS
+    ctx = FakeCtx(n=2)
+    follow(ctx, [{"t": "tab", "p": 1}])
+    assert [e for _, e, _ in ctx.log if e == "front"] == []
+
+
+# --- 2. input methods ---
+
+def test_text_an_input_method_commits_is_inserted():
+    assert "compositionend" in sync.CAPTURE_JS
+    ctx = FakeCtx()
+    follow(ctx, [{"t": "text", "data": "你好", "p": 0}, {"t": "text", "data": "", "p": 0}])
+    assert ctx.log == [(0, "text", "你好")]
+
+
+def test_capture_script_skips_keys_for_an_input_method_and_sends_what_it_commits():
+    node = shutil.which("node")
+    if not node:
+        return
+    harness = r"""
+const vm = require('vm');
+const L = {}, sent = [];
+const on = (t, f) => { (L[t] = L[t] || []).push(f); };
+const fire = (t, e) => (L[t] || []).forEach(f => f({ isTrusted: true, ...e }));
+const ctx = { addEventListener: on, performance: { now: () => 0 }, setTimeout, CSS: { escape: s => s },
+              Element: class {}, HTMLSelectElement: class {}, masqSync: s => sent.push(JSON.parse(s)),
+              document: { addEventListener: on, visibilityState: 'visible', hasFocus: () => true } };
+ctx.window = ctx; ctx.top = ctx;
+vm.runInNewContext(process.argv[1], ctx);
+fire('keydown', { key: 'n', code: 'KeyN', keyCode: 229 });           // starts the composition
+fire('keyup', { key: 'n', code: 'KeyN', isComposing: true });
+fire('keydown', { key: 'Enter', code: 'Enter', isComposing: true });   // commits it
+fire('compositionend', { data: '你' });
+fire('keyup', { key: 'Enter', code: 'Enter' });                       // its release comes after the end
+fire('keydown', { key: 'a', code: 'KeyA', keyCode: 65 });
+fire('keyup', { key: 'a', code: 'KeyA' });
+fire('keydown', { key: 'n', code: 'KeyN', isTrusted: false });
+console.log(JSON.stringify(sent));
+"""
+    out = subprocess.run([node, "-e", harness, sync.CAPTURE_JS], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [{"t": "text", "data": "你"},
+                                      {"t": "key", "d": "down", "key": "a", "code": "KeyA"},
+                                      {"t": "key", "d": "up", "key": "a", "code": "KeyA"}]
+
+
+# --- 3. keys under Cmd ---
+
+def key(d, k, code=None):
+    return {"t": "key", "d": d, "key": k, "code": code or ("Key" + k.upper() if len(k) == 1 else k), "p": 0}
+
+
+def test_cmd_release_lets_go_of_the_letters_a_mac_never_sent_up():
+    ctx = FakeCtx()
+    f = follow(ctx, [key("down", "Meta", "MetaLeft"), key("down", "c"), key("down", "v"),
+                     key("up", "Meta", "MetaLeft"), key("up", "v")])   # a late key-up (not a Mac) isn't sent twice
+    calls = [(e, k) for _n, e, k in ctx.log]
+    assert calls[:3] == [("down", "Meta"), ("down", "c"), ("down", "v")]
+    assert sorted(calls[3:5]) == [("up", "c"), ("up", "v")] and calls[5:] == [("up", "Meta")]
+    assert f.keys == {}
+
+
+def test_keys_are_held_by_code_so_a_shifted_letter_comes_up_as_its_unshifted_self():
+    ctx = FakeCtx()
+    f = follow(ctx, [key("down", "Shift", "ShiftLeft"), key("down", "A", "KeyA"), key("up", "Shift", "ShiftLeft"), key("up", "a", "KeyA")])
+    assert f.keys == {}
+    assert [(e, k) for _n, e, k in ctx.log][-1] == ("up", "A")
+
+
+def test_a_letter_the_layout_lacks_is_typed_but_not_under_a_shortcut():
+    ctx = FakeCtx()
+    follow(ctx, [key("down", "é", "KeyE"), key("down", "Control", "ControlLeft"), key("down", "ü", "KeyU")])
+    assert [(e, k) for _n, e, k in ctx.log] == [("text", "é"), ("down", "Control")]
+
+
+# --- 4. CDP sessions are let go of ---
+
+def test_close_lets_go_and_detaches_every_session_and_listener():
+    async def go():
+        ctx = FakeCtx()
+        f = sync.Follower(ctx)
+        f.push({"t": "down", "x": 10, "y": 10, "b": 0, "p": 0})
+        f.push(key("down", "Meta", "MetaLeft"))
+        await settle(f)
+        f.close()
+        await f.ending
+        return ctx, f
+    ctx, f = asyncio.run(go())
+    assert ctx.sessions and all(s.detached for s in ctx.sessions)
+    assert ctx.pages[0].listeners == [] and f.sessions == {}
+    assert ctx.sessions[0].mouse("mouseReleased"), "the held button came up first"
+    assert (0, "up", "Meta") in ctx.log
+
+
+def test_window_size_detaches_its_session_when_asking_fails():
+    ctx = FakeCtx(fail=["Browser.getWindowForTarget"])
+    assert asyncio.run(sync.window_size(ctx, ctx.pages[0])) is None
+    assert ctx.sessions[0].detached
+    ctx = FakeCtx()
+    assert asyncio.run(sync.window_size(ctx, ctx.pages[0])) == {"w": 1400, "h": 900} and ctx.sessions[0].detached
+
+
+# --- 5. a window that can't take the size ---
+
+def test_points_are_scaled_and_kept_inside_a_window_smaller_than_the_main_one():
+    ctx = FakeCtx()
+    ctx.window = FakeWindow(w=800, h=600, max_w=1200, max_h=800)
+    f = follow(ctx, [{"t": "resize", "w": 1400, "h": 900}, {"t": "move", "x": 700, "y": 400, "p": 0},
+                     {"t": "move", "x": 5000, "y": -20, "p": 0}])
+    # page areas: this one 1200x715, the main one 1400x815 (same bars)
+    assert f.view == (1200, 715)
+    (_t, a), (_t2, b) = ctx.sessions[0].mouse("mouseMoved")
+    assert (round(a["x"]), round(a["y"])) == (600, 351)
+    assert (b["x"], b["y"]) == (1199, 0)
+
+
+def test_points_are_left_alone_when_the_window_takes_the_size():
+    ctx = FakeCtx()
+    f = follow(ctx, [{"t": "resize", "w": 1400, "h": 900}, {"t": "move", "x": 700, "y": 400, "p": 0}])
+    assert f.scale == (1.0, 1.0) and f.view is None
+    assert [(p["x"], p["y"]) for _t, p in ctx.sessions[0].mouse("mouseMoved")] == [(700.0, 400.0)]
+
+
+# --- 6. the leader leaves no listener behind ---
+
+def test_leader_stop_removes_its_listeners_and_a_restart_adds_them_once():
+    async def go():
+        ctx = FakeCtx()
+        leader = sync.Leader(ctx, lambda _a: None)
+        await leader.start()
+        first = len(ctx.pages[0].listeners)
+        await leader.stop()
+        after_stop = len(ctx.pages[0].listeners)
+        await leader.start()
+        return first, after_stop, len(ctx.pages[0].listeners), ctx
+    first, after_stop, again, ctx = asyncio.run(go())
+    assert first > 0 and after_stop == 0 and again == first
+    assert ctx.sessions[0].detached and ctx.listeners
+
+
+def test_a_tab_that_fails_to_attach_is_tried_again_from_scratch():
+    async def go():
+        ctx = FakeCtx(fail=["Page.enable"])
+        leader = sync.Leader(ctx, lambda _a: None)
+        try:
+            await leader.start()
+        except RuntimeError:
+            pass
+        return leader, ctx
+    leader, ctx = asyncio.run(go())
+    assert not leader.on and leader.sessions == {} and ctx.sessions[0].detached
+
+
+# --- 7. presses and the moves behind them ---
+
+def test_a_release_reports_only_the_buttons_still_down():
+    ctx = FakeCtx()
+    follow(ctx, [{"t": "down", "x": 1, "y": 1, "b": 0, "p": 0}, {"t": "down", "x": 1, "y": 1, "b": 2, "p": 0},
+                 {"t": "up", "x": 1, "y": 1, "b": 0, "p": 0}, {"t": "up", "x": 1, "y": 1, "b": 2, "p": 0}])
+    ups = [(p["button"], p["buttons"]) for _t, p in ctx.sessions[0].mouse("mouseReleased")]
+    assert ups == [("left", 2), ("right", 0)]
+
+
+def test_moves_queued_behind_a_slow_find_keep_their_spacing():
+    async def go():
+        ctx = FakeCtx(slow={"Runtime.callFunctionOn": 0.3})
+        f = sync.Follower(ctx)
+        f.push({"t": "down", "x": 10, "y": 10, "b": 0, "sel": "#go", "p": 0})
+        for i in range(6):
+            await asyncio.sleep(0.04)
+            f.push({"t": "move", "x": 10 + i, "y": 10, "p": 0})
+        await settle(f, 0.1)
+        return ctx
+    ctx = asyncio.run(go())
+    times = [t for t, _p in ctx.sessions[0].mouse("mouseMoved")]
+    assert len(times) == 6
+    # Half of their 40 ms while catching up (5 gaps: 100 ms), not all at once. Measured over the whole run, so a coarse
+    # clock (Windows) can't fail it.
+    assert times[-1] - times[0] >= 0.06, times
+    shifted = [p for _t, p in ctx.sessions[0].mouse("mouseMoved")][0]
+    assert (shifted["x"], shifted["y"]) == (50.0, 60.0), "moves while held keep the element-aimed offset"
+
+
+# --- 8. other ---
+
+def test_back_and_forward_buttons_are_not_mirrored_as_left_clicks():
+    ctx = FakeCtx()
+    follow(ctx, [{"t": "down", "x": 1, "y": 1, "b": 3, "p": 0}, {"t": "up", "x": 1, "y": 1, "b": 3, "p": 0}])
+    assert [p["button"] for _t, p in ctx.sessions[0].mouse()] == ["back", "back"]

@@ -264,7 +264,17 @@ async def resolve(page: Any, target: Any, *, many: bool = False) -> tuple[Any | 
     (its first visible match). `many`: every match of the first way that finds some."""
     t = normalize(target)
     ways = t.get("by") or []
-    if not ways:
+
+    def usable(c: Any) -> bool:
+        """A way with something filled in ("Add another way" left empty is skipped, not an error)."""
+        if isinstance(c, dict) and c.get("image") is not None:
+            return True
+        try:
+            candidate(page, c)
+            return True
+        except (ValueError, TypeError, AttributeError):
+            return False
+    if not any(usable(c) for c in ways):
         raise ValueError("This step has no element chosen.")
     seen_one: tuple[Any, dict] | None = None    # the first way whose matches include visible ones
     hidden_one: tuple[Any, dict] | None = None  # the first way that matched only hidden elements
@@ -273,6 +283,8 @@ async def resolve(page: Any, target: Any, *, many: bool = False) -> tuple[Any | 
         for n, c in enumerate(ways):
             if isinstance(c, dict) and c.get("image") is not None:
                 continue                    # a picture is looked for on the screen, not in the page (World.find)
+            if not usable(c):
+                continue
             loc = candidate(scope, c)
             try:
                 count = await RAW["count"](loc)

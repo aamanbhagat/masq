@@ -147,6 +147,23 @@ def test_closing_a_tab_the_person_is_not_on_goes_there_first():
     assert [(k, p.get("value")) for k, p in steps] == [("new_tab", None), ("switch_tab", "1"), ("close_tab", None), ("click", None), ("close_tab", None)]
 
 
+def test_tabs_opened_and_closed_during_a_pause_are_opened_and_closed_by_the_flow_too():
+    a = "https://a.example/"
+    # Paused on the only tab, opened one, carried on there: the run opens it rather than switch to a tab it lacks.
+    steps, _ = record_of([(0.0, {"t": "pause", "url": a, "tab": 0}), (1.0, {"t": "tab_open", "tab": 1, "url": "about:blank"}),
+                          (5.0, {"t": "resume", "url": "https://b.example/{{x}}", "count": 1, "closed": [], "opened": ["https://b.example/{{x}}"], "tab": 1}),
+                          (6.0, {"t": "click", "el": el("#go"), "tab": 1})])
+    assert [(k, p.get("url")) for k, p in steps] == [("new_tab", 'https://b.example/{{ "{{" }}x}}'), ("click", None)], steps
+    # Two tabs at the pause, the first one closed meanwhile, carried on in the one left: it is tab 1 in a run.
+    steps, _ = record_of([(0.0, {"t": "tab_open", "tab": 1, "url": "about:blank"}), (1.0, {"t": "pause", "url": a, "tab": 1}),
+                          (5.0, {"t": "resume", "url": a, "count": 2, "closed": [0], "opened": [], "tab": 0}),
+                          (6.0, {"t": "click", "el": el("#go"), "tab": 0})])
+    assert [(k, p.get("value")) for k, p in steps] == [("new_tab", None), ("switch_tab", "1"), ("close_tab", None), ("click", None)], steps
+    # Nothing changed: no tab steps, and the page it was paused on needs no Go to.
+    steps, _ = record_of([(0.0, {"t": "pause", "url": a, "tab": 0}), (5.0, {"t": "resume", "url": a, "count": 1, "closed": [], "opened": [], "tab": 0})])
+    assert steps == []
+
+
 def test_text_from_a_page_is_never_read_as_an_expression():
     import flow
 
@@ -394,3 +411,176 @@ def test_pick_a_place_by_clicking_or_by_keys(b):
     assert clicked == {"x": 470, "y": 340} and keyed == {"x": 450, "y": 320}
     assert "pad" not in log_after_click, "the picking click never reached the page"
     assert "pad:down1" in log, "the listeners are gone after the pick"
+
+
+def test_a_tab_opened_during_a_pause_is_opened_by_the_flow(b):
+    ops = []
+
+    async def go():
+        first = b.ctx.pages[-1]
+        await first.goto(b.base + "/rec")
+        rec = record.Recorder(b.ctx, ops.append)
+        await rec.start()
+        await rec.pause(True)
+        other = await b.ctx.new_page()
+        await other.goto(b.base + "/hold")
+        await asyncio.sleep(0.4)
+        await rec.pause(False)
+        await rec.stop()
+        await other.close()
+    b.loop.run_until_complete(go())
+    gone = {op["id"] for op in ops if op["op"] == "remove"}
+    steps = [op["step"] for op in ops if op["op"] == "add" and op["step"]["id"] not in gone]
+    assert [s["type"] for s in steps] == ["goto", "new_tab"], steps
+    assert steps[1]["p"]["url"].endswith("/hold")
+
+
+# ---- gaps found in review: entries a page takes, lines, the browser's own drag, frames from other sites, tabs ----
+
+def test_a_field_the_page_empties_between_entries_gets_a_type_step_for_each():
+    tag = el("#tag", tag="input", field=True)
+    steps, _ = record_of([(0.0, {"t": "input", "el": {**tag, "value": "r"}}), (0.2, {"t": "input", "el": {**tag, "value": "red,"}}),
+                          # the page took "red" on the comma and emptied the field: the next letter starts an entry
+                          (0.5, {"t": "input", "el": {**tag, "value": "b"}, "fresh": True}), (0.7, {"t": "input", "el": {**tag, "value": "blue"}}),
+                          (0.9, {"t": "input", "el": {**tag, "value": "blu"}, "fresh": False})])      # the person's own Backspace: still that entry
+    assert steps == [("type", {"target": tag["target"], "text": "red,", "clear": True}), ("type", {"target": tag["target"], "text": "blu"})]
+
+
+def test_a_tab_with_an_opener_is_the_pages_and_one_without_is_the_persons_however_soon():
+    steps, _ = record_of([(0.0, {"t": "click", "el": el("#caps")}), (0.5, {"t": "tab_open", "tab": 1, "url": "chrome://newtab/", "opener": False}),
+                          (1.0, {"t": "nav", "url": "https://typed.example/", "tab": 1}),
+                          (2.0, {"t": "click", "el": el("#terms"), "tab": 1}), (2.3, {"t": "tab_open", "tab": 2, "url": "about:blank", "opener": True}),
+                          (2.6, {"t": "nav", "url": "https://a.example/terms", "tab": 2}), (60.0, {"t": "tab_open", "tab": 3, "url": "about:blank", "opener": True})])
+    assert [(k, p.get("url")) for k, p in steps] == [("click", None), ("new_tab", None), ("goto", "https://typed.example/"), ("click", None),
+                                                     ("wait_tab", None), ("wait_tab", None)], steps
+
+
+def recorded_then_replayed(b, path, person, reads, kind=None):
+    """Records the person on `path`, then plays what was recorded back from a fresh load of it and reads `reads`."""
+    steps, variables = recording(b, kind or record.Recorder, person, url=b.base + path)
+    print([(s["type"], s["p"].get("target", {}).get("name"), {k: v for k, v in s["p"].items() if k != "target"}) for s in steps])
+    result, values, _ = b.run([st("goto", url=b.base + path)] + [s for s in steps if s["type"] != "goto"] + reads)
+    ok(result)
+    return steps, values
+
+
+@pytest.mark.parametrize("kind", ["standard", "adaptive"])
+def test_entries_a_page_takes_on_a_comma_or_enter_are_each_typed_again(b, kind):
+    import adaptive
+
+    steps, values = recorded_then_replayed(b, "/recmore", [st("type", target="#tag", text="red,blue,green", exact=True), st("press", keys="Enter")],
+                                           [st("read_text", target="#tags", into="tags")], adaptive.Recorder if kind == "adaptive" else None)
+    typed = [s["p"] for s in steps if s["type"] == "type"]
+    assert [(p["text"], bool(p.get("clear"))) for p in typed] == [("red,", True), ("blue,", False), ("green", False)], typed
+    assert values["tags"] == "red|blue|green"
+
+
+def test_lines_typed_in_a_text_box_that_isnt_a_field_are_typed_again_as_lines(b):
+    steps, values = recorded_then_replayed(b, "/recmore", [st("type", target="#story", text="first line\nsecond line", exact=True)],
+                                           [st("js", code="return document.getElementById('story').innerText", into="story")])
+    assert [s["type"] for s in steps if s["type"] != "goto"] == ["type"], "Enter made a line, so it is part of the text, not a key"
+    assert next(s for s in steps if s["type"] == "type")["p"]["text"] == "first line\nsecond line"
+    assert values["story"].rstrip("\n") == "first line\nsecond line"
+
+
+def test_enter_that_a_text_box_takes_for_itself_is_a_key(b):
+    steps, values = recorded_then_replayed(b, "/recmore", [st("type", target="#chat", text="hi", exact=True), st("press", keys="Enter"),
+                                                           st("type", target="#chat", text="yo", exact=True), st("press", keys="Enter")],
+                                           [st("read_text", target="#sent", into="sent")])
+    assert [(s["type"], s["p"].get("text") or s["p"].get("keys")) for s in steps if s["type"] != "goto"] == [("type", "hi"), ("press", "Enter"), ("type", "yo"), ("press", "Enter")], steps
+    assert values["sent"] == "hi|yo"
+
+
+def test_the_browsers_own_drag_and_drop_is_a_drag_step(b):
+    steps, values = recorded_then_replayed(b, "/recmore", [st("drag", target="#card", to="element", dest="#lane")],
+                                           [st("read_text", target="#moved", into="moved")])
+    drags = [s for s in steps if s["type"] == "drag"]
+    assert len(drags) == 1 and drags[0]["p"]["to"] == "element", steps
+    assert drags[0]["p"]["target"]["by"][-1] == {"css": "#card"} and drags[0]["p"]["dest"]["by"][-1] == {"css": "#lane"}
+    assert "moved" not in drags[0]["p"]["dest"]["name"], "the place dropped on as it was before the drop"
+    assert values["moved"] == "moved real"
+
+
+@pytest.mark.parametrize("kind", ["standard", "adaptive"])
+def test_what_is_done_in_a_frame_from_another_site_is_recorded(b, kind):
+    import adaptive
+
+    frame = {"name": "xpay"}
+    steps, values = recorded_then_replayed(b, "/xsite", [st("type", target={"by": [{"css": "#card"}], "frame": [frame]}, text="4242", exact=True),
+                                                          st("click", target={"by": [{"css": "#pay-btn"}], "frame": [frame]})],
+                                           [st("read_text", target={"by": [{"css": "#paid"}], "frame": [frame]}, into="paid")],
+                                           adaptive.Recorder if kind == "adaptive" else None)
+    inside = [s for s in steps if s["type"] in ("type", "click")]
+    assert [s["type"] for s in inside] == ["type", "click"], steps
+    assert all(s["p"]["target"]["frame"] == [frame] for s in inside) and inside[0]["p"]["text"] == "4242"
+    assert values["paid"] == "paid real 4242"
+
+
+def test_a_tab_the_person_opens_just_after_a_step_is_a_new_tab(b):
+    ops = []
+
+    async def go():
+        await b.ctx.pages[-1].goto(b.base + "/shop")
+        rec = record.Recorder(b.ctx, ops.append)
+        await rec.start()
+        return rec
+    rec = b.loop.run_until_complete(go())
+    ok(act(b, [st("click", target="#ask")])[0])
+
+    async def tabs():
+        mine = await b.ctx.new_page()                    # ⌘T: a tab with no opener, a moment after the click
+        await asyncio.sleep(0.5)
+        await mine.close()
+        await asyncio.sleep(0.3)
+    b.loop.run_until_complete(tabs())
+    ok(act(b, [st("click", target="#terms"), st("wait_tab", switch=True), st("close_tab")])[0])     # one the page opens
+    b.loop.run_until_complete(asyncio.sleep(0.6))
+    b.loop.run_until_complete(rec.stop())
+    gone = {op["id"] for op in ops if op["op"] == "remove"}
+    kinds = [op["step"]["type"] for op in ops if op["op"] == "add" and op["step"]["id"] not in gone]
+    assert kinds[kinds.index("click"):] == ["click", "new_tab", "close_tab", "click", "wait_tab", "close_tab"], kinds
+
+
+def test_pick_a_place_over_a_frame_from_another_site(b):
+    style = "document.getElementById('{}').getAttribute('style')"
+    seen = "() => (window.seen || []).join(' ')"
+
+    async def go():
+        page = b.ctx.pages[-1]
+        await page.goto(b.base + "/xsite")
+        await page.wait_for_load_state("load")
+        box = await page.locator("#xpay").bounding_box()
+        x, y = round(box["x"] + 60), round(box["y"] + 40)
+        task = asyncio.ensure_future(record.pick_point(b.ctx, "keys", 20))
+        await asyncio.sleep(0.8)
+        await page.mouse.move(x - 10, y)
+        await page.mouse.move(x, y)
+        await page.keyboard.down("Meta")
+        await page.keyboard.down("Shift")
+        keyed = await asyncio.wait_for(task, 20)
+        await page.keyboard.up("Shift")
+        await page.keyboard.up("Meta")
+        # A frame from the other site added once the pick has begun is passed through as well.
+        task = asyncio.ensure_future(record.pick_point(b.ctx, "click", 20))
+        await asyncio.sleep(0.8)
+        await page.evaluate("""(src) => { const f = document.createElement('iframe'); f.id = 'late'; f.src = src;
+            f.style.cssText = 'position:fixed;left:520px;top:300px;width:220px;height:120px'; document.body.appendChild(f); }""",
+                            page.frames[1].url)
+        await asyncio.sleep(1.0)
+        await page.mouse.move(600, 340)
+        await page.mouse.move(610, 350)
+        await page.mouse.click(610, 350)
+        clicked = await asyncio.wait_for(task, 20)
+        await asyncio.sleep(1.8)                         # the swallowed click's delayed clean-up
+        late = next(f for f in page.frames if f.name == "" and f != page.main_frame)
+        during = await late.evaluate(seen)
+        styles = [await page.evaluate(style.format("xpay")), await page.evaluate(style.format("late"))]
+        await page.mouse.click(610, 350)                 # once picked, the frame gets presses again
+        await asyncio.sleep(0.3)
+        return keyed, (x, y), clicked, during, styles, await late.evaluate(seen)
+    keyed, at, clicked, during, styles, after = b.loop.run_until_complete(go())
+    assert keyed == {"x": at[0], "y": at[1]}, "the pointer over the frame is known"
+    assert clicked == {"x": 610, "y": 350}
+    assert "click" not in during, "the picking click never reached the frame"
+    assert styles[0] is None and "pointer-events" not in styles[1] and "fixed" in styles[1], "each frame's own style is put back"
+    assert "click:real" in after, "the frame gets presses again after the pick"

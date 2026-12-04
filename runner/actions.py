@@ -9,18 +9,21 @@ import asyncio
 import csv
 import io
 import json
+import locale
 import random
 import re
+import sys
 import time
+import weakref
 from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import dom as domlib
 import hands as handslib
 import picture
 from dom import RAW, Covered, describe
-from flow import MAX_ITEMS, ExprError, FlowError, Handler, Run, Stopped, lines_of, to_number, to_text, truthy
+from flow import MAX_ITEMS, ExprError, FlowError, Handler, Run, Stopped, first_line, lines_of, to_number, to_text, truthy
 
 PACE = {"careful": 1.5, "normal": 1.0, "quick": 0.6}
 MAX_ELEMENTS = 5000   # elements one For each element loop goes through
@@ -38,6 +41,7 @@ class World:
         self.rng = random.Random()
         self.kits: dict[Any, tuple[handslib.Hands, domlib.Dom]] = {}
         self.page = page
+        self.run_stopping: Callable[[], bool] = lambda: False    # the run's Stop: long typing ends early
         self.store, self.store_changed = dict(store or {}), False
         self.globals = dict(globals_ or {})
         self.downloads = Path(downloads) if downloads else Path.home() / "Downloads"
@@ -46,7 +50,7 @@ class World:
         self.opened: deque = deque(maxlen=50)        # (time, page) for tabs the flow caused
         self.responses: deque = deque(maxlen=300)    # (time, response)
         self.saved: deque = deque(maxlen=50)         # (time, download)
-        self.used: set[int] = set()
+        self.used: weakref.WeakSet = weakref.WeakSet()   # tabs, downloads, responses a step already took (an id() could be reused)
         self.watched: set[Any] = set()
         self.owned: list[Any] = []                   # tabs this run opened
         self.listeners: list[tuple[Any, str, Any]] = []
@@ -99,10 +103,13 @@ class World:
 
     async def tools(self) -> tuple[Any, handslib.Hands, domlib.Dom]:
         page = self.page
+        if page.is_closed():
+            raise FlowError("failed", "The tab this flow was on has closed (the page closed it, or you did). Add a Switch tab step before this one.")
         if page not in self.kits:
             d = domlib.Dom(self.ctx, page, self.engine)
             await d.start()
             self.kits[page] = (handslib.Hands(page, self.persona, engine=self.engine, rng=self.rng, cdp=d.cdp, probe=d.probe), d)
+            self.kits[page][0].halted = lambda: self.run_stopping()
         hands, d = self.kits[page]
         return page, hands, d
 
@@ -171,7 +178,7 @@ class World:
         try:
             shot = await picture.capture(page, d.cdp)
         except Exception as e:
-            raise FlowError("failed", f"Couldn't see the window to look for the picture: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+            raise FlowError("failed", f"Couldn't see the window to look for the picture: {first_line(e)}")
         hits = await asyncio.to_thread(picture.look, shot, view["w"], view["h"], spec)
         n = max(1, int(to_number(spec.get("nth") or 1)))
         if len(hits) < n:
@@ -265,7 +272,8 @@ class World:
         else:
             loc, (x, y), width = None, at, 24.0
         _page, hands, _d = await self.tools()
-        mods = [m for m in (modifiers or []) if m in handslib.MOD_BITS]
+        # ⌘ held on a Mac is Ctrl elsewhere (open in a new tab, add to a selection), as in shortcuts.
+        mods = [m if m != "Meta" or handslib.ON_MAC else "Control" for m in (modifiers or []) if m in handslib.MOD_BITS]
         for m in mods:
             await hands._key("down", m)
             await asyncio.sleep(self.rng.uniform(0.05, 0.14))
@@ -294,7 +302,9 @@ class World:
         """After something that changes the page: let it load, and stop for the person if it is a bot check."""
         if wait != "none":
             try:
-                await self.page.wait_for_load_state("domcontentloaded" if wait == "dom" else "load", timeout=30_000)
+                await run.until(self.page.wait_for_load_state("domcontentloaded" if wait == "dom" else "load", timeout=30_000), limit=False)
+            except Stopped:
+                raise
             except Exception:
                 pass
         from warmup import challenged
@@ -377,9 +387,11 @@ async def do_goto(run: Run, _step: dict, p: dict) -> None:
         url = ("http://" if local else "https://") + url
     wait = p.get("wait") or "load"
     try:
-        await w.page.goto(url, wait_until={"load": "load", "dom": "domcontentloaded", "none": "commit"}[wait], timeout=120_000)
+        await run.until(w.page.goto(url, wait_until={"load": "load", "dom": "domcontentloaded", "none": "commit"}[wait], timeout=120_000), limit=False)
+    except Stopped:
+        raise
     except Exception as e:
-        raise FlowError("navigation", f"Couldn't open {url}: {str(e).splitlines()[0]}")
+        raise FlowError("navigation", f"Couldn't open {url}: {first_line(e)}")
     await w.landed(run, "none")
     _page, hands, _d = await w.tools()
     await w.breathe(hands, 700)
@@ -388,9 +400,11 @@ async def do_goto(run: Run, _step: dict, p: dict) -> None:
 async def _history(run: Run, how: str) -> None:
     w = W(run)
     try:
-        await getattr(w.page, how)(wait_until="load", timeout=60_000)
+        await run.until(getattr(w.page, how)(wait_until="load", timeout=60_000), limit=False)
+    except Stopped:
+        raise
     except Exception as e:
-        raise FlowError("navigation", str(e).splitlines()[0])
+        raise FlowError("navigation", first_line(e))
     await w.landed(run, "none")
 
 
@@ -410,7 +424,7 @@ async def do_new_tab(run: Run, step: dict, p: dict) -> None:
     w = W(run)
     w.page = await w.ctx.new_page()
     w.owned.append(w.page)
-    w.used.add(id(w.page))
+    w.used.add(w.page)
     if to_text(p.get("url")).strip():
         await do_goto(run, step, {"url": p["url"], "wait": "load"})
 
@@ -449,6 +463,7 @@ async def do_close_tab(run: Run, _s: dict, p: dict) -> None:
     w.kits.pop(old, None)
     live = [x for x in w.ctx.pages if not x.is_closed()]
     w.page = live[-1] if live else await w.ctx.new_page()
+    await w.page.bring_to_front()           # in front, as Switch tab leaves a tab: a background tab takes no input
 
 
 async def do_close_browser(run: Run, _s: dict, _p: dict) -> None:
@@ -484,8 +499,11 @@ async def do_dialog(run: Run, _s: dict, p: dict) -> None:
 
 
 async def do_download_dir(run: Run, _s: dict, p: dict) -> None:
-    path = Path(to_text(p.get("path"))).expanduser()
-    path.mkdir(parents=True, exist_ok=True)
+    path = _anchored(to_text(p.get("path")).strip() or "Downloads")
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise FlowError("value", f"Couldn't use {path} for downloads: {e.strerror or e}")
     W(run).downloads = path
 
 
@@ -620,7 +638,7 @@ async def do_image(run: Run, step: dict, p: dict) -> None:
     what = p.get("do") or "click"
     q = {**p, "target": _pictured(p.get("image"))}
     if what in ("click", "dblclick", "rclick"):
-        await _click(run, q, button="right" if what == "rclick" else "left", count=2 if what == "dblclick" else 1)
+        await _click(run, {**q, "on": "element"}, button="right" if what == "rclick" else "left", count=2 if what == "dblclick" else 1)
     elif what in ("hover", "move"):
         await do_hover(run, step, {**q, "dwell": "0" if what == "move" else p.get("dwell")})
     elif what in ("hold", "dblhold"):
@@ -821,7 +839,7 @@ async def do_press(run: Run, _s: dict, p: dict) -> None:
             try:
                 await hands.shortcut(combo)
             except Exception as e:
-                raise FlowError("value", f"Couldn't press {combo!r}: {str(e).splitlines()[0]}")
+                raise FlowError("value", f"Couldn't press {combo!r}: {first_line(e)}")
             await asyncio.sleep(w.rng.uniform(0.09, 0.25))
     await w.breathe(hands, 250)
 
@@ -864,13 +882,15 @@ async def do_select(run: Run, _s: dict, p: dict) -> None:
 
     await hands.choose(box, labels, index, chosen)
     await asyncio.sleep(0.15)
-    try:
-        if not await chosen():
+    if not await chosen():
+        try:
             await hands.shortcut("Escape")
-            await RAW["select_option"](loc, index=index)
+            await RAW["select_option"](loc, index=index, timeout=5000)
             run.emit("log", level="warn", message="Chose the option without the keyboard (typing its name didn't select it).")
-    except Exception:
-        pass
+        except Exception:
+            pass
+        if not await chosen():               # a dropdown that can't be used yet (waiting on another field): say so
+            raise FlowError("failed", f"Couldn't choose {want!r} in the dropdown: it didn't take the choice. It may not be usable yet.")
     await w.breathe(hands)
 
 
@@ -893,7 +913,7 @@ async def do_upload(run: Run, _s: dict, p: dict) -> None:
     w = W(run)
     files = p.get("files")
     files = [files] if isinstance(files, str) else list(files or [])
-    paths = [str(Path(to_text(f)).expanduser()) for f in files if to_text(f).strip()]
+    paths = [str(_anchored(to_text(f).strip())) for f in files if to_text(f).strip()]
     missing = [f for f in paths if not Path(f).is_file()]
     if missing:
         raise FlowError("value", f"File not found: {missing[0]}")
@@ -985,12 +1005,12 @@ async def do_wait_download(run: Run, _s: dict, p: dict) -> None:
     w = W(run)
     run.waiting_for, run.waiting_missing = "a download", False
     while True:
-        fresh = [(t, d) for t, d in w.saved if id(d) not in w.used and time.monotonic() - t < 120]
+        fresh = [(t, d) for t, d in w.saved if d not in w.used and time.monotonic() - t < 120]
         if fresh:
             break
         await run.sleep(0.2)
     _t, download = fresh[0]
-    w.used.add(id(download))
+    w.used.add(download)
     run.waiting_for = "the download to finish"
     w.downloads.mkdir(parents=True, exist_ok=True)
     name = re.sub(r"[/\\:\0]", "_", download.suggested_filename or "download")
@@ -1000,6 +1020,10 @@ async def do_wait_download(run: Run, _s: dict, p: dict) -> None:
         dest = w.downloads / f"{Path(name).stem} ({n}){Path(name).suffix}"
         n += 1
     await run.until(download.save_as(str(dest)), limit=False)   # a big file takes what it takes; Stop still ends it
+    try:
+        await download.delete()             # the browser's own copy: the file is kept once, where it was saved
+    except Exception:
+        pass
     run.waiting_for = None
     if p.get("into"):
         run.set_var(p["into"], str(dest))
@@ -1009,12 +1033,12 @@ async def do_wait_tab(run: Run, _s: dict, p: dict) -> None:
     w = W(run)
     run.waiting_for, run.waiting_missing = "a new tab", False
     while True:
-        fresh = [(t, x) for t, x in w.opened if id(x) not in w.used and not x.is_closed() and time.monotonic() - t < 60]
+        fresh = [(t, x) for t, x in w.opened if x not in w.used and not x.is_closed() and time.monotonic() - t < 60]
         if fresh:
             break
         await run.sleep(0.15)
     _t, page = fresh[-1]
-    w.used.add(id(page))
+    w.used.add(page)
     run.waiting_for = None
     if p.get("switch") is None or truthy(p.get("switch")):
         w.page = page
@@ -1027,12 +1051,12 @@ async def do_wait_response(run: Run, _s: dict, p: dict) -> None:
     run.waiting_for, run.waiting_missing = f"a response from {part}", False
     since = run.step_starts[0]                 # the step before this one, which made the request
     while True:
-        hit = next(((t, r) for t, r in w.responses if t >= since and id(r) not in w.used and part in r.url), None)
+        hit = next(((t, r) for t, r in w.responses if t >= since and r not in w.used and part in r.url), None)
         if hit:
             break
         await run.sleep(0.15)
     response = hit[1]
-    w.used.add(id(response))
+    w.used.add(response)
     run.waiting_for = None
     if p.get("status"):
         run.set_var(p["status"], response.status)
@@ -1137,7 +1161,7 @@ async def do_page_info(run: Run, _s: dict, p: dict) -> None:
 async def do_screenshot(run: Run, _s: dict, p: dict) -> None:
     w = W(run)
     path = to_text(p.get("path")).strip()
-    dest = Path(path).expanduser() if path else w.downloads / f"masq-{time.strftime('%Y%m%d-%H%M%S')}-{w.rng.randint(100, 999)}.png"
+    dest = _anchored(path) if path else w.downloads / f"masq-{time.strftime('%Y%m%d-%H%M%S')}-{w.rng.randint(100, 999)}.png"
     dest.parent.mkdir(parents=True, exist_ok=True)
     target = p.get("target")
     if target not in (None, "", {}) and domlib.normalize(target).get("by"):
@@ -1164,24 +1188,62 @@ async def do_recall(run: Run, _s: dict, p: dict) -> None:
     run.set_var(p.get("into") or "", w.store.get(to_text(p.get("key")), p.get("default")))
 
 
+def _finite(v: Any) -> Any:
+    """A value as JSON can hold it: NaN and infinities become null, as in the run's own events."""
+    from runner import _finite as finite
+    return finite(v)
+
+
+def _anchored(path: str) -> Path:
+    """A path a step names: ~ is the home folder, and a relative one is under it, not under the runner's own folder
+    (which may be /)."""
+    found = Path(path).expanduser()
+    return found if found.is_absolute() else Path.home() / found
+
+
 def _file(p: dict) -> Path:
     path = to_text(p.get("path")).strip()
     if not path:
         raise FlowError("value", "Choose a file.")
-    found = Path(path).expanduser()
-    return found if found.is_absolute() else Path.home() / found    # not the runner's own folder, which may be /
+    return _anchored(path)
+
+
+def _decoded(data: bytes, path: Path) -> str:
+    """A text file's text: UTF-8 (with or without its mark), UTF-16 with its mark (Excel's "Unicode Text"), or on
+    Windows the system's own code page (Excel's plain CSV there)."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    if sys.platform == "win32":
+        try:
+            return data.decode(locale.getpreferredencoding(False))
+        except (UnicodeDecodeError, LookupError):
+            pass
+    raise FlowError("value", f"{path.name} isn't UTF-8 text. Save it as UTF-8 (in Excel: CSV UTF-8), then run again.")
+
+
+def _delimiter(text: str) -> str:
+    """What a CSV file's columns are split by: a comma, unless its first line has none and is split by ; (Excel where
+    a comma is the decimal mark), a tab or |."""
+    first = next((ln for ln in text.splitlines() if ln.strip()), "")
+    if "," in first:
+        return ","
+    return next((d for d in (";", "\t", "|") if d in first), ",")
 
 
 async def do_file_read(run: Run, _s: dict, p: dict) -> None:
     path, fmt = _file(p), p.get("format") or "text"
     try:
-        text = path.read_text(encoding="utf-8-sig")
+        text = _decoded(path.read_bytes(), path)
     except OSError as e:
         raise FlowError("value", f"Couldn't read {path}: {e.strerror or e}")
     if fmt == "lines":
         value: Any = lines_of(text)
     elif fmt == "csv":
-        value = [dict(r) for r in csv.DictReader(io.StringIO(text))][:MAX_ITEMS]
+        value = [dict(r) for r in csv.DictReader(io.StringIO(text), delimiter=_delimiter(text))][:MAX_ITEMS]
     elif fmt == "json":
         try:
             value = json.loads(text)
@@ -1201,13 +1263,13 @@ async def do_file_write(run: Run, _s: dict, p: dict) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         if fmt == "csv":
-            rows = value if isinstance(value, list) and value and isinstance(value[0], (list, dict)) else [value]
+            rows = [] if value == [] else value if isinstance(value, list) and value and isinstance(value[0], (list, dict)) else [value]
             fresh = not (append and path.exists() and path.stat().st_size)
             # Rows of named values go under the file's own header, in its order, whatever order their keys are in.
             header: list[str] = []
             if not fresh:
                 with path.open(newline="", encoding="utf-8-sig") as f:
-                    header = next(csv.reader(f), [])
+                    header = next((r for r in csv.reader(f) if any(c.strip() for c in r)), [])
             with path.open("a" if append else "w", newline="", encoding="utf-8") as f:
                 out = csv.writer(f)
                 for row in rows:
@@ -1224,9 +1286,9 @@ async def do_file_write(run: Run, _s: dict, p: dict) -> None:
         elif fmt == "json" and append:
             # Added to, a JSON file is one value per line (JSON Lines), which File read takes back as a list.
             with path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(value, ensure_ascii=False) + "\n")
+                f.write(json.dumps(_finite(value), ensure_ascii=False) + "\n")
         else:
-            text = json.dumps(value, ensure_ascii=False, indent=2) if fmt == "json" else to_text(value)
+            text = json.dumps(_finite(value), ensure_ascii=False, indent=2) if fmt == "json" else to_text(value)
             with path.open("a" if append else "w", encoding="utf-8") as f:
                 f.write(text + ("\n" if not text.endswith("\n") else ""))
     except OSError as e:
@@ -1243,6 +1305,11 @@ async def do_http(run: Run, _s: dict, p: dict) -> None:
 
     w = W(run)
     proxy = (w.profile.get("proxy") or "").strip() or None if (p.get("via") or "proxy") == "proxy" else None
+    if proxy and "://" not in proxy:
+        proxy = "http://" + proxy          # Masq takes host:port as an HTTP proxy, as the browser does
+    if proxy and proxy.lower().startswith("socks4"):
+        raise FlowError("value", "A web request can't go through a SOCKS4 proxy. Change this profile's proxy to SOCKS5 or HTTP, "
+                                 "or send the request through your own connection.")
     headers = {to_text(k): to_text(v) for k, v in (p.get("headers") or {}).items() if to_text(k).strip()}
     body = p.get("body")
     kwargs: dict[str, Any] = {}
@@ -1253,9 +1320,11 @@ async def do_http(run: Run, _s: dict, p: dict) -> None:
             kwargs["content"] = to_text(body).encode()
     try:
         async with httpx.AsyncClient(proxy=proxy, timeout=60, follow_redirects=True) as client:
-            r = await client.request(p.get("method") or "GET", to_text(p.get("url")).strip(), headers=headers, **kwargs)
+            r = await run.until(client.request(p.get("method") or "GET", to_text(p.get("url")).strip(), headers=headers, **kwargs), limit=False)
+    except Stopped:
+        raise
     except Exception as e:
-        raise FlowError("navigation", f"The request failed: {str(e).splitlines()[0] or type(e).__name__}")
+        raise FlowError("navigation", f"The request failed: {_hide_proxy(first_line(e), proxy)}")
     if p.get("status"):
         run.set_var(p["status"], r.status_code)
     if p.get("body_into"):
@@ -1263,6 +1332,17 @@ async def do_http(run: Run, _s: dict, p: dict) -> None:
             run.set_var(p["body_into"], r.json())
         except ValueError:
             run.set_var(p["body_into"], r.text[:MAX_ITEMS])
+
+
+def _hide_proxy(text: str, proxy: str | None) -> str:
+    """An error from the proxy's client repeats its address and login: neither is shown."""
+    from runner import redact
+    if proxy:
+        text = text.replace(proxy, "the proxy")
+        rest = proxy.split("://", 1)[-1]
+        if "@" in rest:
+            text = text.replace(rest.rsplit("@", 1)[0], "•••")
+    return redact(text)
 
 
 async def do_scrape(run: Run, _s: dict, p: dict) -> None:
@@ -1292,7 +1372,7 @@ async def do_cookie_set(run: Run, _s: dict, p: dict) -> None:
     try:
         await w.ctx.add_cookies([cookie])
     except Exception as e:
-        raise FlowError("value", f"Couldn't set the cookie: {str(e).splitlines()[0]}")
+        raise FlowError("value", f"Couldn't set the cookie: {first_line(e)}")
 
 
 async def do_cookies_delete(run: Run, _s: dict, p: dict) -> None:
@@ -1331,7 +1411,7 @@ async def do_js(run: Run, _s: dict, p: dict) -> None:
     except (FlowError, Stopped):
         raise
     except Exception as e:
-        raise FlowError("script", f"The script failed: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+        raise FlowError("script", f"The script failed: {first_line(e)}")
     if p.get("into"):
         run.set_var(p["into"], result)
 
@@ -1359,4 +1439,5 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
     secrets = [to_text(values.get(d["name"])) for d in flow.get("vars") or [] if d.get("type") == "secret" and values.get(d.get("name"))]
     run = Run(flow, handlers={**CORE, **HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
               step_mode=msg.get("mode") == "step", from_step=msg.get("from_step"), world=world)
+    world.run_stopping = lambda: run.stop_requested
     return run, world

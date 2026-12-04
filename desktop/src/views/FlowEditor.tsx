@@ -411,7 +411,9 @@ function StopPoints() {
   useStore();
   const flows = useApp().flows;
   const all = walk(flows.steps);
-  const numbers = all.flatMap((s, i) => (s.stop_here === true && !stepIsDisabled(s) ? [i + 1] : []));
+  // A step switched off, or inside a block switched off, never runs: its stop point ends nothing.
+  const off = new Set(all.filter(stepIsDisabled).flatMap((s) => [s.id, ...inner(s).map((x) => x.id)]));
+  const numbers = all.flatMap((s, i) => (s.stop_here === true && !off.has(s.id) && s.type !== "define" ? [i + 1] : []));
   if (numbers.length === 0) return null;
   const list = numbers.length === 1 ? `step ${numbers[0]}` : `step ${numbers.slice(0, -1).join(", ")} or ${numbers[numbers.length - 1]}, whichever comes first`;
   return (
@@ -584,6 +586,7 @@ export function StepList() {
     const gaps = flows.catalog.missing(s);
     const current = flows.live.current === s.id;
     const stop = s.stop_here === true;
+    const stoppable = s.type !== "define"; // a block's definition never runs by itself: the steps in it do
     const png = stepPicturePNG(s);
     const items = (): MenuEntry[] => [
       canRunFrom(flows.steps, s.id) && { label: "Run from Here", icon: "play", action: () => flows.openRun({ from: s.id }) },
@@ -592,8 +595,8 @@ export function StepList() {
         icon: stepIsDisabled(s) ? "eye" : "eye.slash",
         action: () => flows.toggleDisabled(s.id),
       },
-      {
-        label: s.stop_here === true ? "Remove Stop Point" : "Stop Runs After This Step",
+      (stoppable || stop) && {
+        label: stop ? "Remove Stop Point" : "Stop Runs After This Step",
         icon: "stop.circle",
         action: () => flows.toggleStopPoint(s.id),
       },
@@ -630,8 +633,15 @@ export function StepList() {
           type="button"
           className={stop ? "fe-number fe-number-stop" : "fe-number"}
           aria-pressed={stop}
+          disabled={!stoppable && !stop}
           aria-label={stop ? `Step ${row.number}, stop point: runs end after it` : `Step ${row.number}: stop runs after it`}
-          title={stop ? "Runs end after this step. Click to remove the stop point." : "Click to end runs after this step (a stop point)"}
+          title={
+            !stoppable && !stop
+              ? "A block's definition doesn't run by itself. Put the stop point on a step inside it."
+              : stop
+                ? "Runs end after this step. Click to remove the stop point."
+                : "Click to end runs after this step (a stop point)"
+          }
           onClick={(e) => {
             e.stopPropagation();
             flows.toggleStopPoint(s.id);

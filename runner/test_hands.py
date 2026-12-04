@@ -429,3 +429,73 @@ def test_the_pointer_creeps_during_some_presses_and_never_far(monkeypatch):
     moved = asyncio.run(presses(0.5))
     assert 8 <= sum(1 for d in moved if d > 0) <= 32 and max(moved) <= 4 * H.POINTER_STEP * 1.5
     assert not any(asyncio.run(presses(0.0)))
+
+
+def test_a_busy_moment_never_puts_two_pointer_moves_in_one_frame():
+    import asyncio as aio, time as t
+    import hands as H
+
+    class Cdp:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, method, msg):
+            self.sent.append(t.time() * 1000)
+            return {}
+
+    async def walk():
+        cdp = Cdp()
+        h = H.Hands(None, H.persona(7), rng=random.Random(4), cdp=cdp)
+        h.pos = (100.0, 100.0)
+
+        async def stall():
+            await aio.sleep(0.15)
+            t.sleep(0.09)                      # the loop held up: a big line read, a file written
+        await aio.gather(h.move_to(900.0, 600.0, 40.0), stall())
+        gaps = [b - a for a, b in zip(cdp.sent, cdp.sent[1:])]
+        return min(gaps), h.clock.period
+    least, period = aio.run(walk())
+    assert least >= period * 0.4, (least, period)          # never two moves in one frame (bunched at most by timer jitter)
+
+
+def test_keys_held_when_a_plan_is_cut_short_are_let_go(monkeypatch):
+    # Out of time, Stop pressed or the step cancelled part way: a held Shift would shift what comes next.
+    async def scenario(cut):
+        keys = []
+
+        async def down(kb, key):
+            keys.append(("down", key))
+
+        async def up(kb, key):
+            keys.append(("up", key))
+        monkeypatch.setitem(H.RAW, "key_down", down)
+        monkeypatch.setitem(H.RAW, "key_up", up)
+        h = H.Hands(types.SimpleNamespace(keyboard=object(), mouse=object()), H.persona(8), cdp=FakeCdp(), rng=random.Random(8))
+        h.raw_keys = False
+        plan = [(0, "down", "Shift"), (0, "down", "A"), (5000, "up", "A"), (5000, "up", "Shift")]
+        if cut == "stop":
+            h.halted = lambda: bool(keys)
+            await h.keys([(0, "down", "Shift"), (10, "down", "A"), (20, "up", "A")])
+        else:
+            task = asyncio.ensure_future(h.keys(plan))
+            await asyncio.sleep(0.05)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await h.flush()
+        return keys
+
+    for cut in ("cancel", "stop"):
+        keys = asyncio.run(scenario(cut))
+        assert [k for op, k in keys if op == "down"] and keys[-1] == ("up", "Shift"), (cut, keys)
+        assert sorted(k for op, k in keys if op == "down") == sorted(k for op, k in keys if op == "up"), (cut, keys)
+
+
+def test_a_windows_line_end_is_one_enter():
+    plan = H.plan_typing(H.persona(2), random.Random(2), "a\r\nb\rc", exact=True)
+    assert [k for _t, op, k in plan if op == "down"].count("Enter") == 2
+
+
+def test_a_tiny_round_control_is_still_aimed_at():
+    x, y = H.aim(random.Random(1), {"x": 10, "y": 10, "width": 2, "height": 2}, kind="round")
+    assert 10 <= x <= 12 and 10 <= y <= 12

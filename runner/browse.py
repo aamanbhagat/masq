@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 from typing import Any, Awaitable, Callable
 
 import hands as handslib
-from flow import FlowError, Run, Stopped
+from flow import FlowError, Run, Stopped, first_line
 
 # What each kind of page gets by default: how often each thing is done (relative), how much of the text in view is
 # really read (`depth`), and how far one scroll goes, in window heights (`stride`).
@@ -94,7 +94,7 @@ const TEXT = 'p, li, blockquote, dd, figcaption, h1, h2, h3, h4, td';
 const EXPANDER = 'summary, [role=tab][aria-selected=false], button[aria-expanded=false]';
 // Also what a signed-in visitor's links do to their account (flag, hide, favourite, block…), and any link carrying a
 // token for such an action (?auth=, &csrf=).
-const RISKY = /log[\s_-]?in|sign[\s_-]?(in|up|out)|log[\s_-]?out|register|account|check[\s_-]?out|cart|basket|\bbag\b|\bpay|\bbuy\b|order|subscri|delete|remove|download|\bshare\b|print|wishlist|\bsave\b|\blike\b|follow|vote|report|reply|comment|apply|donate|\bbook\b|\bsend\b|submit|contact|quote|\bflag|\bhide\b|favou?rite|\bfave?\b|bookmark|\bblock\b|\bmute\b|[?&](auth|token|csrf|nonce|sig)=|mailto:|tel:|\.(pdf|zip|docx?|xlsx?|pptx?|exe|dmg|apk)(\?|$)/i;
+const RISKY = /log[\s_-]?in|sign[\s_-]?(in|up|out)|log[\s_-]?out|register|account|check[\s_-]?out|cart|basket|\bbag\b|\bpay|\bbuy\b|order|subscri|delete|remove|download|\bshare\b|print|wishlist|\bsave\b|\b(un|dis)?like[sd]?\b|follow|vote|report|reply|comment|apply|donate|\bbook\b|\bsend\b|submit|contact|quote|\bflag|\bhide\b|favou?rite|\bfave?\b|bookmark|\bblock\b|\bmute\b|[?&](auth|token|csrf|nonce|sig)=|\bpurchase|booking|mailto:|tel:|\.(pdf|zip|rar|7z|gz|tgz|tar|bz2|xz|iso|img|docx?|xlsx?|pptx?|odt|ods|csv|exe|msi|dmg|pkg|deb|rpm|appimage|apk|ipa|bin|torrent|mp4|mp3|mov|avi|mkv|wav|flac)(\?|$)/i;
 const CALC = /calculat|\bcalc\b|comput|convert|estimat|\bsolve\b|recalc|result|^\s*=\s*$/i;
 const PRIVATE = /card|cvv|cvc|phone|\btel\b|otp|\bpin\b|code|ssn|secur|qty|quantit|zip|postal|pass|mail/i;
 const host = (h) => h.replace(/^www\./, '');
@@ -120,7 +120,8 @@ const safeLink = (a) => { if (inAd(a) || a.closest('form') || a.hasAttribute('do
 // A form no one's details go into: nothing but numbers, sliders, choices and ticks, sent nowhere else.
 const safeForm = (f) => { if (!f) return true;
   if (f.querySelector('input[type=password], input[type=email], input[type=tel], input[type=file], textarea, [autocomplete*=cc-], [name*=card i], [name*=mail i], [name*=phone i]')) return false;
-  try { return host(new URL(f.action || location.href, location.href).hostname) === host(location.hostname); } catch (e) { return false; } };
+  // getAttribute: `f.action` is the form's own field when it has one named "action".
+  try { return host(new URL(f.getAttribute('action') || location.href, location.href).hostname) === host(location.hostname); } catch (e) { return false; } };
 const okImage = (i) => !inAd(i) && !i.closest('a[href], button, label, form, nav, header, footer, [role=button], [role=link]') && i.getBoundingClientRect().width >= 120 && i.getBoundingClientRect().height >= 90;
 const okExpander = (e) => !inAd(e) && !e.closest('form, nav, header, footer') && !RISKY.test(label(e));
 const figure = (t) => /^\s*\d[\d.,\s]*$/.test(t || '');
@@ -233,6 +234,8 @@ class Visit:
         if button == "right":
             await d.call(NO_MENU_JS)
         for n in range(1, count + 1):
+            if n > 1 and not await d.call(AT_JS, [x, y, kind]):
+                return True                     # the first press changed what is there: no second one on something else
             await hands.press(button, n)
             try:
                 await hands.hold(handslib._lognorm(self.rng, hands.p.hold, 0.24, 46.0, 190.0))
@@ -264,7 +267,7 @@ class Visit:
             try:
                 await page.goto(self.home, wait_until="load", timeout=60_000)
             except Exception as e:
-                raise FlowError("navigation", f"Couldn't get back to {self.home}: {str(e).splitlines()[0]}")
+                raise FlowError("navigation", f"Couldn't get back to {self.home}: {first_line(e)}")
         await self.w.landed(self.run, "none")
 
     async def spend(self, seconds: float, weights: dict[str, Any]) -> None:
@@ -288,7 +291,7 @@ class Visit:
                 except Exception as e:            # the page changed under a question put to it, as a rule
                     did, self.trouble = False, self.trouble + 1
                     if self.trouble >= 4:
-                        raise FlowError("script", f"Browsing kept failing on this page: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+                        raise FlowError("script", f"Browsing kept failing on this page: {first_line(e)}")
                 if did:
                     self.count(act)
                 else:
@@ -462,13 +465,25 @@ async def act_links(v: Visit) -> bool:
     link = v.rng.choices(links, [3.0 if a["main"] else 1.0 for a in links])[0]
     x, y, width = _spot(v, hands, link)
     since, was = time.monotonic(), page.url
-    if not await v.press(x, y, width, "link"):
-        return False
-    v.links_at = time.monotonic()
-    for _ in range(15):
-        if page.url != was:
-            break
-        await asyncio.sleep(0.2)
+    leaving: list[bool] = []
+
+    def on_request(r: Any) -> None:
+        if r.is_navigation_request() and r.frame == page.main_frame:
+            leaving.append(True)
+    page.on("request", on_request)
+    try:
+        if not await v.press(x, y, width, "link"):
+            return False
+        v.links_at = time.monotonic()
+        # The address changes when the next page starts to arrive; through a slow proxy that can take a while
+        # once the browser has asked for it. A link that asked for nothing within 3 s did nothing.
+        end = time.monotonic() + 3.0
+        while page.url == was and time.monotonic() < end:
+            if leaving:
+                end = max(end, since + 45.0)
+            await asyncio.sleep(0.2)
+    finally:
+        page.remove_listener("request", on_request)
     if _bare(page.url) == _bare(v.home):
         await v.settle(since)
         return True
@@ -519,12 +534,17 @@ async def act_inputs(v: Visit) -> bool:
             for _ in range(12):                               # a calculator that answers on a page of its own
                 if page.url != was:
                     await v.w.landed(v.run)
-                    v.home = page.url                         # that page is where the visit is now
-                    break
+                    if _host(page.url) == _host(v.home):
+                        v.home = page.url                     # that page, on this site, is where the visit is now
+                    break                                     # another site: settle() takes the visit back home
                 await asyncio.sleep(0.2)
             await v.idle(1.0, 3.0)                            # the answer is read
     await v.settle(since)
     return True
+
+
+def _host(url: str) -> str:
+    return (urlparse(url).hostname or "").removeprefix("www.")
 
 
 async def _slide(v: Visit, hands: handslib.Hands, d: Any, field: dict) -> bool:

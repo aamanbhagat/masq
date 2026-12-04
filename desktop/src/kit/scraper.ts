@@ -27,7 +27,9 @@ function strings(v: JSONValue | undefined): string[] | undefined {
 }
 function fieldList(v: JSONValue | undefined): ScrapeField[] | undefined {
   const a = asArray(v);
-  return a && a.every(isJSONObject) ? a.map((x) => decodeScrapeField(x)) : undefined;
+  // A field stored without an id (a hand-written file) gets one from its place, the same each time it is read: a
+  // random one would differ between the row that is edited and the setup the edit is applied to.
+  return a && a.every(isJSONObject) ? a.map((x, i) => decodeScrapeField(x, `f${i}`)) : undefined;
 }
 
 /** One column: where it is inside an item (or on the page) and what to take from it. */
@@ -55,10 +57,10 @@ export function newScrapeField(name = "", sel = "", take = "text"): ScrapeField 
   return { id: newStepID(), name, sel, take, attr: "", all: false, number: false, regex: "", replace: "", default: "", required: false };
 }
 
-export function decodeScrapeField(raw: JSONValue | undefined): ScrapeField {
+export function decodeScrapeField(raw: JSONValue | undefined, fallbackID?: string): ScrapeField {
   const c = asObject(raw) ?? {};
   return {
-    id: text(c, "id") === "" ? newStepID() : text(c, "id"),
+    id: text(c, "id") === "" ? fallbackID ?? newStepID() : text(c, "id"),
     name: text(c, "name"), sel: text(c, "sel"), take: text(c, "take", "text"), attr: text(c, "attr"),
     all: flag(c, "all", false), number: flag(c, "number", false), regex: text(c, "regex"), replace: text(c, "replace"),
     default: text(c, "default"), required: flag(c, "required", false),

@@ -2144,9 +2144,10 @@ dependencies = [
 
 [[package]]
 name = "masq-desktop"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "base64 0.22.1",
+ "objc2",
  "serde_json",
  "tauri",
  "tauri-build",

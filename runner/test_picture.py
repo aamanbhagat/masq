@@ -101,3 +101,12 @@ def test_cropping_an_element_from_a_retina_screenshot():
     assert [(round(h["x"]), round(h["y"])) for h in picture.look(png(shot), 1280, 800, spec)] == [(300, 260)]
     with pytest.raises(ValueError, match="isn't showing"):
         picture.crop(png(shot), 1280, {"x": 1400, "y": 10, "width": 50, "height": 50})
+
+
+def test_a_preview_of_a_window_of_unknown_size_uses_the_picture():
+    import base64, io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 20), "white").save(buf, "PNG")
+    out = Image.open(io.BytesIO(base64.b64decode(picture.preview(buf.getvalue(), 0, 0))))
+    assert out.size == (40, 20)

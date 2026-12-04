@@ -30,6 +30,7 @@ from urllib.parse import quote, unquote, urlparse
 MAX_EXPR = 4000        # characters in one expression
 MAX_NODES = 600        # syntax nodes in one expression
 MAX_ITEMS = 200_000    # items or characters an expression may build
+MAX_INT_BITS = 10_000  # about 3000 digits: past that, a whole number takes long to work with or to show
 MAX_SIZE = 20_000_000  # characters and items one value may hold altogether, nested
 MAX_DEPTH = 20         # flows calling flows
 MAX_ROUNDS = 10_000    # rounds of one loop unless the loop says otherwise
@@ -44,6 +45,12 @@ STEP_CEILING = 3600.0   # no single step runs longer than this, whatever it is d
 
 class ExprError(ValueError):
     """A problem in an expression, worded for the person who wrote it."""
+
+
+def first_line(e: BaseException) -> str:
+    """An error's first line, or its kind when it has no text (a timeout often has none)."""
+    text = str(e).strip()
+    return text.splitlines()[0] if text else type(e).__name__
 
 
 class FlowError(Exception):
@@ -101,7 +108,8 @@ def to_number(v: Any) -> float | int:
     if isinstance(v, (int, float)):
         return v
     if isinstance(v, str):
-        s = v.strip().replace(",", "") if re.fullmatch(r"\s*-?[\d,]+(\.\d+)?\s*", v) else v.strip()
+        # Commas that group digits (1,299 and 1,00,000) are dropped; "0,5" is no number rather than 5.
+        s = v.strip().replace(",", "") if re.fullmatch(r"\s*-?\d{1,3}(,\d{2,3})*,\d{3}(\.\d+)?\s*", v) else v.strip()
         try:
             return int(s)
         except ValueError:
@@ -337,7 +345,7 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     # patterns
     "regex_test": lambda p, v: bool(_regex(p).search(to_text(v))),
     "regex_extract": _extract, "regex_extract_all": _extract_all,
-    "regex_replace": lambda p, v, r: _regex(p).sub(to_text(r), to_text(v)),
+    "regex_replace": lambda p, v, r: _sized(_regex(p).sub(to_text(r), to_text(v))),
     # numbers
     "number": to_number, "int": lambda v: int(to_number(v)), "float": lambda v: float(to_number(v)),
     "text": to_text, "str": to_text, "bool": truthy,
@@ -397,7 +405,10 @@ def _mul(a: Any, b: Any) -> Any:
             raise ExprError("That would build a value that is too large.")
         _too_big(_weight(a) * n)      # a list of long texts repeated is large though it has few items
         return a * n
-    return to_number(a) * to_number(b)
+    product = to_number(a) * to_number(b)
+    if isinstance(product, int) and product.bit_length() > MAX_INT_BITS:    # squaring a number again and again in a loop
+        raise ExprError("That number is too big.")
+    return product
 
 
 def _compare(op: ast.cmpop, a: Any, b: Any) -> bool:
@@ -542,14 +553,52 @@ def evaluate(src: str, lookup: Callable[[str], Any]) -> Any:
                 return _sized(FUNCTIONS[n.func.id](*[ev(a) for a in n.args], **{k.arg: ev(k.value) for k in n.keywords}))
             except ExprError:
                 raise
-            except (TypeError, ValueError, IndexError, KeyError, OverflowError) as e:
+            except (TypeError, ValueError, IndexError, KeyError, ArithmeticError, OSError, re.error) as e:
                 raise ExprError(f"{n.func.id}(): {e}")
         raise ExprError("That kind of expression isn't supported.")
 
-    return ev(parse(src))
+    try:
+        return ev(parse(src))
+    except ExprError:
+        raise
+    except (TypeError, ValueError, ArithmeticError, re.error) as e:     # `[1] in {...}`, `x[::0]`: said as a value error
+        raise ExprError(f"Can't work out {src.strip()!r}: {e}")
 
 
-_TEMPLATE = re.compile(r"\{\{(.+?)\}\}", re.S)
+def _templates(text: str) -> list[tuple[int, int, str]]:
+    """The `{{ expression }}` parts of `text`: (start, end, expression). An expression may hold braces and
+    strings of its own (`{{ {"a": {"b": 1}}["a"] }}`, `{{ "}}" }}`), so it ends at the first `}}` outside them."""
+    out: list[tuple[int, int, str]] = []
+    i = text.find("{{")
+    while i >= 0:
+        j, depth, quote, end = i + 2, 0, None, -1
+        while j < len(text):
+            c = text[j]
+            if quote:
+                if c == "\\":
+                    j += 1
+                elif c == quote:
+                    quote = None
+            elif c in "'\"":
+                quote = c
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                if depth == 0 and text.startswith("}}", j):
+                    end = j
+                    break
+                depth = max(0, depth - 1)
+            j += 1
+        if end < 0:                          # a string or brace never closed: the first `}}` ends it, as written
+            end = text.find("}}", i + 2)
+            if end < 0:
+                break
+        if text[i + 2:end].strip():
+            out.append((i, end + 2, text[i + 2:end]))
+            i = text.find("{{", end + 2)
+        else:                                # `{{}}` is text
+            i = text.find("{{", i + 2)
+    return out
 
 
 def render(value: Any, lookup: Callable[[str], Any]) -> Any:
@@ -558,10 +607,15 @@ def render(value: Any, lookup: Callable[[str], Any]) -> Any:
     if isinstance(value, str):
         if "{{" not in value:
             return value
-        whole = _TEMPLATE.fullmatch(value.strip())
-        if whole and "{{" not in whole.group(1):
-            return evaluate(whole.group(1), lookup)
-        return _TEMPLATE.sub(lambda m: to_text(evaluate(m.group(1), lookup)), value)
+        parts = _templates(value)
+        lead = len(value) - len(value.lstrip())
+        if len(parts) == 1 and parts[0][0] == lead and parts[0][1] == len(value.rstrip()):
+            return evaluate(parts[0][2], lookup)
+        out, at = [], 0
+        for start, end, src in parts:
+            out += [value[at:start], to_text(evaluate(src, lookup))]
+            at = end
+        return "".join(out) + value[at:]
     if isinstance(value, list):
         return [render(v, lookup) for v in value]
     if isinstance(value, dict):
@@ -572,9 +626,9 @@ def render(value: Any, lookup: Callable[[str], Any]) -> Any:
 def template_names(value: Any) -> set[str]:
     out: set[str] = set()
     if isinstance(value, str):
-        for m in _TEMPLATE.finditer(value):
+        for _, _, src in _templates(value):
             try:
-                out |= names_in(m.group(1))
+                out |= names_in(src)
             except ExprError:
                 pass
     elif isinstance(value, list):
@@ -618,15 +672,19 @@ def _pair2(a: Any, b: Any) -> tuple[Any, Any]:
 # Variables
 # ---------------------------------------------------------------------------
 
-def _clip(v: Any, depth: int = 0) -> Any:
+# Fields of a run's events that are about the run itself, never the flow's data: they are not searched for secrets.
+_PLAIN_FIELDS = frozenset({"step", "kind", "status", "level", "reason", "ms", "round", "attempt", "wait", "error_type", "steps_run"})
+
+
+def _clip(v: Any, depth: int = 0, limit: int = 201) -> Any:
     """Enough of a value to show it in 200 characters, without turning all of a large one into text first."""
     if isinstance(v, str):
-        return v[:201]
+        return v[:limit]
     if isinstance(v, list):
-        return [_clip(x, depth + 1) for x in v[:40]] + (["…"] if len(v) > 40 else []) if depth < 4 else "…"
+        return [_clip(x, depth + 1, limit) for x in v[:40]] + (["…"] if len(v) > 40 else []) if depth < 4 else "…"
     if isinstance(v, dict):
         items = list(v.items())[:40]
-        return {str(k)[:60]: _clip(x, depth + 1) for k, x in items} if depth < 4 else "…"
+        return {str(k)[:60]: _clip(x, depth + 1, limit) for k, x in items} if depth < 4 else "…"
     return v
 
 
@@ -699,6 +757,7 @@ class Run:
         self.active_s = 0.0
         self.depth = 0
         self.loop_stack: list[dict] = []
+        self.guarded = 0                    # inside a Retry body or a Try that catches: failures go to the block
         self.pause_reason: str | None = None
         self._waiting: str | None = None
         self.waiting_missing = False            # whether what the step waits on is an element that can't be found
@@ -726,6 +785,8 @@ class Run:
 
     # ---- events ----
     def redact(self, v: Any) -> Any:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return "•••" if self.secrets and to_text(v) in self.secrets else v       # a secret PIN held as a number
         if isinstance(v, str):
             for s in self.secrets:
                 if s in v:
@@ -738,17 +799,22 @@ class Run:
         return v
 
     def emit(self, t: str, **data: Any) -> None:
-        self._emit(self.redact({"t": t, **data}))
+        # The event's own fields (its kind, step id, status, timings) are never a secret, even one that looks like them.
+        self._emit({"t": t, **{k: v if k in _PLAIN_FIELDS else self.redact(v) for k, v in data.items()}})
 
     def log(self, message: str, level: str = "info", step: str | None = None) -> None:
         self.emit("log", level=level, message=message, **({"step": step} if step else {}))
 
     def preview(self, v: Any) -> str:
-        s = to_text(_clip(v))
+        # Hidden before the cut: a secret across it would no longer match whole, and its start would show.
+        longest = len(self.secrets[0]) if self.secrets else 0
+        s = to_text(self.redact(_clip(v, limit=201 + longest)))
         return s if len(s) <= 200 else s[:197] + "…"
 
     def keep_secret(self, value: Any) -> None:
         """From now on this value is shown as ••• in everything the run reports, and typed exactly."""
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = to_text(value)
         if isinstance(value, str) and len(value) >= 3 and value not in self.secrets:
             self.secrets = sorted(self.secrets + [value], key=len, reverse=True)
 
@@ -774,9 +840,16 @@ class Run:
     async def _held(self, reason: str, message: str = "") -> None:
         self.emit("paused", reason=reason, **({"message": message} if message else {}))
         self._wake = self._wake or asyncio.Event()
-        while self.paused and not self.stop_requested:
-            self._wake.clear()
-            await self._wake.wait()
+        try:
+            while self.paused and not self.stop_requested:
+                self._wake.clear()
+                await self._wake.wait()
+        except asyncio.CancelledError:
+            # A time limit ended the wait (a Pause step's, or a block's around a bot check): the run isn't paused
+            # any more, or the next step would wait again with no limit and nothing said.
+            self.pause_reason, self.paused = None, False
+            self.emit("resumed")
+            raise
         if self.stop_requested:
             raise Stopped(False, "Stopped", by_user=True)
         self.emit("resumed")
@@ -869,14 +942,16 @@ class Run:
                 outputs = {name: self.scope.values.get(name) for name in self.flow.get("outputs") or []}
         except Stopped as s:
             status, close = "ok" if s.ok else "stopped" if s.by_user else "failed", s.close
+            if s.ok and not outputs:         # a Stop step or a stop point: the run ended well, with what it has
+                outputs = {name: self.scope.values.get(name) for name in self.flow.get("outputs") or []}
             if not s.ok and not s.by_user:
                 error = {"type": "failed", "message": s.message or "The flow stopped as failed.", "step": None}
         except FlowError as e:
             status, error = "failed", e.as_value()
         except asyncio.CancelledError:
             status = "stopped"
-        result = self.redact({"status": status, "error": error, "outputs": outputs, "steps_run": self.steps_run,
-                              "ms": int((time.monotonic() - started) * 1000), **({"close": True} if close else {})})
+        result = {"status": status, "error": self.redact(error), "outputs": self.redact(outputs), "steps_run": self.steps_run,
+                  "ms": int((time.monotonic() - started) * 1000), **({"close": True} if close else {})}
         self.emit("done", **result)
         return result
 
@@ -894,16 +969,23 @@ class Run:
 
     async def step(self, step: dict) -> None:
         sid, kind = step.get("id"), step.get("type")
-        if step.get("disabled") or kind in ("comment", "define"):
+        if step.get("disabled") or kind == "define":
             return                              # a named block runs only when a Run block step calls it
+        if kind == "comment":
+            self.stop_point(step)               # a comment does nothing, but a stop point on it still ends the run
+            return
         await self.gate()
         self.steps_run += 1
         if self.steps_run > MAX_STEPS:
             raise FlowError("limit", "This run passed the limit on steps; it looks like an endless loop.", sid)
-        policy = step.get("on_error") or {"mode": self.settings.get("on_error") or "stop"}
+        # The flow's own "carry on" isn't for steps a Retry or Try is there to catch: those fail to the block.
+        # A step's own setting still wins.
+        inherited = self.settings.get("on_error") or "stop"
+        policy = step.get("on_error") or {"mode": "stop" if inherited == "continue" and self.guarded else inherited}
         attempts = max(1, int(policy.get("attempts") or 3)) if policy.get("mode") == "retry" else 1
         started = time.monotonic()
-        self.step_starts = [self.step_starts[1], started]
+        if not hasattr(self, f"block_{kind}"):     # a block's start isn't an action a Wait for response follows
+            self.step_starts = [self.step_starts[1], started]
         self.emit("step_start", step=sid, kind=kind, **({"round": self.loop_stack[-1]["round"]} if self.loop_stack else {}))
         for attempt in range(1, attempts + 1):
             try:
@@ -914,6 +996,7 @@ class Run:
                 break
             except (_Break, _Continue, _Return):
                 self.emit("step_end", step=sid, status="ok", ms=int((time.monotonic() - started) * 1000))
+                self.stop_point(step)         # a stop point on a Break, Continue or Return ends the run instead
                 raise
             except Stopped as s:
                 if s.ok or s.by_user:
@@ -937,13 +1020,16 @@ class Run:
                     self.scope.fixed["last_error"] = err.as_value()
                     break
                 raise err
-        if step.get("stop_here"):
-            # A stop point (the red dot on a step's number): the run ends here, as a finished run, wherever the
-            # step sits. Like a Stop step, Finally branches still run on the way out.
-            self.log("Reached a stop point: the run ends here.", step=sid)
-            raise Stopped(True, "Reached a stop point.")
+        self.stop_point(step)
         if self.step_mode:
             self.pause_reason, self.paused = "step", True
+
+    def stop_point(self, step: dict) -> None:
+        """A stop point (the red dot on a step's number): the run ends here, as a finished run, wherever the step
+        sits. Like a Stop step, Finally branches still run on the way out."""
+        if step.get("stop_here"):
+            self.log("Reached a stop point: the run ends here.", step=step.get("id"))
+            raise Stopped(True, "Reached a stop point.")
 
     async def dispatch(self, step: dict) -> None:
         kind = step["type"]
@@ -961,9 +1047,8 @@ class Run:
         self.waiting_for = None
         self.waited = 0.0
         try:
-            await asyncio.wait_for(handler(self, step, self.params(step)), STEP_CEILING)
-        except asyncio.TimeoutError:
-            raise FlowError("timeout", f"This step was still going after {STEP_CEILING / 60:g} minutes.", step.get("id"))
+            await self.bounded(handler(self, step, self.params(step)), STEP_CEILING, step,
+                               f"This step was still going after {STEP_CEILING / 60:g} minutes.")
         finally:
             self.waiting_for, self.wait_limit = None, None
             self.waited = 0.0
@@ -971,13 +1056,27 @@ class Run:
     async def timed(self, step: dict, coro: Awaitable[Any], default: float | None) -> None:
         limit = step.get("timeout")
         limit = self.seconds(limit) if limit not in (None, "") else default
-        if not limit:
+        if not limit:                        # empty or 0: the whole step has no limit
             await coro
             return
+        await self.bounded(coro, limit, step, f"This step took longer than {limit:g} seconds.")
+
+    async def bounded(self, coro: Awaitable[Any], limit: float, step: dict, message: str) -> Any:
+        """Runs `coro` for at most `limit` seconds. A timeout of its own inside (the page not answering a call) is
+        said as that, not as this limit."""
+        task = asyncio.ensure_future(coro)
         try:
-            await asyncio.wait_for(coro, limit)
-        except asyncio.TimeoutError:
-            raise FlowError("timeout", f"This step took longer than {limit:g} seconds.", step.get("id"))
+            done, _ = await asyncio.wait({task}, timeout=limit)
+            if not done:
+                raise FlowError("timeout", message, step.get("id"))
+            try:
+                return task.result()
+            except asyncio.TimeoutError:
+                raise FlowError("timeout", "The page didn't answer in time: it may be busy, or frozen.", step.get("id"))
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task})     # its own clean-up (a pause letting go) is done before the run goes on
 
     async def think(self, spec: Any) -> None:
         if spec not in (None, ""):
@@ -987,7 +1086,8 @@ class Run:
         """Raises if Stop was pressed, or the step has waited as long as it may."""
         if self.stop_requested:
             raise Stopped(False, "Stopped", by_user=True)
-        if self._waiting and self.wait_limit and self.wait_started and self.waited + time.monotonic() - self.wait_started > self.wait_limit:
+        # A limit of 0 looks once and doesn't wait (None: no limit).
+        if self._waiting and self.wait_limit is not None and self.wait_started and self.waited + time.monotonic() - self.wait_started > self.wait_limit:
             what, missing = self._waiting, self.waiting_missing
             raise FlowError("not_found" if missing else "timeout", f"Waited {self.wait_limit:g} seconds for {what}.")
 
@@ -1118,7 +1218,11 @@ class Run:
             for attempt in range(1, attempts + 1):
                 self.scope.fixed["attempt"] = attempt
                 try:
-                    await self.steps(body)
+                    self.guarded += 1
+                    try:
+                        await self.steps(body)
+                    finally:
+                        self.guarded -= 1
                     if p.get("until") and p["until"].get("rows") and not await self.test(p["until"]):
                         raise FlowError("failed", "The Retry block's condition isn't met yet.", step.get("id"))
                     return
@@ -1136,12 +1240,19 @@ class Run:
 
     async def block_try(self, step: dict) -> None:
         name = ((step.get("p") or {}).get("as") or "error").strip() or "error"
+        if name in CONSTANTS or name in ("profile", "run", "loop", "globals", "attempt"):    # Masq's own values
+            raise FlowError("value", f"{name!r} is reserved; choose another name to put the error in.", step.get("id"))
+        catches = any(b.get("k") == "catch" for b in step.get("branches") or [])
         try:
             try:
-                await self.steps(self.branch(step, "try"))
+                self.guarded += catches
+                try:
+                    await self.steps(self.branch(step, "try"))
+                finally:
+                    self.guarded -= catches
             except FlowError as e:
                 handler = self.branch(step, "catch")
-                if not any(b.get("k") == "catch" for b in step.get("branches") or []):
+                if not catches:
                     raise
                 self.scope.fixed.pop(name, None)
                 self.scope.values[name] = e.as_value()
@@ -1508,9 +1619,9 @@ def check(flow: dict, flows: dict | None = None, known: set[str] | None = None) 
                     for name in sorted(template_names(v) - names):
                         note(s, f"{spec['label']}: there is no variable called {name}.")
                     if isinstance(v, str):
-                        for m in _TEMPLATE.finditer(v):
+                        for _, _, src in _templates(v):
                             try:
-                                parse(m.group(1))
+                                parse(src)
                             except ExprError as e:
                                 note(s, f"{spec['label']}: {e}")
             if kind == "scrape":

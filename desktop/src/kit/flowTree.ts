@@ -683,7 +683,9 @@ export function applyRecorded(steps: Step[], e: { op: string; step?: Step; id?: 
   let at = e.at;
   if (op === "add" && step) {
     // The block being recorded into was deleted meanwhile: the steps go on at the end of the flow instead of nowhere.
-    if (at.parent !== undefined && findStep(steps, at.parent) === undefined) at = { branch: 0, index: steps.length };
+    // So was the branch (an Else taken away).
+    const owner = at.parent !== undefined ? findStep(steps, at.parent) : undefined;
+    if (at.parent !== undefined && (owner === undefined || (owner.branches ?? [])[at.branch] === undefined)) at = { branch: 0, index: steps.length };
     return [insert(steps, at, [step]), { parent: at.parent, branch: at.branch, index: at.index + 1 }];
   }
   if (op === "update" && id !== undefined) {

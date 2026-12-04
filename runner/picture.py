@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -195,9 +196,18 @@ def crop(data: bytes, view_w: float, box: dict) -> dict:
     """A picture of one element, cut from a screenshot of the window: a step's picture spec (no point, nth or match)."""
     img = Image.open(io.BytesIO(data))
     img.load()
+    if view_w <= 0:
+        raise ValueError("The window has no size (is it minimized?). Show it, then try again.")
     scale = img.size[0] / float(view_w)
-    x0, y0 = max(0, round(box["x"] * scale)), max(0, round(box["y"] * scale))
-    x1, y1 = min(img.size[0], round((box["x"] + box["width"]) * scale)), min(img.size[1], round((box["y"] + box["height"]) * scale))
+    # Cut on whole CSS pixels, where a run's matching looks (screen() works in CSS pixels): a cut starting on an odd
+    # device pixel, or at 125 % or 150 % scaling, would sit between them and score too low to be found.
+    if abs(scale - round(scale)) > 1e-6:
+        img = _resized(img, round(view_w), round(img.size[1] / scale))
+        scale = 1.0
+    scale = float(round(scale)) or 1.0
+    s = int(scale)
+    x0, y0 = max(0, math.floor(box["x"])) * s, max(0, math.floor(box["y"])) * s
+    x1, y1 = min(img.size[0], math.ceil(box["x"] + box["width"]) * s), min(img.size[1], math.ceil(box["y"] + box["height"]) * s)
     if x1 - x0 < 4 or y1 - y0 < 4:
         raise ValueError("That element isn't showing in the window, so there is nothing to take a picture of. Scroll it into view first.")
     w, h = round((x1 - x0) / scale), round((y1 - y0) / scale)
@@ -213,7 +223,9 @@ def crop(data: bytes, view_w: float, box: dict) -> dict:
 def preview(data: bytes, view_w: float, view_h: float, width: int = 900) -> str:
     """A small JPEG of the window for the editor to draw the matches on."""
     img = Image.open(io.BytesIO(data)).convert("RGB")
-    w = min(width, round(view_w))
+    if view_w <= 0 or view_h <= 0:                  # the window's size unknown: the picture's own
+        view_w, view_h = img.size
+    w = max(1, min(width, round(view_w)))
     img = img.resize((w, max(1, round(view_h * w / view_w))), Image.BOX)
     out = io.BytesIO()
     img.save(out, "JPEG", quality=72)

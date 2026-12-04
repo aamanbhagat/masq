@@ -29,7 +29,10 @@ def front_app() -> str | None:
 
 def refocus(app: str | None) -> None:
     if app and front_app() != app:
-        subprocess.run(["open", "-a", app], capture_output=True, timeout=5)
+        try:
+            subprocess.run(["open", "-a", app], capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):     # a slow or missing `open`: the front stays as it is
+            pass
 
 
 def hand_back(app: str | None, seconds: float = 6.0) -> threading.Event:

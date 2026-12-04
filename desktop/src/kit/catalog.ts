@@ -238,6 +238,15 @@ export class Catalog {
       const x = t("x") === "" ? "…" : t("x"), y = t("y") === "" ? "…" : t("y");
       return [part(spec.label), part(" at "), part(`${x}, ${y}`, true)];
     }
+    if (step.type === "switch_tab") {
+      const v = t("value") === "" ? "…" : t("value");
+      switch (asString(p.by) ?? "newest") {
+        case "index": return [part("Switch to tab "), part(v, true)];
+        case "title": return [part("Switch to the tab whose title has "), part(v, true)];
+        case "url": return [part("Switch to the tab whose address has "), part(v, true)];
+        default: return [part("Switch to the newest tab")];
+      }
+    }
     if (step.type === "hold" || step.type === "dblhold") {
       let at: SummaryPart[];
       if (asString(p.on) === "point") {
@@ -258,9 +267,9 @@ export class Catalog {
       const mode = asString(p.mode) ?? "times";
       switch (mode) {
         case "times":
-          return [part("Repeat "), part(t("count") === "" ? "?" : t("count"), true), part(" times")];
+          return [part("Repeat "), part(t("count") === "" ? "…" : t("count"), true), part(" times")];
         case "each":
-          return [part("For each "), part(alias, true), part(" in "), part(cut(t("list")), true)];
+          return [part("For each "), part(alias, true), part(" in "), part(t("list") === "" ? "…" : cut(t("list")), true)];
         case "elements": {
           const name = targetName(p.target);
           return [part("For each "), part(alias, true), part(" of "), part(name === "" ? "elements" : name, true)];
@@ -290,7 +299,9 @@ export class Catalog {
           break;
         case "choice": {
           const chosen = textOf(v !== undefined ? v : field?.default);
-          text = (field?.options?.find((o) => o.value === chosen)?.label ?? chosen).toLowerCase();
+          // Mid-sentence: the first letter small, unless the word is in capitals (GET, OK).
+          const label = field?.options?.find((o) => o.value === chosen)?.label ?? chosen;
+          text = /^[A-Z]{2}/.test(label) ? label : label.charAt(0).toLowerCase() + label.slice(1);
           break;
         }
         case "cond":

@@ -490,3 +490,23 @@ def test_stop_ends_a_run_promptly(b):
         run.control("stop")
     result, _values, _events = b.run([st("goto", url=b.base + "/shop"), st("loop", [br("body", [st("hover", target="#more"), st("hover", target="#ask")])], mode="times", count="500")], control=control)
     assert result["status"] == "stopped" and result["ms"] < 15000
+
+
+def test_reading_files_from_other_programs(tmp_path):
+    from pathlib import Path
+    import actions
+    semi = "email;password\na@x.com;pw1\n"
+    assert actions._delimiter(semi) == ";" and actions._delimiter("a,b\n1,2") == "," and actions._delimiter("a\tb") == "\t"
+    assert actions._delimiter("name\nAna") == ","
+    assert actions._decoded("é,ü".encode("utf-16"), Path("x.csv")) == "é,ü"
+    assert actions._decoded("﻿a,b".encode("utf-8"), Path("x.csv")) == "a,b"
+    if __import__("sys").platform != "win32":
+        with pytest.raises(actions.FlowError, match="isn't UTF-8"):
+            actions._decoded("café".encode("cp1252"), Path("x.csv"))
+
+
+def test_errors_without_text_and_proxy_logins_in_them():
+    import actions
+    assert actions.first_line(TimeoutError()) == "TimeoutError" and actions.first_line(ValueError("a\nb")) == "a"
+    said = actions._hide_proxy("Unknown scheme for proxy URL URL('http://bob:hunter2pw@10.0.0.9:8080')", "http://bob:hunter2pw@10.0.0.9:8080")
+    assert "hunter2" not in said and "bob" not in said

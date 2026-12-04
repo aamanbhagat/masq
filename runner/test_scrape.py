@@ -267,7 +267,9 @@ def test_csv_cells_never_run_as_formulas_and_xml_names_stay_apart(tmp_path):
     text = (tmp_path / "f.csv").read_text(encoding="utf-8-sig")
     assert "'=HYPERLINK" in text and ",-5,-5" in text
     scrape.write_rows(tmp_path / "f.xml", "xml", [{"price €": 1, "price $": 2}])
-    assert [r for r in scrape.read_rows(tmp_path / "f.xml", "xml")] == [{"price__": "1", "price___2": "2"}]
+    xml = (tmp_path / "f.xml").read_text(encoding="utf-8")
+    assert '<price__ name="price €">1</price__>' in xml and '<price___2 name="price $">2</price___2>' in xml, xml
+    assert [r for r in scrape.read_rows(tmp_path / "f.xml", "xml")] == [{"price €": "1", "price $": "2"}], "read back under their own names"
 
 
 def test_robots_txt_is_read_as_rfc_9309_says():
@@ -323,3 +325,254 @@ def test_a_scraper_step_in_a_flow_reads_the_page_open_now_and_pulls_a_code_that_
                {"id": "w", "type": "scrape", "p": {"mode": "value", "from": "element", "target": "#nothing-like-it", "look": "1", "into": "x"}}]
     result, values, events = b.run(missing)
     assert result["status"] == "failed" and "isn't on the page" in result["error"]["message"] and values["m"] is None
+
+
+def test_files_and_robots_as_other_programs_write_them(tmp_path):
+    # robots.txt: an allow-all group for every robot is not merged with the next bot's Disallow: /.
+    robots = scrape.Robots("User-agent: *\nDisallow:\n\nUser-agent: BadBot\nDisallow: /\n", "Mozilla/5.0 (Macintosh)")
+    assert robots.allowed("https://s.test/page")
+    assert not scrape.Robots("User-agent: *\nDisallow: /\n", "Mozilla/5.0").allowed("https://s.test/page")
+    # A CSV key starting with @ or - is read back as it was scraped, so "Add to the file" doesn't add it again.
+    scrape.write_rows(tmp_path / "k.csv", "csv", [{"who": "@bob"}, {"who": "-5% off"}])
+    assert [r["who"] for r in scrape.read_rows(tmp_path / "k.csv", "csv")] == ["@bob", "-5% off"]
+    # An xlsx Excel saved leaves empty cells out: each value stays in its own column.
+    import zipfile
+    sheet = ('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+             '<row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="B1" t="inlineStr"><is><t>b</t></is></c><c r="C1" t="inlineStr"><is><t>c</t></is></c></row>'
+             '<row r="2"><c r="B2" t="inlineStr"><is><t>m</t></is></c><c r="C2" t="inlineStr"><is><t>n</t></is></c></row></sheetData></worksheet>')
+    with zipfile.ZipFile(tmp_path / "x.xlsx", "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", sheet)
+    assert scrape.read_rows(tmp_path / "x.xlsx", "xlsx") == [{"a": "", "b": "m", "c": "n"}]
+    # A list of addresses saved by Excel as Unicode Text, or in a Windows code page.
+    (tmp_path / "u.csv").write_bytes("https://a.test/1,é\n".encode("utf-16"))
+    (tmp_path / "w.csv").write_bytes("https://a.test/2,caf\xe9\n".encode("latin-1"))
+    assert scrape.urls_from_file(str(tmp_path / "u.csv")) == ["https://a.test/1"] and scrape.urls_from_file(str(tmp_path / "w.csv")) == ["https://a.test/2"]
+    # Whole-row dedupe: an empty column counts as none.
+    assert scrape.key_of({"a": "1", "b": ""}, "row") == scrape.key_of({"a": 1}, "row")
+
+
+def test_a_dash_or_brackets_make_a_minus_only_round_money_or_touching_the_number():
+    cases = {"(128)": 128, "Size M - $19.99": 19.99, "SKU-42": 42, "10-20": 10, "COVID-19": 19,
+             "-$12.50": -12.5, "−12.5": -12.5, "(1,234.00)": -1234.0, "($5)": -5, "Price: -12": -12}
+    assert {t: scrape.parse_number(t) for t in cases} == cases
+
+
+# ---- fixes from the 2026-12-04 review -------------------------------------------------------
+
+import random  # noqa: E402
+import types  # noqa: E402
+
+
+def test_an_empty_list_gets_the_fields_default():
+    assert scrape.clean([], {"default": "none"}) == "none"
+    assert scrape.clean(["a", ""], {"default": "none"}) == ["a", ""], "a list with something in it stays as it is"
+    assert scrape.finish_rows([{"tags": []}], [{"name": "tags", "all": True, "default": "-"}]) == [{"tags": "-"}]
+    assert scrape.clean([], {}) == []
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+
+def _job(monkeypatch, p=None, url="https://a.test/list", links=()):
+    """A Scrape on a pretend page and run: no browser. The clock moves only when the run sleeps."""
+    clock = _Clock()
+    monkeypatch.setattr(scrape, "time", types.SimpleNamespace(monotonic=clock.monotonic, time=lambda: 0.0))
+    logs, slept = [], []
+
+    async def sleep(s):
+        slept.append(s)
+        clock.now += s
+
+    async def nothing(*_a, **_k):
+        return None
+
+    async def call(_fn, _arg=None, **_k):
+        return list(links)
+
+    page = types.SimpleNamespace(url=url, closed=False)
+    page.is_closed = lambda: page.closed
+    page.wait_for_load_state = nothing
+    d = types.SimpleNamespace(call=call)
+    run = types.SimpleNamespace(log=lambda m, level="info": logs.append(m), gate=nothing, sleep=sleep, stop_requested=False,
+                                seconds=lambda v, default: default)
+    run.until = lambda work, limit=True: flow.Run.until(run, work, limit=limit)
+    world = types.SimpleNamespace(page=page, pace=1.0, rng=random.Random(1), profile={}, landed=nothing)
+
+    async def tools():
+        return page, None, d
+    world.tools = tools
+    job = scrape.Scrape(run, world, p or {"urls": url, "fields": [{"name": "t"}]})
+    job.ready = nothing
+    return job, clock, logs, slept
+
+
+def test_a_page_that_moves_to_page_2_before_its_items_change_is_waited_for(monkeypatch):
+    assert scrape.only_moved("u1\nA|3", "u2\nA|3") and not scrape.only_moved("u1\nA|3", "u2\nB|3")
+    assert not scrape.only_moved("u1", "u2"), "nothing read from the page: the address alone tells"
+    job, clock, _logs, _slept = _job(monkeypatch)
+    seen = []
+
+    async def signature():
+        return "https://a.test/list?page=2\n" + ("A|3" if clock.now < 2.0 else "B|3")
+    job.signature = signature
+
+    async def landed(*_a):
+        seen.append((clock.now, await signature()))
+    job.w.landed = landed
+    assert asyncio.run(job.changed("https://a.test/list\nA|3"))
+    assert seen[0][0] >= 2.0 and seen[0][1].endswith("B|3"), "page 1's items aren't read again as page 2"
+
+    # Items that never change: after the few seconds more, the new address alone counts.
+    job, clock, _logs, _slept = _job(monkeypatch)
+
+    async def stuck():
+        return "https://a.test/list?page=2\nA|3"
+    job.signature = stuck
+    assert asyncio.run(job.changed("https://a.test/list\nA|3")) and scrape.MOVED_GRACE <= clock.now < scrape.MOVED_GRACE + 2
+
+
+def test_links_of_the_site_landed_on_after_a_redirect_are_followed(monkeypatch):
+    links = ["https://www.a-shop.test/p/1", "https://a.test/p/2", "https://elsewhere.test/p/3"]
+    job, *_ = _job(monkeypatch, {"urls": "a.test", "collect": "page", "crawl": {"on": True}}, url="https://www.a-shop.test/", links=links)
+    queue = scrape.deque()
+    asyncio.run(job.queue_links(queue, 0, "https://a.test/"))
+    assert [u for u, _d in queue] == links[:2]
+
+
+def test_a_tab_closed_mid_run_ends_it_without_trying_again(monkeypatch):
+    job, _clock, logs, slept = _job(monkeypatch, {"urls": "a.test", "collect": "page", "retries": 3})
+    tries = []
+
+    async def goto(url, **_k):
+        tries.append(url)
+        job.w.page.closed = True
+        raise RuntimeError("Target page, context or browser has been closed")
+    job.w.page.goto = goto
+    with pytest.raises(scrape.ScrapeError, match="tab the scraper was reading in closed"):
+        asyncio.run(job.open("https://a.test/1"))
+    assert len(tries) == 1 and not slept and not logs
+
+
+def test_stop_ends_a_slow_robots_txt_or_image_download(monkeypatch):
+    job, *_ = _job(monkeypatch)
+
+    async def slow(*_a):
+        await asyncio.sleep(30)
+        return True
+    job.net = types.SimpleNamespace(allowed=slow, download=slow, socks4=False)
+
+    async def go(work):
+        async def stop():
+            await asyncio.sleep(0.3)
+            job.run.stop_requested = True
+        asyncio.ensure_future(stop())
+        started = asyncio.get_running_loop().time()
+        with pytest.raises(flow.Stopped):
+            await work
+        return asyncio.get_running_loop().time() - started
+    assert asyncio.run(go(job.allowed("https://a.test/1"))) < 3
+    job.run.stop_requested = False
+    job.rows = [{"image": "https://a.test/1.png"}]
+    job.s["fields"] = [{"name": "image", "take": "image"}]
+    job.s["output"]["images"] = True
+    assert asyncio.run(go(job.images())) < 3, "Stop while an image downloads isn't one more failed image"
+
+
+def test_preview_and_detect_let_go_of_their_session_and_name_a_timeout(monkeypatch):
+    detached = []
+
+    class Cdp:
+        async def detach(self):
+            detached.append(True)
+
+    async def slow(*_a, **_k):
+        raise asyncio.TimeoutError()
+
+    async def title():
+        return "t"
+    page = types.SimpleNamespace(url="https://a.test/", title=title)
+
+    async def front(_ctx, _engine):
+        return page, types.SimpleNamespace(cdp=Cdp(), call=slow)
+    monkeypatch.setattr(scrape, "_front_dom", front)
+    for job in (scrape.detect(None, "x"), scrape.preview(None, "x", {"fields": [{"name": "a", "sel": "h1"}]})):
+        with pytest.raises(scrape.ScrapeError, match="more than 30 seconds"):
+            asyncio.run(job)
+    assert len(detached) == 2
+
+
+def test_a_whole_page_read_as_it_loads_more_is_one_row(b, out):
+    summary, rows, logs = scraper(b, out, urls=f"{b.base}/endless", collect="page", page=["text"], next={"how": "more", "sel": "#more", "max": 6})
+    assert len(rows) == 1 and summary["pages"] == 1 and summary["rows"] == 1, logs
+    assert "Post 30" in rows[0]["text"], "the row is the last read, with everything that loaded"
+    assert len(json.loads(Path(summary["files"][0]).read_text(encoding="utf-8"))) == 1
+
+
+# A list in a box of its own that loads ten more rows when scrolled near its end; the window itself can't scroll.
+BOXED = """document.body.innerHTML = '<div id="box" style="position:fixed;left:20px;top:20px;width:400px;height:260px;overflow:auto"></div>';
+document.documentElement.style.overflow = 'hidden';
+const box = document.getElementById('box'); let n = 0;
+const add = () => { for (let i = 0; i < 10 && n < 30; i++) { const d = document.createElement('div'); d.className = 'it'; d.style.height = '60px'; d.textContent = 'Row ' + (++n); box.appendChild(d); } };
+add(); box.addEventListener('scroll', () => { if (box.scrollTop + box.clientHeight > box.scrollHeight - 40) setTimeout(add, 200); });"""
+
+
+def test_a_list_in_its_own_scrolling_box_is_scrolled_with_the_wheel_over_it(b, out):
+    steps = [{"id": "g", "type": "goto", "p": {"url": f"{b.base}/terms"}}, {"id": "j", "type": "js", "p": {"code": BOXED}},
+             {"id": "sc", "type": "scrape", "p": {"source": "here", "pace": "0.1", "items": ".it", "fields": [{"name": "t", "sel": ""}],
+                                                  "next": {"how": "scroll", "max": 8}, "output": {"save": False}}}]
+    result, values, events = b.run(steps)
+    logs = [e["message"] for e in events if e.get("t") == "log"]
+    assert result["status"] == "ok", (result, logs)
+    assert [r["t"] for r in values["scraped"]] == [f"Row {i}" for i in range(1, 31)], logs
+
+
+def test_picking_an_svg_icon_names_it_and_the_set_up_tools_let_go_of_the_tab(b, monkeypatch):
+    held = []
+    real = scrape._front_dom
+
+    async def front(ctx, engine):
+        page, d = await real(ctx, engine)
+        held.append(d)
+        return page, d
+    monkeypatch.setattr(scrape, "_front_dom", front)
+
+    async def go():
+        page = b.ctx.pages[-1]
+        await page.goto(f"{b.base}/catalog")
+        await page.evaluate("""() => document.querySelector('#grid li').insertAdjacentHTML('beforeend',
+            '<button class="like"><svg class="heart-icon" width="20" height="20"><path d="M0 0h10v10z"/></svg></button>')""")
+        picked = await page.evaluate("(arg) => (" + scrape.PICK_JS + ").call(document.querySelector('svg.heart-icon'), arg)", {"mode": "one", "taken": []})
+        await scrape.detect(b.ctx, ENGINE)
+        await scrape.preview(b.ctx, ENGINE, {"items": "#grid > li.card", "fields": [{"name": "t", "sel": "h3"}]})
+        await page.evaluate("() => document.body.insertAdjacentHTML('beforeend', '<p>Call (555) 010-7788. Sent 2026-12-05 10:30.</p>')")
+        phones = (await page.evaluate(scrape.PAGE_JS, ["contacts"]))["phones"]
+        return picked, phones
+    picked, phones = b.loop.run_until_complete(go())
+    assert phones == ["(555) 010-7788"], "a whole page's phones keep their bracket and leave dates out"
+    assert picked["selector"] and picked["take"] == "text" and picked["name"] == "icon", picked
+    if ENGINE != "aliasmode-firefox":
+        assert len(held) == 2 and all(d.cdp is None for d in held), "each set-up call detaches its CDP session"
+
+
+def test_a_quick_flow_never_shortens_the_crawl_delay_and_a_half_saved_image_isnt_kept(monkeypatch, tmp_path):
+    job, _clock, _logs, slept = _job(monkeypatch)
+    job.first_visit, job.w.pace = False, 0.25
+    job.net = types.SimpleNamespace(delay=lambda _u: 4.0)
+    asyncio.run(job.pace("https://a.test/2"))
+    assert slept == [4.0], "robots.txt asked for 4 s between pages"
+
+    import hashlib
+    url = "https://a.test/i.png"
+    (tmp_path / (hashlib.sha1(url.encode()).hexdigest()[:20] + ".part")).write_bytes(b"half")
+    net = scrape.Net({}, "x")
+
+    async def client():
+        raise RuntimeError("fetched again")
+    net.client = client
+    with pytest.raises(RuntimeError, match="fetched again"):
+        asyncio.run(net.download(url, tmp_path, url))

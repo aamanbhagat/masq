@@ -76,16 +76,22 @@ def _codes(text: str, lo: int, hi: int, letters: bool) -> list[tuple[int, str]]:
     found: list[tuple[int, str]] = []
     if letters:
         # Capitals and digits with at least one digit (A7K2Q9); all digits counts too.
-        for m in re.finditer(r"(?<![\w\-.,/:#$€£¥₹+])(?=[A-Z]*\d)[A-Z0-9]{%d,%d}(?![\w]|[\-.,/:]\w)" % (lo, hi), text):
+        # After a letter and a dash ("G-724093", Google's way) the part past the dash is the code, as it is without
+        # letters; after a digit and a dash it is the end of a date or a range.
+        for m in re.finditer(r"(?<![\w.,/:#$€£¥₹+])(?<!\d-)(?=[A-Z]*\d)[A-Z0-9]{%d,%d}(?![\w]|[\-.,/:]\w)" % (lo, hi), text):
             found.append((m.start(), m.group(0)))
     else:
         for m in re.finditer(r"(?<!\w)(?<!\d[\-.,:/])(?<![+#$€£¥₹])\d{%d,%d}(?!\w|[\-.,:/]\d)" % (lo, hi), text):
             found.append((m.start(), m.group(0)))
-    # Written in two equal halves: "123 456", "123-456" (a phone's "010-7788" isn't).
+    # Written in two equal halves: "123 456", "123-456" (a phone's "010-7788" isn't). The halves are then one code,
+    # not two: "1234 5678" is 12345678, never 1234 first.
+    halves: list[tuple[int, int, str]] = []
     for m in re.finditer(r"(?<!\w)(?<![\d)][ \-.,:/])(?<![+#$€£¥₹])(\d{3,4})[ \-](\d{3,4})(?!\w|[ \-.,:/]\d)", text):
         joined = m.group(1) + m.group(2)
         if len(m.group(1)) == len(m.group(2)) and lo <= len(joined) <= hi:
-            found.append((m.start(), joined))
+            halves.append((m.start(), m.end(), joined))
+    found = [(at, code) for at, code in found if not any(a <= at < b for a, b, _joined in halves)]
+    found += [(a, joined) for a, _b, joined in halves]
     found.sort()
     return found
 
@@ -100,6 +106,10 @@ def _near(text: str, at: int, size: int, keys: list[str]) -> bool:
     end = len(text) if end < 0 else end
     window = text[max(start, at - NEAR):min(end, at + size + NEAR)].lower()
     return any(k in window for k in keys)
+
+
+# A date written with dashes or dots (2026-12-05, 05.12.2026), maybe with the hour after it: not a phone number.
+_DATE = re.compile(r"(?:\d{4}([\-.])\d{1,2}\1\d{1,2}|\d{1,2}([\-.])\d{1,2}\2\d{4})(?!\d)")
 
 
 def _year(code: str) -> bool:
@@ -130,9 +140,12 @@ def values(text: str, find: str, p: dict) -> list[Any]:
         return [m.group(0).rstrip(".,;:!?") for m in re.finditer(r"https?://[^\s<>\"'()\[\]]+", text)]
     if find == "phone":
         out = []
-        for m in re.finditer(r"(?<![\w+])\+?\d[\d\s().\-]{5,}\d(?!\w)", text):
+        # A number in brackets keeps its opening one: "(555) 010-7788", not "555) 010-7788".
+        for m in re.finditer(r"(?<![\w+(])(?:\+|\()?\d[\d\s().\-]{5,}\d(?!\w)", text):
             raw = m.group(0).strip()
-            if 7 <= sum(c.isdigit() for c in raw) <= 15:
+            if raw.startswith("(") and ")" not in raw:
+                raw = raw[1:]                       # "(555 010 7788": that bracket isn't the number's
+            if 7 <= sum(c.isdigit() for c in raw) <= 15 and not _DATE.match(raw.lstrip("(")):
                 out.append(raw)
         return out
     if find == "between":

@@ -247,7 +247,7 @@ def aim(rng: random.Random, box: dict, came_from: tuple[float, float] | None = N
     mid = (box["x"] + w / 2, box["y"] + h / 2)
     for _ in range(24):
         x, y = rng.gauss(cx, sx), rng.gauss(cy, sy)
-        if kind == "round" and ((x - mid[0]) / (w / 2 - 1)) ** 2 + ((y - mid[1]) / (h / 2 - 1)) ** 2 > 0.92:
+        if kind == "round" and ((x - mid[0]) / max(w / 2 - 1, 0.5)) ** 2 + ((y - mid[1]) / max(h / 2 - 1, 0.5)) ** 2 > 0.92:
             continue                                    # the corners of a round control's box aren't part of it
         if box["x"] + mx <= x <= box["x"] + w - mx and box["y"] + my <= y <= box["y"] + h - my:
             return x, y
@@ -283,7 +283,7 @@ def plan_wheel(p: Persona, rng: random.Random, distance: float, *, lines: bool =
     `lines`: Firefox's shape, where a step is a whole number of 16 px lines and grows through a flick
     (16, 32, then 64-112, then 144-176, as measured); otherwise Chromium's two-step flick."""
     sign = 1.0 if distance >= 0 else -1.0
-    left, t, out = abs(distance), 0.0, []
+    left, t, out = min(abs(distance), 200_000.0), 0.0, []     # a typo of a distance can't plan billions of steps
     if lines:
         while left > 8.0:
             sizes = [16.0]
@@ -418,6 +418,7 @@ def plan_typing(p: Persona, rng: random.Random, text: str, *, exact: bool = Fals
     the result always spells `text`. Characters a US keyboard has no key for are inserted whole.
     `memory` carries the count of letters until the next mistake from one field to the next.
     `shift_outlasts_key`: Shift comes up only after the key it shifted (Firefox needs this, see Hands.type)."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")   # a Windows line end is one Enter, not two
     strokes: list[tuple[str, str]] = []          # ("char", c) | ("back", "")
     i = 0
     memory = memory if memory is not None else {}
@@ -611,6 +612,7 @@ class Hands:
         self.pos: tuple[float, float] | None = None
         self.buttons = 0
         self.mods = 0
+        self.halted: Callable[[], bool] | None = None   # set by a flow: Stop pressed, so a long typing ends early
         self.clock: FrameClock | None = None
         self.lag = 24.4
         self.last_stamp = 0.0
@@ -711,10 +713,16 @@ class Hands:
         k = clock.index_after(time.time() * 1000 + clock.period * self.lead + 2.0)
         frame = clock.start(k)
         end, rested = self._snap(*path.end), None
-        for frame, stamp, x, y, _done in frame_samples(path, clock.start(k), clock.period, self._next_lag, self._snap, self.last_stamp):
-            wait = (frame - clock.period * self.lead - time.time() * 1000) / 1000   # so that it is handled as that frame starts
+        samples = list(frame_samples(path, clock.start(k), clock.period, self._next_lag, self._snap, self.last_stamp))
+        for i, (frame, stamp, x, y, _done) in enumerate(samples):
+            due = lambda f: (f - clock.period * self.lead - time.time() * 1000) / 1000
+            wait = due(frame)                       # so that it is handled as that frame starts
             if wait > 0:
                 await asyncio.sleep(wait)
+            if i + 1 < len(samples) and due(samples[i + 1][0]) <= clock.period / 2000:
+                # Held up (a busy moment), and the next move is due within half a frame: this one is dropped, so a
+                # frame never gets two moves.
+                continue
             await self._mouse("mouseMoved", x, y, stamp_ms=stamp)
             self.last_stamp, self.pos = stamp, (x, y)
             if math.hypot(x - end[0], y - end[1]) > 2.0:
@@ -885,13 +893,29 @@ class Hands:
         # One way for the whole plan, so the keys held are known to whichever side sends them.
         raw = self.raw_keys and not self.mods and all(op == "insert" or key_message(op, key, 0) is not None for _at, op, key in plan)
         t0 = time.monotonic()
-        for at, op, key in plan:
-            wait = t0 + at / 1000 - time.monotonic()
-            if wait > 0:
-                await asyncio.sleep(wait)
-            elif wait < -0.004:
-                t0 -= wait            # running late: push the rest back rather than squeeze a hold or a gap
-            await self._key(op, key, raw=raw)
+        held: list[str] = []
+        try:
+            for at, op, key in plan:
+                if self.halted and self.halted():
+                    break
+                wait = t0 + at / 1000 - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                elif wait < -0.004:
+                    t0 -= wait            # running late: push the rest back rather than squeeze a hold or a gap
+                await self._key(op, key, raw=raw)
+                if op == "down":
+                    held.append(key)
+                elif op == "up" and key in held:
+                    held.remove(key)
+        finally:
+            # Stopped, out of time or failed part way: nothing is left held down (a held Shift would shift
+            # whatever the next step types).
+            for k in reversed(held):
+                try:
+                    await self._key("up", k, raw=raw)
+                except Exception:
+                    break                 # the page is gone, and its keys with it
         await self.flush()
 
     async def type(self, text: str, *, exact: bool = False) -> None:

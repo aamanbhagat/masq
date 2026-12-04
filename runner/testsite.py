@@ -259,7 +259,35 @@ REC = STYLE + """<title>Recorder - Test Site</title><h1>Recorder</h1>
 document.getElementById('eye').onclick = () => { const p = document.getElementById('secret'); p.type = p.type === 'password' ? 'text' : 'password'; };
 document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<button>One</button> <button>Two</button>';</script>"""
 
-PAGES = {"/": LOGIN, "/rec": REC, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT}
+# More for the recorders: a field that empties itself when an entry is committed (tags, by Enter or a comma), a
+# multi-line text box that isn't a textarea, a message box that sends on Enter, and a card moved by the browser's own drag and drop (which ends with no
+# mouseup or click in the page).
+REC_MORE = STYLE + """<title>Recorder, more - Test Site</title><h1>More</h1>
+<div class="row"><input id="tag" placeholder="Add a tag"> <span id="tags"></span></div>
+<div class="row"><div id="story" contenteditable="true" aria-label="Story" style="border:1px solid #999;min-height:60px;width:300px"></div></div>
+<div class="row"><textarea id="chat" aria-label="Message"></textarea> <span id="sent"></span></div>
+<div class="row" style="display:flex;gap:120px"><div id="card" draggable="true" style="width:100px;height:50px;background:#dde">Card</div>
+<div id="lane" style="width:200px;height:110px;border:2px dashed #393">Lane <span id="moved"></span></div></div>
+<script>const tags = [], tag = document.getElementById('tag');
+const commit = () => { const v = tag.value.replace(/,/g, '').trim(); if (v) tags.push(v); tag.value = ''; document.getElementById('tags').textContent = tags.join('|'); };
+tag.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } });
+tag.addEventListener('input', () => { if (tag.value.includes(',')) commit(); });
+const chat = document.getElementById('chat'), sent = [];       // Enter sends, Shift+Enter starts a line
+chat.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sent.push(chat.value); chat.value = ''; document.getElementById('sent').textContent = sent.join('|'); } });
+const card = document.getElementById('card'), lane = document.getElementById('lane');
+card.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', 'card'));
+lane.addEventListener('dragover', (e) => e.preventDefault());
+lane.addEventListener('drop', (e) => { e.preventDefault(); document.getElementById('moved').textContent = 'moved ' + (e.isTrusted ? 'real' : 'fake'); });</script>"""
+
+# A frame from another site: the page on 127.0.0.1 shows one from localhost (and the other way round), which the
+# browser runs in a process of its own. `cross` is the address of the other site.
+def cross_page(cross: str) -> str:
+    return STYLE + f"""<title>Cross-site frame - Test Site</title><h1>Checkout</h1><button id="here">Here</button> <span id="hits">0</span>
+<div class="row"><iframe id="xpay" name="xpay" src="{cross}/frame" width="420" height="120"></iframe></div>
+<script>document.getElementById('here').onclick = () => {{ const h = document.getElementById('hits'); h.textContent = +h.textContent + 1; }};</script>"""
+
+
+PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT}
 
 
 def serve() -> tuple[ThreadingHTTPServer, int]:
@@ -302,6 +330,10 @@ def serve() -> tuple[ThreadingHTTPServer, int]:
             elif u.path == "/vary":
                 self.server.loads = getattr(self.server, "loads", 0) + 1
                 self.send(("<!doctype html><meta charset=utf-8>" + vary_page(self.server.loads)).encode(), "text/html; charset=utf-8")
+            elif u.path == "/xsite":
+                port = self.server.server_address[1]
+                other = "localhost" if (self.headers.get("Host") or "").startswith("127.0.0.1") else "127.0.0.1"
+                self.send(("<!doctype html><meta charset=utf-8>" + cross_page(f"http://{other}:{port}")).encode(), "text/html; charset=utf-8")
             elif u.path == "/robots.txt":
                 self.send(ROBOTS.encode(), "text/plain")
             elif u.path.startswith("/img/"):
