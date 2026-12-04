@@ -10,8 +10,9 @@ import pytest
 
 import sdkupdate
 
-# A bare environment for a fresh runner. Windows can't start Python without SYSTEMROOT.
-BASE_ENV = {k: os.environ[k] for k in ("SYSTEMROOT",) if k in os.environ}
+# A bare environment for a fresh runner. On Windows Python can't start without SYSTEMROOT, and finds the packages
+# pip installed for the user only through APPDATA.
+BASE_ENV = {k: os.environ[k] for k in ("SYSTEMROOT", "APPDATA", "USERPROFILE") if k in os.environ}
 CB = sdkupdate.PACKAGES["cloakbrowser"]
 
 
