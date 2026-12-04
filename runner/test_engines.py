@@ -277,11 +277,12 @@ def test_firefox_is_offered_only_screens_its_generator_really_draws(tmp_path):
 
     sizes = engines.firefox_screens()
     assert [1920, 1080] in sizes, "new profiles start at this size"
-    assert len(sizes) >= 5 and all((w, h) in engines.SCREENS for w, h in sizes)
+    # The recordings of real computers have fewer sizes for Linux and Windows than for Macs.
+    assert len(sizes) >= (5 if engines.HOST_OS == "macos" else 1) and all((w, h) in engines.SCREENS for w, h in sizes)
     for w, h in sizes:
         for seed in (12345, 48213, 77120):
             random.seed(seed)
-            got = generate_fingerprint(screen=Screen(min_width=w, max_width=w, min_height=h, max_height=h), os="macos").screen
+            got = generate_fingerprint(screen=Screen(min_width=w, max_width=w, min_height=h, max_height=h), os=engines.HOST_OS).screen
             assert (got.width, got.height) == (w, h)
     status = engines.status(tmp_path)
     assert status[engines.FIREFOX]["screens"] == sizes and "screens" not in status[engines.CHROMIUM]

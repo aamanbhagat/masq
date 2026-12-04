@@ -375,7 +375,8 @@ def test_hands_send_raw_browser_input_only(monkeypatch):
         held = [p for _m, p in cdp.sent if p["type"] == "mouseMoved" and p["buttons"] == 1]
         assert held and all(p["button"] == "left" and p["force"] == 0.5 for p in held), "a held move names the button, or the page loses the drag"
         await h.shortcut("Meta+A")
-        assert keys == [("down", "Meta"), ("down", "KeyA"), ("up", "KeyA"), ("up", "Meta")] and h.mods == 0
+        mod = "Meta" if H.ON_MAC else "Control"     # off a Mac, Meta+key goes to the browser as Control+key
+        assert keys == [("down", mod), ("down", "KeyA"), ("up", "KeyA"), ("up", mod)] and h.mods == 0
         cdp.sent.clear()
         await h.type("Hi, ok", exact=True)
         typed = [p for m, p in cdp.sent if m == "Input.dispatchKeyEvent"]

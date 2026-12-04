@@ -582,7 +582,7 @@ mod tests {
         let conn = crate::db::memory();
         let p = create(&conn, &paths(), ProfileFields { name: " A ".into(), ..Default::default() }).unwrap();
         assert_eq!(p.fields.name, "A");
-        assert_eq!(p.user_data_dir, format!("/data/Masq/profiles/{}", p.id));
+        assert_eq!(std::path::Path::new(&p.user_data_dir), std::path::Path::new(&format!("/data/Masq/profiles/{}", p.id)));
         let mut f = p.fields.clone();
         f.proxy = " socks5://h:1 ".into();
         let u = update(&conn, &p.id, f).unwrap();
@@ -615,7 +615,7 @@ mod tests {
         let moved = Paths::new("/Users/new/Library/Application Support".into(), "/cache".into());
         assert_eq!(rehome(&conn, &moved).unwrap(), 4);
         let again = get(&conn, &p.id).unwrap();
-        assert_eq!(again.user_data_dir, format!("/Users/new/Library/Application Support/Masq/profiles/{}", p.id));
+        assert_eq!(std::path::Path::new(&again.user_data_dir), std::path::Path::new(&format!("/Users/new/Library/Application Support/Masq/profiles/{}", p.id)));
         assert!(moved.owns_profile_dir(std::path::Path::new(&again.user_data_dir)));
         assert_eq!(rehome(&conn, &moved).unwrap(), 0, "nothing to do the second time");
     }
