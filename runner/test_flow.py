@@ -440,7 +440,7 @@ def test_create_list_then_read_items_by_position():
 def test_read_a_text_file_whole_or_as_lines(tmp_path):
     import actions
     f = tmp_path / "urls.txt"
-    f.write_text("https://a.example\n\nhttps://b.example\n", encoding="utf-8")
+    f.write_bytes(b"https://a.example\r\n\r\nhttps://b.example\r\n")    # as written on Windows
     steps = [st("file_read", path=str(f), into="whole"), st("file_read", path=str(f), format="lines", into="urls"),
              st("set", name="second", value="{{ urls[1] }}")]
     r = Run({"id": "main", "name": "Main", "steps": steps}, handlers={**flow.CORE, **actions.HANDLERS}, emit=lambda _e: None, values={}, flows={})

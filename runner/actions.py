@@ -1253,7 +1253,7 @@ async def do_file_read(run: Run, _s: dict, p: dict) -> None:
             except ValueError:
                 raise FlowError("value", f"{path.name} isn't valid JSON: {e}")
     else:
-        value = text
+        value = text.replace("\r\n", "\n").replace("\r", "\n")   # a Windows file's line ends read as the others'
     run.set_var(p.get("into") or "", value)
 
 

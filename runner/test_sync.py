@@ -204,7 +204,7 @@ fire('keyup', { key: 'a', code: 'KeyA' });
 fire('keydown', { key: 'n', code: 'KeyN', isTrusted: false });
 console.log(JSON.stringify(sent));
 """
-    out = subprocess.run([node, "-e", harness, sync.CAPTURE_JS], capture_output=True, text=True, timeout=20)
+    out = subprocess.run([node, "-e", harness, sync.CAPTURE_JS], capture_output=True, text=True, encoding="utf-8", timeout=20)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == [{"t": "text", "data": "你"},
                                       {"t": "key", "d": "down", "key": "a", "code": "KeyA"},

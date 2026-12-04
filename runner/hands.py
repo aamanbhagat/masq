@@ -719,6 +719,11 @@ class Hands:
             wait = due(frame)                       # so that it is handled as that frame starts
             if wait > 0:
                 await asyncio.sleep(wait)
+                wait = due(frame)
+                if wait > 0.001:
+                    # The loop's clock is coarse on Windows (about 15 ms), and a sleep there can end that early:
+                    # the rest is slept in a thread, whose sleep is precise, or two moves land in one frame.
+                    await asyncio.to_thread(time.sleep, wait)
             if i + 1 < len(samples) and due(samples[i + 1][0]) <= clock.period / 2000:
                 # Held up (a busy moment), and the next move is due within half a frame: this one is dropped, so a
                 # frame never gets two moves.
