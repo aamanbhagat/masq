@@ -24,7 +24,7 @@ import { ProgressView } from "../ui";
 
 const groupSymbols: Record<string, string> = {
   browser: "globe", mouse: "cursorarrow.click", human: "person", keyboard: "keyboard", wait: "clock", read: "text.viewfinder", data: "curlybraces",
-  files: "doc.text", web: "paperplane", site: "tray.full", logic: "arrow.triangle.branch", errors: "exclamationmark.shield", custom: "wrench.and.screwdriver",
+  files: "doc.text", web: "paperplane", site: "tray.full", logic: "arrow.triangle.branch", errors: "exclamationmark.shield", custom: "wrench.and.screwdriver", phone: "iphone",
 };
 const typeSymbols: Record<string, string> = {
   loop: "repeat", js: "chevron.left.forwardslash.chevron.right", breakpoint: "ladybug", store: "cylinder", recall: "cylinder",
@@ -32,11 +32,13 @@ const typeSymbols: Record<string, string> = {
   close_browser: "xmark.rectangle", sometimes: "dice", one_of: "shuffle",
   hold: "hand.tap", dblhold: "hand.tap", image: "photo",
   wait_picture: "photo.badge.checkmark", if_picture: "photo.on.rectangle", define: "square.stack.3d.up", run_block: "play.square.stack",
+  phone_tap: "hand.tap", phone_type: "keyboard", phone_link: "link", phone_wait: "clock", phone_read: "text.viewfinder",
+  phone_clipboard: "doc.on.doc", phone_screenshot: "camera.viewfinder", phone_ai: "wand.and.stars", if_phone: "iphone",
 };
 /** Each group of actions has its own colour, so a flow's shape can be read at a glance. */
 const groupTints: Record<string, string> = {
   browser: "#2C9BD6", mouse: "#8D5BE0", human: "#86A52F", keyboard: "#3FA6A0", wait: "#D9822B", read: "#1FA97A", data: "#D6557A",
-  files: "#B8922A", web: "#4C8DF0", site: "#7C8798", logic: "#5B67F1", errors: "#E0554E", custom: "#7C8798",
+  files: "#B8922A", web: "#4C8DF0", site: "#7C8798", logic: "#5B67F1", errors: "#E0554E", custom: "#7C8798", phone: "#C25BB0",
 };
 
 /** The symbol for a kind of step. */

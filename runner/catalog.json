@@ -26,6 +26,10 @@
    "label": "Read from page"
   },
   {
+   "id": "phone",
+   "label": "Phone"
+  },
+  {
    "id": "data",
    "label": "Variables and data"
   },
@@ -2863,6 +2867,49 @@
    ]
   },
   {
+   "type": "if_phone",
+   "group": "logic",
+   "label": "If the phone shows",
+   "summary": "If the phone shows {text}",
+   "block": true,
+   "fields": [
+    {
+     "key": "text",
+     "label": "Text",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "state",
+     "label": "Run Then when it",
+     "kind": "choice",
+     "default": "shows",
+     "options": [
+      [
+       "shows",
+       "Shows"
+      ],
+      [
+       "gone",
+       "Isn't showing"
+      ]
+     ]
+    }
+   ],
+   "branches": [
+    {
+     "k": "then",
+     "label": "Then"
+    },
+    {
+     "k": "else",
+     "label": "Else",
+     "optional": true
+    }
+   ],
+   "hint": "The screen is read once, when the step is reached. Works when the flow runs on a phone."
+  },
+  {
    "type": "switch",
    "group": "logic",
    "label": "Switch",
@@ -3432,6 +3479,511 @@
    "summary": "Pause here while testing",
    "fields": [],
    "timeout": false
+  },
+  {
+   "type": "phone_tap",
+   "group": "phone",
+   "label": "Tap",
+   "summary": "Tap {text}",
+   "fields": [
+    {
+     "key": "on",
+     "label": "Tap on",
+     "kind": "choice",
+     "default": "text",
+     "options": [
+      [
+       "text",
+       "Something showing a text"
+      ],
+      [
+       "point",
+       "A place on the screen"
+      ]
+     ]
+    },
+    {
+     "key": "text",
+     "label": "Text",
+     "kind": "text",
+     "required": true,
+     "placeholder": "Log in",
+     "when": {
+      "key": "on",
+      "in": [
+       "text"
+      ]
+     },
+     "hint": "A button's or a link's words, its description, or its id. Whole matches come first, case aside. The step waits for it to show, up to its time limit."
+    },
+    {
+     "key": "nth",
+     "label": "Which one, if several",
+     "kind": "number",
+     "placeholder": "1",
+     "when": {
+      "key": "on",
+      "in": [
+       "text"
+      ]
+     }
+    },
+    {
+     "key": "x",
+     "label": "Across",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     },
+     "hint": "In the phone's own screen units: pixels on Android, points on an iPhone."
+    },
+    {
+     "key": "y",
+     "label": "Down",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "on",
+      "in": [
+       "point"
+      ]
+     }
+    },
+    {
+     "key": "long",
+     "label": "Long press",
+     "kind": "bool"
+    },
+    {
+     "key": "hold",
+     "label": "Hold for (seconds)",
+     "kind": "number",
+     "placeholder": "1",
+     "when": {
+      "key": "long",
+      "in": [
+       true
+      ]
+     }
+    }
+   ],
+   "hint": "A finger tap, as a person makes it. Works when the flow runs on a phone."
+  },
+  {
+   "type": "phone_swipe",
+   "group": "phone",
+   "label": "Swipe",
+   "summary": "Swipe {dir}",
+   "fields": [
+    {
+     "key": "dir",
+     "label": "Finger moves",
+     "kind": "choice",
+     "default": "up",
+     "options": [
+      [
+       "up",
+       "Up (shows what is further down)"
+      ],
+      [
+       "down",
+       "Down (shows what is above)"
+      ],
+      [
+       "left",
+       "Left"
+      ],
+      [
+       "right",
+       "Right"
+      ],
+      [
+       "points",
+       "Between two places"
+      ]
+     ]
+    },
+    {
+     "key": "distance",
+     "label": "How far (% of the screen)",
+     "kind": "number",
+     "placeholder": "60",
+     "when": {
+      "key": "dir",
+      "in": [
+       "up",
+       "down",
+       "left",
+       "right"
+      ]
+     }
+    },
+    {
+     "key": "x1",
+     "label": "From across",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "dir",
+      "in": [
+       "points"
+      ]
+     }
+    },
+    {
+     "key": "y1",
+     "label": "From down",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "dir",
+      "in": [
+       "points"
+      ]
+     }
+    },
+    {
+     "key": "x2",
+     "label": "To across",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "dir",
+      "in": [
+       "points"
+      ]
+     }
+    },
+    {
+     "key": "y2",
+     "label": "To down",
+     "kind": "number",
+     "required": true,
+     "when": {
+      "key": "dir",
+      "in": [
+       "points"
+      ]
+     }
+    },
+    {
+     "key": "seconds",
+     "label": "Taking (seconds)",
+     "kind": "number",
+     "placeholder": "0.4"
+    }
+   ],
+   "hint": "Scrolls a feed or a page, or drags. Works when the flow runs on a phone."
+  },
+  {
+   "type": "phone_type",
+   "group": "phone",
+   "label": "Type on the phone",
+   "summary": "Type {text}",
+   "fields": [
+    {
+     "key": "text",
+     "label": "Text",
+     "kind": "text",
+     "required": true,
+     "long": true
+    },
+    {
+     "key": "field",
+     "label": "Tap this first (optional)",
+     "kind": "text",
+     "placeholder": "Email",
+     "hint": "The field's text or hint. Empty: types into the field that has the cursor."
+    },
+    {
+     "key": "clear",
+     "label": "Clear the field first",
+     "kind": "bool"
+    },
+    {
+     "key": "enter",
+     "label": "Press Enter after",
+     "kind": "bool"
+    }
+   ],
+   "hint": "Types with the phone's keyboard, at a person's pace. Works when the flow runs on a phone."
+  },
+  {
+   "type": "phone_button",
+   "group": "phone",
+   "label": "Phone button",
+   "summary": "Press {button}",
+   "fields": [
+    {
+     "key": "button",
+     "label": "Button",
+     "kind": "choice",
+     "default": "back",
+     "options": [
+      [
+       "back",
+       "Back"
+      ],
+      [
+       "home",
+       "Home"
+      ],
+      [
+       "recents",
+       "Recent apps"
+      ],
+      [
+       "notifications",
+       "Open notifications"
+      ],
+      [
+       "quick",
+       "Open quick settings"
+      ],
+      [
+       "enter",
+       "Enter"
+      ],
+      [
+       "delete",
+       "Delete (backspace)"
+      ],
+      [
+       "tab",
+       "Tab"
+      ]
+     ]
+    },
+    {
+     "key": "count",
+     "label": "Times",
+     "kind": "number",
+     "placeholder": "1"
+    }
+   ],
+   "hint": "Android's own buttons. Works when the flow runs on a phone."
+  },
+  {
+   "type": "phone_app",
+   "group": "phone",
+   "label": "Phone app",
+   "summary": "{do} {app}",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "do",
+     "label": "Do",
+     "kind": "choice",
+     "default": "open",
+     "options": [
+      [
+       "open",
+       "Open it"
+      ],
+      [
+       "close",
+       "Close it"
+      ],
+      [
+       "clear",
+       "Close it and clear its data"
+      ],
+      [
+       "install",
+       "Install it"
+      ],
+      [
+       "remove",
+       "Uninstall it"
+      ]
+     ]
+    },
+    {
+     "key": "app",
+     "label": "App",
+     "kind": "text",
+     "required": true,
+     "placeholder": "com.instagram.android",
+     "hint": "The package name on Android. To install on an iPhone: its bundle ID or App Store number. Clearing data signs you out of the app."
+    }
+   ],
+   "hint": "Install, open and close apps. An iPhone can only install and uninstall: tap its icon to open it. Works when the flow runs on a phone."
+  },
+  {
+   "type": "phone_link",
+   "group": "phone",
+   "label": "Open a link on the phone",
+   "summary": "Open {url}",
+   "fields": [
+    {
+     "key": "url",
+     "label": "Link",
+     "kind": "text",
+     "required": true,
+     "placeholder": "https://example.com or myapp://page"
+    },
+    {
+     "key": "app",
+     "label": "In this app (optional, Android)",
+     "kind": "text",
+     "placeholder": "com.android.chrome"
+    }
+   ],
+   "hint": "A web address opens in the browser, an app link in its app. Works when the flow runs on a phone."
+  },
+  {
+   "type": "phone_wait",
+   "group": "phone",
+   "label": "Wait for text on the phone",
+   "summary": "Wait until {text} {state}",
+   "fields": [
+    {
+     "key": "text",
+     "label": "Text",
+     "kind": "text",
+     "required": true
+    },
+    {
+     "key": "state",
+     "label": "Until it",
+     "kind": "choice",
+     "default": "shows",
+     "options": [
+      [
+       "shows",
+       "Shows"
+      ],
+      [
+       "gone",
+       "Is gone"
+      ]
+     ]
+    }
+   ],
+   "hint": "The screen is read about once a second; the step's time limit ends the wait. Works when the flow runs on a phone."
+  },
+  {
+   "type": "phone_read",
+   "group": "phone",
+   "label": "Read the phone",
+   "summary": "Read the phone's {what}",
+   "fields": [
+    {
+     "key": "what",
+     "label": "Read",
+     "kind": "choice",
+     "default": "text",
+     "options": [
+      [
+       "text",
+       "All the text on the screen"
+      ],
+      [
+       "app",
+       "Which app is in front"
+      ],
+      [
+       "clipboard",
+       "The clipboard"
+      ]
+     ]
+    },
+    {
+     "key": "into",
+     "label": "Save into variable",
+     "kind": "var",
+     "required": true
+    }
+   ],
+   "hint": "Text comes one piece per line, in reading order. Works when the flow runs on a phone."
+  },
+  {
+   "type": "phone_clipboard",
+   "group": "phone",
+   "label": "Copy to the phone's clipboard",
+   "summary": "Copy {text}",
+   "fields": [
+    {
+     "key": "text",
+     "label": "Text",
+     "kind": "text",
+     "required": true,
+     "long": true
+    }
+   ],
+   "hint": "Then paste it with a long press, as a person would. Works when the flow runs on a phone."
+  },
+  {
+   "type": "phone_screenshot",
+   "group": "phone",
+   "label": "Phone screenshot",
+   "summary": "Screenshot of the phone",
+   "fields": [
+    {
+     "key": "path",
+     "label": "Save as (optional)",
+     "kind": "file",
+     "save": true
+    },
+    {
+     "key": "into",
+     "label": "Save the file's path into",
+     "kind": "var"
+    }
+   ],
+   "hint": "A PNG of the whole screen. Works when the flow runs on a phone."
+  },
+  {
+   "type": "phone_ai",
+   "group": "phone",
+   "label": "Ask the phone's AI",
+   "summary": "AI: {task}",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "task",
+     "label": "What to do",
+     "kind": "text",
+     "required": true,
+     "long": true,
+     "placeholder": "Open Instagram, search home cooking and like 3 posts"
+    },
+    {
+     "key": "fields",
+     "label": "Answer with these fields (optional)",
+     "kind": "text",
+     "placeholder": "name, price",
+     "hint": "Comma separated. Then the answer is an object with them, read with dots: {{ answer.price }}. Empty: the AI's own words."
+    },
+    {
+     "key": "into",
+     "label": "Save the answer into",
+     "kind": "var"
+    },
+    {
+     "key": "limit",
+     "label": "Give it up to (seconds)",
+     "kind": "number",
+     "placeholder": "600"
+    },
+    {
+     "key": "steps",
+     "label": "At most this many steps",
+     "kind": "number",
+     "placeholder": "100"
+    },
+    {
+     "key": "model",
+     "label": "AI model (optional)",
+     "kind": "text",
+     "placeholder": "mobilerun/mobile-agent-fast"
+    }
+   ],
+   "hint": "Mobilerun's AI agent does the job on the phone, looking at the screen as a person would. It is billed by Mobilerun in AI credits, and is slower and less exact than steps. Works when the flow runs on a phone."
   }
  ],
  "operators": {

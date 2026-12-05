@@ -19,6 +19,9 @@ const NO_LIMIT: Duration = Duration::from_secs(14 * 24 * 3600);
 const KEY_WAIT: Duration = Duration::from_secs(10);
 /// How long a profile waits for a free key or seat before its part of the run fails.
 const KEY_WAIT_ROUNDS: usize = 720;
+/// How long a run waits for a phone to be ready (started, made, rebooted) before its part fails.
+const PHONE_WAIT: Duration = Duration::from_secs(8 * 60);
+const PHONE_LOOK: Duration = Duration::from_secs(4);
 
 #[derive(Deserialize, Default, Debug, Clone)]
 pub struct RunRequest {
@@ -29,6 +32,9 @@ pub struct RunRequest {
     pub flow: Option<Value>,
     #[serde(default)]
     pub profile_ids: Vec<String>,
+    /// Mobilerun phones to run the flow on, by their Mobilerun id.
+    #[serde(default)]
+    pub phone_ids: Vec<String>,
     /// Values for this run, for every profile.
     #[serde(default)]
     pub vars: Map<String, Value>,
@@ -58,6 +64,12 @@ struct Shared {
     req: RunRequest,
     data: HashMap<String, ProfileData>,
     globals: Value,
+}
+
+fn item_stopped(i: &mut RunItem) {
+    i.status = ItemStatus::Stopped;
+    i.note = None;
+    i.ended_at = Some(Utc::now());
 }
 
 /// Is a profile's browser closed when its part of a run ends? A browser the run opened is, unless the run or
@@ -222,10 +234,26 @@ impl Core {
                 ids.push(id.clone());
             }
         }
-        if ids.is_empty() {
-            bail!("Choose at least one profile to run the flow in.");
+        let mut phone_ids: Vec<String> = Vec::new();
+        for id in &req.phone_ids {
+            if !phone_ids.contains(id) {
+                phone_ids.push(id.clone());
+            }
+        }
+        if ids.is_empty() && phone_ids.is_empty() {
+            bail!("Choose at least one profile or phone to run the flow in.");
         }
         let profiles = ids.iter().map(|id| self.get(id)).collect::<Result<Vec<_>>>()?;
+        // A phone stands in the run as "phone:<its Mobilerun id>", where a profile's id would.
+        let mut items: Vec<RunItem> = profiles.iter().map(|p| RunItem::new(&p.id, &p.fields.name)).collect();
+        if !phone_ids.is_empty() {
+            let have = self.phones().await?;
+            for id in &phone_ids {
+                let p = have.iter().find(|p| &p.id == id).ok_or_else(|| anyhow!("One of the phones isn't on your Mobilerun account any more."))?;
+                items.push(RunItem::new(&format!("phone:{id}"), if p.name.trim().is_empty() { "Unnamed phone" } else { &p.name }));
+                ids.push(format!("phone:{id}"));
+            }
+        }
         let flow_id = flow["id"].as_str().unwrap_or("").to_string();
         let known: Vec<String> = req.vars.keys().cloned().chain(req.rows.values().flat_map(|r| r.keys().cloned())).collect();
         let problems = self.flow_check(flow.clone(), known).await?;
@@ -246,7 +274,7 @@ impl Core {
             ended_at: None,
             concurrency: req.concurrency.unwrap_or(3).clamp(1, 20),
             status: "running".into(),
-            items: profiles.iter().map(|p| RunItem::new(&p.id, &p.fields.name)).collect(),
+            items,
             flow: flow.clone(),
             schedule_id: req.schedule_id.clone(),
         };
@@ -316,11 +344,10 @@ impl Core {
     /// `place`: this profile's position among the run's profiles and how many there are, so a flow can share
     /// out work between them (a scraper's addresses).
     async fn run_item(self: &Arc<Self>, run_id: &str, pid: &str, place: (usize, usize), sh: &Shared) {
-        let stopped = |i: &mut RunItem| {
-            i.status = ItemStatus::Stopped;
-            i.note = None;
-            i.ended_at = Some(Utc::now());
-        };
+        if runner::is_phone(pid) {
+            return self.run_phone_item(run_id, pid, place, sh).await;
+        }
+        let stopped = item_stopped;
         if self.stop_asked(run_id) {
             return self.item(run_id, pid, stopped);
         }
@@ -394,6 +421,7 @@ impl Core {
             }
             return self.item(run_id, pid, stopped);
         }
+        self.mark_run(pid, sh.flow["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("Untitled flow"));
         let mut asked_to_close = false;
         match self.sup.command_within(pid, msg, NO_LIMIT).await {
             Ok(result) => {
@@ -408,6 +436,112 @@ impl Core {
         }
         if closes_after(asked_to_close, was_open, keep) {
             let _ = self.sup.stop(pid).await;
+        }
+    }
+
+    /// A phone's part of a run: the phone made ready at Mobilerun (a stopped one started, one on its way waited for),
+    /// a runner of its own for the flow, and afterwards the runner ended and a phone the run started stopped again.
+    async fn run_phone_item(self: &Arc<Self>, run_id: &str, pid: &str, place: (usize, usize), sh: &Shared) {
+        if self.stop_asked(run_id) {
+            return self.item(run_id, pid, item_stopped);
+        }
+        let _claim = match self.claim(pid, Role::Flow) {
+            Ok(c) => c,
+            Err(e) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+        };
+        self.item(run_id, pid, |i| {
+            i.status = ItemStatus::Starting;
+            i.started_at = Some(Utc::now());
+        });
+        let device = pid.trim_start_matches("phone:");
+        let (phone, started) = match self.phone_ready(run_id, pid, device).await {
+            Ok(Some(ready)) => ready,
+            Ok(None) => return self.item(run_id, pid, item_stopped),
+            Err(e) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+        };
+        let keep = sh.req.keep_open || sh.flow["settings"]["keep_open"] == true;
+        let result = self.run_on_phone(run_id, pid, &phone, place, sh).await;
+        let _ = self.sup.stop(pid).await; // the runner ends with the run: there is no window to keep
+        if started && !keep {
+            // Started for this run only: it mustn't go on using minutes.
+            if let Err(e) = self.phone_stop(device).await {
+                self.item(run_id, pid, |i| i.note = Some(format!("The run started this phone and couldn't stop it again: {e:#}")));
+            }
+        }
+        match result {
+            Ok(Some(result)) => self.item(run_id, pid, |i| i.finish(&result)),
+            Ok(None) => self.item(run_id, pid, item_stopped),
+            Err(e) => self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+        }
+    }
+
+    /// Waits until Mobilerun has the phone running. Some((phone, whether this started it)); None: the run was stopped.
+    async fn phone_ready(&self, run_id: &str, pid: &str, device: &str) -> Result<Option<(crate::phones::Phone, bool)>> {
+        let until = tokio::time::Instant::now() + PHONE_WAIT;
+        let mut started = false;
+        loop {
+            if self.stop_asked(run_id) {
+                return Ok(None);
+            }
+            let phone = self.phone_get(device).await?;
+            match phone.state.as_str() {
+                "ready" => return Ok(Some((phone, started))),
+                "stopped" if phone.platform == "ios" => bail!("Mobilerun has this iPhone stopped, and can't start it again."),
+                "stopped" if !started => {
+                    self.item(run_id, pid, |i| i.note = Some("Starting the phone".into()));
+                    self.phone_start(device).await?;
+                    started = true;
+                }
+                "creating" | "assigned" | "rebooting" | "migrating" | "resetting" | "stopped" => {
+                    if !started {
+                        self.item(run_id, pid, |i| i.note = Some("Waiting for the phone to be ready".into()));
+                    }
+                }
+                "terminated" => bail!("This phone was deleted at Mobilerun."),
+                other => bail!("Mobilerun says the phone is {}. Try again later.", if other == "maintenance" { "in maintenance" } else { "in an unknown state" }),
+            }
+            if tokio::time::Instant::now() > until {
+                bail!("The phone wasn't ready after {} minutes.", PHONE_WAIT.as_secs() / 60);
+            }
+            tokio::time::sleep(PHONE_LOOK).await;
+        }
+    }
+
+    /// The flow on a ready phone, in a runner of its own. Some(result); None: stopped before or while it ran.
+    async fn run_on_phone(&self, run_id: &str, pid: &str, phone: &crate::phones::Phone, place: (usize, usize), sh: &Shared) -> Result<Option<Value>> {
+        let settings = self.settings()?;
+        let state_dir = self.paths.state.join("phones").join(&phone.id);
+        let config = json!({
+            "phone": { "id": phone.id, "name": phone.name, "platform": phone.platform },
+            "key": self.mobilerun_key()?, "base": crate::phones::api_base(), "state_dir": state_dir,
+        });
+        self.sup.start_phone(pid, &settings, config, state_dir).await.map_err(|e| anyhow!("Couldn't start the phone's runner: {e:#}"))?;
+        let flow_id = sh.flow["id"].as_str().unwrap_or("");
+        let data = sh.data.get(pid);
+        let msg = json!({
+            "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
+            "vars": automation::run_vars(data, &sh.req.vars, sh.req.rows.get(pid)),
+            "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
+            "logins": {}, "logins_error": "Saved logins belong to profiles: a phone has none.",
+            "from_step": sh.req.from_step, "mode": sh.req.mode,
+            "share": { "index": place.0, "of": place.1 },
+        });
+        self.item(run_id, pid, |i| {
+            i.status = ItemStatus::Running;
+            i.note = None;
+        });
+        if self.stop_asked(run_id) {
+            return Ok(None);
+        }
+        match self.sup.command_within(pid, msg, NO_LIMIT).await {
+            Ok(result) => {
+                if let (Some(store), false) = (result["store"].as_object(), flow_id.is_empty()) {
+                    let _ = self.with_db(|c| automation::save_store(c, flow_id, pid, store.clone()));
+                }
+                Ok(Some(result))
+            }
+            Err(_) if self.stop_asked(run_id) => Ok(None),
+            Err(e) => Err(anyhow!("The phone's runner ended before the flow finished ({e:#}).")),
         }
     }
 

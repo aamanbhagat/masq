@@ -23,6 +23,13 @@ export function shortcut(key: string, shift = false): string {
 /** Where deleted things go, by this system's name for it. */
 export const trashName = platform === "windows" ? "Recycle Bin" : "Trash";
 
+/** The free part of the screen Masq's window is on (without the menu bar and Dock, or the taskbar), in screen
+ *  points from the main screen's top left: where Arrange Windows lays the profile windows out. */
+export function screenArea(): { left: number; top: number; width: number; height: number } {
+  const s = window.screen as Screen & { availLeft?: number; availTop?: number };
+  return { left: Math.round(s.availLeft ?? 0), top: Math.round(s.availTop ?? 0), width: Math.round(s.availWidth), height: Math.round(s.availHeight) };
+}
+
 /** The file manager's name, for "Show in Finder" and the like. */
 export const fileManager = isMac ? "Finder" : platform === "windows" ? "File Explorer" : "Files";
 

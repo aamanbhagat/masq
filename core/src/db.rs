@@ -63,6 +63,9 @@ const MIGRATIONS: &[&str] = &[r#"
         secret BLOB NOT NULL
     );
     CREATE INDEX logins_by_profile ON logins (profile_id);
+"#, r#"
+    ALTER TABLE profiles ADD COLUMN last_run_at TEXT;
+    ALTER TABLE profiles ADD COLUMN last_run_name TEXT;
 "#];
 
 /// Something asked for by id that isn't in the store (a profile, group, flow or run). Its text is what the person

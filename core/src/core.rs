@@ -4,7 +4,8 @@ use crate::keys::{mask, KeyPool};
 use crate::paths::Paths;
 use crate::profiles::{self, BulkSpec, Group, Profile, ProfileFields, Settings};
 use crate::automation;
-use crate::runner::{self, Emit, Purpose, StatusInfo, Supervisor, SyncEmit, SyncFollower, SyncState};
+use crate::runner::{self, Emit, Purpose, Status, StatusInfo, Supervisor, SyncEmit, SyncFollower, SyncState};
+use crate::windows::{self, Layout, Rect};
 use crate::warmup::{self, SessionState, Warmup};
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
@@ -110,6 +111,8 @@ pub struct Core {
     pub(crate) notify: Notify,
     /// The key that locks saved logins, once read (the keychain is asked once a session).
     pub(crate) logins_key: Mutex<Option<crate::logins::Key>>,
+    /// For Mobilerun's phone API: one client, so its connections are reused.
+    pub(crate) http: reqwest::Client,
 }
 
 impl Core {
@@ -163,6 +166,11 @@ impl Core {
             stopping: Default::default(),
             notify,
             logins_key: Mutex::new(None),
+            http: reqwest::Client::builder()
+                .user_agent(concat!("Masq/", env!("CARGO_PKG_VERSION")))
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(60))
+                .build()?,
         });
         let listener = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -326,6 +334,7 @@ impl Core {
     pub async fn save_settings(self: &Arc<Self>, mut s: Settings) -> Result<Settings> {
         s.license_keys = profiles::normalize_keys(&s.license_keys)?;
         s.clearcote_keys = profiles::normalize_keys(&s.clearcote_keys)?;
+        s.mobilerun_key = crate::phones::check_key(&s.mobilerun_key)?;
         let before = self.settings()?;
         self.with_db(|c| profiles::save_settings(c, &s))?;
         if let Err(e) = self.restart_api().await {
@@ -391,6 +400,13 @@ impl Core {
         };
         self.with_db(|c| profiles::mark_launched(c, id))?;
         Ok(info)
+    }
+
+    /// Notes that a flow or a warm-up (`name`) started in this profile, for the list's "Last run".
+    pub(crate) fn mark_run(&self, id: &str, name: &str) {
+        if self.with_db(|c| profiles::mark_run(c, id, name)).is_ok() {
+            (self.notify)("profiles-changed", json!(id));
+        }
     }
 
     /// Takes a free Clearcote key and launches with it. When Clearcote says that key has no seat
@@ -774,6 +790,61 @@ impl Core {
         }
     }
 
+    // ----- arrange windows ------------------------------------------------
+
+    /// Lays out the open windows of `ids` (in that order, the sync's main window first) in `area` of the screen.
+    /// A window a flow, a recording or a warm-up is using stays where it is: resizing it would move what it is about
+    /// to press. Returns (id, error) for each window that wasn't moved.
+    pub async fn arrange_windows(self: &Arc<Self>, ids: Vec<String>, kind: Layout, area: Rect) -> Result<Vec<(String, String)>> {
+        if area.width < 200 || area.height < 200 {
+            bail!("Masq couldn't tell how big the screen is, so the windows weren't moved");
+        }
+        let sync = self.sup.sync_state();
+        let synced = |id: &str| sync.as_ref().is_some_and(|s| s.leader == id || s.followers.iter().any(|f| f.id == id));
+        let mut seen = HashSet::new();
+        let mut order: Vec<String> = ids.into_iter().filter(|id| seen.insert(id.clone())).collect();
+        if let Some(lead) = sync.as_ref().and_then(|s| order.iter().position(|id| *id == s.leader)) {
+            let id = order.remove(lead);
+            order.insert(0, id);
+        }
+        let mut errors = Vec::new();
+        let mut moving = Vec::new();
+        for id in order {
+            if self.sup.status(&id).status != Status::Running {
+                continue; // closed meanwhile, or still opening
+            }
+            let Ok(p) = self.get(&id) else { continue };
+            if p.fields.engine == profiles::ENGINE_FIREFOX {
+                errors.push((id, "AliasMode Firefox windows can't be moved by Masq".to_string()));
+            } else if let Some(what) = self.busy_with(&id).filter(|_| !synced(&id)) {
+                errors.push((id, format!("busy with {what}, so its window was left where it is")));
+            } else {
+                moving.push(id);
+            }
+        }
+        if moving.is_empty() && errors.is_empty() {
+            bail!("No profile windows are open");
+        }
+        let places = windows::layout(kind, moving.len(), area);
+        let handles: Vec<_> = moving
+            .into_iter()
+            .zip(places)
+            .map(|(id, at)| {
+                let core = self.clone();
+                tokio::spawn(async move {
+                    let r = core.sup.command_within(&id, json!({ "cmd": "window_place", "bounds": at }), std::time::Duration::from_secs(20)).await;
+                    (id, r.err().map(|e| format!("couldn't move its window: {e:#}")))
+                })
+            })
+            .collect();
+        for h in handles {
+            if let Ok((id, Some(e))) = h.await {
+                errors.push((id, e));
+            }
+        }
+        Ok(errors)
+    }
+
     // ----- warm-up --------------------------------------------------------
 
     fn warmup_changed(&self, id: &str) {
@@ -1008,6 +1079,7 @@ impl Core {
             });
             return;
         }
+        self.mark_run(id, "Warm-up");
         let timeout = std::time::Duration::from_secs_f64(minutes * 60.0 + 300.0);
         let result = self.sup.command_within(id, json!({ "cmd": "warmup_session", "plan": plan }), timeout).await;
         let _ = self.sup.stop(id).await;
@@ -1075,6 +1147,19 @@ mod e2e {
         }
         drop(first);
         open().unwrap();
+    }
+
+    #[tokio::test]
+    async fn arranging_needs_the_screen_and_an_open_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+                              Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let p = core.create(ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+        let screen = Rect { left: 0, top: 25, width: 1512, height: 920 };
+        let none = core.arrange_windows(vec![p.id.clone()], Layout::Grid, screen).await.unwrap_err().to_string();
+        assert!(none.contains("No profile windows are open"), "a closed profile is passed over: {none}");
+        let tiny = Rect { width: 0, ..screen };
+        assert!(core.arrange_windows(vec![p.id], Layout::Grid, tiny).await.unwrap_err().to_string().contains("how big the screen is"));
     }
 
     #[tokio::test]

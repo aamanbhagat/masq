@@ -105,6 +105,99 @@ export interface Profile extends ProfileFields {
   id: string;
   user_data_dir: string;
   last_launched_at?: string | null;
+  /** When a flow or a warm-up last started in it, and which ("Warm-up" for a warm-up). */
+  last_run_at?: string | null;
+  last_run_name?: string | null;
+}
+
+/** A cloud phone on the person's Mobilerun account, as the core reads it from Mobilerun. */
+export interface Phone {
+  id: string;
+  name: string;
+  /** creating, assigned, ready, rebooting, migrating, resetting, maintenance, stopped, terminated or unknown. */
+  state: string;
+  state_message: string;
+  platform: string;
+  device_type: string;
+  stream_url: string;
+  created_at: string;
+  terminates_at?: string | null;
+}
+
+/** What the New Phone sheet sends. */
+export interface NewPhone {
+  name: string;
+  /** "android", or "ios" for an iPhone (which Mobilerun can't stop: it runs until deleted). */
+  platform: "android" | "ios";
+  /** Two lower-case letters: a Mobilerun home-internet IP there. "": none (Mobilerun's own connection, or the proxy). */
+  country: string;
+  /** A SOCKS5 proxy from the pool, or null for none. It decides the country, so `country` is then "". */
+  proxy_id: string | null;
+}
+
+/** What apps on a phone see, and its proxy. Empty strings are what Mobilerun didn't say. */
+export interface PhoneDetails {
+  brand: string;
+  model: string;
+  android: string;
+  screen: string;
+  carrier: string;
+  sim_country: string;
+  proxy_connected: boolean;
+  proxy_name: string;
+}
+
+export interface PhoneCountry {
+  code: string;
+  name: string;
+}
+
+/** What the person reads for a phone's state. */
+export function phoneStateLabel(state: string): string {
+  switch (state) {
+    case "ready": return "Running";
+    case "stopped": return "Stopped";
+    case "creating": case "assigned": return "Starting";
+    case "rebooting": return "Restarting";
+    case "resetting": return "Resetting";
+    case "migrating": return "Moving";
+    case "maintenance": return "Maintenance";
+    case "terminated": return "Deleted";
+    default: return "Unknown";
+  }
+}
+
+/** A phone on its way somewhere: the list is read again soon, and its buttons wait. */
+/** Mobilerun can stop and start Android phones; an iPhone only runs, until it is deleted. */
+/** Why a flow can't run on this phone now, or null when it can (a stopped Android phone is started for the run). */
+export function phoneCantRun(phone: Phone): string | null {
+  // The run waits for one that is on its way up (the core's phone_ready), so only these turn it away.
+  if (phone.state === "stopped") return phoneCanStop(phone) ? null : "Stopped";
+  return ["terminated", "maintenance", "unknown"].includes(phone.state) ? phoneStateLabel(phone.state) : null;
+}
+
+export function phoneCanStop(phone: { platform: string }): boolean {
+  return phone.platform !== "ios";
+}
+
+export function phoneIsChanging(state: string): boolean {
+  return ["creating", "assigned", "rebooting", "migrating", "resetting", "maintenance"].includes(state);
+}
+
+/** The pool proxies a phone can take: SOCKS5 with a login. */
+export function phoneProxies(pool: PoolProxy[]): PoolProxy[] {
+  return pool.filter((p) => /^socks5h?:\/\/[^/?#]*@/i.test(p.address.trim()));
+}
+
+/** How Arrange Windows lays out the open profile windows. */
+export type WindowLayout = "grid" | "side_by_side" | "cascade";
+
+/** Part of the screen, in screen points (the same as CSS pixels), as the browser's window calls take it. */
+export interface ScreenArea {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
 }
 
 /** Swift `profile.fields`, and `JSONValue(encoding: fields)`: just the fields, a fresh copy, with no group as no key
@@ -164,6 +257,8 @@ export interface AppSettings {
   api_token: string;
   /** Values every flow can read as `globals.name`. */
   global_vars: Record<string, string>;
+  /** The person's own Mobilerun API key (`dr_sk_…`), for cloud phones. Empty: no phones. */
+  mobilerun_key: string;
 }
 
 /** One license key's check. `valid` is null when it couldn't be checked; `used` and `limit` are a Clearcote key's seats. */
@@ -756,6 +851,8 @@ export function decodeRecordedEdit(raw: unknown): RecordedEdit {
 export interface RunRequest {
   flow: Flow;
   profile_ids: string[];
+  /** Mobilerun phones to run it on too (their Mobilerun ids). */
+  phone_ids: string[];
   concurrency: number;
   from_step?: string;
   mode?: string;
@@ -763,8 +860,8 @@ export interface RunRequest {
 }
 
 /** Swift `RunRequest(flow:profileIds:concurrency:fromStep:stepMode:keepOpen:)`. */
-export function runRequest(flow: Flow, profileIds: string[], concurrency: number, fromStep: string | undefined, stepMode: boolean, keepOpen: boolean): RunRequest {
-  const r: RunRequest = { flow, profile_ids: profileIds, concurrency, keep_open: keepOpen };
+export function runRequest(flow: Flow, profileIds: string[], concurrency: number, fromStep: string | undefined, stepMode: boolean, keepOpen: boolean, phoneIds: string[] = []): RunRequest {
+  const r: RunRequest = { flow, profile_ids: profileIds, phone_ids: phoneIds, concurrency, keep_open: keepOpen };
   if (fromStep !== undefined) r.from_step = fromStep;
   if (stepMode) r.mode = "step";
   return r;

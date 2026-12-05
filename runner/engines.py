@@ -687,11 +687,20 @@ def _chromium_proxy(proxy: str) -> str:
     return "socks5://" + proxy[len("socks5h://"):] if proxy.startswith("socks5h://") else proxy
 
 
+# What a window leaves of its screen's height for the menu bar and Dock (or the taskbar).
+SCREEN_HEADROOM = 130
+
+
 def window_args(sw: int, sh: int) -> list[str]:
     """A Chromium window that fits inside the claimed screen (sw x sh). Left alone, the window opens maximized on
     the real display, and a page wider than its screen gives the profile away. The height leaves room for the
     menu bar and Dock."""
-    return [f"--window-size={min(sw, max(800, round(sw * 0.8)))},{min(round(sh * 0.85), sh - 130)}", "--window-position=0,0"]
+    return [f"--window-size={min(sw, max(800, round(sw * 0.8)))},{min(round(sh * 0.85), sh - SCREEN_HEADROOM)}", "--window-position=0,0"]
+
+
+def window_limit(sw: int, sh: int) -> tuple[int, int]:
+    """The largest window a profile claiming an sw x sh screen may have (Arrange Windows never grows one past it)."""
+    return sw, sh - SCREEN_HEADROOM
 
 
 def chromium_options(profile: dict, exe: Path, geo: Geo, *, headless: bool, cdp: bool) -> dict:

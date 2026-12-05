@@ -122,7 +122,41 @@ function LicenseSettings({ settings, saved }: { settings: AppSettings; saved?: A
           prompt="Paste a cc_lic_ key, or several at once"
         />
       </Panel>
+      <Panel
+        title="Mobilerun key"
+        note="For Phones: Android cloud phones on your own Mobilerun account. Make a key at cloud.mobilerun.ai under API Keys. Masq keeps it on this computer; Mobilerun bills your account for the minutes your phones run."
+      >
+        <MobilerunKey value={settings.mobilerun_key} onChange={(v) => (settings.mobilerun_key = v)} />
+      </Panel>
     </>
+  );
+}
+
+/** The one Mobilerun API key, hidden unless asked to show. */
+function MobilerunKey({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [show, setShow] = useState(false);
+  return (
+    <PanelRow className="m-key">
+      <Input
+        value={value}
+        onChange={(v) => onChange(v.trim())}
+        mono
+        plain
+        type={show || value === "" ? "text" : "password"}
+        prompt="Paste a dr_sk_ key"
+        aria-label="Mobilerun API key"
+        autoComplete="off"
+        spellCheck={false}
+      />
+      {value !== "" && (
+        <>
+          <Button kind="textLink" onClick={() => setShow(!show)}>
+            {show ? "Hide" : "Show"}
+          </Button>
+          <Button kind="icon" icon="minus.circle" aria-label="Remove the Mobilerun key" title="Remove the Mobilerun key" onClick={() => onChange("")} />
+        </>
+      )}
+    </PanelRow>
   );
 }
 

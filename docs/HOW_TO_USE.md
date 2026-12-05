@@ -31,7 +31,7 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 7. Flows: automations without code](#part-7-flows-automations-without-code)
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, from beginner to advanced](#part-9-lessons-from-beginner-to-advanced)
-- [Part 10. Action reference: all 87 actions and every setting](#part-10-action-reference)
+- [Part 10. Action reference: all 99 actions and every setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions and built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
@@ -88,7 +88,18 @@ SHA-256, and keeps the previous build.
 11. **Settings.** Licenses, browsers and the automation API (Part 6).
 12. **Appearance.** Click to switch between light, dark, and following your system.
 
-Click a column title (**Name**, **Last launched**) to sort by it; click again to reverse.
+Below **Network** (Proxies) the sidebar has **Mobile → Phones**: Android cloud phones (2.7).
+
+Click a column title (**Name**, **Last launched**, **Last run**) to sort by it; click again to reverse.
+**Last run** is when a flow or a warm-up last started in the profile, with its name underneath. Sort by it, or by
+**Last launched**, to find profiles nobody has used for a while. (The two time columns show when the window is wide
+enough; the profile's own page always shows both.)
+
+**Arrange** (beside **Stop All**, when two or more profiles are open) lays the open browser windows out on the screen
+Masq is on: **Grid**, **Side by Side** or **Cascade**. During a sync the main window goes first. A window is never made
+bigger than the screen its profile claims to have. Windows Masq leaves where they are: AliasMode Firefox (it can't be
+moved from outside), and a profile busy with a flow, a recording or a warm-up (moving it would shift what it is about
+to click). On Linux with Wayland the system may not let any app place windows.
 
 ---
 
@@ -233,6 +244,46 @@ On macOS and Windows, Chromium-based browsers lock cookies to the computer they 
 the same computer signs in as before; on another computer, only cookies saved with **Portable cookies** on
 (Compatibility tab) carry the sign-ins. The backup tells you which profiles have it off. Turn it on *before*
 signing in to the sites you want to move.
+
+### 2.7 Phones: Android cloud phones
+
+**Phones** in the sidebar (under *Mobile*) makes and runs Android phones and iPhones in the cloud, on your own
+[Mobilerun](https://cloud.mobilerun.ai) account. Each phone is a real Android system with its own phone model,
+carrier and SIM country; you see its screen in Masq and use it with the mouse and keyboard as you would a phone in
+your hand. Mobilerun keeps the phones, so they are the same on every computer you use your key on.
+
+First make an API key at cloud.mobilerun.ai under **API Keys** and paste it in **Settings → Licenses → Mobilerun
+key** (6.1), then **Save Changes**.
+
+1. **New Phone** asks for a **name**, the **kind** (Android or iPhone) and where the phone goes online:
+   - a **country**: Mobilerun gives the phone a home-internet (residential) IP there and sets its location, time
+     zone, language and carrier to match. Mobilerun bills that IP by the data the phone uses.
+   - or a **proxy** from your pool (2.4): phones take only SOCKS5 proxies with a user name and password. The
+     phone's location, time zone, language and carrier follow where the proxy comes out.
+   - or neither: Mobilerun's data-centre IP in Europe, with New York time and US English, which apps can notice.
+
+   **Make Phone** opens the new phone's page; it is ready in a minute or two. Mobilerun picks the phone model and
+   Android version: its API offers a version choice but didn't keep to it, so Masq doesn't ask.
+2. **The list** shows each phone's status: *Starting*, *Running*, *Stopped*, or what Mobilerun is doing with it.
+   **Start** and **Stop** are on each row; **Open** (or a click on the row) shows the phone.
+3. **The phone's page** shows its live screen. Click and drag on it to tap and swipe, and type with the keyboard.
+   Beside it: **What apps see** (phone model, Android version, screen, carrier, SIM country), the **proxy**, when
+   it was made, and its Mobilerun id with a copy button.
+4. **Delete…** (in **…**) removes the phone at Mobilerun with all its apps and data. It can't be undone.
+5. **Many at once:** tick phones in the list (the box at the top ticks them all; Shift-click ticks a run of rows;
+   ⌘-click / Ctrl-click a row ticks it too). A bar appears: **Start** starts the stopped ones, **Stop** stops the
+   running ones, **Delete** deletes them all after asking once.
+
+**iPhones:** Mobilerun can't stop an iPhone. It runs, at 3 credits a minute (an Android phone uses 1), until you
+delete it, so it has no Start or Stop button. Masq shows no "What apps see" for it: Mobilerun reads no
+fingerprint from an iPhone. If your Mobilerun account doesn't include iPhones, Make Phone says so.
+
+A running phone uses minutes from your Mobilerun plan, and goes on running when Masq is closed. Stop it when you're
+done: a stopped phone keeps its apps and data and uses no minutes. If your minutes run out, Mobilerun refuses to
+start phones and Masq tells you so.
+
+Masq keeps the key on this computer and talks to Mobilerun itself; the phone screen gets only a short-lived pass
+for one connection. Flows can run on phones (Part 7.15); warm-up and sync don't drive them yet.
 
 ---
 
@@ -506,6 +557,8 @@ moment: clicks, typing, scrolling, tabs and addresses. Use it for the same manua
 4. **Stop Sync.** Stops mirroring; every browser stays open.
 5. A notice when not all could open (here every license key was in use).
 
+To see every synced window at once, use **Arrange → Grid** at the top of the list (Part 1.3).
+
 Identical actions at the same moment on the same site can link the profiles to each other in the site's eyes, so
 use sync for tasks where that doesn't matter.
 
@@ -530,6 +583,9 @@ Settings is a page in the main window (sidebar, bottom). Like everything else it
 8. **Save Changes.** After saving a new key, Masq downloads that browser if it isn't there yet.
 
 AliasMode profiles need no key at all.
+
+**Mobilerun key** (below the browser keys) is for Phones (2.7): one key from cloud.mobilerun.ai, hidden unless you
+press **Show**. The **⊖** removes it.
 
 ### 6.2 Browsers
 
@@ -858,6 +914,41 @@ For steps you want in **several flows**, make a separate flow and run it with th
 5. **Keep looking for up to** N seconds, re-reading every second (and optionally reloading every N seconds), for
    an email that arrives a little later.
 6. Then **Type `{{ otp }}`** into the code field.
+
+### 7.15 Flows on phones
+
+A flow can run on your Mobilerun phones (Part 2.7) as well as in profiles.
+
+1. In the flow editor, the **Phone** group of the palette has the phone steps: **Tap**, **Swipe**, **Type on the
+   phone**, **Phone button** (Back, Home, Recent apps, Enter…), **Phone app** (install, open, close, clear,
+   uninstall), **Open a link on the phone**, **Wait for text on the phone**, **Read the phone** (its text, the app
+   in front, the clipboard), **Copy to the phone's clipboard**, **Phone screenshot** and **Ask the phone's AI**.
+   **If the phone shows** is under Conditions and loops.
+2. **Tap** finds what to tap by its words: a button's text, its description or its id, for example `Log in`.
+   Whole matches come first, and capitals don't matter. The step waits for it to show, up to its time limit, so
+   you rarely need a wait before it. You can also tap a place: across and down, in the phone's own units (pixels
+   on Android, points on an iPhone).
+3. **Run** the flow. Below **Profiles** the Run sheet lists **Phones**. Tick phones, profiles or both. Each phone
+   runs the flow on its own.
+4. A stopped Android phone is started for the run, and stopped again after, unless **Leave the phone on
+   afterwards** is on (with one phone). A phone that was already on stays on. An iPhone can't be started again
+   once stopped, so a stopped iPhone can't be chosen.
+
+**Browser steps on a phone.** On an Android phone, the usual browser steps (Go to, Click, Type, Read text,
+Scrape…) work in the phone's own Chrome. Masq reaches it through Mobilerun, which starts Chrome if needed (it can
+take about 20 seconds). The phone gets real finger taps only from phone steps. Browser steps press like a mouse
+does, so on sites that check for touch, use **Tap** instead of **Click**. An iPhone has no browser control: a flow
+with browser steps fails at the start on an iPhone, so give iPhones flows made only of phone steps.
+
+**Ask the phone's AI.** Write the job in plain words, for example *Open Instagram, search home cooking and like 3
+posts*. Mobilerun's AI agent does it on the phone, looking at the screen as a person would. It saves its answer
+into a variable. If you fill in **Answer with these fields** (`name, price`), the answer is an object you read
+with dots: `{{ answer.price }}`. The AI is slower and less exact than steps. Mobilerun bills it in AI credits, on
+top of the phone's minutes. **Give it up to** (seconds) and **At most this many steps** cap how long it runs and
+what it costs. Stopping the run stops the AI too.
+
+What a phone doesn't have: a row in the Data tab and saved logins (they belong to profiles), and schedules (a
+schedule runs in profiles only). When a step fails on a phone, the run keeps a screenshot of the phone's screen.
 
 ---
 
@@ -1408,15 +1499,15 @@ in several profiles at once.
 4. **Schedule**: *On days, at a time*, `07:30`, Mon-Fri, all profiles, *At the same time:* 3.
 5. Read the outputs (`checked`, `failed`) in **Runs**, or from the API with `GET /v1/runs/<id>`.
 
-**Coverage:** the steps above use 85 of Masq's 87 actions; the sub-flow *Get emailed code* (step 27) adds the
-**Scraper**. The one left, **Double click and hold**, is in Lesson 5, and the Scraper's *rows* mode is in Part 8
-and Lesson 8.
+**Coverage:** the steps above use 85 of Masq's 87 browser actions; the sub-flow *Get emailed code* (step 27) adds
+the **Scraper**. The one left, **Double click and hold**, is in Lesson 5, and the Scraper's *rows* mode is in Part 8
+and Lesson 8. The 12 phone actions are in Part 7.15.
 
 ---
 
 ## Part 10. Action reference
 
-All 87 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
+All 99 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
 only after another setting has that value. Settings marked *Seconds or a range* take `2` or `2-5` (a random time
 in the range). Every text setting can hold `{{ }}` expressions (Part 11). Every step also has **Timing, errors
 and notes** (Part 7.4).
@@ -2000,6 +2091,150 @@ The step's time limit does not apply (it runs as long as it needs).
 | Save into variable | Variable name | yes | e.g. `code` | What to do is Pull out one value into a variable |  |
 | If it isn't found | One choice |  | **The step fails**, Leave the variable empty and go on | What to do is Pull out one value into a variable |  |
 
+### Phone (11)
+
+Every phone step works when the flow runs on a phone (Part 7.15). In a profile's browser it fails with *This is a
+phone step: it works when the flow runs on a phone*.
+
+#### Tap
+
+A finger tap, as a person makes it.
+
+**Example:** Tap; Tap on: Something showing a text; Text: `Log in`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Tap on | One choice |  | **Something showing a text**, A place on the screen |  |  |
+| Text | Text | yes | e.g. `Log in` | Tap on: Something showing a text | A button's or a link's words, its description, or its id. Whole matches come first, case aside. The step waits for it to show, up to its time limit. |
+| Which one, if several | Number |  | e.g. `1` | Tap on: Something showing a text |  |
+| Across | Number | yes |  | Tap on: A place on the screen | In the phone's own screen units: pixels on Android, points on an iPhone. |
+| Down | Number | yes |  | Tap on: A place on the screen |  |
+| Long press | On/off |  |  |  |  |
+| Hold for (seconds) | Number |  | e.g. `1` | Long press: on |  |
+
+#### Swipe
+
+Scrolls a feed or a page, or drags.
+
+**Example:** Swipe; Finger moves: Up; How far: `60`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Finger moves | One choice |  | **Up (shows what is further down)**, Down (shows what is above), Left, Right, Between two places |  |  |
+| How far (% of the screen) | Number |  | e.g. `60` | Finger moves: Up, Down, Left or Right |  |
+| From across, From down, To across, To down | Number | yes |  | Finger moves: Between two places |  |
+| Taking (seconds) | Number |  | e.g. `0.4` |  |  |
+
+#### Type on the phone
+
+Types with the phone's keyboard, at a person's pace.
+
+**Example:** Type on the phone; Text: `{{ email }}`; Tap this first: `Email`; Press Enter after: on
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Text | Text | yes |  |  |  |
+| Tap this first (optional) | Text |  | e.g. `Email` |  | The field's text or hint. Empty: types into the field that has the cursor. |
+| Clear the field first | On/off |  |  |  |  |
+| Press Enter after | On/off |  |  |  |  |
+
+#### Phone button
+
+Android's own buttons.
+
+**Example:** Phone button; Button: Back; Times: `2`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Button | One choice |  | **Back**, Home, Recent apps, Open notifications, Open quick settings, Enter, Delete (backspace), Tab |  |  |
+| Times | Number |  | e.g. `1` |  |  |
+
+#### Phone app
+
+Install, open and close apps. An iPhone can only install and uninstall: tap its icon to open it.
+
+**Example:** Phone app; Do: Open it; App: `com.instagram.android`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Do | One choice |  | **Open it**, Close it, Close it and clear its data, Install it, Uninstall it |  |  |
+| App | Text | yes | e.g. `com.instagram.android` |  | The package name on Android. To install on an iPhone: its bundle ID or App Store number. Clearing data signs you out of the app. |
+
+The step's time limit does not apply (an install can take minutes).
+
+#### Open a link on the phone
+
+A web address opens in the browser, an app link in its app.
+
+**Example:** Open a link on the phone; Link: `https://example.com`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Link | Text | yes | e.g. `https://example.com or myapp://page` |  |  |
+| In this app (optional, Android) | Text |  | e.g. `com.android.chrome` |  |  |
+
+#### Wait for text on the phone
+
+The screen is read about once a second; the step's time limit ends the wait.
+
+**Example:** Wait for text on the phone; Text: `Welcome`; Until it: Shows
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Text | Text | yes |  |  |  |
+| Until it | One choice |  | **Shows**, Is gone |  |  |
+
+#### Read the phone
+
+Text comes one piece per line, in reading order.
+
+**Example:** Read the phone; Read: All the text on the screen; Save into variable: `screen`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Read | One choice |  | **All the text on the screen**, Which app is in front, The clipboard |  |  |
+| Save into variable | Variable name | yes |  |  |  |
+
+#### Copy to the phone's clipboard
+
+Then paste it with a long press, as a person would.
+
+**Example:** Copy to the phone's clipboard; Text: `{{ caption }}`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Text | Text | yes |  |  |  |
+
+#### Phone screenshot
+
+A PNG of the whole screen.
+
+**Example:** Phone screenshot; Save as: `~/shots/{{ profile.name }}.png`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Save as (optional) | File or folder |  |  |  |  |
+| Save the file's path into | Variable name |  |  |  |  |
+
+#### Ask the phone's AI
+
+Mobilerun's AI agent does the job on the phone, looking at the screen as a person would. It is billed by
+Mobilerun in AI credits, and is slower and less exact than steps.
+
+**Example:** Ask the phone's AI; What to do: `Open the Play Store and read the rating of WhatsApp`; Answer with
+these fields: `rating`; Save the answer into: `answer`. Then `{{ answer.rating }}`.
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| What to do | Text | yes | e.g. `Open Instagram, search home cooking and like 3 posts` |  |  |
+| Answer with these fields (optional) | Text |  | e.g. `name, price` |  | Comma separated. Then the answer is an object with them, read with dots: `{{ answer.price }}`. Empty: the AI's own words. |
+| Save the answer into | Variable name |  |  |  |  |
+| Give it up to (seconds) | Number |  | e.g. `600` |  |  |
+| At most this many steps | Number |  | e.g. `100` |  |  |
+| AI model (optional) | Text |  | e.g. `mobilerun/mobile-agent-fast` |  |  |
+
+The step's time limit does not apply: **Give it up to** does.
+
 ### Variables and data (9)
 
 #### Set variable
@@ -2223,7 +2458,7 @@ Writes a key into the site's local storage.
 | Key | Text | yes |  |  |  |
 | Value | Text |  |  |  |  |
 
-### Conditions and loops (12)
+### Conditions and loops (13)
 
 #### If
 
@@ -2246,6 +2481,20 @@ Block with branches: Then, Else.
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
 | Picture | Picture | yes |  |  | Looked for once, in what the window shows when the step is reached. |
+| Run Then when it | One choice |  | **Shows**, Isn't showing |  |  |
+
+#### If the phone shows
+
+Runs the steps in Then when the phone's screen shows a text (or doesn't). The screen is read once, when the step
+is reached. Works when the flow runs on a phone.
+
+Block with branches: Then, Else.
+
+**Example:** If the phone shows; Text: `Allow`; Run Then when it: Shows → Then: Tap `Allow`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Text | Text | yes |  |  |  |
 | Run Then when it | One choice |  | **Shows**, Isn't showing |  |  |
 
 #### Switch

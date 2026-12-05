@@ -10,8 +10,8 @@ import {
 import { errorText, isoString, parseDate, parseTable, plural, ruleText, timeAgo, weekdayNames, whenText } from "../kit/format";
 import { textOf, type JSONValue } from "../kit/json";
 import {
-  engineHasCDP, engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, type ItemStatus, type Profile, type Run, type RunSummary,
-  type Schedule,
+  engineHasCDP, engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, type ItemStatus,
+  type Phone, type Profile, type Run, type RunSummary, type Schedule,
 } from "../kit/models";
 import { flowIsScraper, scrapeSummary } from "../kit/scraper";
 import type { Flow, FlowVar } from "../kit/flowTree";
@@ -116,31 +116,61 @@ function storedIds(key: string): string[] {
 
 // MARK: Starting a run or a recording
 
-/** Chooses the profiles a flow runs in. */
+/** What the phone list shows on the right of a phone: its kind, and its state when it isn't simply on. */
+const phoneDetail = (p: Phone) => {
+  const kind = phoneCanStop(p) ? "Android" : "iPhone";
+  return p.state === "ready" ? kind : `${kind}, ${phoneStateLabel(p.state).toLowerCase()}`;
+};
+
+/** Chooses the profiles a flow runs in, and the Mobilerun phones, when there are any. */
 export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; stepMode: boolean }) {
   useStore();
   const app = useApp();
+  const phones = app.phones;
   const memory = `masq.flow.profiles.${flow.id}`;
+  const phoneMemory = `masq.flow.phones.${flow.id}`;
   const [ids, setIds] = useState<string[]>(() => {
     const known = new Set(app.profiles.map((p) => p.id));
     const got = storedIds(memory).filter((id) => known.has(id));
     return stepMode && got.length > 1 ? [got[0]] : got;
   });
+  // Phones chosen last time, kept until the list is read (then only those still there count).
+  const [phoneIds, setPhoneIds] = useState<string[]>(() => (stepMode && ids.length > 0 ? [] : storedIds(phoneMemory).slice(0, stepMode ? 1 : undefined)));
   const [limit, setLimit] = useState(3);
   const [keepOpen, setKeepOpen] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (!phones.loaded) void phones.load();
+  }, [phones]);
+  const phoneList = phones.phones;
+  const usablePhones = phoneIds.filter((id) => {
+    const p = phoneList.find((x) => x.id === id);
+    return p !== undefined && phoneCantRun(p) === null;
+  });
+  const total = ids.length + usablePhones.length;
   const dismiss = () => {
     app.flows.sheet = undefined;
+  };
+
+  // Stepping goes through one browser or phone: choosing one in either list clears the other.
+  const chooseProfiles = (next: string[]) => {
+    setIds(next);
+    if (stepMode && next.length > 0) setPhoneIds([]);
+  };
+  const choosePhones = (next: string[]) => {
+    setPhoneIds(next);
+    if (stepMode && next.length > 0) setIds([]);
   };
 
   const start = () => {
     setBusy(true);
     setError(undefined);
     localStorage.setItem(memory, JSON.stringify(ids));
+    if (phones.loaded && phones.error === undefined) localStorage.setItem(phoneMemory, JSON.stringify(usablePhones));
     void (async () => {
       try {
-        await app.flows.startRun(flow, ids, { concurrency: limit, keepOpen: ids.length <= 1 && keepOpen, from, stepMode });
+        await app.flows.startRun(flow, ids, { concurrency: limit, keepOpen: total <= 1 && keepOpen, from, stepMode, phones: usablePhones });
         dismiss();
       } catch (e) {
         setError(errorText(e));
@@ -150,6 +180,8 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
   };
 
   const name = flow.name;
+  const onlyPhones = ids.length === 0 && usablePhones.length > 0;
+  const iPhones = usablePhones.filter((id) => phoneList.some((p) => p.id === id && !phoneCanStop(p))).length;
   return (
     <SheetLayout
       title={stepMode ? `Step through “${name}”` : from !== undefined ? `Run “${name}” from the chosen step` : `Run “${name}”`}
@@ -167,17 +199,45 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
           <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
             Cancel
           </Button>
-          <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || ids.length === 0}>
-            {busy ? "Starting…" : ids.length > 1 ? `Run in ${ids.length} Profiles` : "Run"}
+          <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || total === 0}>
+            {busy ? "Starting…" : total <= 1 ? "Run" : usablePhones.length === 0 ? `Run in ${total} Profiles` : ids.length === 0 ? `Run on ${total} Phones` : `Run in ${ids.length} ${ids.length === 1 ? "Profile" : "Profiles"} and ${usablePhones.length} ${usablePhones.length === 1 ? "Phone" : "Phones"}`}
           </Button>
         </>
       }
     >
-      <ProfilePicker profiles={app.profiles} chosen={ids} onChange={setIds} single={stepMode} isRunning={isRunningIn(app)} engineShort={shortOf} />
-      {ids.length > 1 ? (
+      <ProfilePicker profiles={app.profiles} chosen={ids} onChange={chooseProfiles} single={stepMode} isRunning={isRunningIn(app)} engineShort={shortOf} />
+      {phoneList.length > 0 && (
+        <>
+          <ProfilePicker
+            profiles={phoneList.map((p) => ({ ...p, name: p.name || "Unnamed phone", tags: [] }))}
+            chosen={phoneIds}
+            onChange={choosePhones}
+            single={stepMode}
+            noun={["Phone", "Phones"]}
+            fit
+            unavailable={(p) => phoneCantRun(p)}
+            engineShort={phoneDetail}
+          />
+          {usablePhones.length > 0 && (
+            <InlineNotice
+              tone="info"
+              text={
+                "Phone steps tap and type on the phone. Browser steps use the phone's Chrome, on Android phones only." +
+                (iPhones > 0 ? " An iPhone runs only phone steps." : "") +
+                " A stopped phone is started for the run."
+              }
+            />
+          )}
+        </>
+      )}
+      {total > 1 ? (
         <Row label={<Explained title="At the same time" hint="The rest wait their turn. Fewer at once is gentler on this computer and looks less alike." />}>
           <NumberField label="At the same time" value={limit} onChange={setLimit} min={1} max={20} width={64} />
         </Row>
+      ) : onlyPhones ? (
+        <Switch checked={keepOpen} onChange={setKeepOpen}>
+          <Explained title="Leave the phone on afterwards" hint="So you can look at where it ended up. A phone that was already on stays on. An iPhone is never stopped: Mobilerun can't." />
+        </Switch>
       ) : (
         <Switch checked={keepOpen} onChange={setKeepOpen}>
           <Explained title="Leave the browser open afterwards" hint="So you can look at where it ended up. A browser that was already open always stays open." />

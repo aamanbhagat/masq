@@ -268,8 +268,9 @@ impl Supervisor {
         self.procs.lock().unwrap().get(id).map(|p| p.info.clone()).unwrap_or_else(|| StatusInfo::stopped(id, None))
     }
 
+    /// The profiles' browsers (a phone's flow runner isn't one).
     pub fn statuses(&self) -> Vec<StatusInfo> {
-        self.procs.lock().unwrap().values().map(|p| p.info.clone()).collect()
+        self.procs.lock().unwrap().iter().filter(|(id, _)| !is_phone(id)).map(|(_, p)| p.info.clone()).collect()
     }
 
     pub fn is_active(&self, id: &str) -> bool {
@@ -302,18 +303,9 @@ impl Supervisor {
 
     /// Launches the profile and waits until the browser is up.
     pub async fn start(&self, profile: &Profile, settings: &Settings, lease: Option<Lease>, state_dir: PathBuf, cdp: bool, purpose: Purpose) -> Result<StatusInfo> {
-        let id = profile.id.clone();
-        if let Some(info) = self.open_or_busy(&id)? {
+        if let Some(info) = self.open_or_busy(&profile.id)? {
             return Ok(info);
         }
-
-        let mut child = runner_command(settings, &self.engines_dir, &["launch"])?
-            .stderr(log_file(&state_dir))
-            .spawn()
-            .context("Could not start the browser runner (is Python with cloakbrowser installed?)")?;
-        let mut child_stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-
         let config = json!({
             "profile": profile,
             "settings": settings_payload(settings, lease.as_ref().map(|l| l.key()), profile.fields.engine == crate::profiles::ENGINE_CLEARCOTE),
@@ -323,6 +315,28 @@ impl Supervisor {
             "automation": purpose == Purpose::Flow,
             "engines_dir": self.engines_dir,
         });
+        self.spawn(&profile.id, "launch", config, settings, lease, state_dir).await
+    }
+
+    /// A runner for flows on a phone (Mobilerun): no browser of its own; `id` is the phone's run id, "phone:<id>".
+    /// `config` carries the phone and the Mobilerun key (runner.py `run_phone`).
+    pub async fn start_phone(&self, id: &str, settings: &Settings, config: Value, state_dir: PathBuf) -> Result<StatusInfo> {
+        if let Some(info) = self.open_or_busy(id)? {
+            return Ok(info);
+        }
+        self.spawn(id, "phone", config, settings, None, state_dir).await
+    }
+
+    /// Starts `runner <mode>` with `config` and waits until it says it is ready.
+    async fn spawn(&self, id: &str, mode: &str, config: Value, settings: &Settings, lease: Option<Lease>, state_dir: PathBuf) -> Result<StatusInfo> {
+        let id = id.to_string();
+        let mut child = runner_command(settings, &self.engines_dir, &[mode])?
+            .stderr(log_file(&state_dir))
+            .spawn()
+            .context("Could not start the browser runner (is Python with cloakbrowser installed?)")?;
+        let mut child_stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
         stdin_tx.send(config.to_string()).ok();
         tokio::spawn(async move {
@@ -550,9 +564,10 @@ impl Supervisor {
         }
     }
 
-    /// Stop All: every open browser, with the patience any stop has.
+    /// Stop All: every open browser, with the patience any stop has. A flow running on a phone goes on.
     pub async fn stop_all(&self) {
-        self.stop_many(&self.running_ids()).await;
+        let ids: Vec<String> = self.running_ids().into_iter().filter(|id| !is_phone(id)).collect();
+        self.stop_many(&ids).await;
     }
 
     /// At quit. The app's shell ends the core some seconds after closing its input (`QUIT_PATIENCE` there, which is
@@ -589,6 +604,11 @@ impl Supervisor {
             Err(_) => bail!("Runner did not reply in time"),
         }
     }
+}
+
+/// A phone's run id ("phone:<Mobilerun id>"), which stands where a profile id does in runs and runners.
+pub fn is_phone(id: &str) -> bool {
+    id.starts_with("phone:")
 }
 
 /// Runs `runner.py oneshot <cmd>` and returns its `data`.

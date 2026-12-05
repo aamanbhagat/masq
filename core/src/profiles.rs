@@ -178,6 +178,11 @@ pub struct Profile {
     pub created_at: String,
     pub updated_at: String,
     pub last_launched_at: Option<String>,
+    /// When a flow or a warm-up last started in this profile, and its name ("Warm-up" for a warm-up session).
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub last_run_name: Option<String>,
     #[serde(flatten)]
     pub fields: ProfileFields,
 }
@@ -192,11 +197,13 @@ fn row_to_profile(r: &rusqlite::Row) -> rusqlite::Result<Profile> {
         created_at: r.get(3)?,
         updated_at: r.get(4)?,
         last_launched_at: r.get(5)?,
+        last_run_at: r.get(6)?,
+        last_run_name: r.get(7)?,
         fields,
     })
 }
 
-const SELECT: &str = "SELECT id, data, user_data_dir, created_at, updated_at, last_launched_at FROM profiles";
+const SELECT: &str = "SELECT id, data, user_data_dir, created_at, updated_at, last_launched_at, last_run_at, last_run_name FROM profiles";
 
 pub fn list(conn: &Connection) -> Result<Vec<Profile>> {
     let mut stmt = conn.prepare(&format!("{SELECT} ORDER BY created_at, id"))?;
@@ -273,6 +280,12 @@ pub fn delete(conn: &Connection, id: &str) -> Result<()> {
 
 pub fn mark_launched(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("UPDATE profiles SET last_launched_at = ?2 WHERE id = ?1", params![id, now()])?;
+    Ok(())
+}
+
+/// `name`: the flow's name, or "Warm-up".
+pub fn mark_run(conn: &Connection, id: &str, name: &str) -> Result<()> {
+    conn.execute("UPDATE profiles SET last_run_at = ?2, last_run_name = ?3 WHERE id = ?1", params![id, now(), name])?;
     Ok(())
 }
 
@@ -464,6 +477,8 @@ pub struct Settings {
     pub api_token: String,
     /// Values every flow can read as `globals.name`.
     pub global_vars: std::collections::BTreeMap<String, String>,
+    /// The person's own Mobilerun API key (`dr_sk_…`), for cloud phones. Empty: no phones.
+    pub mobilerun_key: String,
 }
 
 impl Default for Settings {
@@ -479,6 +494,7 @@ impl Default for Settings {
             api_port: 35100,
             api_token: new_token(),
             global_vars: Default::default(),
+            mobilerun_key: String::new(),
         }
     }
 }
@@ -580,6 +596,22 @@ mod tests {
         assert_eq!((now.group_id.as_deref(), now.proxy.as_str()), (Some(g.id.as_str()), "1.2.3.4:8000:user:secret"));
         assert_ne!(now.fingerprint_seed, old.fields.fingerprint_seed);
         assert!(update(&conn, &p.id, now).is_err(), "editing it still says what is wrong");
+    }
+
+    #[test]
+    fn the_last_run_is_kept_per_profile_and_a_clone_starts_without_one() {
+        let conn = crate::db::memory();
+        let p = create(&conn, &paths(), ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+        assert_eq!((p.last_run_at.as_deref(), p.last_run_name.as_deref()), (None, None));
+        mark_run(&conn, &p.id, "Check orders").unwrap();
+        mark_run(&conn, &p.id, "Warm-up").unwrap();
+        let got = get(&conn, &p.id).unwrap();
+        assert_eq!(got.last_run_name.as_deref(), Some("Warm-up"), "the latest one wins");
+        assert!(got.last_run_at.is_some() && got.last_launched_at.is_none(), "a run is not a launch");
+        let wire = serde_json::to_value(&got).unwrap();
+        assert_eq!(wire["last_run_name"], "Warm-up", "the app reads it at the top level");
+        let copy = clone(&conn, &paths(), &p.id).unwrap();
+        assert_eq!((copy.last_run_at, copy.last_run_name), (None, None));
     }
 
     #[test]

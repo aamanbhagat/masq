@@ -1,0 +1,142 @@
+/* Phones: the list's own columns (the table itself is ProfileList.css's), and a phone's page: its live screen on
+   the left, what apps see on the right (the summary's blocks are ProfileEditor.css's). */
+
+.ph-header > div,
+.ph-row > div {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.ph-row {
+  cursor: default;
+}
+.ph-header > .ph-tickcell,
+.ph-row > .ph-tickcell {
+  width: 46px;
+  justify-content: center;
+}
+.ph-col-name {
+  flex: 1 1 0 !important;
+  gap: 12px;
+  padding-left: 0;
+  padding-right: 12px;
+  overflow: hidden;
+}
+.ph-col-state {
+  width: 150px;
+}
+.ph-col-made {
+  width: 130px;
+  font-size: 12px;
+  color: var(--text2);
+}
+.ph-col-actions {
+  width: 160px;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-right: 14px;
+}
+.ph-glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.ph-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ph-name {
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ph-sub {
+  font-size: 11.5px;
+  color: var(--text2);
+}
+.ph-busy {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  color: var(--text2);
+}
+.ph-notice {
+  margin: 0 24px 12px;
+}
+.ph-cost {
+  margin: 14px 24px 24px;
+  font-size: var(--font-callout);
+  color: var(--text2);
+  max-width: 640px;
+}
+
+.ph-page {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  gap: 28px;
+  padding: 8px 24px 24px;
+}
+.ph-screen {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+/* The live screen fills its box, so the box has a phone's shape (the screen and the Back / Home / Recent row under
+   it) inside whatever room the window gives. */
+.ph-device {
+  height: 100%;
+  max-height: 880px;
+  aspect-ratio: 1 / 2.05;
+  max-width: 100%;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+.ph-waiting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 100%;
+  max-height: 860px;
+  aspect-ratio: 9 / 20;
+  border-radius: 28px;
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: var(--font-callout);
+  color: var(--text2);
+}
+.ph-summary {
+  flex: none;
+  width: 280px;
+  overflow: auto;
+  padding-top: 8px;
+}
+.ph-summary .ph-cost {
+  margin: 0;
+}
+.ph-fact-value {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ph-id {
+  font-size: 12px;
+  color: var(--text2);
+}

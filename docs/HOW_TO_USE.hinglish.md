@@ -34,7 +34,7 @@ wahi dikhte hain.
 - [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation)
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, beginner se advanced tak](#part-9-lessons-beginner-se-advanced-tak)
-- [Part 10. Action reference: saare 87 actions aur har setting](#part-10-action-reference)
+- [Part 10. Action reference: saare 99 actions aur har setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions aur built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
@@ -93,7 +93,18 @@ verify karta hai, aur pichhla build bhi rakhta hai.
 11. **Settings.** Licenses, browsers aur automation API (Part 6).
 12. **Appearance.** Click karke light, dark, ya system ke hisaab se badlo.
 
-Column title (**Name**, **Last launched**) par click karo to us hisaab se sort hota hai; dobara click = ulta.
+**Network** (Proxies) ke neeche sidebar mein **Mobile → Phones** hai: Android cloud phones (2.7).
+
+Column title (**Name**, **Last launched**, **Last run**) par click karo to us hisaab se sort hota hai; dobara click = ulta.
+**Last run** batata hai profile mein aakhri baar flow ya warm-up kab shuru hua, neeche uska naam. Iss par (ya **Last
+launched** par) sort karke woh profiles dhoondo jo kaafi samay se use nahi hue. (Dono time columns tab dikhte hain jab
+window kaafi chaudi ho; profile ke apne page par dono hamesha dikhte hain.)
+
+**Arrange** (**Stop All** ke paas, jab do ya zyada profiles khule hon) khule browser windows ko us screen par
+sajaata hai jis par Masq hai: **Grid**, **Side by Side** ya **Cascade**. Sync mein main window pehle aata hai. Koi window
+uske profile ki screen se bada nahi banta. Yeh windows jahan hain wahin rehte hain: AliasMode Firefox (bahar se hil
+nahi sakta), aur jo profile flow, recording ya warm-up mein busy hai (hilaane se uska agla click galat jagah ja sakta
+hai). Linux par Wayland ho to system shayad kisi app ko windows rakhne na de.
 
 ---
 
@@ -243,6 +254,49 @@ macOS aur Windows par Chromium-based browsers cookies ko usi computer se lock ka
 computer par restore karo to sign-in pehle jaisa; doosre computer par sirf woh cookies sign-in le jaati hain jo
 **Portable cookies** (Compatibility tab) on hote hue save hui. Backup batata hai kin profiles mein ye off hai. Jin
 sites ko le jaana hai unme sign in karne se *pehle* ise on karo.
+
+### 2.7 Phones: Android cloud phones
+
+Sidebar mein **Phones** (*Mobile* ke neeche) cloud mein Android phones aur iPhones banata aur chalata hai, aapke apne
+[Mobilerun](https://cloud.mobilerun.ai) account par. Har phone ek asli Android system hai, apne phone model, carrier
+aur SIM country ke saath; uski screen Masq mein dikhti hai aur aap use mouse aur keyboard se chalate ho jaise haath
+wala phone. Phones Mobilerun ke paas rehte hain, isliye jis computer par bhi aapki key hai wahan same phones dikhte
+hain.
+
+Pehle cloud.mobilerun.ai par **API Keys** mein ek API key banao aur **Settings → Licenses → Mobilerun key** (6.1)
+mein paste karo, phir **Save Changes**.
+
+1. **New Phone** poochta hai **naam**, **kind** (Android ya iPhone) aur phone internet par kahan se aaye:
+   - ek **country**: Mobilerun phone ko wahan ki home-internet (residential) IP deta hai aur location, time zone,
+     language aur carrier usi hisaab se set karta hai. Is IP ka bill Mobilerun data ke hisaab se leta hai.
+   - ya pool (2.4) se ek **proxy**: phones sirf SOCKS5 proxies lete hain jinme user name aur password ho. Phone ki
+     location, time zone, language aur carrier wahi hote hain jahan proxy bahar nikalta hai.
+   - ya dono nahi: Mobilerun ki Europe wali data-centre IP, New York time aur US English ke saath, jo apps pakad
+     sakte hain.
+
+   **Make Phone** naye phone ka page kholta hai; ek-do minute mein ready hota hai. Phone model aur Android version
+   Mobilerun chunta hai: uski API version choice deti hai par us par tiki nahi, isliye Masq nahi poochta.
+2. **List** mein har phone ka status: *Starting*, *Running*, *Stopped*, ya Mobilerun us ke saath kya kar raha hai.
+   Har row par **Start** aur **Stop**; **Open** (ya row par click) phone dikhata hai.
+3. **Phone ka page** uski live screen dikhata hai. Tap aur swipe ke liye us par click aur drag karo, keyboard se type
+   karo. Bagal mein: **What apps see** (phone model, Android version, screen, carrier, SIM country), **proxy**, kab
+   bana, aur Mobilerun id copy button ke saath.
+4. **Delete…** (**…** mein) phone ko Mobilerun se uske saare apps aur data ke saath hata deta hai. Wapas nahi aata.
+5. **Ek saath kai:** list mein phones tick karo (upar wala box sab tick karta hai; Shift-click rows ki ek line tick
+   karta hai; row par ⌘-click / Ctrl-click bhi tick karta hai). Ek bar aata hai: **Start** band wale start karta
+   hai, **Stop** chalte wale band karta hai, **Delete** ek baar pooch kar sab delete karta hai.
+
+**iPhones:** Mobilerun iPhone ko stop nahi kar sakta. Woh delete karne tak chalta hai, 3 credits ek minute (Android
+phone 1 leta hai), isliye uska Start ya Stop button nahi hota. Uske liye "What apps see" nahi dikhta: Mobilerun
+iPhone ka fingerprint nahi padhta. Aapke Mobilerun account mein iPhones na hon to Make Phone yahi batata hai.
+
+Chalta hua phone aapke Mobilerun plan ke minutes khata hai, aur Masq band hone par bhi chalta rehta hai. Kaam khatam
+ho to Stop karo: stopped phone apne apps aur data rakhta hai aur minutes nahi khata. Minutes khatam ho jaayein to
+Mobilerun phones start nahi karta aur Masq yahi batata hai.
+
+Masq key is computer par rakhta hai aur Mobilerun se khud baat karta hai; phone screen ko sirf ek connection ke
+liye thodi der ka pass milta hai. Flows phones par chal sakte hain (Part 7.15); warm-up aur sync abhi inhe nahi
+chalate.
 
 ---
 
@@ -523,6 +577,8 @@ dohraata hai: clicks, typing, scrolling, tabs aur addresses. Kai profiles mein e
 4. **Stop Sync.** Mirroring rokta hai; har browser khula rehta hai.
 5. Sab na khul paaye to notice (yahan saari license keys use mein thi).
 
+Saare synced windows ek saath dekhne ke liye list ke upar **Arrange → Grid** use karo (Part 1.3).
+
 Ek hi site par ek hi pal mein ek jaise actions se site profiles ko aapas mein jod sakti hai, isliye sync woh kaam
 ke liye use karo jahan isse fark nahi padta.
 
@@ -547,6 +603,9 @@ Settings main window ka ek page hai (sidebar, neeche). Baaki sab ki tarah ye bhi
 8. **Save Changes.** Nayi key save hone ke baad Masq woh browser download karta hai agar pehle se nahi hai.
 
 AliasMode profiles ko koi key nahi chahiye.
+
+**Mobilerun key** (browser keys ke neeche) Phones (2.7) ke liye hai: cloud.mobilerun.ai se ek key, **Show**
+dabane tak chhupi rehti hai. **⊖** use hatata hai.
 
 ### 6.2 Browsers
 
@@ -878,6 +937,42 @@ Input aur Output mark karo).
 5. **Keep looking for up to** N second, har second dobara padhta hai (aur chaho to har N second reload), us email
    ke liye jo thodi der baad aata hai.
 6. Phir code field mein **Type `{{ otp }}`**.
+
+### 7.15 Phones par flows
+
+Flow profiles ke saath-saath aapke Mobilerun phones (Part 2.7) par bhi chal sakta hai.
+
+1. Flow editor mein palette ke **Phone** group mein phone steps hain: **Tap**, **Swipe**, **Type on the phone**,
+   **Phone button** (Back, Home, Recent apps, Enter…), **Phone app** (install, open, close, clear, uninstall),
+   **Open a link on the phone**, **Wait for text on the phone**, **Read the phone** (uska text, saamne wala app,
+   clipboard), **Copy to the phone's clipboard**, **Phone screenshot** aur **Ask the phone's AI**. **If the phone
+   shows** Conditions and loops mein hai.
+2. **Tap** cheez ko uske words se dhoondhta hai: button ka text, uska description ya id, jaise `Log in`. Poora match
+   pehle aata hai, capital/small se fark nahi padta. Step uske dikhne ka intezaar karta hai (apni time limit tak),
+   isliye pehle wait lagane ki zaroorat kam padti hai. Aap ek jagah par bhi tap kar sakte ho: across aur down, phone
+   ki apni units mein (Android par pixels, iPhone par points).
+3. Flow **Run** karo. Run sheet mein **Profiles** ke neeche **Phones** ki list hai. Phones, profiles ya dono tick
+   karo. Har phone flow apne aap chalata hai.
+4. Stopped Android phone run ke liye start hota hai, aur baad mein phir stop hota hai, jab tak **Leave the phone on
+   afterwards** on na ho (ek phone ke saath). Jo phone pehle se on tha woh on rehta hai. iPhone ek baar stop ho to
+   dobara start nahi hota, isliye stopped iPhone chuna nahi ja sakta.
+
+**Phone par browser steps.** Android phone par normal browser steps (Go to, Click, Type, Read text, Scrape…) phone
+ke apne Chrome mein chalte hain. Masq wahan Mobilerun ke through pahunchta hai, jo zaroorat ho to Chrome start karta
+hai (lagbhag 20 second lag sakte hain). Asli finger tap sirf phone steps dete hain. Browser steps mouse jaisa press
+karte hain, isliye jo sites touch check karti hain wahan **Click** ki jagah **Tap** use karo. iPhone par browser
+control nahi hai: browser steps wala flow iPhone par shuru mein hi fail hota hai, isliye iPhones ko sirf phone steps
+wale flows do.
+
+**Ask the phone's AI.** Kaam seedhe shabdon mein likho, jaise *Open Instagram, search home cooking and like 3
+posts*. Mobilerun ka AI agent phone par woh kaam karta hai, screen ko insaan ki tarah dekh kar. Jawab ek variable
+mein save hota hai. **Answer with these fields** (`name, price`) bharo to jawab ek object hota hai jo dots se padhte
+ho: `{{ answer.price }}`. AI steps se dheema aur kam exact hai. Mobilerun iske AI credits alag se leta hai, phone ke
+minutes ke upar. **Give it up to** (seconds) aur **At most this many steps** time aur kharcha limit karte hain. Run
+Stop karne par AI bhi ruk jaata hai.
+
+Phone ke paas kya nahi hai: Data tab ki row aur saved logins (yeh profiles ke hain), aur schedules (schedule sirf
+profiles mein chalta hai). Phone par step fail ho to run phone ki screen ka screenshot rakhta hai.
 
 ---
 
@@ -1427,15 +1522,15 @@ jo app mein dikhte hain.
 4. **Schedule**: *On days, at a time*, `07:30`, Mon-Fri, saare profiles, *At the same time:* 3.
 5. Outputs (`checked`, `failed`) **Runs** mein padho, ya API se `GET /v1/runs/<id>`.
 
-**Coverage:** upar ke steps Masq ke 87 mein se 85 actions use karte hain; sub-flow *Get emailed code* (step 27)
-**Scraper** jodta hai. Bacha hua ek, **Double click and hold**, Lesson 5 mein hai, aur Scraper ka *rows* mode
-Part 8 aur Lesson 8 mein.
+**Coverage:** upar ke steps Masq ke 87 browser actions mein se 85 use karte hain; sub-flow *Get emailed code*
+(step 27) **Scraper** jodta hai. Bacha hua ek, **Double click and hold**, Lesson 5 mein hai, aur Scraper ka *rows*
+mode Part 8 aur Lesson 8 mein. 12 phone actions Part 7.15 mein hain.
 
 ---
 
 ## Part 10. Action reference
 
-Saare 87 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
+Saare 99 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
 setting tabhi aati hai jab koi doosri setting woh value rakhe. *Seconds or a range* wali settings `2` ya `2-5`
 leti hain (range mein random time). Har text setting mein `{{ }}` expressions chal sakte hain (Part 11). Har step
 mein **Timing, errors and notes** bhi hota hai (Part 7.4). Field ke naam aur options app jaise English mein hi
@@ -2020,6 +2115,151 @@ Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
 | Save into variable | Variable ka naam | haan | e.g. `code` | What to do = Pull out one value into a variable |
 | If it isn't found | Ek option |  | **The step fails**, Leave the variable empty and go on | What to do = Pull out one value into a variable |
 
+### Phone (11)
+
+Har phone step tab chalta hai jab flow phone par chal raha ho (Part 7.15). Profile ke browser mein woh *This is a
+phone step: it works when the flow runs on a phone* ke saath fail hota hai.
+
+#### Tap
+
+Finger tap, jaise insaan karta hai. Text wali cheez dikhne ka intezaar step ki time limit tak hota hai; poora match
+pehle, capital/small se fark nahi. Across/Down phone ki units mein: Android par pixels, iPhone par points.
+
+**Example:** Tap; Tap on: Something showing a text; Text: `Log in`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Tap on | Ek option |  | **Something showing a text**, A place on the screen |  |
+| Text | Text | haan | jaise `Log in` | Tap on: Something showing a text |
+| Which one, if several | Number |  | jaise `1` | Tap on: Something showing a text |
+| Across | Number | haan |  | Tap on: A place on the screen |
+| Down | Number | haan |  | Tap on: A place on the screen |
+| Long press | On/off |  |  |  |
+| Hold for (seconds) | Number |  | jaise `1` | Long press: on |
+
+#### Swipe
+
+Feed ya page scroll karta hai, ya drag karta hai.
+
+**Example:** Swipe; Finger moves: Up; How far: `60`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Finger moves | Ek option |  | **Up (shows what is further down)**, Down (shows what is above), Left, Right, Between two places |  |
+| How far (% of the screen) | Number |  | jaise `60` | Finger moves: Up, Down, Left ya Right |
+| From across, From down, To across, To down | Number | haan |  | Finger moves: Between two places |
+| Taking (seconds) | Number |  | jaise `0.4` |  |
+
+#### Type on the phone
+
+Phone ke keyboard se, insaan ki speed par type karta hai. *Tap this first* khali ho to jis field mein cursor hai
+usme type hota hai.
+
+**Example:** Type on the phone; Text: `{{ email }}`; Tap this first: `Email`; Press Enter after: on
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Text | Text | haan |  |  |
+| Tap this first (optional) | Text |  | jaise `Email` |  |
+| Clear the field first | On/off |  |  |  |
+| Press Enter after | On/off |  |  |  |
+
+#### Phone button
+
+Android ke apne buttons.
+
+**Example:** Phone button; Button: Back; Times: `2`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Button | Ek option |  | **Back**, Home, Recent apps, Open notifications, Open quick settings, Enter, Delete (backspace), Tab |  |
+| Times | Number |  | jaise `1` |  |
+
+#### Phone app
+
+Apps install, open aur close karta hai. iPhone par sirf install aur uninstall hota hai: kholne ke liye uske icon par
+tap karo. App: Android par package name; iPhone par install ke liye bundle ID ya App Store number. Data clear karne se
+app se sign out ho jaate ho. Step ki time limit lagu nahi hoti (install mein minutes lag sakte hain).
+
+**Example:** Phone app; Do: Open it; App: `com.instagram.android`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Do | Ek option |  | **Open it**, Close it, Close it and clear its data, Install it, Uninstall it |  |
+| App | Text | haan | jaise `com.instagram.android` |  |
+
+#### Open a link on the phone
+
+Web address browser mein khulta hai, app link apne app mein.
+
+**Example:** Open a link on the phone; Link: `https://example.com`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Link | Text | haan | jaise `https://example.com or myapp://page` |  |
+| In this app (optional, Android) | Text |  | jaise `com.android.chrome` |  |
+
+#### Wait for text on the phone
+
+Screen lagbhag har second padhi jaati hai; step ki time limit wait khatam karti hai.
+
+**Example:** Wait for text on the phone; Text: `Welcome`; Until it: Shows
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Text | Text | haan |  |  |
+| Until it | Ek option |  | **Shows**, Is gone |  |
+
+#### Read the phone
+
+Text ek line mein ek piece, padhne ke order mein aata hai.
+
+**Example:** Read the phone; Read: All the text on the screen; Save into variable: `screen`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Read | Ek option |  | **All the text on the screen**, Which app is in front, The clipboard |  |
+| Save into variable | Variable ka naam | haan |  |  |
+
+#### Copy to the phone's clipboard
+
+Phir long press se paste karo, jaise insaan karta hai.
+
+**Example:** Copy to the phone's clipboard; Text: `{{ caption }}`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Text | Text | haan |  |  |
+
+#### Phone screenshot
+
+Poori screen ka PNG.
+
+**Example:** Phone screenshot; Save as: `~/shots/{{ profile.name }}.png`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Save as (optional) | File ya folder |  |  |  |
+| Save the file's path into | Variable ka naam |  |  |  |
+
+#### Ask the phone's AI
+
+Mobilerun ka AI agent phone par kaam karta hai, screen ko insaan ki tarah dekh kar. Mobilerun iske AI credits leta
+hai; yeh steps se dheema aur kam exact hai. *Answer with these fields* (comma se alag) bharo to jawab ek object hota
+hai: `{{ answer.price }}`; khali ho to AI ke apne shabd. Step ki time limit lagu nahi hoti: **Give it up to** hoti hai.
+
+**Example:** Ask the phone's AI; What to do: `Open the Play Store and read the rating of WhatsApp`; Answer with
+these fields: `rating`; Save the answer into: `answer`. Phir `{{ answer.rating }}`.
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| What to do | Text | haan | jaise `Open Instagram, search home cooking and like 3 posts` |  |
+| Answer with these fields (optional) | Text |  | jaise `name, price` |  |
+| Save the answer into | Variable ka naam |  |  |  |
+| Give it up to (seconds) | Number |  | jaise `600` |  |
+| At most this many steps | Number |  | jaise `100` |  |
+| AI model (optional) | Text |  | jaise `mobilerun/mobile-agent-fast` |  |
+
 ### Variables and data (9)
 
 #### Set variable
@@ -2243,7 +2483,7 @@ Site ke local storage mein ek key likhta hai.
 | Key | Text | haan |  |  |
 | Value | Text |  |  |  |
 
-### Conditions and loops (12)
+### Conditions and loops (13)
 
 #### If
 
@@ -2266,6 +2506,20 @@ Branches wala block: Then, Else.
 | Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
 |---|---|---|---|---|
 | Picture | Picture | haan |  |  |
+| Run Then when it | Ek option |  | **Shows**, Isn't showing |  |
+
+#### If the phone shows
+
+Phone ki screen par text dikh raha ho (ya na dikh raha ho) to Then, warna Else. Screen ek hi baar padhi jaati hai,
+jab step aata hai. Tab chalta hai jab flow phone par chal raha ho.
+
+Branches wala block: Then, Else.
+
+**Example:** If the phone shows; Text: `Allow`; Run Then when it: Shows → Then: Tap `Allow`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Text | Text | haan |  |  |
 | Run Then when it | Ek option |  | **Shows**, Isn't showing |  |
 
 #### Switch

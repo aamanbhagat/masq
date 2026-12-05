@@ -35,12 +35,15 @@ class World:
 
     def __init__(self, ctx: Any, profile: dict, state_dir: Path | str | None, *, engine: str, store: dict | None = None,
                  globals_: dict | None = None, downloads: Path | str | None = None, page: Any = None, pace: str = "normal",
-                 persona: handslib.Persona | None = None):
+                 persona: handslib.Persona | None = None, phone: Any = None):
         self.ctx, self.profile, self.engine = ctx, profile, engine
+        # A run on a phone (phone.Phone): its phone steps go to Mobilerun. `ctx` is the phone's Chrome, or None when
+        # the flow has no browser steps (or the phone is an iPhone, which has none to reach).
+        self.phone = phone
         self.persona = persona or handslib.load_persona(state_dir, int(profile.get("fingerprint_seed") or 0))
         self.rng = random.Random()
         self.kits: dict[Any, tuple[handslib.Hands, domlib.Dom]] = {}
-        self.page = page
+        self._page = page
         self.run_stopping: Callable[[], bool] = lambda: False    # the run's Stop: long typing ends early
         self.leaves_bot_checks = False               # warm-up: no one is there to deal with a bot check, so the site is left
         self.store, self.store_changed = dict(store or {}), False
@@ -56,8 +59,21 @@ class World:
         self.owned: list[Any] = []                   # tabs this run opened
         self.listeners: list[tuple[Any, str, Any]] = []
 
+    @property
+    def page(self) -> Any:
+        if self.ctx is None:
+            raise FlowError("failed", "This step needs a browser, and this run has none: on an iPhone, use phone steps (Tap, Type, Wait for text) instead."
+                            if self.phone is not None and self.phone.ios else "This step needs a browser, and this run has none.")
+        return self._page
+
+    @page.setter
+    def page(self, value: Any) -> None:
+        self._page = value
+
     # ---- tabs ----
     async def start(self) -> None:
+        if self.ctx is None:            # a phone run without browser steps
+            return
         if self.page is None or self.page.is_closed():
             live = [p for p in self.ctx.pages if not p.is_closed()]
             self.page = live[-1] if live else await self.ctx.new_page()
@@ -68,7 +84,7 @@ class World:
     def stop(self) -> None:
         """The run is over: stop listening, so a later run in this browser handles its own dialogs and downloads, and
         let go of each tab's CDP session (with it goes the script it put in every new document)."""
-        for source, event, fn in [(self.ctx, "page", self._on_page), *self.listeners]:
+        for source, event, fn in [*([(self.ctx, "page", self._on_page)] if self.ctx is not None else []), *self.listeners]:
             try:
                 source.remove_listener(event, fn)
             except Exception:
@@ -1423,7 +1439,7 @@ HANDLERS: dict[str, Handler] = {name[3:]: fn for name, fn in list(globals().item
 
 
 async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine: str, msg: dict, emit: Any, *,
-                   persona: handslib.Persona | None = None, page: Any = None) -> tuple[Run, World]:
+                   persona: handslib.Persona | None = None, page: Any = None, phone: Any = None) -> tuple[Run, World]:
     """Builds the run for a `flow_run` command. The caller awaits `run.run()` and keeps `run` for flow_ctl."""
     from flow import CORE
     from logins import Logins
@@ -1437,13 +1453,15 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
              "globals": msg.get("globals") or {},
              "logins": (logins := Logins(msg.get("logins"), msg.get("logins_error")))}
     world = World(ctx, profile, state_dir, engine=engine, store=msg.get("store"), globals_=msg.get("globals"),
-                  downloads=msg.get("downloads"), pace=(flow.get("settings") or {}).get("pace") or "normal", persona=persona, page=page)
+                  downloads=msg.get("downloads"), pace=(flow.get("settings") or {}).get("pace") or "normal", persona=persona, page=page,
+                  phone=phone)
     await world.start()
     values = {d["name"]: d.get("default") for d in flow.get("vars") or [] if d.get("name")}
     values.update(msg.get("vars") or {})
     secrets = [to_text(values.get(d["name"])) for d in flow.get("vars") or [] if d.get("type") == "secret" and values.get(d.get("name"))]
     secrets += logins.secrets()
-    run = Run(flow, handlers={**CORE, **HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
+    import phone as phonelib
+    run = Run(flow, handlers={**CORE, **HANDLERS, **phonelib.HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
               step_mode=msg.get("mode") == "step", from_step=msg.get("from_step"), world=world)
     world.run_stopping = lambda: run.stop_requested
     logins.keep_secret = run.keep_secret

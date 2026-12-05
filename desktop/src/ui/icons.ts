@@ -10,6 +10,9 @@
 import type { LucideIcon } from "lucide-react";
 import {
   AppWindowX,
+  Columns3,
+  Smartphone,
+  SquareStack,
   ArrowRight,
   Braces,
   Bug,
@@ -201,7 +204,10 @@ export const icons: Record<string, IconEntry> = {
   "slider.horizontal.3": e(SlidersHorizontal),
   "square.and.arrow.down": e(Download),
   "square.and.arrow.up": e(Share),
+  "rectangle.split.3x1": e(Columns3),
+  iphone: e(Smartphone),
   "square.grid.2x2": e(LayoutGrid),
+  "square.on.square": e(SquareStack),
   "square.stack.3d.up": e(Layers),
   stop: e(Square),
   "stop.fill": e(Square, "solid"),

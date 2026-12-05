@@ -17,12 +17,13 @@ pub const METHODS: &[&str] = &[
     "list_groups", "save_group", "delete_group", "set_group", "statuses", "start_profiles", "stop_profiles", "stop_all", "clear_data",
     "export_cookies", "import_cookies", "test_proxy", "runtime_info", "browser_updates", "setup", "list_engines", "install_engine", "list_extensions", "add_extension", "update_extension", "remove_extension", "get_preview",
     "get_settings", "save_settings", "regenerate_token", "list_warmups", "warmup_start", "warmup_pause", "warmup_resume", "warmup_stop", "warmup_set_upkeep",
-    "warmup_delete", "warmup_run_now", "sync_state", "sync_start", "sync_stop", "sync_set_follower", "sync_align", "list_flows", "save_flow",
+    "warmup_delete", "warmup_run_now", "sync_state", "sync_start", "sync_stop", "sync_set_follower", "sync_align", "arrange_windows", "list_flows", "save_flow",
     "delete_flow", "check_flow", "flow_inputs", "save_flow_inputs", "run_flow", "control_run", "stop_run", "list_runs", "get_run",
     "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
     "test_element", "scrape_pick", "scrape_preview", "scrape_detect",
     "check_profile", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "check_pool_proxies", "change_proxy_ip",
     "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "restore_backup",
+    "list_phones", "create_phone", "start_phone", "stop_phone", "delete_phone", "phone_stream_token", "phone_details", "phone_countries",
 ];
 
 pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value> {
@@ -141,6 +142,16 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "sync_stop" => json!(core.sync_stop().await),
         "sync_set_follower" => json!(core.sync_follower(&arg::<String>(&p, "id")?, arg(&p, "active")?).await?),
         "sync_align" => json!(core.sync_align().await?),
+        // ----- phones (Mobilerun) -----
+        "list_phones" => json!(core.phones().await?),
+        "create_phone" => json!(core.phone_create(arg(&p, "phone")?).await?),
+        "start_phone" => json!(core.phone_start(&arg::<String>(&p, "id")?).await?),
+        "stop_phone" => json!(core.phone_stop(&arg::<String>(&p, "id")?).await?),
+        "delete_phone" => json!(core.phone_delete(&arg::<String>(&p, "id")?).await?),
+        "phone_stream_token" => json!(core.phone_stream_token(&arg::<String>(&p, "id")?).await?),
+        "phone_details" => json!(core.phone_details(&arg::<String>(&p, "id")?).await?),
+        "phone_countries" => json!(core.phone_countries().await?),
+        "arrange_windows" => json!(core.arrange_windows(arg(&p, "ids")?, arg(&p, "layout")?, arg(&p, "area")?).await?),
         // ----- automations -----
         "list_flows" => json!(core.flows()?),
         "save_flow" => core.save_flow(arg(&p, "flow")?)?,

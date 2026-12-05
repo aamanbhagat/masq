@@ -370,6 +370,8 @@ export function ProfilePicker<P extends PickerProfile>({
   unavailable = () => null,
   isRunning = () => false,
   engineShort,
+  noun = ["Profile", "Profiles"],
+  fit = false,
 }: {
   profiles: P[];
   chosen: string[];
@@ -378,6 +380,10 @@ export function ProfilePicker<P extends PickerProfile>({
   unavailable?: (p: P) => string | null | undefined;
   isRunning?: (id: string) => boolean;
   engineShort: (p: P) => string;
+  /** What a row is, one and many: "Profile", "Profiles" unless given. */
+  noun?: [string, string];
+  /** The list is only as tall as its rows (up to the usual height), for a short list under another. */
+  fit?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
@@ -393,7 +399,7 @@ export function ProfilePicker<P extends PickerProfile>({
   return (
     <div className="m-picker">
       <div className="m-hstack">
-        {profiles.length > 6 ? <SearchField value={query} onChange={setQuery} prompt="Name or tag" width={220} /> : <span style={{ color: "var(--text2)" }} id={listId}>{single ? "Profile" : "Profiles"}</span>}
+        {profiles.length > 6 ? <SearchField value={query} onChange={setQuery} prompt="Name or tag" width={220} /> : <span style={{ color: "var(--text2)" }} id={listId}>{single ? noun[0] : noun[1]}</span>}
         <Spacer />
         {!single && usable.length > 1 && (
           <Button
@@ -409,7 +415,7 @@ export function ProfilePicker<P extends PickerProfile>({
           </Button>
         )}
       </div>
-      <div className="m-picker-list" role={single ? "radiogroup" : "group"} aria-labelledby={profiles.length > 6 ? undefined : listId} aria-label={profiles.length > 6 ? (single ? "Profile" : "Profiles") : undefined}>
+      <div className={cx("m-picker-list", fit && "m-picker-list-fit")} role={single ? "radiogroup" : "group"} aria-labelledby={profiles.length > 6 ? undefined : listId} aria-label={profiles.length > 6 ? (single ? noun[0] : noun[1]) : undefined}>
         {shown.map((p) => {
           const why = unavailable(p);
           const on = chosen.includes(p.id);
@@ -432,7 +438,7 @@ export function ProfilePicker<P extends PickerProfile>({
             </button>
           );
         })}
-        {shown.length === 0 && <div className="m-picker-none">No profiles match.</div>}
+        {shown.length === 0 && <div className="m-picker-none">{`No ${noun[1].toLowerCase()} match.`}</div>}
       </div>
     </div>
   );

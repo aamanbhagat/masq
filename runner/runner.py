@@ -272,6 +272,8 @@ class Session:
         self.closing = False
         self.done = asyncio.Event()
         self._save_handle: asyncio.TimerHandle | None = None
+        # The largest this window may be made (Arrange Windows), from the screen the profile claims.
+        self.window_limit: tuple[int, int] | None = None
 
     def track(self, page: Any) -> None:
         page.on("framenavigated", lambda frame: frame == page.main_frame and self.schedule_save())
@@ -354,6 +356,62 @@ class Session:
         except Exception:
             pass
         self.done.set()
+
+
+class PhoneSession:
+    """A runner for flows on one phone (Mobilerun). No browser of its own: the phone's Chrome is reached only for a
+    flow with browser steps, and let go of again (Chrome stays on the phone) when the runner stops."""
+
+    def __init__(self, phone: Any, profile: dict, state_dir: Path):
+        self.phone, self.profile, self.state_dir = phone, profile, state_dir
+        self.ctx: Any = None
+        self._pw: Any = None
+        self._browser: Any = None
+        self.closing = False
+        self.done = asyncio.Event()
+        self.window_limit = None
+
+    async def browser_for(self, flow: dict, flows: dict) -> None:
+        """Connects to the phone's Chrome if this flow has browser steps and it isn't connected yet. An iPhone has no
+        Chrome to reach: its browser steps fail one by one, saying so."""
+        import phone as phonelib
+        from flow import CORE
+
+        if self.ctx is not None or self.phone.ios or not phonelib.needs_browser(flow, flows, set(CORE)):
+            return
+        self._pw, self._browser, self.ctx = await phonelib.connect_browser(self.phone)
+
+    async def stop(self) -> None:
+        if self.closing:
+            return
+        self.closing = True
+        for close in (lambda: self._browser.close(), lambda: self._pw.stop(), lambda: self.phone.close()):
+            try:
+                await asyncio.wait_for(close(), 10)
+            except Exception:
+                pass
+        self.done.set()
+
+
+async def run_phone(cfg: dict) -> None:
+    """A runner for flows on a phone: `{phone: {id, name, platform}, key, base?, state_dir}`."""
+    import phone as phonelib
+
+    info = cfg.get("phone") or {}
+    pid = str(info.get("id") or "")
+    if not pid or not cfg.get("key"):
+        raise RuntimeError("No phone or Mobilerun key was given.")
+    state_dir = Path(cfg["state_dir"])
+    state_dir.mkdir(parents=True, exist_ok=True)
+    device = phonelib.Phone(pid, str(info.get("platform") or "android"), str(info.get("name") or ""), str(cfg["key"]),
+                            str(cfg.get("base") or phonelib.API_BASE))
+    # What a flow sees as {{ profile }}, and what its browser steps go by: the phone's Chrome is Chromium.
+    profile = {"id": f"phone:{pid}", "name": device.name or "Phone", "engine": "aliasmode-chromium", "tags": [], "notes": "", "proxy": ""}
+    session = PhoneSession(device, profile, state_dir)
+    emit({"event": "ready"})
+    reader = asyncio.ensure_future(read_stdin_lines(session))
+    await session.done.wait()
+    reader.cancel()
 
 
 async def stdin_reader() -> asyncio.StreamReader:
@@ -445,9 +503,12 @@ async def read_stdin_lines(session: Session) -> None:
         import actions
 
         run_id = str(msg.get("run_id") or "")
+        device = getattr(session, "phone", None)
+        if device is not None:
+            await session.browser_for(msg.get("flow") or {}, msg.get("flows") or {})
         # In the tab in front, even on a profile someone has open: a run never opens a tab of its own.
         run, world = await actions.run_flow(session.ctx, session.profile, session.state_dir, engine_of(session.profile), msg,
-                                            lambda e: emit({"event": "flow", "run": run_id, **redact_errors(e)}))
+                                            lambda e: emit({"event": "flow", "run": run_id, **redact_errors(e)}), phone=device)
         flows[run_id] = run
         if run_id in early_stops:
             early_stops.discard(run_id)
@@ -458,8 +519,11 @@ async def read_stdin_lines(session: Session) -> None:
                 try:  # what the page looked like when it failed
                     shots = session.state_dir / "runs"
                     shots.mkdir(parents=True, exist_ok=True)
-                    shot = shots / f"{run_id or 'run'}.png"
-                    await asyncio.wait_for(world.page.screenshot(path=str(shot)), 10)
+                    shot = shots / f"{run_id.replace(':', '-') or 'run'}.png"
+                    if device is not None:           # what the phone's screen showed
+                        shot.write_bytes(await asyncio.wait_for(device.screenshot(), 15))
+                    else:
+                        await asyncio.wait_for(world.page.screenshot(path=str(shot)), 10)
                     result["screenshot"] = str(shot)
                 except Exception:
                     pass
@@ -568,6 +632,10 @@ async def read_stdin_lines(session: Session) -> None:
             job = scrape.preview(session.ctx, engine_of(session.profile), msg.get("scraper") or {}) if cmd == "scrape_preview" else scrape.detect(session.ctx, engine_of(session.profile))
             spawn(reply(rid, job))
             continue
+        if cmd == "window_place":
+            import arrange
+            spawn(reply(rid, arrange.place(session.ctx, msg.get("bounds") or {}, session.window_limit)))
+            continue
         if cmd == "pick_cancel":
             if sync.get("pick"):
                 sync.pop("pick").cancel()
@@ -672,6 +740,10 @@ async def run_launch(cfg: dict) -> None:
     for page in ctx.pages:
         session.track(page)
     await session.open_initial()
+    if engine_of(profile) != "aliasmode-firefox":
+        import arrange
+        opened = await arrange.size_now(ctx) if engine_of(profile) == "clearcote" else None
+        session.window_limit = arrange.limit_for(profile, engine_of(profile), opened)
 
     endpoint = await asyncio.get_event_loop().run_in_executor(None, read_cdp, udd) if cdp else None
     emit({"event": "ready", **(endpoint or {})})
@@ -1017,6 +1089,10 @@ def main() -> int:
             asyncio.run(run_launch(cfg))
             emit({"event": "closed"})
             return 0
+        if mode == "phone":
+            asyncio.run(run_phone(cfg))
+            emit({"event": "closed"})
+            return 0
         if mode == "oneshot":
             cmd = sys.argv[2]
             if cmd == "info":
@@ -1072,7 +1148,9 @@ def main() -> int:
             return 0
         raise ValueError(f"unknown mode {mode}")
     except Exception as e:
-        if mode == "launch":
+        if mode == "phone":
+            emit({"event": "error", "message": redact(str(e))})
+        elif mode == "launch":
             import clearcote_engine
             emit({"event": "error", "message": redact(str(e)), "code": clearcote_engine.error_code(e)})
         else:

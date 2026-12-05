@@ -1188,10 +1188,12 @@ export class FlowModel {
   }
 
   /** Swift `startRun(_:in:concurrency:keepOpen:from:stepMode:)`. Throws what the core said. */
-  async startRun(flow: Flow, ids: string[], opts: { concurrency: number; keepOpen: boolean; from?: string; stepMode: boolean }): Promise<void> {
-    const first = ids[0];
+  async startRun(flow: Flow, ids: string[], opts: { concurrency: number; keepOpen: boolean; from?: string; stepMode: boolean; phones?: string[] }): Promise<void> {
+    const phones = opts.phones ?? [];
+    // A phone stands in a run as "phone:<its Mobilerun id>", where a profile's id would (the core's RunItem).
+    const first = ids[0] ?? (phones[0] !== undefined ? `phone:${phones[0]}` : undefined);
     if (first === undefined) return;
-    const run = await this.api.runFlow(runRequest(flow, ids, opts.concurrency, opts.from, opts.stepMode, opts.keepOpen));
+    const run = await this.api.runFlow(runRequest(flow, ids, opts.concurrency, opts.from, opts.stepMode, opts.keepOpen, phones));
     if (this.selectedID !== flow.id) this.show(flow.id); // started from the list: open it, to watch the run
     this.live = newLive();
     this.watching = { run, profile: first };

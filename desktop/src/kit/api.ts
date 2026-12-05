@@ -7,7 +7,8 @@ import { cloneJSON, isJSONObject, member, asInt, type JSONValue } from "./json.t
 import {
   decodeSchedule, profileFields, type AppSettings, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
   type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
-  type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup,
+  type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
+  type NewPhone, type Phone, type PhoneCountry, type PhoneDetails,
 } from "./models.ts";
 import { decodeScrapeDetected, type ScrapeDetected, type ScrapePicked, type ScrapePreview, type ScraperSpec } from "./scraper.ts";
 
@@ -250,6 +251,37 @@ export class API {
   }
   syncAlign(): Promise<{ id: string; error: string }[]> {
     return this.failures("sync_align", {});
+  }
+  // Phones (Mobilerun)
+  listPhones(): Promise<Phone[]> {
+    return this.get("list_phones");
+  }
+  createPhone(phone: NewPhone): Promise<Phone> {
+    return this.get("create_phone", { phone: { ...phone } });
+  }
+  startPhone(id: string): Promise<void> {
+    return this.run("start_phone", { id });
+  }
+  stopPhone(id: string): Promise<void> {
+    return this.run("stop_phone", { id });
+  }
+  deletePhone(id: string): Promise<void> {
+    return this.run("delete_phone", { id });
+  }
+  /** A token the live view uses to connect to this phone, once. */
+  phoneStreamToken(id: string): Promise<string> {
+    return this.get("phone_stream_token", { id });
+  }
+  phoneDetails(id: string): Promise<PhoneDetails> {
+    return this.get("phone_details", { id });
+  }
+  phoneCountries(): Promise<PhoneCountry[]> {
+    return this.get("phone_countries");
+  }
+
+  /** Lays out the open windows of `ids` (in that order) in `area` of the screen; the ones it couldn't move, and why. */
+  arrangeWindows(ids: string[], layout: WindowLayout, area: ScreenArea): Promise<{ id: string; error: string }[]> {
+    return this.failures("arrange_windows", { ids: wire(ids), layout, area: { ...area } });
   }
 
   // Automations

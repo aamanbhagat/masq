@@ -18,6 +18,7 @@ import { BackupSheet, RestoreSheet } from "./Backup";
 import { CheckSheet } from "./Check";
 import { LoginSheet } from "./Logins";
 import { AddProxiesSheet, ProxiesPage, ProxyLinkSheet } from "./Proxies";
+import { NewPhoneSheet, PhonesArea } from "./Phones";
 import { SettingsView } from "./SettingsView";
 import { BulkCreateSheet, ClearDataSheet, GroupSheet, ProxySheet, SyncSheet } from "./Sheets";
 import { BulkWarmupSheet } from "./Warmup";
@@ -165,6 +166,7 @@ function Page() {
   const model = useApp();
   if (model.settingsInFront) return <SettingsView />;
   if (model.inProxies) return <ProxiesPage />;
+  if (model.inPhones) return <PhonesArea />;
   if (model.inAutomations) return <FlowsArea />;
   const profile = model.selected, fields = model.fields;
   if (profile && fields) return <ProfileEditor key={profile.id} profile={profile} fields={fields} />;
@@ -192,6 +194,8 @@ function SheetRouter() {
       return <ProxySheet key={key} profiles={model.profilesWith(sheet.ids)} />;
     case "addProxies":
       return <AddProxiesSheet key={key} />;
+    case "newPhone":
+      return <NewPhoneSheet key={key} />;
     case "check":
       return <CheckSheet key={key} profile={model.profiles.find((p) => p.id === sheet.id)} />;
     case "proxyLink":
@@ -305,6 +309,9 @@ export function Sidebar() {
 
           <Heading title="Network" />
           {row({ kind: "proxies" }, "Proxies", "network")}
+
+          <Heading title="Mobile" />
+          {row({ kind: "phones" }, "Phones", "iphone")}
         </div>
       </div>
 

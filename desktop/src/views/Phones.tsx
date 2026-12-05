@@ -1,0 +1,592 @@
+// Phones: Android cloud phones on the person's own Mobilerun account. The list, a phone's page with its live screen
+// (Mobilerun's DeviceStream: video, touch and keys over WebRTC), the New Phone sheet and the question before a delete.
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { DeviceStream, type StreamError } from "@mobilerun/react";
+import "@mobilerun/react/styles.css";
+import { useStore } from "../store";
+import { useApp } from "./context";
+import { useDismiss } from "./Sheets";
+import { openSettingsAt } from "./SettingsView";
+import { errorText, plural, proxyLabel, timeAgo } from "../kit/format";
+import { countryFlag, phoneCanStop, phoneIsChanging, phoneProxies, phoneStateLabel, type Phone } from "../kit/models";
+import {
+  Alert,
+  BackButton,
+  Button,
+  CopyButton,
+  Dropdown,
+  EmptyState,
+  Icon,
+  InlineNotice,
+  Input,
+  Menu,
+  Paint,
+  Pill,
+  ProgressView,
+  Row,
+  Sheet,
+  SheetLayout,
+  Spacer,
+  Tick,
+  TopBar,
+  useAppearance,
+} from "../ui";
+import { BarButton, BarRule, commandClick } from "./ProfileList";
+import "./ProfileList.css";
+import "./ProfileEditor.css";
+import "./Sheets.css";
+import "./Phones.css";
+
+/** Where the live view connects when Mobilerun's answer didn't say. */
+const streamUrlOf = (p: Phone) => p.stream_url || `wss://api.mobilerun.ai/v1/devices/${encodeURIComponent(p.id)}/stream`;
+
+const IPHONE_NOTE =
+  "Mobilerun can't stop an iPhone: it runs, using 3 credits a minute (an Android phone uses 1), until you delete it. Delete it when you're done.";
+
+const COST_NOTE =
+  "A running phone uses minutes from your Mobilerun plan, and goes on running when Masq is closed. Stop it when you're done: a stopped phone keeps its apps and data and uses no minutes.";
+
+/** The Phones page, or one phone's. */
+export function PhonesArea() {
+  useStore();
+  const app = useApp();
+  const phones = app.phones;
+  // The list is read again while it shows: soon while a phone is on its way somewhere, now and then otherwise.
+  const changing = phones.phones.some((p) => phoneIsChanging(p.state));
+  useEffect(() => {
+    const t = setInterval(() => void phones.load(), changing ? 4000 : 20000);
+    return () => clearInterval(t);
+  }, [phones, changing]);
+
+  const phone = phones.selected;
+  const deleting = phones.deleting ?? [];
+  return (
+    <>
+      {phone ? <PhonePage key={phone.id} phone={phone} /> : <PhonesPage />}
+      <Alert
+        open={deleting.length > 0}
+        title={deleting.length === 1 ? `Delete “${phones.name(deleting[0])}”?` : `Delete ${deleting.length} phones?`}
+        message={`Mobilerun erases ${deleting.length === 1 ? "the phone with its" : "the phones with their"} apps, accounts and data. This can't be undone.`}
+        buttons={[
+          { label: deleting.length === 1 ? "Delete Phone" : "Delete Phones", role: "destructive", action: () => phones.remove(deleting) },
+          { label: deleting.length === 1 ? "Keep Phone" : "Keep Phones", role: "cancel" },
+        ]}
+        onClose={() => (phones.deleting = undefined)}
+      />
+    </>
+  );
+}
+
+function PhonesPage() {
+  useStore();
+  const app = useApp();
+  const phones = app.phones;
+  const list = phones.phones;
+  const noKey = phones.error?.includes("Add your Mobilerun API key") === true;
+  const ticked = list.filter((p) => phones.selection.has(p.id)).map((p) => p.id);
+  const all = ticked.length === list.length;
+
+  return (
+    <div className="pl-page">
+      <TopBar
+        leading={
+          <>
+            <span className="pl-title">Phones</span>
+            {phones.loaded && phones.error === undefined && (
+              <span className="pl-count" aria-label={plural(list.length, "phone")}>
+                {list.length}
+              </span>
+            )}
+          </>
+        }
+        trailing={
+          <Button kind="primary" icon="plus" onClick={() => (app.sheet = { kind: "newPhone" })} disabled={noKey || !phones.loaded}>
+            New Phone
+          </Button>
+        }
+      />
+      {!phones.loaded ? (
+        <div className="pl-fill pl-center">
+          <ProgressView size={16} label="Loading" />
+        </div>
+      ) : noKey ? (
+        <div className="pl-fill">
+          <EmptyState
+            symbol="iphone"
+            title="Phones need your Mobilerun key"
+            text="Masq makes and runs Android cloud phones on your own Mobilerun account. Make an API key at cloud.mobilerun.ai (API Keys), then paste it in Settings → Licenses."
+          >
+            <Button
+              kind="primary"
+              onClick={() => {
+                openSettingsAt("licenses");
+                app.show({ kind: "settings" });
+              }}
+            >
+              Open Settings
+            </Button>
+          </EmptyState>
+        </div>
+      ) : phones.error !== undefined && list.length === 0 ? (
+        <div className="pl-fill">
+          <EmptyState symbol="exclamationmark.triangle" title="Couldn't read your phones" text={phones.error}>
+            <Button onClick={() => void phones.load()}>Try Again</Button>
+          </EmptyState>
+        </div>
+      ) : list.length === 0 ? (
+        <div className="pl-fill">
+          <EmptyState symbol="iphone" title="No phones yet" text="A phone is an Android cloud phone on your Mobilerun account. Make one, then use it here as you would a phone in your hand.">
+            <Button kind="primary" icon="plus" onClick={() => (app.sheet = { kind: "newPhone" })}>
+              New Phone
+            </Button>
+          </EmptyState>
+        </div>
+      ) : (
+        <div className="pl-scroll">
+          {phones.error !== undefined && (
+            <div className="ph-notice">
+              <InlineNotice tone="caution" text={`The list may be out of date. ${phones.error}`} />
+            </div>
+          )}
+          <div className="pl-table" role="table" aria-label="Phones">
+            <div className="pl-header ph-header" role="row">
+              <button
+                type="button"
+                className="pl-tickcell ph-tickcell"
+                style={{ height: 36 }}
+                title={all ? "Deselect all" : "Select all"}
+                aria-label={all ? "Deselect all" : "Select all"}
+                onClick={() => phones.tickAll()}
+              >
+                <Tick on={all} mixed={ticked.length > 0 && !all} />
+              </button>
+              <div className="ph-col-name" role="columnheader">Name</div>
+              <div className="ph-col-state" role="columnheader">Status</div>
+              <div className="ph-col-made" role="columnheader">Made</div>
+              <div className="ph-col-actions" />
+            </div>
+            {list.map((p, i) => (
+              <PhoneRow key={p.id} phone={p} last={i === list.length - 1} />
+            ))}
+          </div>
+          <div className="ph-cost">{COST_NOTE}</div>
+        </div>
+      )}
+      {ticked.length > 0 && <PhonesBar ids={ticked} />}
+    </div>
+  );
+}
+
+/** The bar that floats over the list while rows are ticked: what to do with all of them. */
+function PhonesBar({ ids }: { ids: string[] }) {
+  useStore();
+  const phones = useApp().phones;
+  const chosen = phones.phones.filter((p) => ids.includes(p.id) && !phones.busy.has(p.id));
+  const stopped = chosen.filter((p) => phoneCanStop(p) && p.state === "stopped").length;
+  const running = chosen.filter((p) => phoneCanStop(p) && p.state === "ready").length;
+  return (
+    <div className="pl-bulkwrap">
+      <div className="pl-bulkshown" role="group" aria-label="Selected phones">
+        <div className="pl-bulkbar">
+          <span className="pl-bulkcount">{ids.length} selected</span>
+          <BarRule />
+          <BarButton iconOnly={false} title="Start" icon="play.fill" help={`Start the stopped ones (${stopped})`} disabled={stopped === 0} onClick={() => phones.start(ids)} />
+          <BarButton iconOnly={false} title="Stop" icon="stop.fill" help={`Stop the running ones (${running})`} disabled={running === 0} onClick={() => phones.stop(ids)} />
+          <BarButton iconOnly={false} title="Delete" icon="trash" help="Delete" destructive onClick={() => (phones.deleting = ids)} />
+          <BarRule />
+          <button type="button" className="pl-barbtn" title="Clear the selection" aria-label="Clear the selection" onClick={() => (phones.selection = new Set())}>
+            <Icon name="xmark" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PhoneRow({ phone, last }: { phone: Phone; last: boolean }) {
+  useStore();
+  const app = useApp();
+  const phones = app.phones;
+  const open = () => (phones.open = phone.id);
+  const ticked = phones.selection.has(phone.id);
+  return (
+    <div
+      className={`pl-row ph-row${ticked ? " pl-row-ticked" : ""}${last ? " pl-row-last" : ""}`}
+      role="row"
+      tabIndex={0}
+      onClick={(e) => (commandClick(e) ? phones.tick(phone.id) : open())}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") open();
+      }}
+    >
+      <button
+        type="button"
+        className="pl-tickcell ph-tickcell"
+        style={{ height: 56 }}
+        aria-label={ticked ? `Deselect ${phone.name || "the phone"}` : `Select ${phone.name || "the phone"}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          phones.tick(phone.id, e.shiftKey);
+        }}
+      >
+        <Tick on={ticked} />
+      </button>
+      <div className="ph-col-name" role="cell">
+        <PhoneGlyph />
+        <div className="ph-lines">
+          <span className="ph-name">{phone.name || "Unnamed phone"}</span>
+          <span className="ph-sub">{phone.platform === "ios" ? "iPhone" : "Android cloud phone"}</span>
+        </div>
+      </div>
+      <div className="ph-col-state" role="cell" title={phone.state_message || undefined}>
+        <PhoneStatePill state={phone.state} />
+      </div>
+      <div className="ph-col-made" role="cell">
+        {timeAgo(phone.created_at) ?? ""}
+      </div>
+      <div className="ph-col-actions" role="cell" onClick={(e) => e.stopPropagation()}>
+        <StartStop phone={phone} small />
+        <Menu
+          className="pl-rowmore"
+          align="end"
+          title="More"
+          aria-label={`More for ${phone.name || "the phone"}`}
+          items={[
+            { label: "Open", icon: "iphone", action: open },
+            { divider: true },
+            { label: "Delete…", icon: "trash", destructive: true, action: () => (phones.deleting = [phone.id]) },
+          ]}
+        >
+          <Icon name="ellipsis" size={13} weight="semibold" />
+        </Menu>
+      </div>
+    </div>
+  );
+}
+
+function PhoneGlyph() {
+  return (
+    <span className="ph-glyph" aria-hidden>
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="6" y="2.5" width="12" height="19" rx="2.5" />
+        <path d="M11 18.5h2" />
+      </svg>
+    </span>
+  );
+}
+
+function PhoneStatePill({ state }: { state: string }) {
+  const label = phoneStateLabel(state);
+  if (state === "ready") return <Pill text={label} color={Paint.good} fill={Paint.goodSoft} dot />;
+  if (phoneIsChanging(state)) return <Pill text={label} color={Paint.warn} fill={Paint.warnSoft} dot />;
+  if (state === "unknown") return <Pill text={label} color={Paint.bad} fill={Paint.badSoft} dot />;
+  return <Pill text={label} />;
+}
+
+/** Start or Stop, by the phone's state; nothing while it is on its way somewhere. */
+function StartStop({ phone, small = false }: { phone: Phone; small?: boolean }) {
+  useStore();
+  const app = useApp();
+  const phones = app.phones;
+  if (phones.busy.has(phone.id) || phoneIsChanging(phone.state)) {
+    return (
+      <span className="ph-busy">
+        <ProgressView size={small ? 12 : 14} label="Working" />
+      </span>
+    );
+  }
+  if (!phoneCanStop(phone)) return null;
+  if (phone.state === "ready") {
+    return (
+      <Button icon="stop.fill" onClick={() => phones.stop([phone.id])} title="Stop the phone: it keeps everything and uses no minutes">
+        Stop
+      </Button>
+    );
+  }
+  if (phone.state === "stopped") {
+    return (
+      <Button kind="tinted" icon="play.fill" onClick={() => phones.start([phone.id])} title="Start the phone: it uses minutes while it runs">
+        Start
+      </Button>
+    );
+  }
+  return null;
+}
+
+/** The app's dark or light look as it is now (the switch, or the system's when it follows it). */
+function useDark(): boolean {
+  const [appearance] = useAppearance();
+  const systemDark = useSyncExternalStore(
+    (l) => {
+      const m = window.matchMedia("(prefers-color-scheme: dark)");
+      m.addEventListener("change", l);
+      return () => m.removeEventListener("change", l);
+    },
+    () => window.matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  return appearance === "dark" || (appearance === "system" && systemDark);
+}
+
+const STREAM_TROUBLE: Record<string, string> = {
+  credentials_unavailable: "Masq couldn't get a pass from Mobilerun to show this phone.",
+  connection_refused: "Mobilerun refused the connection to this phone's screen.",
+  disconnected: "The connection to this phone's screen dropped.",
+  device_unavailable: "The phone isn't available right now.",
+  unknown: "The phone's screen couldn't be shown.",
+};
+
+function PhonePage({ phone }: { phone: Phone }) {
+  useStore();
+  const app = useApp();
+  const phones = app.phones;
+  const dark = useDark();
+  const details = phones.details[phone.id];
+  const ready = phone.state === "ready";
+  // Why the last stream pass couldn't be had: Mobilerun's own reason beats the viewer's short code.
+  const passError = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (ready) void phones.loadDetails(phone.id);
+  }, [phones, phone.id, ready]);
+
+  const tokenProvider = async () => {
+    try {
+      const token = await phones.streamToken(phone.id);
+      passError.current = undefined;
+      return token;
+    } catch (e) {
+      passError.current = errorText(e);
+      throw e;
+    }
+  };
+  const onError = (e: StreamError) => {
+    if (e.final) app.notify(passError.current ?? STREAM_TROUBLE[e.reason] ?? STREAM_TROUBLE.unknown, true);
+  };
+
+  const proxy = details ? (details.proxy_name ? `${details.proxy_name}${details.proxy_connected ? "" : " (not connected)"}` : "Mobilerun's own connection") : undefined;
+
+  return (
+    <div className="pl-page">
+      <TopBar
+        leading={
+          <>
+            <BackButton title="Phones" onClick={() => (phones.open = undefined)} />
+            <span className="pe-title">{phone.name || "Unnamed phone"}</span>
+            <PhoneStatePill state={phone.state} />
+            {phone.state_message && phoneIsChanging(phone.state) && <span className="pe-progress">{phone.state_message}</span>}
+          </>
+        }
+        trailing={
+          <>
+            <StartStop phone={phone} />
+            <Menu
+              className="pe-more"
+              align="end"
+              title="More"
+              aria-label="More"
+              items={[{ label: "Delete…", icon: "trash", destructive: true, action: () => (phones.deleting = [phone.id]) }]}
+            >
+              <Icon name="ellipsis" size={13} weight="semibold" />
+            </Menu>
+          </>
+        }
+      />
+      <div className="ph-page">
+        <div className={`ph-screen${dark ? " dark" : ""}`}>
+          {phone.state === "stopped" || ready ? (
+            <div className="ph-device">
+            <DeviceStream
+              key={phone.state}
+              streamUrl={ready ? streamUrlOf(phone) : undefined}
+              deviceState={phone.state}
+              onResume={async () => phones.start([phone.id])}
+              tokenProvider={tokenProvider}
+              onError={onError}
+              hasControl
+              muted
+              hidePublishControls
+              placeholderLabel="Connecting"
+            />
+            </div>
+          ) : (
+            <div className="ph-waiting">
+              <ProgressView size={18} label={phoneStateLabel(phone.state)} />
+              <span>{phoneIsChanging(phone.state) ? `${phoneStateLabel(phone.state)}…` : phoneStateLabel(phone.state)}</span>
+            </div>
+          )}
+        </div>
+        <aside className="pe-summary ph-summary">
+          {/* Mobilerun reads no fingerprint from an iPhone: it is a real iPhone or Apple's own virtual one. */}
+          {phone.platform !== "ios" && (
+            <Block title="What apps see">
+              <Fact label="Phone" value={details ? [details.brand, details.model].filter(Boolean).join(" ") : undefined} />
+              <Fact label="Android" value={details?.android} />
+              <Fact label="Screen" value={details?.screen} />
+              <Fact label="Carrier" value={details?.carrier} />
+              <Fact label="SIM country" value={details?.sim_country ? `${countryFlag(details.sim_country)} ${details.sim_country.toUpperCase()}` : details ? "" : undefined} />
+            </Block>
+          )}
+          <Block title="Network">
+            <Fact label="Proxy" value={proxy} />
+          </Block>
+          <Block title="Phone">
+            <Fact label="Made" value={timeAgo(phone.created_at) ?? ""} />
+            {phone.terminates_at && <Fact label="Ends" value={timeAgo(phone.terminates_at) ?? phone.terminates_at} />}
+            <div className="pe-fact">
+              <span className="pe-fact-label">Mobilerun id</span>
+              <Spacer />
+              <span className="ph-id mono" title={phone.id}>
+                {phone.id.slice(0, 8)}
+              </span>
+              <CopyButton text={phone.id} what="the phone's Mobilerun id" />
+            </div>
+          </Block>
+          <div className="ph-cost">{phoneCanStop(phone) ? COST_NOTE : IPHONE_NOTE}</div>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function Block({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="pe-block">
+      <div className="pe-block-title">{title}</div>
+      <div className="pe-block-rows">{children}</div>
+    </div>
+  );
+}
+
+/** A line of the summary. `undefined`: not read yet; "": Mobilerun didn't say. */
+function Fact({ label, value }: { label: string; value: string | undefined }) {
+  return (
+    <div className="pe-fact">
+      <span className="pe-fact-label">{label}</span>
+      <span className="pe-fact-value ph-fact-value" style={{ color: value ? Paint.text : Paint.text3 }} title={value || undefined}>
+        {value === undefined ? "Not known yet" : value || "Not given"}
+      </span>
+    </div>
+  );
+}
+
+const NO_COUNTRY = "None: Mobilerun's own connection";
+
+/** Makes a phone: its name, and where it goes online: a Mobilerun IP in a country, or a proxy from the pool. */
+export function NewPhoneSheet() {
+  useStore();
+  const app = useApp();
+  const phones = app.phones;
+  const dismiss = useDismiss();
+  const [name, setName] = useState("");
+  const [platform, setPlatform] = useState<"android" | "ios">("android");
+  const [country, setCountry] = useState("");
+  const [proxyId, setProxyId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    void phones.loadCountries();
+    void app.attempt(() => app.loadProxyPool());
+  }, [app, phones]);
+
+  const usable = phoneProxies(app.proxyPool);
+  const others = app.proxyPool.length - usable.length;
+  const countries = phones.countries ?? [];
+  const countryName = (code: string) => countries.find((c) => c.code === code)?.name ?? code.toUpperCase();
+  const proxyName = (id: string | null) => {
+    const p = usable.find((x) => x.id === id);
+    return p ? (proxyLabel(p.address)?.host ?? "Proxy") : "None";
+  };
+
+  const create = () => {
+    setBusy(true);
+    setError(undefined);
+    void (async () => {
+      try {
+        await phones.create({ name: name.trim(), platform, country, proxy_id: proxyId });
+        dismiss();
+      } catch (e) {
+        setError(errorText(e));
+        setBusy(false);
+      }
+    })();
+  };
+
+  return (
+    <Sheet open={true} onCancel={dismiss}>
+      <SheetLayout
+        title="New Phone"
+        message="A cloud phone, Android or iPhone, on your Mobilerun account. It's ready in a minute or two, and you use it here in Masq."
+        width={520}
+        actions={
+          <>
+            <Spacer />
+            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+              Cancel
+            </Button>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={create} disabled={busy}>
+              {busy ? "Making Phone…" : "Make Phone"}
+            </Button>
+          </>
+        }
+      >
+        <Row label="Name">
+          <Input value={name} onChange={setName} onCommit={create} prompt="Shop A phone" aria-label="Name" width={280} />
+        </Row>
+        <Row label="Kind">
+          <Dropdown<"android" | "ios">
+            title="Kind"
+            value={platform}
+            onChange={setPlatform}
+            current={platform === "ios" ? "iPhone" : "Android"}
+            width={280}
+            options={[
+              { value: "android", label: "Android" },
+              { value: "ios", label: "iPhone" },
+            ]}
+          />
+        </Row>
+        <Row label="Country">
+          <Dropdown<string>
+            title="Country"
+            value={country}
+            onChange={setCountry}
+            disabled={proxyId !== null}
+            current={proxyId !== null ? "Where the proxy comes out" : country === "" ? NO_COUNTRY : `${countryFlag(country)} ${countryName(country)}`}
+            width={280}
+            options={[{ value: "", label: NO_COUNTRY }, ...countries.map((c) => ({ value: c.code, label: `${countryFlag(c.code)} ${c.name}` }))]}
+          />
+        </Row>
+        <Row label="Proxy">
+          <Dropdown<string | null>
+            title="Proxy"
+            value={proxyId}
+            onChange={(id) => {
+              setProxyId(id);
+              if (id !== null) setCountry(""); // the proxy decides the country
+            }}
+            current={proxyId === null ? "None" : proxyName(proxyId)}
+            width={280}
+            options={[
+              { value: null, label: "None" },
+              ...usable.map((p) => ({ value: p.id as string | null, label: proxyLabel(p.address)?.host ?? p.address })),
+            ]}
+          />
+        </Row>
+        <div className="sheets-callout">
+          {proxyId !== null
+            ? "The phone goes online through this proxy. Its location, time zone, language and carrier follow where the proxy comes out."
+            : country !== ""
+              ? `Mobilerun gives the phone a home-internet IP in ${countryName(country)}, and sets its location, time zone, language and carrier to match. Mobilerun bills that IP by the data the phone uses.`
+              : platform === "ios"
+                ? "Without a country or a proxy, the iPhone uses Mobilerun's own connection."
+                : "Without a country or a proxy, the phone uses Mobilerun's data-centre IP in Europe, with New York time and US English, which apps can notice."}{" "}
+          Phones take SOCKS5 proxies with a user name and password from your pool
+          {others > 0 ? ` (${plural(others, "other proxy", "other proxies")} in it can't be used)` : ""}.
+        </div>
+        <div className="sheets-callout">{platform === "ios" ? IPHONE_NOTE : COST_NOTE}</div>
+        {error !== undefined && <InlineNotice tone="error" text={error} />}
+      </SheetLayout>
+    </Sheet>
+  );
+}

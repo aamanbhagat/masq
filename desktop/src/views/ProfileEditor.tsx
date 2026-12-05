@@ -265,6 +265,7 @@ export function ProfileSummary({ profile, fields, status }: { profile: Profile; 
       <Block title="Profile">
         <Fact label="Group" value={app.group(fields.group_id)?.name ?? "Ungrouped"} />
         <Fact label="Last launched" value={timeAgo(profile.last_launched_at) ?? "Never"} />
+        <Fact label="Last run" value={lastRunText(profile)} />
         {browserStateIsActive(state) && status?.license_key && <Fact label="License key" value={status.license_key} />}
         {warmup && warmupIsOpen(warmup) && (
           <div className="pe-fact">
@@ -307,6 +308,13 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
       <div className="pe-block-rows">{children}</div>
     </div>
   );
+}
+
+/** "Check orders, 2 h ago": the flow or warm-up that last started in the profile, and when. */
+function lastRunText(p: Profile): string {
+  const when = timeAgo(p.last_run_at);
+  if (!when) return "Never";
+  return p.last_run_name ? `${p.last_run_name}, ${when}` : when;
 }
 
 function Fact({ label, value, bad = false }: { label: string; value: string; bad?: boolean }) {

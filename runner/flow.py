@@ -1290,6 +1290,10 @@ class Run:
                "op": "hidden" if p.get("state") == "hidden" else "visible"}
         await self.steps(self.branch(step, "then" if await self.test({"rows": [row]}) else "else"))
 
+    async def block_if_phone(self, step: dict) -> None:
+        import phone
+        await phone.block_if_phone(self, step)
+
     def find_block(self, name: str) -> dict | None:
         """The named block (a Block step, at any depth) of the flow running now."""
         def walk(steps: list[dict]) -> dict | None:
@@ -1539,7 +1543,7 @@ CORE: dict[str, Handler] = {
     "fail": do_fail, "stop": do_stop, "break": do_break, "continue": do_continue, "return": do_return, "pause": do_pause,
     "breakpoint": do_breakpoint,
 }
-BLOCKS = ("if", "switch", "loop", "retry", "try", "group", "call", "sometimes", "one_of", "if_picture", "define", "run_block")
+BLOCKS = ("if", "switch", "loop", "retry", "try", "group", "call", "sometimes", "one_of", "if_picture", "if_phone", "define", "run_block")
 
 
 def block_inputs(block: dict) -> list[str]:

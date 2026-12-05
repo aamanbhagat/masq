@@ -39,7 +39,7 @@ import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
   sameProxyAddress, tagColors, type Login, type LoginInput, type PoolProxy, type AppSettings, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
-  type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup,
+  type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
@@ -60,10 +60,11 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 function profile(
   id: string,
   name: string,
-  o: { engine?: ProfileFields["engine"]; group?: string; proxy?: string; tags?: [string, number][]; seed: number; launched?: string; notes?: string },
+  o: { engine?: ProfileFields["engine"]; group?: string; proxy?: string; tags?: [string, number][]; seed: number; launched?: string; notes?: string; ran?: [string, string] },
 ): Profile {
   return {
     id, user_data_dir: `/Users/you/Library/Application Support/Masq/profiles/${id}`, last_launched_at: o.launched ?? null,
+    last_run_at: o.ran?.[1] ?? null, last_run_name: o.ran?.[0] ?? null,
     name, engine: o.engine ?? "cloak", group_id: o.group ?? null, fingerprint_seed: o.seed, proxy: o.proxy ?? "", timezone: "",
     locale: "", geoip: true, screen_w: 1512, screen_h: 982, gpu_mode: "auto", gpu_vendor: "", gpu_renderer: "", humanize: true,
     human_preset: "default", auto_launch: false, capture_preview: true, restore_tabs: true, allow_3p_cookies: true,
@@ -75,8 +76,8 @@ function profile(
 
 function profiles(): Profile[] {
   return [
-    profile("p1", "Shop A", { group: "g1", proxy: "socks5://user:pass@gate.example.net:1080", tags: [["Warmed", 1], ["VIP", 0]], seed: 48213, launched: ago(7200), notes: "Main storefront account." }),
-    profile("p2", "Shop B", { engine: "aliasmode-chromium", group: "g1", proxy: "http://user:pass@pr.example.com:7777", tags: [["New", 4]], seed: 71590, launched: ago(86400 * 3) }),
+    profile("p1", "Shop A", { group: "g1", proxy: "socks5://user:pass@gate.example.net:1080", tags: [["Warmed", 1], ["VIP", 0]], seed: 48213, launched: ago(7200), notes: "Main storefront account.", ran: ["Warm-up", ago(7000)] }),
+    profile("p2", "Shop B", { engine: "aliasmode-chromium", group: "g1", proxy: "http://user:pass@pr.example.com:7777", tags: [["New", 4]], seed: 71590, launched: ago(86400 * 3), ran: ["Check orders and reply to every new message", ago(86400 * 3)] }),
     profile("p3", "Research", { engine: "aliasmode-firefox", seed: 30377 }),
     profile("p4", "Client Northwind", { engine: "clearcote", group: "g2", proxy: "http://user:pass@res.example.org:8000", seed: 55210, launched: ago(600) }),
     profile("p5", "Client Contoso", { group: "g2", proxy: "socks5://user:pass@gate.example.net:1081", tags: [["Paused", 3]], seed: 19384, launched: ago(86400 * 9) }),
@@ -109,6 +110,20 @@ function proxyPool(): MockPoolProxy[] {
   ];
 }
 
+/** Cloud phones on a Mobilerun account. The live screen needs Mobilerun itself, so here it never connects. */
+function phones(): Phone[] {
+  const phone = (id: string, name: string, state: string, secondsAgo: number, platform = "android"): Phone => ({
+    id, name, state, state_message: "", platform, device_type: platform === "ios" ? "ios_phone" : "android_cloud_phone",
+    stream_url: `wss://api.mobilerun.ai/v1/devices/${id}/stream`, created_at: ago(secondsAgo), terminates_at: null,
+  });
+  return [
+    phone("7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "Shop A phone", "ready", 3600 * 5),
+    phone("2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19", "Client Contoso", "stopped", 86400 * 4),
+    phone("9f8e7d6c-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "", "creating", 40),
+    phone("4d3c2b1a-9e8f-4a7b-8c6d-5e4f3a2b1c0d", "App review iPhone", "ready", 1800, "ios"),
+  ];
+}
+
 function statuses(): Record<string, StatusInfo> {
   return {
     p1: { id: "p1", status: "running", cdp_ws: "ws://127.0.0.1:52144/devtools/browser/0d6b8e0e-7a9c-4a50-9a55-1d2f3c4b5a69", error: null, license_key: "cb_demo…a1b2", progress: null },
@@ -128,6 +143,7 @@ function settings(): AppSettings {
     license_keys: ["cb_demo0000000000000000a1b2", "cb_demo0000000000000000c3d4", "cb_demo0000000000000000e5f6"], release_channel: "stable",
     clearcote_keys: ["cc_lic_demo00000000000009xk2"], python_path: "python3", api_enabled: true, api_port: 18200,
     api_token: "demo-token-7f3a9c1e5b2d4f6a8c0e", global_vars: { site: "https://shop.example.com", team: "growth" },
+    mobilerun_key: "dr_sk_demo000000000000000000m7q2",
   };
 }
 
@@ -393,6 +409,10 @@ export class MockBackend implements Backend {
   extensions: ExtensionInfo[] = extensionLibrary();
   warmups: Warmup[] = warmups();
   pool: MockPoolProxy[] = proxyPool();
+  phones: Phone[] = phones();
+  private deletedPhones = new Map<string, Phone>();
+  /** Reads left before Mobilerun stops listing a deleted phone. */
+  private fadingPhones = new Map<string, number>();
   /** Saved logins, with what the real app keeps locked. */
   logins: (Login & { password: string; totp: string | null })[] = sampleLogins();
   sync: SyncState | null = null;
@@ -531,7 +551,7 @@ export class MockBackend implements Backend {
       case "list_profiles":
         return this.profiles;
       case "default_profile": {
-        const { id: _id, user_data_dir: _dir, last_launched_at: _at, ...fields } = profile("new", "", { seed: 10000 + Math.floor(Math.random() * 90000) });
+        const { id: _id, user_data_dir: _dir, last_launched_at: _at, last_run_at: _ran, last_run_name: _what, ...fields } = profile("new", "", { seed: 10000 + Math.floor(Math.random() * 90000) });
         return { ...fields, start_urls: [] };
       }
       case "create_profile": {
@@ -544,7 +564,7 @@ export class MockBackend implements Backend {
         const i = this.profiles.findIndex((p) => p.id === a.id);
         if (i < 0) throw new Error("No such profile.");
         const old = this.profiles[i];
-        const p: Profile = { ...(a.fields as ProfileFields), id: old.id, user_data_dir: old.user_data_dir, last_launched_at: old.last_launched_at };
+        const p: Profile = { ...(a.fields as ProfileFields), id: old.id, user_data_dir: old.user_data_dir, last_launched_at: old.last_launched_at, last_run_at: old.last_run_at, last_run_name: old.last_run_name };
         this.profiles[i] = p;
         return p;
       }
@@ -552,7 +572,7 @@ export class MockBackend implements Backend {
         const from = this.profiles.find((p) => p.id === a.id);
         if (!from) throw new Error("No such profile.");
         const id = this.id("p");
-        const p: Profile = { ...cloneJSON(from), id, name: `${from.name} copy`, fingerprint_seed: 10000 + Math.floor(Math.random() * 90000), last_launched_at: null };
+        const p: Profile = { ...cloneJSON(from), id, name: `${from.name} copy`, fingerprint_seed: 10000 + Math.floor(Math.random() * 90000), last_launched_at: null, last_run_at: null, last_run_name: null };
         this.profiles.push(p);
         return p;
       }
@@ -565,7 +585,7 @@ export class MockBackend implements Backend {
           const base = template ? cloneJSON(template) : profile(id, "", { seed: 0 });
           const p: Profile = {
             ...base, id, name: `${spec.name_prefix}${n + 1}`, group_id: spec.group_id ?? base.group_id ?? null, proxy: spec.proxies[n % Math.max(1, spec.proxies.length)] ?? "",
-            fingerprint_seed: 10000 + Math.floor(Math.random() * 90000), last_launched_at: null,
+            fingerprint_seed: 10000 + Math.floor(Math.random() * 90000), last_launched_at: null, last_run_at: null, last_run_name: null,
           };
           made.push(p);
         }
@@ -829,6 +849,50 @@ export class MockBackend implements Backend {
       case "sync_align":
         return [];
 
+      // Phones (Mobilerun)
+      case "list_phones": {
+        if (this.settings.mobilerun_key === "") throw new Error("Add your Mobilerun API key in Settings → Licenses to use phones.");
+        // As Mobilerun does: a deleted phone stays in the list, as it was, for the next few reads.
+        const fading = [...this.fadingPhones.entries()].filter(([, n]) => n > 0);
+        for (const [id, n] of fading) this.fadingPhones.set(id, n - 1);
+        return [...this.phones, ...fading.map(([id]) => this.deletedPhones.get(id)!)];
+      }
+      case "create_phone": {
+        const spec = a.phone as unknown as NewPhone;
+        const id = crypto.randomUUID();
+        const p: Phone = { id, name: spec.name.trim(), state: "creating", state_message: "", platform: spec.platform,
+          device_type: spec.platform === "ios" ? "ios_phone" : "android_cloud_phone",
+          stream_url: `wss://api.mobilerun.ai/v1/devices/${id}/stream`, created_at: isoString(new Date()), terminates_at: null };
+        this.phones.unshift(p);
+        setTimeout(() => (p.state = "ready"), 4000);
+        return p;
+      }
+      case "start_phone":
+      case "stop_phone": {
+        const p = this.phones.find((x) => x.id === a.id);
+        if (p) p.state = method === "start_phone" ? "ready" : "stopped";
+        return null;
+      }
+      case "delete_phone": {
+        const gone = this.phones.find((x) => x.id === a.id);
+        if (gone) {
+          this.deletedPhones.set(gone.id, { ...gone });
+          this.fadingPhones.set(gone.id, 3);
+        }
+        this.phones = this.phones.filter((x) => x.id !== a.id);
+        return null;
+      }
+      case "phone_stream_token":
+        throw new Error("The live screen needs Mobilerun; this preview has none.");
+      case "phone_details":
+        return { brand: "samsung", model: "SM-S918B", android: "14", screen: "1080 × 2340", carrier: "T-Mobile", sim_country: "us",
+          proxy_connected: true, proxy_name: "gate.example.net:1080" } satisfies PhoneDetails;
+      case "phone_countries":
+        return [{ code: "de", name: "Germany" }, { code: "in", name: "India" }, { code: "gb", name: "United Kingdom" }, { code: "us", name: "United States" }];
+      case "arrange_windows":
+        return (a.ids as string[]).filter((id) => this.profiles.find((p) => p.id === id)?.engine === "aliasmode-firefox")
+          .map((id) => [id, "AliasMode Firefox windows can't be moved by Masq"]);
+
       // Automations
       case "list_flows":
         return this.flows;
@@ -851,9 +915,12 @@ export class MockBackend implements Backend {
         for (const [id, vars] of Object.entries(a.rows as Record<string, JSONObject>)) this.inputs[id] = { vars, store: this.inputs[id]?.store ?? {} };
         return null;
       case "run_flow": {
-        const req = a.request as { flow: Flow; profile_ids: string[] };
+        const asked = a.request as { flow: Flow; profile_ids: string[]; phone_ids?: string[] };
+        // As the core: a phone stands in a run as "phone:<its id>".
+        const req = { ...asked, profile_ids: [...asked.profile_ids, ...(asked.phone_ids ?? []).map((id) => `phone:${id}`)] };
         const id = this.id("r");
-        const names = (pid: string) => this.profiles.find((p) => p.id === pid)?.name ?? pid;
+        const names = (pid: string) =>
+          this.profiles.find((p) => p.id === pid)?.name ?? this.phones.find((p) => `phone:${p.id}` === pid)?.name ?? pid;
         this.runs.unshift({
           flowId: req.flow.id,
           summary: {
@@ -1049,6 +1116,32 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       return;
     case "profiles-nomatch":
       app.search = "zzz";
+      return;
+    case "phones":
+      app.show({ kind: "phones" });
+      return;
+    case "phone":
+      app.show({ kind: "phones" });
+      await app.phones.load();
+      app.phones.open = "7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61";
+      return;
+    case "phone-stopped":
+      app.show({ kind: "phones" });
+      await app.phones.load();
+      app.phones.open = "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19";
+      return;
+    case "phone-iphone":
+      app.show({ kind: "phones" });
+      await app.phones.load();
+      app.phones.open = "4d3c2b1a-9e8f-4a7b-8c6d-5e4f3a2b1c0d";
+      return;
+    case "phones-nokey":
+      backend.settings.mobilerun_key = "";
+      app.show({ kind: "phones" });
+      return;
+    case "sheet-newphone":
+      app.show({ kind: "phones" });
+      app.sheet = { kind: "newPhone" };
       return;
     case "profiles-sync":
       app.notify("Launched 2 of 3.\nShop B: All 2 license keys are in use. Stop a profile to launch another.", true);

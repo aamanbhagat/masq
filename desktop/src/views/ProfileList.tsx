@@ -1,7 +1,7 @@
 // Port of MasqUI/ProfileList.swift: the profiles table, its floating bar for ticked rows, and the Launch buttons.
 import { useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useStore } from "../store";
-import { isMac, quietMenu, shortcut, swallowSecondClick } from "../native";
+import { isMac, quietMenu, screenArea, shortcut, swallowSecondClick } from "../native";
 import type { AppModel, ProfileDraft, ProfileSort } from "../app/AppModel";
 import { browserStateIsActive, browserStateLabel, engineName, type BrowserState, type Profile } from "../kit/models";
 import { plural, proxyLabel, timeAgo } from "../kit/format";
@@ -29,7 +29,7 @@ import { ProgressView } from "../ui";
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 
 /** A click with the command key held: ⌘ on a Mac, Ctrl elsewhere. */
-function commandClick(e: ReactMouseEvent): boolean {
+export function commandClick(e: ReactMouseEvent): boolean {
   return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
 }
 
@@ -54,12 +54,15 @@ export class Columns {
   static proxy = 220;
   static tags = 170;
   static launched = 120;
+  static run = 150;
   static actions = 148;
   showTags: boolean;
   showLaunched: boolean;
+  showRun: boolean;
   constructor(width: number) {
     this.showLaunched = width >= 880;
     this.showTags = width >= 1050;
+    this.showRun = width >= 1200;
   }
 }
 
@@ -103,6 +106,21 @@ export function ProfilesPage() {
               onFocusTaken={() => (app.searching = false)}
               width={270}
             />
+            {app.runningIds.size > 1 && (
+              <Menu
+                kind="secondary"
+                icon="square.grid.2x2"
+                align="end"
+                title="Lay the open profile windows out on this screen"
+                items={[
+                  { label: "Grid", icon: "square.grid.2x2", action: () => app.arrangeWindows("grid", screenArea()) },
+                  { label: "Side by Side", icon: "rectangle.split.3x1", action: () => app.arrangeWindows("side_by_side", screenArea()) },
+                  { label: "Cascade", icon: "square.on.square", action: () => app.arrangeWindows("cascade", screenArea()) },
+                ]}
+              >
+                Arrange
+              </Menu>
+            )}
             {app.runningIds.size > 0 && (
               <Button icon="power" title="Close every open profile" onClick={() => app.stopAll()}>
                 Stop All ({app.runningIds.size})
@@ -225,6 +243,11 @@ function Header({ shown, cols }: { shown: Profile[]; cols: Columns }) {
       {cols.showLaunched && (
         <div style={{ width: Columns.launched }}>
           <Sortable title="Last launched" sortKey="launched" />
+        </div>
+      )}
+      {cols.showRun && (
+        <div style={{ width: Columns.run }}>
+          <Sortable title="Last run" sortKey="run" />
         </div>
       )}
       <div style={{ width: Columns.actions }} />
@@ -381,6 +404,7 @@ export function ProfileRow({ profile, cols, last }: { profile: Profile; cols: Co
             {timeAgo(profile.last_launched_at) ?? "Never"}
           </div>
         )}
+        {cols.showRun && <LastRun profile={profile} />}
 
         {/* Clicks here (and in the menus, drawn over the page but inside this in React) don't open the profile. */}
         <div className="pl-actions" style={{ width: Columns.actions - 14, marginRight: 14 }} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => { quietMenu(e); e.stopPropagation(); }}>
@@ -405,6 +429,17 @@ export function ProfileRow({ profile, cols, last }: { profile: Profile; cols: Co
   );
 }
 
+
+/** When a flow or a warm-up last started in the profile, and which. */
+function LastRun({ profile }: { profile: Profile }) {
+  const when = timeAgo(profile.last_run_at);
+  return (
+    <div className="pl-lastrun" style={{ width: Columns.run }} title={when && profile.last_run_name ? `${profile.last_run_name}, ${when}` : undefined}>
+      <span className="pl-launched">{when ?? "Never"}</span>
+      {when && profile.last_run_name && <span className="pl-lastrun-name">{profile.last_run_name}</span>}
+    </div>
+  );
+}
 
 function SyncMark({ id }: { id: string }) {
   useStore();
@@ -608,7 +643,7 @@ function Bar({ ids, layout }: { ids: string[]; layout: BarLayout }) {
   );
 }
 
-function BarRule() {
+export function BarRule() {
   return <span className="pl-barrule" aria-hidden />;
 }
 
@@ -621,7 +656,7 @@ function BarLabel({ title, icon, iconOnly }: { title: string; icon: string; icon
   );
 }
 
-function BarButton({ title, icon, help, onClick, destructive, disabled, iconOnly }: { title: string; icon: string; help: string; onClick: () => void; destructive?: boolean; disabled?: boolean; iconOnly: boolean }) {
+export function BarButton({ title, icon, help, onClick, destructive, disabled, iconOnly }: { title: string; icon: string; help: string; onClick: () => void; destructive?: boolean; disabled?: boolean; iconOnly: boolean }) {
   return (
     <button
       type="button"

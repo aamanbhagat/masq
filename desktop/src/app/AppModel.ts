@@ -12,10 +12,11 @@ import { deepEqual, errorText, hasProxySession, keyUsage, clearcoteUsage, plural
 import {
   browserStateIsActive, engineName, engineScreenFromSeed, profileFields, seedValid, transparentProxyValid, warmupIsOpen,
   type AppSettings, type Engine, type EngineInfo, type ExtensionInfo, type Profile, type ProfileFields, type ProfileGroup, type RuntimeInfo,
-  type Login, type PoolProxy, type StatusInfo, type SyncState, type Warmup,
+  type Login, type PoolProxy, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
 } from "../kit/models";
 import { flowIsScraper } from "../kit/scraper";
 import { FlowModel } from "./FlowModel";
+import { PhonesModel } from "./PhonesModel";
 
 /** Ends typing in the page, so what was typed counts before it is saved or left. (In Swift a number field took what
  *  was typed only on Return or when it lost the keyboard; here fields commit as they are typed, so this only takes
@@ -37,6 +38,7 @@ export type SidebarItem =
   | { kind: "flows" }
   | { kind: "scrapers" }
   | { kind: "proxies" }
+  | { kind: "phones" }
   | { kind: "settings" };
 
 /** Swift `==` on SidebarItem. */
@@ -78,7 +80,8 @@ export type Sheet =
   | { kind: "restore" }
   | { kind: "addProxies" }
   | { kind: "check"; id: string }
-  | { kind: "proxyLink"; id: string };
+  | { kind: "proxyLink"; id: string }
+  | { kind: "newPhone" };
 
 /** Swift `sheet.id`. */
 export function sheetId(s: Sheet): string {
@@ -90,6 +93,7 @@ export function sheetId(s: Sheet): string {
     case "sync": return "sync";
     case "proxy": return "proxy";
     case "addProxies": return "addProxies";
+    case "newPhone": return "newPhone";
     case "check": return `check-${s.id}`;
     case "proxyLink": return `proxyLink-${s.id}`;
     case "login": return `login-${s.login?.id ?? "new"}`;
@@ -112,7 +116,7 @@ export interface FirstSetup {
 
 /** The order the profile list is in, when it isn't the order they were made in. */
 export interface ProfileSort {
-  key: "name" | "launched";
+  key: "name" | "launched" | "run";
   ascending: boolean;
 }
 
@@ -169,6 +173,7 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "bas
 export class AppModel {
   readonly api: API;
   readonly flows: FlowModel;
+  readonly phones: PhonesModel;
 
   // What the core holds.
   profiles: Profile[] = [];
@@ -244,6 +249,7 @@ export class AppModel {
   constructor(api: API) {
     this.api = ref(api);
     this.flows = new FlowModel(this.api);
+    this.phones = new PhonesModel(this.api);
   }
 
   get settingsDirty(): boolean {
@@ -257,6 +263,10 @@ export class AppModel {
   /** The proxy pool's page is the one showing. */
   get inProxies(): boolean {
     return this.sidebar.kind === "proxies";
+  }
+  /** The Phones page (or a phone's) is the one showing. */
+  get inPhones(): boolean {
+    return this.sidebar.kind === "phones";
   }
 
   // MARK: Start
@@ -597,6 +607,7 @@ export class AppModel {
       case "flows": return this.flows.plainFlows.length;
       case "scrapers": return this.flows.scrapers.length;
       case "proxies": return this.proxyPool.length;
+      case "phones": return this.phones.phones.length;
       case "settings": return 0;
     }
   }
@@ -612,6 +623,7 @@ export class AppModel {
       case "flows": return "Flows";
       case "scrapers": return "Scrapers";
       case "proxies": return "Proxies";
+      case "phones": return "Phones";
       case "settings": return "Settings";
     }
   }
@@ -631,9 +643,10 @@ export class AppModel {
     });
     const sort = this.sort;
     if (!sort) return shown;
+    const when = (p: Profile): string => (sort.key === "run" ? p.last_run_at : p.last_launched_at) ?? "";
     const sorted = sort.key === "name"
       ? [...shown].sort((a, b) => collator.compare(a.name, b.name))
-      : [...shown].sort((a, b) => ((a.last_launched_at ?? "") < (b.last_launched_at ?? "") ? -1 : (a.last_launched_at ?? "") > (b.last_launched_at ?? "") ? 1 : 0));
+      : [...shown].sort((a, b) => (when(a) < when(b) ? -1 : when(a) > when(b) ? 1 : 0));
     return sort.ascending ? sorted : sorted.reverse();
   }
 
@@ -743,6 +756,10 @@ export class AppModel {
       if (newKey(kept.license_keys, before?.license_keys) || newKey(kept.clearcote_keys, before?.clearcote_keys)) {
         void this.prepare(); // a new key: its browser downloads now, not at its first launch
       }
+      if (kept.mobilerun_key !== before?.mobilerun_key) {
+        this.phones.reset(); // another key may be another account
+        if (kept.mobilerun_key !== "") void this.phones.load();
+      }
       this.settingsDraft = cloneJSON(kept);
       this.settingsSaved = kept;
       this.settingsError = undefined;
@@ -775,7 +792,7 @@ export class AppModel {
     if (id === this.open) return;
     this.guarded(() => {
       this.saveError = undefined;
-      if (this.inAutomations || this.settingsInFront || this.inProxies) this.sidebar = { kind: "all" };
+      if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones) this.sidebar = { kind: "all" };
       this.open = id;
       this.tab = "identity";
       this.syncDraft();
@@ -793,7 +810,7 @@ export class AppModel {
 
   /** A choice in the sidebar: shows that list (or the Settings page), leaving whatever profile or flow was open. */
   show(item: SidebarItem): void {
-    if (sameSidebarItem(item, this.sidebar) && this.open === undefined && this.flows.selectedID === undefined) return;
+    if (sameSidebarItem(item, this.sidebar) && this.open === undefined && this.flows.selectedID === undefined && this.phones.open === undefined) return;
     this.guarded(() => {
       this.flows.leave();
       if (!sameSidebarItem(item, this.sidebar)) this.selection = new Set();
@@ -802,6 +819,10 @@ export class AppModel {
       this.open = undefined;
       this.syncDraft();
       if (item.kind === "settings") void this.loadSettings();
+      if (item.kind === "phones") {
+        this.phones.open = undefined;
+        void this.phones.load();
+      }
     });
   }
 
@@ -974,6 +995,17 @@ export class AppModel {
     this.run(() => this.api.stopAll());
   }
 
+  /** Lays the open profile windows out in `area` of the screen: the sync's main window first (the core sees to
+   *  that), then in the list's order. */
+  arrangeWindows(layout: WindowLayout, area: ScreenArea): void {
+    const ids = [...new Set([...this.visible, ...this.profiles].map((p) => p.id))].filter((id) => this.isActive(id));
+    this.run(async () => {
+      const errors = await this.api.arrangeWindows(ids, layout, area);
+      if (errors.length === 0) this.notify("Windows arranged");
+      else this.notify(errors.map((e) => `${this.name(e.id)}: ${e.error}`).join("\n"), true);
+    });
+  }
+
   // MARK: Making and removing profiles
 
   createProfile(): void {
@@ -1004,7 +1036,7 @@ export class AppModel {
       this.run(async () => {
         const p = await this.api.cloneProfile(id);
         this.profiles = [...this.profiles, p];
-        if (this.inAutomations || this.settingsInFront || this.inProxies) this.sidebar = { kind: "all" };
+        if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.open = p.id;
         this.tab = "identity";
@@ -1088,5 +1120,6 @@ export class AppModel {
 export function createApp(backend: Backend): AppModel {
   const app = observable(new AppModel(new API(backend)));
   app.flows.connect(app);
+  app.phones.connect(app);
   return app;
 }

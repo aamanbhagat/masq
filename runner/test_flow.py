@@ -378,8 +378,9 @@ def test_check_lists_problems_with_their_steps():
 
 def test_catalogue_matches_what_the_runner_can_do():
     import actions
+    import phone
     cat = flow.catalog()
-    known = set(flow.CORE) | set(flow.BLOCKS) | set(actions.HANDLERS) | {"comment"}
+    known = set(flow.CORE) | set(flow.BLOCKS) | set(actions.HANDLERS) | set(phone.HANDLERS) | {"comment"}
     assert set(cat) - known == set(), "actions in the catalogue with no handler"
     assert known - set(cat) == set(), "handlers that the catalogue doesn't list"
     for a in cat.values():

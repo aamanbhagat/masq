@@ -68,6 +68,8 @@ fn full(core: &Core, p: &crate::profiles::Profile) -> Value {
     v["created_at"] = json!(p.created_at);
     v["updated_at"] = json!(p.updated_at);
     v["last_launched_at"] = json!(p.last_launched_at);
+    v["last_run_at"] = json!(p.last_run_at);
+    v["last_run_name"] = json!(p.last_run_name);
     v
 }
 
