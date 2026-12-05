@@ -792,28 +792,41 @@ class Session:
             pass
         return True
 
+    async def links(self, selector: str, most: int, ads: str, keep: str | None = None) -> list[dict]:
+        """The first `most` elements `selector` matches, read in Masq's own script world (dom.py), never through
+        Playwright's evaluate: that runs in the page's world, where a page that wraps its built-ins (el.closest,
+        el.href) sees a call from no script of its own, with Playwright's name in its stack. Each is {path (a
+        locator to press it by), href, text, ad (inside `ads`), keep (passes the engine's check), shown}."""
+        import dom
+
+        world, _flow = await self.kit()
+        _page, _hands, d = await world.tools()
+        scan = "(o) => { const keep = " + (keep or "null") + ", path = " + dom.PATH_FN + """;
+          return Array.from(document.querySelectorAll(o.sel)).slice(0, o.most).map((el) => {
+            const r = el.getBoundingClientRect();
+            let kept = true; if (keep) { try { kept = !!keep(el); } catch (e) { kept = false; } }
+            return { path: path(el), href: String(el.href || ''), text: el.innerText || '', ad: !!el.closest(o.ads), keep: kept,
+                     shown: r.width > 0 && r.height > 0 && (!el.checkVisibility || el.checkVisibility({ visibilityProperty: true })) }; }); }"""
+        try:
+            return await d.call(scan, {"sel": selector, "most": most, "ads": ads}) or []
+        except Exception as e:
+            self.note("error", self.page.url, detail=f"reading the links: {str(e).splitlines()[0]}")
+            return []
+
     async def results(self, eng: dict) -> list[tuple[Any, str]]:
         """The natural results on the page, each once, as (link, its wording): never an ad, one of the engine's own
         pages, a file, a sign-in, anything the filter leaves out, or a result this session has opened already."""
-        links = self.page.locator(eng["results"])
         cands, seen = [], {u.rstrip("/") for u in self.visited}
-        for i in range(min(await links.count(), 60)):
+        for a in await self.links(eng["results"], 60, eng["ads"], eng.get("keep")):
             if len(cands) >= 12:
                 break
-            a = links.nth(i)
-            try:
-                href = str(await a.evaluate("(el) => el.href") or "")       # the whole address: some are written relative
-                if (not href.startswith("http") or href.rstrip("/") in seen or any(h in href for h in AD_HOSTS) or SKIP_RESULT.search(href)
-                        or internal(href) or region.blocked_url(href)):
-                    continue
-                inside_ad = await a.evaluate("(el, ads) => !!el.closest(ads)", eng["ads"])
-                text = " ".join((await a.inner_text(timeout=1000)).split())[:120]
-                if (not inside_ad and text not in self.opened and not region.blocked(text) and await a.is_visible()
-                        and (not eng.get("keep") or await a.evaluate(eng["keep"]))):
-                    cands.append((a, text))
-                    seen.add(href.rstrip("/"))
-            except Exception:
+            href, text = a["href"], " ".join(a["text"].split())[:120]    # href: the whole address, some are written relative
+            if (not href.startswith("http") or href.rstrip("/") in seen or any(h in href for h in AD_HOSTS) or SKIP_RESULT.search(href)
+                    or internal(href) or region.blocked_url(href)):
                 continue
+            if not a["ad"] and a["keep"] and a["shown"] and text not in self.opened and not region.blocked(text):
+                cands.append((self.page.locator(a["path"]).first, text))
+                seen.add(href.rstrip("/"))
         return cands
 
     async def leave_engine(self, page: Any) -> bool:
@@ -1093,27 +1106,26 @@ class Session:
         self.note("search", self.page.url, detail=f"YouTube: {query}")
         await self.pause(1.5, 4)
         # The title link, not the thumbnail (hidden to hit-testing); ads use other renderers.
-        if not await self.open_video(self.page.locator("ytd-video-renderer a#video-title[href*='/watch']"), 6):
+        if not await self.open_video("ytd-video-renderer a#video-title[href*='/watch']", 6):
             return
         await self.watch()
         for _ in range(self.rng.choice([0, 0, 1, 2])):
             # On to one of the videos YouTube puts beside this one (never a playlist, never a promoted one).
-            beside = self.page.locator("#secondary a[href*='/watch']:not([href*='list=']):not([href*='pp=sp']) >> visible=true")
-            if self.left() < 40 or not await self.open_video(beside, 8, titled=True):
+            beside = "#secondary a[href*='/watch']:not([href*='list=']):not([href*='pp=sp'])"
+            if self.left() < 40 or not await self.open_video(beside, 8, titled=True, shown=True):
                 break
             await self.watch()
 
-    async def open_video(self, links: Any, most: int, titled: bool = False) -> bool:
+    async def open_video(self, selector: str, most: int, titled: bool = False, shown: bool = False) -> bool:
         """Presses one of the first `most` video links, the higher ones likelier, and waits for the video's page.
-        `titled`: only links that are a title (a line of text), not a thumbnail."""
+        `titled`: only links that are a title (a line of text), not a thumbnail. `shown`: only the visible ones."""
         try:
             picks = []
-            for i in range(min(await links.count(), most * 3)):
-                a = links.nth(i)
-                text = (await a.inner_text(timeout=800)).strip()
-                promoted = await a.evaluate("(el) => !!el.closest('ytd-ad-slot-renderer, ytd-promoted-video-renderer, ytd-in-feed-ad-layout-renderer, [class*=ad-slot]')")
-                if not promoted and not region.blocked(text) and (len(text) >= 12 or not titled):
-                    picks.append(a)
+            found = await self.links(selector, 100, "ytd-ad-slot-renderer, ytd-promoted-video-renderer, ytd-in-feed-ad-layout-renderer, [class*=ad-slot]")
+            for a in [a for a in found if a["shown"] or not shown][:most * 3]:
+                text = a["text"].strip()
+                if not a["ad"] and not region.blocked(text) and (len(text) >= 12 or not titled):
+                    picks.append(self.page.locator(a["path"]).first)
                 if len(picks) >= most:
                     break
             if not picks:
@@ -1151,11 +1163,20 @@ class Session:
             # client can't speak SOCKS4. Running without them would skip the changed-IP check.
             raise RuntimeError(SOCKS4)
         self.initial_pages = list(self.ctx.pages)
-        self.page = await self.ctx.new_page()
-        try:
-            self.user_agent = await self.page.evaluate("navigator.userAgent")
+        # The tab in front, as a flow uses: a session opens no tab of its own (the profile opens on Google).
+        live = [p for p in self.ctx.pages if not p.is_closed()]
+        self.page = live[-1] if live else await self.ctx.new_page()
+        try:  # read in Masq's own world: the tab may already show a site
+            world, _flow = await self.kit()
+            _page, _hands, d = await world.tools()
+            self.user_agent = await d.call("() => navigator.userAgent") or self.user_agent
         except Exception:
             pass
+        if self.page.url in ("", "about:blank"):
+            try:
+                await self.page.goto(ENGINES["google"]["home"], wait_until="commit", timeout=30000)
+            except Exception:
+                pass
         ip = await self.exit_ip()
         expected = self.plan.get("expected_ip")
         if expected and ip and ip != expected:

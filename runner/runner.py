@@ -38,6 +38,8 @@ sys.stdout = sys.stderr
 TAB_SAVE_DELAY = 1.0
 MAX_LINE = 256 << 20  # the longest command line read from the core
 PREVIEW_INTERVAL = 30.0
+# What a profile opens on when it has no start pages and no tabs to restore (rather than a blank tab).
+HOME_URL = "https://www.google.com/"
 SKIP_URL_PREFIXES = ("about:", "chrome://", "chrome-error://", "devtools://", "chrome-extension://", "moz-extension://", "resource://")
 
 
@@ -92,8 +94,12 @@ def build_launch(profile: dict, settings: dict, *, headless: bool = False, cdp: 
     """Map a stored profile to (kwargs, args) for launch_persistent_context."""
     args = [f"--fingerprint={int(profile['fingerprint_seed'])}"]
     if profile.get("screen_w") and profile.get("screen_h"):
-        args += [f"--fingerprint-screen-width={int(profile['screen_w'])}",
-                 f"--fingerprint-screen-height={int(profile['screen_h'])}"]
+        import engines
+
+        sw, sh = int(profile["screen_w"]), int(profile["screen_h"])
+        # The wrapper maximizes the window unless it is given one, and maximized it fills the real display, not
+        # the claimed screen (a 4K Mac made a 3840-wide page on a 1920 screen).
+        args += [f"--fingerprint-screen-width={sw}", f"--fingerprint-screen-height={sh}", *engines.window_args(sw, sh)]
     if profile.get("gpu_mode") == "custom":
         if profile.get("gpu_vendor"):
             args.append(f"--fingerprint-gpu-vendor={profile['gpu_vendor']}")
@@ -302,7 +308,7 @@ class Session:
                     return urls
             except (ValueError, OSError):
                 pass
-        return [u for u in self.profile.get("start_urls") or [] if u.strip()]
+        return [u for u in self.profile.get("start_urls") or [] if u.strip()] or [HOME_URL]
 
     async def open_initial(self) -> None:
         urls = self.initial_urls()
@@ -439,9 +445,9 @@ async def read_stdin_lines(session: Session) -> None:
         import actions
 
         run_id = str(msg.get("run_id") or "")
-        page = await session.ctx.new_page() if msg.get("new_tab") else None
+        # In the tab in front, even on a profile someone has open: a run never opens a tab of its own.
         run, world = await actions.run_flow(session.ctx, session.profile, session.state_dir, engine_of(session.profile), msg,
-                                            lambda e: emit({"event": "flow", "run": run_id, **redact_errors(e)}), page=page)
+                                            lambda e: emit({"event": "flow", "run": run_id, **redact_errors(e)}))
         flows[run_id] = run
         if run_id in early_stops:
             early_stops.discard(run_id)

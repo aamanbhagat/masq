@@ -379,7 +379,7 @@ impl Core {
             "vars": automation::run_vars(data, &sh.req.vars, sh.req.rows.get(pid)),
             "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
             "logins": logins, "logins_error": logins_error,
-            "from_step": sh.req.from_step, "mode": sh.req.mode, "new_tab": was_open,
+            "from_step": sh.req.from_step, "mode": sh.req.mode,
             "share": { "index": place.0, "of": place.1 },
         });
         self.item(run_id, pid, |i| {

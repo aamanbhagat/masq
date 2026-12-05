@@ -18,6 +18,8 @@ def test_build_launch_maps_profile():
     kwargs, args = runner.build_launch(BASE, {"license_key": "k"}, cdp=True)
     assert args[0] == "--fingerprint=85126"
     assert "--fingerprint-screen-width=2560" in args and "--fingerprint-screen-height=1440" in args
+    w, h = next(a for a in args if a.startswith("--window-size=")).split("=")[1].split(",")
+    assert int(w) <= 2560 and int(h) <= 1440 - 119, "a window inside the claimed screen, so the wrapper doesn't maximize it"
     assert "--fingerprint-allow-3p-cookies" in args
     assert "--fingerprint-search-engine=google" in args
     assert "--foo=1" in args and " " not in args
@@ -28,6 +30,15 @@ def test_build_launch_maps_profile():
     assert kwargs["humanize"] and kwargs["human_preset"] == "careful"
     assert kwargs["extension_paths"] == ["/ext/a"] and kwargs["license_key"] == "k"
     assert kwargs["headless"] is False
+
+
+def test_a_profile_opens_on_its_start_pages_its_saved_tabs_or_else_google(tmp_path):
+    s = runner.Session(None, {"start_urls": [" ", ""], "restore_tabs": True}, tmp_path)
+    assert s.initial_urls() == ["https://www.google.com/"], "never a blank tab"
+    s.profile["start_urls"] = ["https://example.com"]
+    assert s.initial_urls() == ["https://example.com"]
+    (tmp_path / "tabs.json").write_text('["https://example.org/a"]')
+    assert s.initial_urls() == ["https://example.org/a"]
 
 
 def test_build_launch_manual_geo_and_custom_gpu():

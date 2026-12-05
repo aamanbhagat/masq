@@ -19,9 +19,9 @@ TRACK_FN = """() => { if (window.__masqTrack) return; window.__masqTrack = { x: 
   addEventListener('mousemove', (e) => { if (e.isTrusted) { window.__masqTrack.x = e.clientX; window.__masqTrack.y = e.clientY; window.__masqTrack.t = e.timeStamp; } }, { capture: true, passive: true });
 }"""
 
-# The element at a point, as a path from the document root that Playwright's CSS engine resolves to the same node.
-HIT_JS = """([x, y]) => { let el = document.elementFromPoint(x, y); if (!el) return null;
-  for (let k = 0; k < 8 && el.shadowRoot; k++) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+# A path from the document root to an element that Playwright's CSS engine resolves to the same node
+# (">>" steps into a shadow tree), so what our world looked at can be pressed through a locator.
+PATH_FN = """(el) => {
   const chain = (from) => { const parts = []; let e = from;
     for (; e && e.nodeType === 1 && e !== document.documentElement; e = e.parentElement) {
       let i = 1; for (let s = e.previousElementSibling; s; s = s.previousElementSibling) i++;
@@ -30,8 +30,13 @@ HIT_JS = """([x, y]) => { let el = document.elementFromPoint(x, y); if (!el) ret
     return [parts.join(' > '), e && e !== document.documentElement && !e.parentElement && e.getRootNode().host || null]; };
   const segments = []; let node = el;
   for (let k = 0; k < 8 && node; k++) { const [seg, host] = chain(node); segments.unshift(seg); node = host; }
+  return 'html > ' + segments.join(' >> '); }"""
+
+# The element at a point, with its path.
+HIT_JS = """([x, y]) => { let el = document.elementFromPoint(x, y); if (!el) return null;
+  for (let k = 0; k < 8 && el.shadowRoot; k++) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
   const text = (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 40);
-  return { path: 'html > ' + segments.join(' >> '), what: el.localName + (el.id ? '#' + el.id : '') + (text ? ' "' + text + '"' : '') }; }"""
+  return { path: (""" + PATH_FN + """)(el), what: el.localName + (el.id ? '#' + el.id : '') + (text ? ' "' + text + '"' : '') }; }"""
 
 POINTER_JS = "() => window.__masqTrack && window.__masqTrack.x !== null ? [window.__masqTrack.x, window.__masqTrack.y] : null"
 VIEW_JS = "() => [innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY, document.documentElement.scrollHeight]"
