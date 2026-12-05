@@ -522,6 +522,26 @@ def test_a_search_opens_natural_results_only_and_is_asked_again_in_other_words(b
 
 
 @needs_browser
+def test_results_are_read_where_the_page_cannot_see_it(b, monkeypatch):
+    """A page can wrap its own built-ins (el.closest, el.href, el.innerText) and see calls from no script of its own:
+    Playwright's evaluate is one, with its name in the stack. Warm-up reads results in Masq's own world instead."""
+    page = b.loop.run_until_complete(b.ctx.new_page())
+    s = a_session(b, page, monkeypatch)
+
+    async def go():
+        await page.goto(b.base + "/engine/search?q=lamps")
+        got = await s.results(warmup.ENGINES["seek"])
+        assert [t for _a, t in got] == ["How lamps work, a long read", "The lamp, from the first bulb to today",
+                                        "Lamps and the people who made them", "Ten facts about lamps you didn't know"], got
+        assert [await a.get_attribute("href") for a, _t in got][1].endswith("/story?n=12"), "each locator is the link that was read"
+        assert await page.evaluate("window.__foreign") == []
+    try:
+        b.loop.run_until_complete(asyncio.wait_for(go(), 60))
+    finally:
+        finish(b, s, page)
+
+
+@needs_browser
 def test_an_engine_whose_page_shows_nothing_it_may_open_is_given_up_and_nothing_is_opened(b, monkeypatch):
     """An engine with a check for what a natural result looks like: when its page changes, nothing passes the check,
     so nothing is opened (never an ad), and after two such searches the session stops using it."""
@@ -616,13 +636,17 @@ def test_a_bot_check_is_left_not_waited_on(b, monkeypatch):
 
 
 @needs_browser
-def test_a_whole_session_reports_what_it_did_and_closes_what_it_opened(b, monkeypatch):
+def test_a_whole_session_reports_what_it_did_and_keeps_to_the_tab_in_front(b, monkeypatch):
     page = b.loop.run_until_complete(b.ctx.new_page())
+    b.loop.run_until_complete(page.goto(b.base + "/engine"))
     s = a_session(b, page, monkeypatch, minutes=2.5, new_tab_chance=0.5, back_chance=0.5, depth=0.5)
     monkeypatch.setattr(warmup, "sitting", lambda *_a: ("a morning check", {"home": 1.0, "search": 1.0}))
+    went = []
+    page.on("framenavigated", lambda f: f == page.main_frame and went.append(f.url))
     try:
         before = set(b.ctx.pages)
         result = b.loop.run_until_complete(asyncio.wait_for(warmup.Session.run(s), 300))
+        assert len(went) >= 2, "it works in the tab in front, not a tab of its own"
         kinds = [e["kind"] for e in result["log"]]
         assert kinds[0] == "start" and kinds[-1] == "done" and "home" in kinds and "search" in kinds, kinds
         assert "GR, reads el" in result["log"][0]["detail"]
@@ -631,7 +655,7 @@ def test_a_whole_session_reports_what_it_did_and_closes_what_it_opened(b, monkey
         assert stats["refused"] == 0 and stats["challenges"] == 0 and isinstance(stats["cookies"], list)
         assert re.fullmatch(r"\d{4}-\d\d-\d\d", stats["date"]), "the day it browsed on, by the profile's own clock"
         assert result["homes"][0]["url"] == b.base + "/paper"
-        assert set(b.ctx.pages) == before, "its own tabs are closed, the profile's stay"
+        assert set(b.ctx.pages) == before, "the result tabs it opened are closed, the profile's stay"
         assert not NEVER & set(b.server.hits), b.server.hits
     finally:
         finish(b, s, page)

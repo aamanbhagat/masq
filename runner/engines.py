@@ -687,6 +687,13 @@ def _chromium_proxy(proxy: str) -> str:
     return "socks5://" + proxy[len("socks5h://"):] if proxy.startswith("socks5h://") else proxy
 
 
+def window_args(sw: int, sh: int) -> list[str]:
+    """A Chromium window that fits inside the claimed screen (sw x sh). Left alone, the window opens maximized on
+    the real display, and a page wider than its screen gives the profile away. The height leaves room for the
+    menu bar and Dock."""
+    return [f"--window-size={min(sw, max(800, round(sw * 0.8)))},{min(round(sh * 0.85), sh - 130)}", "--window-position=0,0"]
+
+
 def chromium_options(profile: dict, exe: Path, geo: Geo, *, headless: bool, cdp: bool) -> dict:
     """kwargs for playwright's chromium.launch_persistent_context."""
     from cloakbrowser.config import IGNORE_DEFAULT_ARGS
@@ -695,10 +702,7 @@ def chromium_options(profile: dict, exe: Path, geo: Geo, *, headless: bool, cdp:
     args = [f"--fingerprint={seed}", f"--fingerprint-platform={HOST_OS}", "--fingerprint-noise"]
     sw, sh = int(profile.get("screen_w") or 0), int(profile.get("screen_h") or 0)
     if sw and sh:
-        # The window must fit inside the claimed screen: maximizing would fill the real display, and a
-        # window larger than its screen gives the profile away. The height leaves room for the menu bar and Dock.
-        args += [f"--fingerprint-screen-width={sw}", f"--fingerprint-screen-height={sh}",
-                 f"--window-size={min(sw, max(800, round(sw * 0.8)))},{min(round(sh * 0.85), sh - 130)}", "--window-position=0,0"]
+        args += [f"--fingerprint-screen-width={sw}", f"--fingerprint-screen-height={sh}", *window_args(sw, sh)]
     if profile.get("gpu_mode") == "custom":
         if profile.get("gpu_vendor"):
             args.append(f"--fingerprint-gpu-vendor={profile['gpu_vendor']}")

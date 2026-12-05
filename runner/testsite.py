@@ -151,7 +151,15 @@ RESULTS = STYLE + """<title>Results - Seek</title><form action="/engine/search">
 <p><a class="r" href="http://127.0.0.1:PORT/story?n=14"><h3>Ten facts about lamps you didn't know</h3></a></p></div>
 <p><a id="next" href="/engine/search?q=more&page=2">Next</a></p>
 <script>document.getElementById('eq').value = new URLSearchParams(location.search).get('q') || '';
-for (const a of document.querySelectorAll('a.r')) a.href = a.getAttribute('href').replace('PORT', location.port);</script>"""
+for (const a of document.querySelectorAll('a.r')) a.href = a.getAttribute('href').replace('PORT', location.port);
+// What a bot check can do: wrap built-ins and note calls from no script of this page's (Playwright's evaluate is one).
+window.__foreign = [];
+const spy = (proto, name, getter) => { const d = Object.getOwnPropertyDescriptor(proto, name), f = getter ? d.get : d.value;
+  const wrapped = function (...args) { const stack = new Error().stack.split('\\n').slice(2).join(' | ');
+    if (!stack.includes(location.pathname)) window.__foreign.push(name + ': ' + stack); return f.apply(this, args); };
+  Object.defineProperty(proto, name, getter ? { ...d, get: wrapped } : { ...d, value: wrapped }); };
+spy(Element.prototype, 'closest'); spy(Element.prototype, 'getBoundingClientRect'); spy(HTMLAnchorElement.prototype, 'href', true);
+spy(HTMLElement.prototype, 'innerText', true);</script>"""
 CALC = STYLE + """<title>Loan calculator - Test Tools</title><h1>Loan calculator</h1>
 <div id="calc"><label for="amount">Amount</label><input id="amount" type="number" min="1000" max="100000" step="500" value="10000">
 <label for="rate">Rate (%)</label><input id="rate" type="text" inputmode="decimal" value="7.5">
