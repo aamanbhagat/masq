@@ -294,6 +294,14 @@ Chalta hua phone aapke Mobilerun plan ke minutes khata hai, aur Masq band hone p
 ho to Stop karo: stopped phone apne apps aur data rakhta hai aur minutes nahi khata. Minutes khatam ho jaayein to
 Mobilerun phones start nahi karta aur Masq yahi batata hai.
 
+**Time left.** List ka **Time left** column batata hai ki chalte phone ke paas kitna time bacha hai: *Until it
+stops, unused* Mobilerun ke auto-stop tak ginta hai, jo bina use ke pade phone ko stop karta hai (phone use karne
+par, flow se ya live screen se, ginti phir se shuru hoti hai); *Until Mobilerun deletes it* phone ke khatam hone tak
+ginta hai, agar uska end ho. Aakhri 5 minute mein yeh orange ho jaata hai. Phone ke page par uska **Auto-stop**
+dikhta hai (jaise *After 30 min unused · 22 min left*), aur is tarah stop hue phone ke liye *Stopped: It sat
+unused*. Aapke Mobilerun plan ke bache minutes Mobilerun apps ko nahi deta: upar **Minutes Left** aapka Mobilerun
+account kholta hai, jahan **Usage** mein woh dikhte hain.
+
 Masq key is computer par rakhta hai aur Mobilerun se khud baat karta hai; phone screen ko sirf ek connection ke
 liye thodi der ka pass milta hai. Flows phones par chal sakte hain (Part 7.15); warm-up aur sync abhi inhe nahi
 chalate.

@@ -121,7 +121,14 @@ export interface Phone {
   device_type: string;
   stream_url: string;
   created_at: string;
+  /** When Mobilerun deletes it by itself, if it will. */
   terminates_at?: string | null;
+  /** Minutes without use after which Mobilerun stops it; null when nothing stops it. */
+  idle_timeout_minutes?: number | null;
+  /** The last use the idle timer counts from (kept only while the timer is on). */
+  last_activity_at?: string | null;
+  /** Why it stopped, as Mobilerun says: "IDLE_TIMEOUT" when it sat unused. */
+  stop_reason?: string | null;
 }
 
 /** What the New Phone sheet sends. */
@@ -157,6 +164,7 @@ export function phoneStateLabel(state: string): string {
   switch (state) {
     case "ready": return "Running";
     case "stopped": return "Stopped";
+    case "stopping": return "Stopping";
     case "creating": case "assigned": return "Starting";
     case "rebooting": return "Restarting";
     case "resetting": return "Resetting";
@@ -167,8 +175,6 @@ export function phoneStateLabel(state: string): string {
   }
 }
 
-/** A phone on its way somewhere: the list is read again soon, and its buttons wait. */
-/** Mobilerun can stop and start Android phones; an iPhone only runs, until it is deleted. */
 /** Why a flow can't run on this phone now, or null when it can (a stopped Android phone is started for the run). */
 export function phoneCantRun(phone: Phone): string | null {
   // The run waits for one that is on its way up (the core's phone_ready), so only these turn it away.
@@ -176,12 +182,46 @@ export function phoneCantRun(phone: Phone): string | null {
   return ["terminated", "maintenance", "unknown"].includes(phone.state) ? phoneStateLabel(phone.state) : null;
 }
 
+/** Mobilerun can stop and start Android phones; an iPhone only runs, until it is deleted. */
 export function phoneCanStop(phone: { platform: string }): boolean {
   return phone.platform !== "ios";
 }
 
+/** A phone on its way somewhere: the list is read again soon, and its buttons wait. */
 export function phoneIsChanging(state: string): boolean {
-  return ["creating", "assigned", "rebooting", "migrating", "resetting", "maintenance"].includes(state);
+  return ["creating", "assigned", "rebooting", "migrating", "resetting", "stopping", "maintenance"].includes(state);
+}
+
+/** What ends a phone's running time first: Mobilerun stopping it after it sits unused ("idle"), or deleting it
+ *  ("ends"), and the whole minutes left until then (0 when it is due). */
+export interface PhoneTimeLeft {
+  kind: "idle" | "ends";
+  minutes: number;
+}
+
+/** The soonest of a phone's two clocks, or null when neither runs. The idle clock runs only while the phone is
+ *  on and Mobilerun has a last use for it; any use (a step, the live screen) starts it again. */
+export function phoneTimeLeft(phone: Phone, now: number = Date.now()): PhoneTimeLeft | null {
+  const left = (at: number) => Math.max(0, Math.ceil((at - now) / 60_000));
+  const clocks: PhoneTimeLeft[] = [];
+  const ends = phone.terminates_at ? Date.parse(phone.terminates_at) : NaN;
+  if (phone.state !== "terminated" && Number.isFinite(ends)) clocks.push({ kind: "ends", minutes: left(ends) });
+  const last = phone.last_activity_at ? Date.parse(phone.last_activity_at) : NaN;
+  if (phone.state === "ready" && phone.idle_timeout_minutes && Number.isFinite(last)) {
+    clocks.push({ kind: "idle", minutes: left(last + phone.idle_timeout_minutes * 60_000) });
+  }
+  return clocks.reduce<PhoneTimeLeft | null>((soonest, c) => (soonest === null || c.minutes < soonest.minutes ? c : soonest), null);
+}
+
+/** Minutes as a person says them: "12 min", "1 h 5 min", "2 days". */
+export function minutesText(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 48 * 60) {
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    return m === 0 ? `${h} h` : `${h} h ${m} min`;
+  }
+  return `${Math.floor(minutes / (24 * 60))} days`;
 }
 
 /** The pool proxies a phone can take: SOCKS5 with a login. */

@@ -25,6 +25,21 @@
 .ph-col-state {
   width: 150px;
 }
+.ph-col-left {
+  width: 170px;
+}
+.ph-left {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.ph-left-soon {
+  color: var(--warn);
+  font-weight: 600;
+}
+.ph-left-none {
+  font-size: 12px;
+  color: var(--text3);
+}
 .ph-col-made {
   width: 130px;
   font-size: 12px;

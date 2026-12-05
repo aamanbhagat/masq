@@ -489,10 +489,10 @@ impl Core {
                 "stopped" if phone.platform == "ios" => bail!("Mobilerun has this iPhone stopped, and can't start it again."),
                 "stopped" if !started => {
                     self.item(run_id, pid, |i| i.note = Some("Starting the phone".into()));
-                    self.phone_start(device).await?;
+                    self.phone_resume(device).await?;
                     started = true;
                 }
-                "creating" | "assigned" | "rebooting" | "migrating" | "resetting" | "stopped" => {
+                "creating" | "assigned" | "rebooting" | "migrating" | "resetting" | "stopping" | "stopped" => {
                     if !started {
                         self.item(run_id, pid, |i| i.note = Some("Waiting for the phone to be ready".into()));
                     }

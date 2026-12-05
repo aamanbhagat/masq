@@ -8,7 +8,10 @@ import { useApp } from "./context";
 import { useDismiss } from "./Sheets";
 import { openSettingsAt } from "./SettingsView";
 import { errorText, plural, proxyLabel, timeAgo } from "../kit/format";
-import { countryFlag, phoneCanStop, phoneIsChanging, phoneProxies, phoneStateLabel, type Phone } from "../kit/models";
+import { openUrl } from "../native";
+import {
+  countryFlag, minutesText, phoneCanStop, phoneIsChanging, phoneProxies, phoneStateLabel, phoneTimeLeft, type Phone,
+} from "../kit/models";
 import {
   Alert,
   BackButton,
@@ -45,6 +48,36 @@ const IPHONE_NOTE =
 
 const COST_NOTE =
   "A running phone uses minutes from your Mobilerun plan, and goes on running when Masq is closed. Stop it when you're done: a stopped phone keeps its apps and data and uses no minutes.";
+
+/** Where Mobilerun shows the minutes left on the plan: its API doesn't give them to apps. */
+const MOBILERUN_CLOUD = "https://cloud.mobilerun.ai";
+
+const CREDITS_HINT =
+  "Mobilerun doesn't let apps read how many phone minutes your plan has left. This opens your Mobilerun account: Usage shows them.";
+
+/** A phone's time left, for its row: the minutes, and what happens then. */
+function TimeLeft({ phone }: { phone: Phone }) {
+  const left = phoneTimeLeft(phone);
+  if (left === null) {
+    const text = phone.state === "ready" ? (phoneCanStop(phone) ? "Until you stop it" : "Until you delete it") : phone.state === "stopped" ? "Uses no minutes" : "";
+    return <span className="ph-left-none">{text}</span>;
+  }
+  return (
+    <div className="ph-lines">
+      <span className={`ph-left${left.minutes <= 5 ? " ph-left-soon" : ""}`}>{left.minutes === 0 ? "Any moment" : minutesText(left.minutes)}</span>
+      <span className="ph-sub">{left.kind === "idle" ? "Until it stops, unused" : "Until Mobilerun deletes it"}</span>
+    </div>
+  );
+}
+
+/** The idle stop, for the phone's page: "After 30 min unused · 12 min left". */
+function autoStopText(phone: Phone): string {
+  if (!phoneCanStop(phone)) return "Can't stop";
+  if (!phone.idle_timeout_minutes) return "Off";
+  const after = `After ${minutesText(phone.idle_timeout_minutes)} unused`;
+  const left = phoneTimeLeft({ ...phone, terminates_at: null });
+  return left === null ? after : `${after} · ${left.minutes === 0 ? "due now" : `${minutesText(left.minutes)} left`}`;
+}
 
 /** The Phones page, or one phone's. */
 export function PhonesArea() {
@@ -100,9 +133,16 @@ function PhonesPage() {
           </>
         }
         trailing={
-          <Button kind="primary" icon="plus" onClick={() => (app.sheet = { kind: "newPhone" })} disabled={noKey || !phones.loaded}>
-            New Phone
-          </Button>
+          <>
+            {!noKey && (
+              <Button icon="arrow.up.forward.circle" title={CREDITS_HINT} onClick={() => void openUrl(MOBILERUN_CLOUD)}>
+                Minutes Left
+              </Button>
+            )}
+            <Button kind="primary" icon="plus" onClick={() => (app.sheet = { kind: "newPhone" })} disabled={noKey || !phones.loaded}>
+              New Phone
+            </Button>
+          </>
         }
       />
       {!phones.loaded ? (
@@ -162,6 +202,7 @@ function PhonesPage() {
               </button>
               <div className="ph-col-name" role="columnheader">Name</div>
               <div className="ph-col-state" role="columnheader">Status</div>
+              <div className="ph-col-left" role="columnheader">Time left</div>
               <div className="ph-col-made" role="columnheader">Made</div>
               <div className="ph-col-actions" />
             </div>
@@ -169,7 +210,10 @@ function PhonesPage() {
               <PhoneRow key={p.id} phone={p} last={i === list.length - 1} />
             ))}
           </div>
-          <div className="ph-cost">{COST_NOTE}</div>
+          <div className="ph-cost">
+            {COST_NOTE} Time left counts down while a phone sits unused; using it starts the count again. Mobilerun shows
+            the minutes left on your plan in your account (Minutes Left, above): it doesn't share them with apps.
+          </div>
         </div>
       )}
       {ticked.length > 0 && <PhonesBar ids={ticked} />}
@@ -240,6 +284,9 @@ function PhoneRow({ phone, last }: { phone: Phone; last: boolean }) {
       </div>
       <div className="ph-col-state" role="cell" title={phone.state_message || undefined}>
         <PhoneStatePill state={phone.state} />
+      </div>
+      <div className="ph-col-left" role="cell">
+        <TimeLeft phone={phone} />
       </div>
       <div className="ph-col-made" role="cell">
         {timeAgo(phone.created_at) ?? ""}
@@ -431,7 +478,18 @@ function PhonePage({ phone }: { phone: Phone }) {
           </Block>
           <Block title="Phone">
             <Fact label="Made" value={timeAgo(phone.created_at) ?? ""} />
-            {phone.terminates_at && <Fact label="Ends" value={timeAgo(phone.terminates_at) ?? phone.terminates_at} />}
+            <Fact label="Auto-stop" value={autoStopText(phone)} />
+            {phone.state === "stopped" && phone.stop_reason === "IDLE_TIMEOUT" && <Fact label="Stopped" value="It sat unused" />}
+            {phone.terminates_at && (
+              <Fact
+                label="Deleted by Mobilerun"
+                value={(() => {
+                  const left = phoneTimeLeft({ ...phone, idle_timeout_minutes: null });
+                  const when = timeAgo(phone.terminates_at) ?? phone.terminates_at;
+                  return left === null ? when : `${when} · ${left.minutes === 0 ? "due now" : `${minutesText(left.minutes)} left`}`;
+                })()}
+              />
+            )}
             <div className="pe-fact">
               <span className="pe-fact-label">Mobilerun id</span>
               <Spacer />

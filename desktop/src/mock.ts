@@ -116,11 +116,13 @@ function phones(): Phone[] {
     id, name, state, state_message: "", platform, device_type: platform === "ios" ? "ios_phone" : "android_cloud_phone",
     stream_url: `wss://api.mobilerun.ai/v1/devices/${id}/stream`, created_at: ago(secondsAgo), terminates_at: null,
   });
+  // Time left: Shop A stops after 30 unused minutes (used 8 minutes ago); Contoso stopped that way; the iPhone is
+  // deleted in 4 minutes (as a phone on a time-limited plan is).
   return [
-    phone("7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "Shop A phone", "ready", 3600 * 5),
-    phone("2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19", "Client Contoso", "stopped", 86400 * 4),
+    { ...phone("7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "Shop A phone", "ready", 3600 * 5), idle_timeout_minutes: 30, last_activity_at: ago(8 * 60) },
+    { ...phone("2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19", "Client Contoso", "stopped", 86400 * 4), idle_timeout_minutes: 30, stop_reason: "IDLE_TIMEOUT" },
     phone("9f8e7d6c-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "", "creating", 40),
-    phone("4d3c2b1a-9e8f-4a7b-8c6d-5e4f3a2b1c0d", "App review iPhone", "ready", 1800, "ios"),
+    { ...phone("4d3c2b1a-9e8f-4a7b-8c6d-5e4f3a2b1c0d", "App review iPhone", "ready", 1800, "ios"), terminates_at: at(4 * 60 - 10) },
   ];
 }
 

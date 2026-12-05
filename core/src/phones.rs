@@ -7,12 +7,19 @@
 use crate::core::Core;
 use crate::proxies;
 use anyhow::{anyhow, bail, Result};
+use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const API_BASE: &str = "https://api.mobilerun.ai/v1";
 
 /// Where Mobilerun is: its API, or in a test a fake one (`TEST_BASE`), which a phone's flow runner is told too.
+/// How often a start looks whether the phone is up, and how long it waits for that.
+const WAKE_LOOK: Duration = Duration::from_secs(3);
+const WAKE_WAIT: Duration = Duration::from_secs(240);
+/// A phone still "stopped" this long after a start, never having shown it was waking, didn't start.
+const WAKE_NOTICE: Duration = Duration::from_secs(60);
+
 pub fn api_base() -> &'static str {
     #[cfg(test)]
     if let Some(base) = TEST_BASE.get() {
@@ -40,7 +47,14 @@ pub struct Phone {
     pub device_type: String,
     pub stream_url: String,
     pub created_at: String,
+    /// When Mobilerun deletes the phone by itself, if it will.
     pub terminates_at: Option<String>,
+    /// Minutes without use after which Mobilerun stops the phone; None when nothing stops it.
+    pub idle_timeout_minutes: Option<u32>,
+    /// The last use the idle timer counts from (tracked only while the timer is on).
+    pub last_activity_at: Option<String>,
+    /// Why a stopped phone stopped, as Mobilerun says it ("IDLE_TIMEOUT").
+    pub stop_reason: Option<String>,
 }
 
 /// Mobilerun's DeviceInfo, as much of it as Masq reads. Everything has a default so a field they add or drop
@@ -58,6 +72,9 @@ struct DeviceInfo {
     stream_url: String,
     created_at: String,
     terminates_at: Option<String>,
+    idle_timeout_minutes: Option<u32>,
+    last_activity_at: Option<String>,
+    stop_reason: Option<String>,
 }
 
 impl From<DeviceInfo> for Phone {
@@ -72,6 +89,9 @@ impl From<DeviceInfo> for Phone {
             stream_url: d.stream_url,
             created_at: d.created_at,
             terminates_at: d.terminates_at,
+            idle_timeout_minutes: d.idle_timeout_minutes,
+            last_activity_at: d.last_activity_at,
+            stop_reason: d.stop_reason,
         }
     }
 }
@@ -184,6 +204,42 @@ impl Client<'_> {
 
     pub async fn resume(&self, id: &str) -> Result<()> {
         self.send(self.http.post(self.url(&format!("/devices/{}/resume", path_id(id)?)))).await.map(drop)
+    }
+
+    /// Uses the phone once, by reading its screen. Mobilerun's auto-stop counts only use (a tool call, the live
+    /// screen), not reading the phone's state, so this is what tells it the phone is wanted now.
+    pub async fn touch(&self, id: &str) -> Result<()> {
+        self.send(self.http.get(self.url(&format!("/devices/{}/ui-state", path_id(id)?)))).await.map(drop)
+    }
+
+    /// Starts a stopped phone and comes back once it is up and has been used once. Without that use a phone
+    /// started from the list (where nothing connects to it) still had its last use from before it stopped, and
+    /// Mobilerun's auto-stop stopped it again at once; from its page the live screen connected and kept it on.
+    pub async fn wake(&self, id: &str, look: Duration, patience: Duration) -> Result<()> {
+        self.resume(id).await?;
+        let started = Instant::now();
+        let mut woke = false;
+        loop {
+            tokio::time::sleep(look).await;
+            match self.get(id).await?.state.as_str() {
+                "ready" => {
+                    // Best effort: the phone is on either way, and the next use resets the timer too.
+                    let _ = self.touch(id).await;
+                    return Ok(());
+                }
+                // Mobilerun reports "assigned" while it wakes; "stopped" can show for a moment before that.
+                "assigned" | "creating" | "rebooting" | "migrating" | "resetting" => woke = true,
+                "stopped" if woke => bail!("Mobilerun stopped the phone again while it was starting. Try once more."),
+                "stopped" if started.elapsed() > WAKE_NOTICE => bail!("Mobilerun didn't start the phone. Try once more."),
+                "stopped" => {}
+                "maintenance" => bail!("Mobilerun has put the phone in maintenance. Only their team can release it."),
+                "terminated" => bail!("Mobilerun doesn't have that phone any more. It may have been deleted."),
+                _ => return Ok(()),
+            }
+            if started.elapsed() > patience {
+                return Ok(()); // still on its way: the list goes on showing how it is doing
+            }
+        }
     }
 
     /// Ends the phone for good: Mobilerun erases it.
@@ -309,6 +365,10 @@ fn failure(status: u16, body: &str) -> anyhow::Error {
             "Mobilerun doesn't offer this kind of phone on your account. Check what your plan includes at cloud.mobilerun.ai.".to_string(),
         400 if code == "DEVICE_TOOL_UNSUPPORTED" || said.contains("DEVICE_TOOL_UNSUPPORTED") =>
             "Mobilerun can't do that on this phone.".to_string(),
+        409 if code == "DEVICE_PARKING" || said.contains("DEVICE_PARKING") =>
+            "The phone is still stopping. Start it again once it shows Stopped.".to_string(),
+        409 if code == "DEVICE_IN_MAINTENANCE" || said.contains("DEVICE_IN_MAINTENANCE") =>
+            "Mobilerun has put the phone in maintenance. Only their team can release it.".to_string(),
         429 => "Mobilerun is getting too many requests. Try again in a moment.".to_string(),
         _ if said.is_empty() => format!("Mobilerun answered with error {status}."),
         _ => format!("Mobilerun: {said}"),
@@ -434,9 +494,17 @@ impl Core {
         Client { http: &self.http, base: api_base(), key: &key }.get(id).await
     }
 
-    pub async fn phone_start(&self, id: &str) -> Result<()> {
+    /// Asks Mobilerun to start a stopped phone, and answers at once: for a run, which waits for the phone itself
+    /// (and stops waiting when the run is stopped), and then uses it.
+    pub(crate) async fn phone_resume(&self, id: &str) -> Result<()> {
         let key = self.mobilerun_key()?;
         Client { http: &self.http, base: api_base(), key: &key }.resume(id).await
+    }
+
+    /// Starts a stopped phone; answers once it is up (or still on its way after WAKE_WAIT).
+    pub async fn phone_start(&self, id: &str) -> Result<()> {
+        let key = self.mobilerun_key()?;
+        Client { http: &self.http, base: api_base(), key: &key }.wake(id, WAKE_LOOK, WAKE_WAIT).await
     }
 
     pub async fn phone_stop(&self, id: &str) -> Result<()> {
@@ -498,7 +566,13 @@ mod tests {
                     return (StatusCode::UNAUTHORIZED, Json(json!({ "title": "Unauthorized", "status": 401 })));
                 }
                 let page = q.get("page").map(String::as_str).unwrap_or("1");
-                let items = if page == "1" { vec![device("a1", "ready"), device("gone", "terminated")] } else { vec![device("b2", "stopped")] };
+                let mut a1 = device("a1", "ready");
+                a1["idleTimeoutMinutes"] = json!(30);
+                a1["lastActivityAt"] = json!("2026-12-05T10:05:00Z");
+                a1["idleTimeoutSource"] = json!("default");
+                let mut b2 = device("b2", "stopped");
+                b2["stopReason"] = json!("IDLE_TIMEOUT");
+                let items = if page == "1" { vec![a1, device("gone", "terminated")] } else { vec![b2] };
                 (StatusCode::OK, Json(json!({ "items": items, "pagination": { "hasNext": page == "1", "page": 1, "pageSize": 100, "total": 3, "pages": 2, "hasPrev": false } })))
             }).post(|State(seen): State<Seen>, h: HeaderMap, Query(q): Query<HashMap<String, String>>, Json(body): Json<Value>| async move {
                 let once = h.get("idempotency-key").and_then(|v| v.to_str().ok()).map(String::from);
@@ -562,6 +636,9 @@ mod tests {
         let phones = Client { http: &http, base: &base, key: KEY }.list().await.unwrap();
         assert_eq!(phones.iter().map(|p| (p.id.as_str(), p.state.as_str())).collect::<Vec<_>>(), vec![("a1", "ready"), ("b2", "stopped")]);
         assert_eq!(phones[0].stream_url, "wss://x/v1/devices/a1/stream");
+        // The idle timer: what the list shows as time left.
+        assert_eq!((phones[0].idle_timeout_minutes, phones[0].last_activity_at.as_deref()), (Some(30), Some("2026-12-05T10:05:00Z")));
+        assert_eq!((phones[1].idle_timeout_minutes, phones[1].stop_reason.as_deref()), (None, Some("IDLE_TIMEOUT")));
         let said = Client { http: &http, base: &base, key: "dr_sk_wrong" }.list().await.unwrap_err().to_string();
         assert!(said.contains("didn't accept the API key") && !said.contains("dr_sk_wrong"), "{said}");
     }
@@ -592,6 +669,55 @@ mod tests {
         assert_eq!(seen.lock().unwrap()[2].0, "POST /devices?deviceType=ios_phone");
         let none = client.create(&json!({ "name": "no-ios" }), "ios_phone", "once-4").await.unwrap_err().to_string();
         assert!(none.contains("doesn't offer this kind of phone"), "{none}");
+    }
+
+    /// A Mobilerun whose phones go through the given states, one per read after a start, the last one staying.
+    async fn waking(script: &[(&str, &[&str])]) -> (String, Seen) {
+        type States = Arc<Mutex<HashMap<String, Vec<String>>>>;
+        let states: States = Arc::new(Mutex::new(
+            script.iter().map(|(id, s)| (id.to_string(), s.iter().map(|x| x.to_string()).collect())).collect(),
+        ));
+        let seen: Seen = Arc::default();
+        let (s1, s2, s3) = (seen.clone(), seen.clone(), states.clone());
+        let app = Router::new()
+            .route("/v1/devices/{id}/resume", post(move |Path(id): Path<String>| async move {
+                s1.lock().unwrap().push((format!("resume {id}"), None, Value::Null));
+                StatusCode::NO_CONTENT
+            }))
+            .route("/v1/devices/{id}", get(move |Path(id): Path<String>| async move {
+                let mut all = s3.lock().unwrap();
+                let left = all.get_mut(&id).unwrap();
+                let state = if left.len() > 1 { left.remove(0) } else { left[0].clone() };
+                Json(device(&id, &state))
+            }))
+            .route("/v1/devices/{id}/ui-state", get(move |Path(id): Path<String>| async move {
+                s2.lock().unwrap().push((format!("used {id}"), None, Value::Null));
+                Json(json!({ "a11y_tree": [] }))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, seen)
+    }
+
+    #[tokio::test]
+    async fn a_started_phone_is_used_once_it_is_up_so_the_auto_stop_counts_from_then() {
+        let (base, seen) = waking(&[
+            ("up", &["stopped", "assigned", "assigned", "ready"]),
+            ("again", &["assigned", "stopped"]),
+            ("never", &["stopped"]),
+        ]).await;
+        let http = reqwest::Client::new();
+        let client = Client { http: &http, base: &base, key: KEY };
+        let fast = Duration::from_millis(5);
+        client.wake("up", fast, Duration::from_secs(5)).await.unwrap();
+        let said: Vec<String> = seen.lock().unwrap().iter().map(|s| s.0.clone()).collect();
+        assert_eq!(said, vec!["resume up", "used up"], "used only once it is up");
+        let again = client.wake("again", fast, Duration::from_secs(5)).await.unwrap_err().to_string();
+        assert!(again.contains("stopped the phone again"), "{again}");
+        assert!(seen.lock().unwrap().iter().all(|s| s.0 != "used again"));
+        // Still "stopped" and never waking: past the patience, the start answers and the list goes on showing it.
+        client.wake("never", fast, Duration::from_millis(50)).await.unwrap();
     }
 
     #[tokio::test]

@@ -282,6 +282,14 @@ A running phone uses minutes from your Mobilerun plan, and goes on running when 
 done: a stopped phone keeps its apps and data and uses no minutes. If your minutes run out, Mobilerun refuses to
 start phones and Masq tells you so.
 
+**Time left.** The list's **Time left** column shows how long a running phone has before something ends it:
+*Until it stops, unused* counts down to Mobilerun's auto-stop, which stops a phone that sits unused (using it, from
+a flow or the live screen, starts the count again); *Until Mobilerun deletes it* counts down to a phone's end, when
+it has one. It turns orange in the last 5 minutes. A phone's page shows its **Auto-stop** setting (for example
+*After 30 min unused · 22 min left*) and, for a phone that stopped this way, *Stopped: It sat unused*. The minutes
+left on your Mobilerun plan aren't something Mobilerun shares with apps: **Minutes Left** at the top opens your
+Mobilerun account, where **Usage** shows them.
+
 Masq keeps the key on this computer and talks to Mobilerun itself; the phone screen gets only a short-lived pass
 for one connection. Flows can run on phones (Part 7.15); warm-up and sync don't drive them yet.
 
