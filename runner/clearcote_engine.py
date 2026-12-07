@@ -137,6 +137,41 @@ async def _wait_for_proxy(proxy: dict, progress: Any, budget: float = PROXY_WAIT
         await asyncio.sleep(pause)
 
 
+PERSONA_TRIES = 3
+PERSONA_TIMEOUT = 20.0  # seconds per persona host; the SDK's own 8 s fails launches while the service is slow
+PERSONA_PAUSE = 2.0
+UNANSWERED = "no persona service answered"  # the SDK's message when every host timed out or failed (not a refusal)
+
+
+def patient_persona(progress: Any = None, tries: int = PERSONA_TRIES, timeout: float = PERSONA_TIMEOUT,
+                    pause: float = PERSONA_PAUSE) -> None:
+    """Every Clearcote launch (engine r51+) fetches a signed persona from Clearcote's persona service. The SDK tries
+    each host once with 8 seconds, so one slow answer fails the launch. Give each host longer and ask again when no
+    host answered; a refusal (bad key, rate limit) still fails at once. An SDK without this hook is left as it is."""
+    try:
+        from clearcote import _persona
+    except ImportError:
+        return
+    original = getattr(_persona, "_masq_original_fetch", None) or getattr(_persona, "fetch_persona_token", None)
+    if original is None:
+        return
+
+    def fetch(*args: Any, **kw: Any) -> Any:
+        kw["timeout"] = max(float(kw.get("timeout") or 0), timeout)
+        for attempt in range(1, tries + 1):
+            try:
+                return original(*args, **kw)
+            except _persona.PersonaServiceError as e:
+                if attempt == tries or not str(e).startswith(UNANSWERED):
+                    raise
+            if progress:
+                progress(f"Clearcote's persona service didn't answer, trying again ({attempt})")
+            time.sleep(pause)
+
+    _persona._masq_original_fetch = original
+    _persona.fetch_persona_token = fetch
+
+
 async def launch(profile: dict, settings: dict, engines_dir: str, *, headless: bool = False, cdp: bool = False,
                  offline: bool = False, progress: Any = None) -> Any:
     import asyncio
@@ -147,6 +182,9 @@ async def launch(profile: dict, settings: dict, engines_dir: str, *, headless: b
     configure(engines_dir)
     from clearcote.async_api import launch_persistent_context
     from clearcote.geoip import GeoipError
+
+    loop = asyncio.get_running_loop()  # the SDK fetches the persona on a worker thread; progress belongs to the loop
+    patient_persona((lambda m: loop.call_soon_threadsafe(progress, m)) if progress else None)
 
     opts = launch_options(profile, key, headless=headless, cdp=cdp, offline=offline)
     for attempt in (1, 2):  # the exit can drop again between the two lookups
