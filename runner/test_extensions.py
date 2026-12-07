@@ -118,3 +118,32 @@ def test_a_failed_update_keeps_the_old_build(tmp_path):
     with pytest.raises(RuntimeError, match="didn't send an extension"):
         extensions.install(tmp_path, ID, lambda _: b"<HTML>", update=True)
     assert extensions.info(tmp_path, ID)["version"] == "1" and (tmp_path / ID / "manifest.json").is_file()
+
+
+def test_the_store_says_in_one_answer_which_extensions_have_a_newer_build():
+    a, b, c, d = "a" * 32, "b" * 32, "c" * 32, "d" * 32
+    asked = []
+
+    def store(batch):
+        asked.append(batch)
+        return (b'<?xml version="1.0" encoding="UTF-8"?><gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">'
+                b'<app appid="' + a.encode() + b'" status="ok"><updatecheck status="ok" version="2026.1204.2038" codebase="https://x/a.crx"/></app>'
+                b'<app appid="' + b.encode() + b'" status="ok"><updatecheck status="noupdate"/></app>'
+                b'<app appid="' + c.encode() + b'" status="ok"><updatecheck status="ok" version="1.0"/></app>'
+                b'<app appid="' + d.encode() + b'" status="error-unknownApplication"/></gupdate>')
+
+    got = extensions.newer([{"id": a, "version": "2025.1.1"}, {"id": b, "version": "3.0"}, {"id": c, "version": "1.0"},
+                            {"id": d, "version": "9"}, {"id": "not-an-id", "version": "1"}], query=store)
+    assert got == {a: "2026.1204.2038"}, "the same build the library has is no update, nor is one the store doesn't know"
+    assert asked == [[(a, "2025.1.1"), (b, "3.0"), (c, "1.0"), (d, "9")]]
+
+
+def test_many_extensions_are_asked_about_in_batches_and_an_unreadable_version_asks_for_any(monkeypatch):
+    monkeypatch.setattr(extensions, "CHECK_BATCH", 2)
+    asked = []
+    ids = [chr(ord("a") + k) * 32 for k in range(5)]
+    got = extensions.newer([{"id": i, "version": "beta" if i == ids[0] else "1.0"} for i in ids],
+                           query=lambda batch: asked.append(batch) or b"<gupdate/>")
+    assert got == {} and [len(x) for x in asked] == [2, 2, 1] and asked[0][0] == (ids[0], "0.0.0.0")
+    with pytest.raises(RuntimeError, match="couldn't be read"):
+        extensions.newer([{"id": ids[0], "version": "1"}], query=lambda _b: b"<html>")
