@@ -123,8 +123,110 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
   // it ("?") already says so.
   const mods = (e) => (e.metaKey ? 'Meta+' : '') + (e.ctrlKey ? 'Control+' : '') + (e.altKey ? 'Alt+' : '')
     + (e.shiftKey && (e.key === undefined || e.key.length > 1 || /^[a-z]$/i.test(e.key)) ? 'Shift+' : '');
+  const up = (n) => n.parentElement || (n.parentNode && n.parentNode.host) || null;   // out through shadow hosts too
+  // Scrolling the person does with the wheel (a trackpad is one too) or a scroll bar: one report once it settles, and
+  // always before the press or key that follows. Keys that scroll (Page Down, Space, arrows) are recorded as keys; the
+  // page scrolling itself (a link to a part of it, a field taking focus) is no step.
+  const root = () => document.scrollingElement || document.documentElement;
+  const where = new WeakMap();        // a scrolling area (the page: its root) -> how far down it was when last seen
+  let wheeled = -1e9, barred = false, roll = null, acted = -1e9;
+  const remember = (from) => { for (let n = from, k = 0; n && k < 60; n = up(n), k++) if (n.nodeType === 1 && n.scrollHeight > n.clientHeight + 1) where.set(n, n.scrollTop);
+    where.set(root(), root().scrollTop); };
+  const settle = () => {
+    if (!roll) return;
+    const r = roll, box = r.node || root();
+    roll = null;
+    clearTimeout(r.timer);
+    const dy = Math.round(box.scrollTop - r.from), view = r.node ? box.clientHeight : (box.clientHeight || innerHeight);
+    if (!dy || (r.node && !r.node.isConnected)) return;
+    let el = null;
+    if (r.node) { el = describe(r.node); if (!el.role) el.target.name = 'scrolling area'; }
+    send({ t: 'scroll', el, dy, edge: box.scrollTop <= 0 ? 'top' : box.scrollHeight - view - box.scrollTop < 2 ? 'bottom' : '' });
+  };
+  on('wheel', (e) => { if (!e.isTrusted || e.ctrlKey) return;    // Control with the wheel (a pinch) zooms
+    if (!roll) remember(top(e));
+    wheeled = acted = performance.now(); });
+  on('scroll', (e) => {
+    const t = e.target, node = t === document || t === document.documentElement || t === root() ? null : t;
+    if (node && node.nodeType !== 1) return;
+    const box = node || root();
+    if (barred || performance.now() - wheeled < 1000) {    // a wheel's scrolling glides on a while after its last step
+      if (roll && roll.node !== node) settle();           // an area that reached its end hands the wheel on to the page
+      if (!roll) roll = { node, from: where.has(box) ? where.get(box) : box.scrollTop };
+      clearTimeout(roll.timer);
+      roll.timer = setTimeout(settle, 700);
+    }
+    where.set(box, box.scrollTop);
+  });
+  addEventListener('pagehide', () => { if (window.__masqRec === BIND) settle(); }, true);
+  // A press on a scroll bar is no click or drag: the scrolling it does is the step.
+  const bar = (e) => { const el = top(e), html = document.documentElement;
+    if (el === html || el === root()) return e.clientX >= html.clientWidth || e.clientY >= html.clientHeight;
+    return el.nodeType === 1 && ((el.scrollHeight > el.clientHeight + 1 && e.offsetX >= el.clientWidth) || (el.scrollWidth > el.clientWidth + 1 && e.offsetY >= el.clientHeight)); };
+
+  // Hovers that showed what the person then pressed: a menu that opens under the pointer, by the page's script or by
+  // its style. While the pointer moves, what can be pressed is looked at; a press on something that came into sight
+  // while the pointer rested on something nearby (nothing else done meanwhile) goes after a Hover step there.
+  const SEEN = 'a[href], button, input, select, textarea, summary, label, li, [role=button], [role=link], [role=menuitem], [role=menuitemcheckbox], '
+    + '[role=menuitemradio], [role=option], [role=tab], [role=treeitem], [aria-haspopup], [aria-expanded], [onclick], [tabindex]';
+  const seen = new WeakMap(), trail = [];   // seen: element -> { v: shown at the last look, since: when it came into sight (0: from the start) }
+  let looked = 0, stirred = -1e9, had = false, calm = document.readyState === 'complete' ? 0 : Infinity;
+  addEventListener('load', () => { calm = performance.now() + 500; });   // what a loading page adds is no hover's doing
+  const shows = (el) => { const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && (!el.checkVisibility || el.checkVisibility({ opacityProperty: true, visibilityProperty: true })); };
+  const look = () => {
+    const now = performance.now(), fresh = looked++ > 0 && now > calm, all = document.querySelectorAll(SEEN);
+    for (let i = 0; i < all.length && i < 4000; i++) {
+      const el = all[i], v = shows(el), s = seen.get(el);
+      if (!s) seen.set(el, { v, since: v && fresh ? now : 0 });
+      else if (v !== s.v) { s.v = v; s.since = v && fresh ? now : 0; }
+    }
+  };
+  // Looks only while the pointer moves (and a moment after, for a menu that opens late). Stops for good when this
+  // recording is over: a later one took over, or the binding went with the recording's session.
+  const ticker = setInterval(() => {
+    if (window.__masqRec !== BIND) { clearInterval(ticker); return; }
+    if (typeof window[BIND] === 'function') had = true;
+    else if (had) { clearInterval(ticker); return; }
+    if (looked === 0 || performance.now() - stirred < 1500) look();
+  }, 200);
+  on('mousemove', (e) => { if (e.isTrusted) stirred = performance.now(); });
+  on('mouseover', (e) => {
+    if (!e.isTrusted) return;
+    const now = stirred = performance.now();
+    for (let n = top(e), k = 0; n && n.nodeType === 1 && k < 6; n = n.parentElement, k++) {
+      if (!n.matches(SEEN)) continue;
+      if (!trail.length || trail[trail.length - 1].el !== n) { trail.push({ el: n, at: now }); if (trail.length > 40) trail.shift(); }
+      break;
+    }
+  });
+  const since = (el) => { for (let n = el, k = 0; n && n.nodeType === 1 && k < 6; n = n.parentElement, k++) { const s = seen.get(n); if (s) return s.v ? s.since : 0; } return 0; };
+  const near = (a, b) => { if (a.contains(b)) return true; const r = a.getBoundingClientRect(), q = b.getBoundingClientRect();
+    return Math.max(r.left - q.right, q.left - r.right, r.top - q.bottom, q.top - r.bottom) < 400; };
+  // The elements to hover, outermost first, for `el` to be in sight (a menu in a menu needs two).
+  const shownBy = (el, depth) => {
+    const at = since(el);
+    if (!at || at <= acted || depth > 3) return [];
+    for (let i = trail.length - 1; i >= 0; i--) {
+      const h = trail[i], s = seen.get(h.el);
+      if (h.at <= acted) break;                            // a press, key or scroll after it may be what showed `el`
+      if (h.at > at || at - h.at > 2500) continue;
+      // What came into sight with `el` (the rest of its menu) isn't what showed it.
+      if (!s || !s.v || s.since >= at - 1 || h.el === el || el.contains(h.el) || !h.el.isConnected || !near(h.el, el)) continue;
+      return [...shownBy(h.el, depth + 1), h.el];
+    }
+    return [];
+  };
+
   let down = null, dragged = false;
-  on('mousedown', (e) => { if (e.isTrusted && e.button === 0) down = { x: e.clientX, y: e.clientY, el: top(e), d: describe(pressed(top(e))) }; });
+  on('mousedown', (e) => {
+    if (!e.isTrusted) return;
+    settle();
+    if (bar(e)) { barred = true; remember(top(e)); down = null; acted = performance.now(); return; }
+    if (e.button === 0 || e.button === 2) for (const h of shownBy(pressed(top(e)), 0)) send({ t: 'hover', el: describe(h) });
+    acted = performance.now();
+    if (e.button === 0) down = { x: e.clientX, y: e.clientY, el: top(e), d: describe(pressed(top(e))) }; });
+  on('mouseup', (e) => { if (e.isTrusted && barred) { barred = false; dragged = true; setTimeout(() => { dragged = false; }, 0); } });
   on('mouseup', (e) => {
     if (!e.isTrusted || e.button !== 0 || !down) return;
     const dx = e.clientX - down.x, dy = e.clientY - down.y;
@@ -162,6 +264,8 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
   on('change', (e) => { const el = top(e); if (e.isTrusted) send({ t: 'change', el: describe(el) }); });
   on('keydown', (e) => {
     if (!e.isTrusted || e.repeat || e.isComposing || ['Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Dead', 'Process'].includes(e.key)) return;
+    settle();
+    acted = performance.now();
     const el = top(e), d = describe(el), combo = mods(e);
     // Arrows move within the text, except up and down in a one-line field: there they walk a list of suggestions,
     // and the Enter that follows chooses whichever they stopped on.
@@ -236,6 +340,7 @@ class Steps:
         self.fresh: int | None = None        # a tab a press just opened, until its first address
         self.paused = False                  # the person paused the recording: what they do is not a step
         self.paused_url: str | None = None   # the address in front when they paused
+        self.rolled: dict[str, int] = {}     # a Scroll step's id -> the pixels scrolled in it so far (down is more)
 
     def add(self, kind: str, **p: Any) -> dict:
         # An id no other step has, in this recording or any other: a flow can be recorded into many times, and the
@@ -306,6 +411,29 @@ class Steps:
         if typed is not None:
             ev["el"]["typed"] = typed        # as it was typed, for a secret variable's value (which is no template)
         self.turn(ev, now, tab)
+
+    def scrolled(self, ev: dict, within: dict | None) -> None:
+        """Scrolling of the page (`within` None) or of an area of it. Scrolling that goes on in the same place is one
+        step, by the distance gone in all; one that ends at the bottom or the top goes to the bottom or top, so a run
+        that finds the page longer or shorter still gets there."""
+        dy, last = int(ev.get("dy") or 0), self.last
+        same = bool(last) and last["type"] == "scroll" and last["id"] in self.rolled and (
+            same_target(last["p"].get("within"), within) if within else not last["p"].get("within"))
+        total = (self.rolled[last["id"]] if same else 0) + dy
+        edge = ev.get("edge")
+        p: dict[str, Any] = {"mode": "bottom"} if edge == "bottom" and total > 0 else {"mode": "top"} if edge == "top" and total < 0 \
+            else {"mode": "by", "amount": total}
+        if within:
+            p["within"] = within
+        if not same:
+            if abs(total) >= 2:
+                self.rolled[self.add("scroll", **p)["id"]] = total
+        elif abs(total) < 2:
+            self.remove(last)                # down and back up again: nothing a run needs to do
+        else:
+            self.rolled[last["id"]] = total
+            last["p"].clear()
+            self.update(last, **p)
 
     def resumed(self, ev: dict, now: float, tab: int) -> None:
         """The recording carries on after the last step it made. Nothing done before the pause caused what comes
@@ -401,6 +529,11 @@ class Steps:
             else:
                 self.add("press", keys=key)
             self.acted_at = now
+        elif kind == "hover":
+            if not (last and last["type"] == "hover" and self.same(last, el)):
+                self.add("hover", target=target)
+        elif kind == "scroll":
+            self.scrolled(ev, target)
         elif kind == "drag":
             if last and last["type"] == "click" and self.same(last, el):
                 self.remove(last)

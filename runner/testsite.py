@@ -316,6 +316,23 @@ card.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', '
 lane.addEventListener('dragover', (e) => e.preventDefault());
 lane.addEventListener('drop', (e) => { e.preventDefault(); document.getElementById('moved').textContent = 'moved ' + (e.isTrusted ? 'real' : 'fake'); });</script>"""
 
+# Hovers and scrolls for the recorder: a menu its style opens, one a script adds a moment after the pointer arrives,
+# a panel with its own scroll bar, and a page long enough to scroll. `#picked` lists what was pressed.
+REC_HOVER = STYLE + """<title>Recorder, hover and scroll - Test Site</title><h1>Hover and scroll</h1>
+<div class="row"><nav class="menu" id="menu"><button type="button">Account</button><div class="sub"><a href="#" id="orders">Orders</a><a href="#" id="logout">Sign out</a></div></nav></div>
+<div class="row" id="shelf" style="padding:6px 0 40px 300px"><button type="button" id="more">More</button><div id="later" style="min-height:44px"></div></div>
+<p>Picked: <b id="picked"></b></p>
+<div id="panel" style="height:160px;width:320px;overflow:auto;border:1px solid #999"><div style="height:1400px">Top of the list</div><button type="button" id="deep">Deep</button></div>
+<div style="height:2400px"></div><button type="button" id="foot">Foot</button>
+<script>const pick = (t) => { document.getElementById('picked').textContent += t + ' '; };
+document.getElementById('menu').addEventListener('click', (e) => { if (e.target.id) { e.preventDefault(); pick(e.target.id); } });
+let timer = null; const more = document.getElementById('more'), later = document.getElementById('later');
+more.addEventListener('mouseenter', () => { timer = setTimeout(() => { if (later.firstChild) return;
+  const a = document.createElement('a'); a.href = '#'; a.id = 'gift'; a.textContent = 'Gift cards'; a.style.cssText = 'display:inline-block;padding:10px 24px';
+  a.onclick = (e) => { e.preventDefault(); pick('gift'); }; later.appendChild(a); }, 250); });
+document.getElementById('shelf').addEventListener('mouseleave', () => { clearTimeout(timer); later.innerHTML = ''; });
+for (const id of ['deep', 'foot']) document.getElementById(id).onclick = () => pick(id);</script>"""
+
 # A frame from another site: the page on 127.0.0.1 shows one from localhost (and the other way round), which the
 # browser runs in a process of its own. `cross` is the address of the other site.
 def cross_page(cross: str) -> str:
@@ -324,7 +341,7 @@ def cross_page(cross: str) -> str:
 <script>document.getElementById('here').onclick = () => {{ const h = document.getElementById('hits'); h.textContent = +h.textContent + 1; }};</script>"""
 
 
-PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL}
+PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL}
 
 
 def serve() -> tuple[ThreadingHTTPServer, int]:

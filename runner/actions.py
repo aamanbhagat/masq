@@ -775,7 +775,13 @@ async def do_scroll(run: Run, _s: dict, p: dict) -> None:
     mode = p.get("mode") or "to"
     page, hands, d = await w.tools()
     view = await w.pointer(hands, d)
-    await over_page(w, hands, view)
+    within = p.get("within") if mode not in ("to", "until") else None
+    if within not in (None, "", {}) and domlib.normalize(within).get("by"):
+        # A panel with its own scroll bar: the wheel scrolls what is under the pointer, so the pointer goes there.
+        _loc, box, (x, y) = await w.reach(run, within)
+        await hands.move_to(x, y, min(box["width"], box["height"]))
+    else:
+        await over_page(w, hands, view)
     if mode == "to":
         loc = await w.find(run, p.get("target"), hidden_ok=True)
         await hands.bring_into_view(lambda: RAW["bounding_box"](loc), view["h"])

@@ -1020,6 +1020,22 @@
        "end"
       ]
      }
+    },
+    {
+     "key": "within",
+     "label": "Over",
+     "kind": "target",
+     "when": {
+      "key": "mode",
+      "in": [
+       "by",
+       "bottom",
+       "end",
+       "time",
+       "top"
+      ]
+     },
+     "hint": "Leave empty to scroll the page. To scroll a panel that has its own scroll bar, choose the panel: the mouse goes over it first."
     }
    ],
    "hint": "To the bottom stops as soon as the bottom is reached. For a feed that loads more as you go, use the next choice."

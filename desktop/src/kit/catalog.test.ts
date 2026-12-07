@@ -29,6 +29,18 @@ describe("CatalogTests", () => {
     assert.equal(c.newStep("click").branches, undefined);
   });
 
+  test("aScrollSaysWhichWayHowFarAndOverWhat", () => {
+    const panel = { by: [{ css: "#list" }], name: "scrolling area" };
+    assert.equal(line(c.newStep("scroll", { mode: "by", amount: 1200 })), "Scroll down 1200 px");
+    assert.equal(line(c.newStep("scroll", { mode: "by", amount: -300, within: panel })), "Scroll up 300 px in scrolling area");
+    assert.equal(line(c.newStep("scroll", { mode: "by", amount: "{{ step }}" })), "Scroll by {{ step }} px");
+    assert.equal(line(c.newStep("scroll", { mode: "by" })), "Scroll by …");
+    assert.equal(line(c.newStep("scroll", { mode: "bottom", within: panel })), "Scroll to the bottom in scrolling area");
+    assert.equal(line(c.newStep("scroll", { mode: "top" })).trimEnd(), "Scroll to the top");
+    assert.equal(line(c.newStep("scroll", { mode: "to", target: { by: [{ text: "Reviews" }] }, within: panel })), "Scroll until an element is in view Reviews",
+      "Over isn't used when scrolling to an element");
+  });
+
   test("aNewStepsDefaultsAreItsOwn", () => {
     const a = c.newStep("if"), b = c.newStep("if");
     assert.notEqual(a.branches![0].cond, b.branches![0].cond, "each step gets its own copy");
