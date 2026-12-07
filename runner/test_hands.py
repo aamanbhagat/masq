@@ -440,7 +440,7 @@ def test_a_busy_moment_never_puts_two_pointer_moves_in_one_frame():
             self.sent = []
 
         async def send(self, method, msg):
-            self.sent.append(t.time() * 1000)
+            self.sent.append(t.perf_counter() * 1000)   # time.time() ticks every ~15 ms on Windows, which reads two sends as one
             return {}
 
     async def walk():
