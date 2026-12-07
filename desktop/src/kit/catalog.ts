@@ -262,6 +262,16 @@ export class Catalog {
       return [part(spec.label), ...at, ...until];
     }
     if (step.type === "scrape") return this.scrapeSummary(step);
+    const scrollMode = step.type === "scroll" ? asString(p.mode) ?? "to" : undefined;
+    // A Scroll over a panel of the page names the panel.
+    const over = scrollMode !== undefined && scrollMode !== "to" && scrollMode !== "until" && p.within !== undefined ? targetName(p.within) : "";
+    const overParts = over === "" ? [] : [part(" in "), part(over, true)];
+    if (scrollMode === "by") {
+      const amount = t("amount"), n = Number(amount);
+      if (amount === "") return [part("Scroll by "), part("…", true), ...overParts];
+      if (Number.isFinite(n)) return [part(n < 0 ? "Scroll up " : "Scroll down "), part(`${Math.abs(n)} px`, true), ...overParts];
+      return [part("Scroll by "), part(amount, true), part(" px"), ...overParts];
+    }
     if (step.type === "loop") {
       const alias = t("as") === "" ? "item" : t("as");
       const mode = asString(p.mode) ?? "times";
@@ -319,7 +329,11 @@ export class Catalog {
     }
     if (rest.replace(/[ \t]/g, "") !== "") out.push(part(rest));
     if (!out.some((x) => x.text.trim() !== "")) return [part(spec.label)];
-    return out;
+    if (overParts.length > 0 && out.length > 0) {
+      const end = out[out.length - 1];
+      out[out.length - 1] = part(end.text.trimEnd(), end.value); // the space left for an element it doesn't take
+    }
+    return [...out, ...overParts];
   }
 
   private scrapeSummary(step: Step): SummaryPart[] {

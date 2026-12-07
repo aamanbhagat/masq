@@ -69,6 +69,16 @@ pub async fn serve() -> anyhow::Result<()> {
         let result = updater.update_browsers().await;
         updated("browsers-updated", result);
     });
+    // The extension library's update check: at start, then every six hours for as long as Masq is open.
+    let checker = core.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = checker.extension_check().await {
+                eprintln!("Extension update check: {e:#}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+        }
+    });
     let ticker = core.clone();
     tokio::spawn(async move {
         loop {

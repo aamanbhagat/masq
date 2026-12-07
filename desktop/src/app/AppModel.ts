@@ -314,6 +314,9 @@ export class AppModel {
       case "profiles-changed":
         void this.attempt(() => this.reload()); // the core changed one itself (a warm-up's tag, the Automation API)
         break;
+      case "extensions-changed":
+        void this.attempt(() => this.loadExtensions()); // the update check found a newer build, or one fewer
+        break;
       case "proxies-changed":
         void this.attempt(() => this.loadProxyPool());
         break;

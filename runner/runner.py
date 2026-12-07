@@ -1128,6 +1128,9 @@ def main() -> int:
             elif cmd == "extension_install":
                 import extensions
                 data = extensions.install(cfg.get("dir") or "", cfg.get("link") or "", update=bool(cfg.get("update")))
+            elif cmd == "extension_check":
+                import extensions
+                data = extensions.newer(cfg.get("have") or [])
             elif cmd == "flow_check":
                 import flow
                 data = flow.check(cfg.get("flow") or {}, cfg.get("flows") or {}, set(cfg.get("known") or []))

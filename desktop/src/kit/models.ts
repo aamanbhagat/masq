@@ -337,6 +337,8 @@ export interface ExtensionInfo {
   version: string;
   /** Its unpacked folder: a profile loads it by having this in `extension_paths`. */
   path: string;
+  /** The store's newer version, when the last update check found one. */
+  newer?: string;
 }
 
 export interface ProxyResult {

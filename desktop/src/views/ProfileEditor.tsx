@@ -835,12 +835,15 @@ export function ExtensionsTab({ fields }: { fields: ProfileFields }) {
   const firefox = fields.engine === "aliasmode-firefox";
   const [link, setLink] = useState("");
   const [adding, setAdding] = useState(false);
-  const [error, setError] = useState<string | undefined>(undefined);
+  const [error, setError] = useState<{ title: string; text: string } | undefined>(undefined);
+  const failed = (title: string, e: unknown) => setError({ title, text: errorText(e) });
   /** The library extension being updated or removed: one at a time. */
   const [working, setWorking] = useState<{ id: string; what: string } | undefined>(undefined);
   const [removing, setRemoving] = useState<ExtensionInfo | undefined>(undefined);
+  const [checking, setChecking] = useState(false);
+  const [updatingAll, setUpdatingAll] = useState(false);
   useEffect(() => {
-    app.loadExtensions().catch((e) => setError(errorText(e)));
+    app.loadExtensions().catch((e) => failed("Couldn't read the extension library.", e));
   }, [app]);
 
   // The draft as it is now: an add finishes after other edits may have been made.
@@ -866,31 +869,31 @@ export function ExtensionsTab({ fields }: { fields: ProfileFields }) {
         setLink("");
         app.notify(known.has(ext.id) ? `${ext.name} was already in your library, so nothing was downloaded` : `${ext.name} added to your library`);
       } catch (e) {
-        setError(errorText(e));
+        failed("Couldn't add the extension.", e);
       }
       setAdding(false);
     })();
   };
-  const inLibrary = (e: ExtensionInfo, what: string, work: () => Promise<void>) => {
+  const inLibrary = (e: ExtensionInfo, what: string, title: string, work: () => Promise<void>) => {
     setWorking({ id: e.id, what });
     setError(undefined);
     void (async () => {
       try {
         await work();
       } catch (err) {
-        setError(errorText(err));
+        failed(title, err);
       }
       await app.loadExtensions().catch(() => {});
       setWorking(undefined);
     })();
   };
   const update = (e: ExtensionInfo) =>
-    inLibrary(e, "Updating…", async () => {
+    inLibrary(e, "Updating…", `Couldn't update ${e.name}.`, async () => {
       const now = await app.api.updateExtension(e.id);
       app.notify(now.version === e.version ? `${e.name} is up to date` : `${e.name} updated to version ${now.version}`);
     });
   const remove = (e: ExtensionInfo) =>
-    inLibrary(e, "Removing…", async () => {
+    inLibrary(e, "Removing…", `Couldn't remove ${e.name}.`, async () => {
       await app.api.removeExtension(e.id);
       // The core took it out of every saved profile; this one's unsaved changes lose it too.
       if (current().includes(e.path)) app.setField("extension_paths", current().filter((p) => p !== e.path));
@@ -898,6 +901,46 @@ export function ExtensionsTab({ fields }: { fields: ProfileFields }) {
       app.notify(`${e.name} removed from your library`);
     });
   const users = (e: ExtensionInfo) => app.profiles.filter((p) => p.extension_paths.includes(e.path)).length;
+  const pending = app.extensions.filter((e) => e.newer !== undefined);
+  const busy = adding || checking || updatingAll || working !== undefined;
+  const check = () => {
+    setChecking(true);
+    setError(undefined);
+    void (async () => {
+      try {
+        app.extensions = await app.api.checkExtensions();
+        const found = app.extensions.filter((e) => e.newer !== undefined).length;
+        app.notify(found === 0 ? "Every extension in your library is up to date" : `${plural(found, "update")} available`);
+      } catch (e) {
+        failed("Couldn't check for updates.", e);
+      }
+      setChecking(false);
+    })();
+  };
+  /** Updates each extension the check found a newer build of, one after another. One a browser is using is passed
+   *  over (its files are in use) and said so; the others still update. */
+  const updateAll = () => {
+    const list = pending;
+    setUpdatingAll(true);
+    setError(undefined);
+    void (async () => {
+      const done: string[] = [], problems: string[] = [];
+      for (const e of list) {
+        setWorking({ id: e.id, what: "Updating…" });
+        try {
+          await app.api.updateExtension(e.id);
+          done.push(e.name);
+        } catch (err) {
+          problems.push(errorText(err));
+        }
+      }
+      setWorking(undefined);
+      await app.loadExtensions().catch(() => {});
+      if (done.length > 0) app.notify(done.length === 1 ? `${done[0]} updated` : `${plural(done.length, "extension")} updated`);
+      if (problems.length > 0) setError({ title: problems.length === 1 ? "One extension wasn't updated." : `${problems.length} extensions weren't updated.`, text: problems.join("\n") });
+      setUpdatingAll(false);
+    })();
+  };
 
   const chooseFolder = () =>
     app.run(async () => {
@@ -934,7 +977,7 @@ export function ExtensionsTab({ fields }: { fields: ProfileFields }) {
             {adding ? "Adding…" : "Add"}
           </Button>
         </div>
-        {error !== undefined && <InlineNotice tone="error" text={error} title="Couldn't add the extension." />}
+        {error !== undefined && <InlineNotice tone="error" text={error.text} title={error.title} />}
         {app.extensions.length === 0 ? (
           <span style={{ color: Paint.text2 }}>Your library is empty. Paste an extension's store link above to add it.</span>
         ) : (
@@ -942,7 +985,11 @@ export function ExtensionsTab({ fields }: { fields: ProfileFields }) {
             <div key={e.id} className="m-hstack">
               <Switch className="pe-extension" checked={fields.extension_paths.includes(e.path)} onChange={(on) => setUsed(e.path, on)} disabled={working?.id === e.id}>
                 {e.name}
-                {working?.id === e.id ? working.what : e.version !== "" && `Version ${e.version}`}
+                {working?.id === e.id
+                  ? working.what
+                  : e.newer !== undefined
+                    ? `${e.version !== "" ? `Version ${e.version} · ` : ""}${e.newer} available`
+                    : e.version !== "" && `Version ${e.version}`}
               </Switch>
               <Menu
                 kind="plain"
@@ -951,14 +998,32 @@ export function ExtensionsTab({ fields }: { fields: ProfileFields }) {
                 align="end"
                 title="More"
                 aria-label={`More for ${e.name}`}
-                disabled={working !== undefined}
+                disabled={working !== undefined || updatingAll}
                 items={[
-                  { label: "Update", icon: "arrow.clockwise", action: () => update(e), help: "Downloads the store's newest version, if there is one" },
+                  e.newer !== undefined
+                    ? { label: `Update to ${e.newer}`, icon: "arrow.clockwise", action: () => update(e), help: "Downloads the store's newest version" }
+                    : { label: "Update", icon: "arrow.clockwise", action: () => update(e), help: "Downloads the store's newest version, if there is one" },
                   { label: "Remove from Library…", icon: "trash", destructive: true, action: () => setRemoving(e) },
                 ]}
               />
             </div>
           ))
+        )}
+        {app.extensions.length > 0 && (
+          <div className="m-hstack">
+            <span style={{ color: Paint.text2 }}>
+              {pending.length > 0 ? `${plural(pending.length, "update")} available.` : "Masq looks for updates when it starts and every six hours."}
+            </span>
+            <Spacer />
+            <Button small icon="arrow.clockwise" onClick={check} disabled={busy}>
+              {checking ? "Checking…" : "Check for Updates"}
+            </Button>
+            {pending.length > 0 && (
+              <Button small kind="primary" icon="arrow.down.circle" onClick={updateAll} disabled={busy}>
+                {updatingAll ? "Updating…" : pending.length === 1 ? "Update" : "Update All"}
+              </Button>
+            )}
+          </div>
         )}
       </Panel>
       <Alert

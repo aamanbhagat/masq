@@ -584,3 +584,60 @@ def test_pick_a_place_over_a_frame_from_another_site(b):
     assert "click" not in during, "the picking click never reached the frame"
     assert styles[0] is None and "pointer-events" not in styles[1] and "fixed" in styles[1], "each frame's own style is put back"
     assert "click:real" in after, "the frame gets presses again after the pick"
+
+
+def test_scrolling_in_one_place_is_one_step_and_one_that_reaches_an_end_goes_to_that_end():
+    panel = el("#panel", tag="div")
+    steps, _ = record_of([(0.0, {"t": "scroll", "el": None, "dy": 700, "edge": ""}), (1.0, {"t": "scroll", "el": None, "dy": -200, "edge": ""}),
+                          (2.0, {"t": "scroll", "el": panel, "dy": 300, "edge": ""}), (3.0, {"t": "scroll", "el": panel, "dy": 900, "edge": "bottom"}),
+                          (4.0, {"t": "click", "el": el("#deep")}), (5.0, {"t": "scroll", "el": None, "dy": 2000, "edge": "bottom"}),
+                          (6.0, {"t": "scroll", "el": None, "dy": -2600, "edge": "top"})])
+    assert steps == [("scroll", {"mode": "by", "amount": 500}), ("scroll", {"mode": "bottom", "within": panel["target"]}),
+                     ("click", {"target": el("#deep")["target"]}), ("scroll", {"mode": "top"})], steps
+    back, _ = record_of([(0.0, {"t": "scroll", "el": None, "dy": 400, "edge": ""}), (1.0, {"t": "scroll", "el": None, "dy": -400, "edge": "top"})])
+    assert back == [], "down and back up again is no step"
+
+
+def test_a_hover_that_showed_what_was_pressed_is_a_step_once():
+    menu = el("#menu button")
+    steps, _ = record_of([(0.0, {"t": "hover", "el": menu}), (0.1, {"t": "click", "el": el("#orders")}),
+                          (1.0, {"t": "hover", "el": menu}), (1.1, {"t": "click", "el": el("#logout")})])
+    assert [s[0] for s in steps] == ["hover", "click", "hover", "click"]
+    twice, _ = record_of([(0.0, {"t": "hover", "el": menu}), (0.1, {"t": "hover", "el": menu}), (0.2, {"t": "click", "el": el("#orders")})])
+    assert [s[0] for s in twice] == ["hover", "click"]
+
+
+@pytest.mark.parametrize("kind", ["standard", "adaptive"])
+def test_hovers_that_open_a_menu_are_recorded_before_the_press_and_others_are_not(b, kind):
+    import adaptive
+
+    steps, values = recorded_then_replayed(b, "/rechover", [
+        st("click", target="#foot"),                                           # nothing hovered shows it: no hover step
+        st("hover", target="#menu button", dwell="0.5"), st("click", target="#logout"),
+        st("hover", target="#more", dwell="0.8"), st("click", target="#gift")],
+        [st("read_text", target="#picked", into="picked")], adaptive.Recorder if kind == "adaptive" else None)
+    acts = [(s["type"], s["p"].get("target", {}).get("by", [{}])[-1].get("css")) for s in steps if s["type"] in ("hover", "click")]
+    assert [a[0] for a in acts] == ["click", "hover", "click", "hover", "click"], acts
+    hovered = [s["p"]["target"]["name"] for s in steps if s["type"] == "hover"]
+    assert hovered == ['"Account" button', '"More" button'], hovered
+    assert values["picked"].split() == ["foot", "logout", "gift"]
+
+
+@pytest.mark.parametrize("kind", ["standard", "adaptive"])
+def test_scrolling_the_page_and_a_panel_is_recorded_and_played_back(b, kind):
+    import adaptive
+
+    steps, values = recorded_then_replayed(b, "/rechover", [
+        st("scroll", mode="by", amount=900), st("scroll", mode="bottom", within="#panel"), st("click", target="#deep"),
+        st("scroll", mode="bottom"), st("click", target="#foot")],
+        [st("read_text", target="#picked", into="picked"), st("js", code="return Math.round(document.getElementById('panel').scrollTop)", into="panel")],
+        adaptive.Recorder if kind == "adaptive" else None)
+    scrolls = [s["p"] for s in steps if s["type"] == "scroll"]
+    within = [p for p in scrolls if p.get("within")]
+    assert within and within[0]["mode"] == "bottom" and within[0]["within"]["by"][-1] == {"css": "#panel"}, scrolls
+    assert all(not p.get("within") for p in scrolls if p is not within[0]), scrolls
+    assert scrolls[-1] == {"mode": "bottom"}, "the page scrolled to its end before Foot was pressed"
+    assert [s["type"] for s in steps if s["type"] in ("click", "hover")] == ["click", "click"], "a scroll is no hover"
+    assert values["picked"].split() == ["deep", "foot"]
+    assert int(values["panel"]) > 1200, "the panel was scrolled to its end in the run too"
+

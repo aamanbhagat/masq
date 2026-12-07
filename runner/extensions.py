@@ -24,6 +24,10 @@ _ID = re.compile(r"(?<![a-z])([a-p]{32})(?![a-z])")
 # asking: the store gives the newest build that version can run.
 CRX_URL = ("https://clients2.google.com/service/update2/crx?response=redirect&prodversion=140.0"
            "&acceptformat=crx2,crx3&x=id%3D{id}%26uc")
+# The same server answers which of a list of extensions has a newer build than the version given for it, in one
+# small XML reply (`<app appid=…><updatecheck status="ok" version=…/>` for a newer one, status "noupdate" otherwise).
+CHECK_URL = "https://clients2.google.com/service/update2/crx"
+CHECK_BATCH = 50
 MAX_DOWNLOAD = 256 << 20
 MAX_UNPACKED = 1 << 30
 NOT_A_LINK = "That isn't a Chrome Web Store link. Copy the address of the extension's page in the store, or its 32-letter ID."
@@ -53,6 +57,58 @@ def fetch(ext_id: str) -> bytes:
             if len(data) > MAX_DOWNLOAD:
                 raise RuntimeError("The extension is too large to download.")
     return bytes(data)
+
+
+def ask(ids_versions: list[tuple[str, str]]) -> bytes:
+    import httpx
+
+    params = [("prodversion", "140.0"), ("acceptformat", "crx2,crx3")] + [("x", f"id={i}&v={v}&uc") for i, v in ids_versions]
+    with httpx.stream("GET", CHECK_URL, params=params, timeout=httpx.Timeout(20.0, read=30.0)) as r:
+        if r.status_code != 200:
+            raise RuntimeError(f"The Chrome Web Store answered HTTP {r.status_code}.")
+        data = bytearray()
+        for chunk in r.iter_bytes(1 << 16):
+            data += chunk
+            if len(data) > 4 << 20:
+                raise RuntimeError("The Chrome Web Store's answer was too long.")
+    return bytes(data)
+
+
+def _version(v: str) -> tuple[int, ...] | None:
+    """A Chrome extension version (1 to 4 whole numbers joined by dots) in a form that compares."""
+    parts = str(v or "").strip().split(".")
+    return tuple(int(p) for p in parts) if 1 <= len(parts) <= 4 and all(p.isdigit() for p in parts) else None
+
+
+def newer(have: list[dict], query: Callable[[list[tuple[str, str]]], bytes] = ask) -> dict[str, str]:
+    """The store's newer version of each library extension (`have`: their `{"id", "version"}`) it has one of,
+    by id. Asks once for every 50: no download, a few hundred bytes an extension."""
+    import xml.etree.ElementTree as ET
+
+    wanted = {}
+    for e in have:
+        i = str(e.get("id") or "")
+        if _ID.fullmatch(i):
+            wanted[i] = str(e.get("version") or "")
+    out: dict[str, str] = {}
+    items = list(wanted.items())
+    for start in range(0, len(items), CHECK_BATCH):
+        batch = [(i, v if _version(v) else "0.0.0.0") for i, v in items[start:start + CHECK_BATCH]]
+        try:
+            root = ET.fromstring(query(batch))
+        except ET.ParseError:
+            raise RuntimeError("The Chrome Web Store's answer couldn't be read.") from None
+        for app in root.iter():
+            if not app.tag.endswith("}app") and app.tag != "app":
+                continue
+            i = app.get("appid") or ""
+            check = next((c for c in app if c.tag.endswith("updatecheck")), None)
+            if i not in wanted or check is None or check.get("status") != "ok":
+                continue
+            theirs, mine = _version(check.get("version") or ""), _version(wanted[i])
+            if theirs and (mine is None or theirs > mine):
+                out[i] = check.get("version") or ""
+    return out
 
 
 def crx_zip(data: bytes) -> bytes:

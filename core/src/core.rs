@@ -49,6 +49,9 @@ pub struct Extension {
     pub version: String,
     /// The unpacked folder, as a profile's `extension_paths` names it.
     pub path: String,
+    /// The store's newer version, when the last check found one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newer: Option<String>,
 }
 
 impl Extension {
@@ -63,7 +66,7 @@ impl Extension {
             return None;
         }
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-        Some(Extension { id: id.to_owned(), name: text("name"), version: text("version"), path: folder.to_str()?.to_owned() })
+        Some(Extension { id: id.to_owned(), name: text("name"), version: text("version"), path: folder.to_str()?.to_owned(), newer: None })
     }
 }
 
@@ -102,6 +105,8 @@ pub struct Core {
     api: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// What the update check at startup did, per browser; None while it runs.
     updates: Mutex<Option<Value>>,
+    /// Library extensions the store has a newer build of (id -> its version), as the last check found.
+    ext_newer: Mutex<HashMap<String, String>>,
     /// Profiles a flow or a recording is using. A recording's claim ends with its browser.
     pub(crate) claims: Arc<Mutex<HashMap<String, Role>>>,
     /// Runs in progress, by id.
@@ -161,6 +166,7 @@ impl Core {
             on_warmup,
             api: Mutex::new(None),
             updates: Mutex::new(None),
+            ext_newer: Mutex::new(HashMap::new()),
             claims,
             active: Default::default(),
             stopping: Default::default(),
@@ -627,6 +633,10 @@ impl Core {
                 Extension::read(&dir, &stem, &std::fs::read_to_string(e.path()).ok()?)
             })
             .collect();
+        let newer = self.ext_newer.lock().unwrap();
+        for e in &mut out {
+            e.newer = newer.get(&e.id).filter(|v| **v != e.version).cloned();
+        }
         out.sort_by_key(|x| (x.name.to_lowercase(), x.id.clone()));
         Ok(out)
     }
@@ -649,7 +659,33 @@ impl Core {
         let dir = self.paths.extensions();
         let payload = json!({ "dir": dir, "link": ext.id, "update": true });
         let v = runner::oneshot_within(&s, &self.paths.engines(), "extension_install", payload, &self.paths.root, runner::INSTALL_TIMEOUT).await?;
-        Extension::read(&dir, &ext.id, &v.to_string()).ok_or_else(|| anyhow!("The extension couldn't be updated"))
+        let now = Extension::read(&dir, &ext.id, &v.to_string()).ok_or_else(|| anyhow!("The extension couldn't be updated"))?;
+        self.ext_newer.lock().unwrap().remove(&ext.id); // it has the store's current build now
+        Ok(now)
+    }
+
+    /// Asks the Chrome Web Store which library extensions have a newer build (one small request, no download) and
+    /// lists the library with what it found. Nothing is updated: an update can ask for new permissions, which the
+    /// person should see first, and an extension in use can't be replaced. Run at start and every few hours.
+    pub async fn extension_check(&self) -> Result<Vec<Extension>> {
+        let have = self.extensions()?;
+        if have.is_empty() {
+            return Ok(have); // nothing to ask about: no request at all
+        }
+        let s = self.settings()?;
+        let payload = json!({ "have": have.iter().map(|e| json!({ "id": e.id, "version": e.version })).collect::<Vec<_>>() });
+        let v = runner::oneshot(&s, &self.paths.engines(), "extension_check", payload, &self.paths.root).await?;
+        let found: HashMap<String, String> = serde_json::from_value(v).context("The update check gave an answer Masq can't read")?;
+        let changed = {
+            let mut newer = self.ext_newer.lock().unwrap();
+            let changed = *newer != found;
+            *newer = found;
+            changed
+        };
+        if changed {
+            (self.notify)("extensions-changed", Value::Null);
+        }
+        self.extensions()
     }
 
     /// Deletes an extension from the library and from every profile that loads it.
@@ -1185,7 +1221,13 @@ mod e2e {
         std::fs::create_dir_all(dir.join("d".repeat(32)).join("x")).unwrap();
         let got = core.extensions().unwrap();
         assert_eq!(got.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Alpha", "zebra"]);
-        assert_eq!(got[0], Extension { id: a.clone(), name: "Alpha".into(), version: "1.0".into(), path: dir.join(&a).to_str().unwrap().into() });
+        assert_eq!(got[0], Extension { id: a.clone(), name: "Alpha".into(), version: "1.0".into(), path: dir.join(&a).to_str().unwrap().into(), newer: None });
+
+        // What the last update check found shows on the entry, until the library has that build.
+        *core.ext_newer.lock().unwrap() = HashMap::from([(a.clone(), "2.0".to_owned()), (b.clone(), "1.0".to_owned())]);
+        let got = core.extensions().unwrap();
+        assert_eq!((got[0].newer.as_deref(), got[1].newer.as_deref()), (Some("2.0"), None), "zebra already has 1.0");
+        assert!(!serde_json::to_string(&got[1]).unwrap().contains("newer"), "nothing found sends no field");
     }
 
     #[tokio::test]

@@ -91,7 +91,7 @@ function extensionLibrary(): ExtensionInfo[] {
   return [
     { id: "nngceckbapebfimnlniiiahkandclblb", name: "Bitwarden Password Manager", version: "2026.11.0" },
     { id: "aapbdbdomjkkjkaonfhkkikfgjllcleb", name: "Google Translate", version: "2.0.18" },
-    { id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", version: "2026.1127.1828" },
+    { id: "ddkjiahejlhfcafbddmgiahcphecmpfh", name: "uBlock Origin Lite", version: "2026.1127.1828", newer: "2026.1204.2038" },
   ].map((e) => ({ ...e, path: libraryPath(e.id) }));
 }
 
@@ -785,11 +785,13 @@ export class MockBackend implements Backend {
         const i = this.extensions.findIndex((e) => e.id === a.id);
         if (i < 0) throw new Error("That extension isn't in the library any more");
         return sleep(1200).then(() => {
-          const e = this.extensions[i];
-          if (e.id === "ddkjiahejlhfcafbddmgiahcphecmpfh") this.extensions[i] = { ...e, version: "2026.1204.0915" };
+          const { newer, ...e } = this.extensions[i];
+          this.extensions[i] = newer !== undefined ? { ...e, version: newer } : e;
           return this.extensions[i];
         });
       }
+      case "check_extensions":
+        return sleep(900).then(() => this.extensions);
       case "remove_extension": {
         const gone = this.extensions.find((e) => e.id === a.id);
         if (!gone) throw new Error("That extension isn't in the library any more");

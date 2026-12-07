@@ -196,6 +196,10 @@ export class API {
   updateExtension(id: string): Promise<ExtensionInfo> {
     return this.get("update_extension", { id });
   }
+  /** Asks the store which library extensions have a newer build (nothing is downloaded) and lists the library. */
+  checkExtensions(): Promise<ExtensionInfo[]> {
+    return this.get("check_extensions");
+  }
   /** Deletes it from the library and from every profile that loads it. */
   removeExtension(id: string): Promise<void> {
     return this.run("remove_extension", { id });

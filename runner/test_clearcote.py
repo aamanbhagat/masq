@@ -165,3 +165,31 @@ def test_a_failed_first_download_says_which_browser(tmp_path, monkeypatch):
     (job,) = cc.download_job({"clearcote_key": "k"}, str(tmp_path))
     with pytest.raises(RuntimeError, match="Couldn't download Clearcote: license server unreachable"):
         job.run()
+
+
+def test_a_slow_persona_service_is_asked_again_but_a_refusal_is_not(monkeypatch):
+    _persona = pytest.importorskip("clearcote._persona")
+    calls, seen = [], []
+
+    def fake(token, sel, host, profile_json=None, proxy=None, hosts=None, timeout=8.0):
+        calls.append(timeout)
+        if token == "refused":
+            raise _persona.PersonaServiceError("the persona service refused this launch: HTTP 429")
+        if len(calls) < 3:
+            raise _persona.PersonaServiceError("no persona service answered (https://persona.clearcotelabs.com: "
+                                               "The read operation timed out). The engine cannot start without a persona")
+        return "persona", 1.0
+
+    monkeypatch.setattr(_persona, "fetch_persona_token", fake)
+    monkeypatch.setattr(_persona, "_masq_original_fetch", None, raising=False)
+    cc.patient_persona(seen.append, pause=0)
+    cc.patient_persona(seen.append, pause=0)  # every launch installs it again: it must not wrap itself
+    assert _persona.fetch_persona_token("t", {}, {}, proxy=None) == ("persona", 1.0)
+    assert calls == [cc.PERSONA_TIMEOUT] * 3, "each host gets longer than the SDK's 8 seconds"
+    assert seen == ["Clearcote's persona service didn't answer, trying again (1)",
+                    "Clearcote's persona service didn't answer, trying again (2)"]
+
+    calls.clear()
+    with pytest.raises(_persona.PersonaServiceError, match="refused"):
+        _persona.fetch_persona_token("refused", {}, {})
+    assert len(calls) == 1, "a refusal is an answer: no second try"
