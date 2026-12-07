@@ -167,6 +167,23 @@ def test_a_failed_first_download_says_which_browser(tmp_path, monkeypatch):
         job.run()
 
 
+def test_a_download_right_after_a_failed_one_waits_and_asks_itself(tmp_path, monkeypatch):
+    monkeypatch.setattr(cc, "seats", lambda keys: [{"valid": True}])
+    monkeypatch.setattr(cc, "PEER_QUIET", 0)
+    answers = [RuntimeError("Clearcote PRO: the build lookup failed (another launch on this machine just failed to "
+                            "reach it) and no earlier answer names an installed build."),
+               RuntimeError("Clearcote PRO: the build lookup failed (HTTP 503: busy)")]
+
+    def download(**kw):
+        raise answers.pop(0)
+
+    _clearcote_sdk(monkeypatch, download)
+    (job,) = cc.download_job({"clearcote_key": "k"}, str(tmp_path))
+    with pytest.raises(RuntimeError, match="HTTP 503"):
+        job.run()
+    assert answers == [], "asked once more, and the real reason is what shows"
+
+
 def test_a_slow_persona_service_is_asked_again_but_a_refusal_is_not(monkeypatch):
     _persona = pytest.importorskip("clearcote._persona")
     calls, seen = [], []

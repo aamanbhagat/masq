@@ -239,3 +239,16 @@ def test_cloakbrowser_already_downloaded_is_left_to_its_update(tmp_path, monkeyp
 def test_cloakbrowser_update_leaves_the_first_download_to_setup(monkeypatch):
     _cloak(monkeypatch, installed=False)
     assert runner.update_cloakbrowser({"license_keys": ["good"]})["message"] == "Not downloaded yet"
+
+
+def test_https_trusts_certifis_roots_besides_the_systems():
+    """A fresh Windows lacks the roots of Clearcote's hosts until its own network code fetches them, and the Clearcote
+    SDK's urllib reads only the system store."""
+    import ssl
+    from pathlib import Path
+
+    import certifi
+
+    bundled = Path(certifi.where()).read_text().count("BEGIN CERTIFICATE")
+    assert ssl.create_default_context().cert_store_stats()["x509_ca"] >= bundled
+    assert ssl._create_default_https_context is ssl.create_default_context

@@ -260,14 +260,30 @@ def downloaded(cache: Path) -> bool:
     return any(cache.glob("*/.verified"))
 
 
+# When one process's build lookup fails, the SDK has every other process on this computer skip asking for 30 s and fail
+# with "another launch on this machine just failed to reach it" instead: what a Try Again right after a failure got,
+# never the reason. Waiting that out and asking once more gives the build, or the reason.
+PEER_FAILED = "another launch on this machine just failed"
+PEER_QUIET = 31.0
+
+
 def _download(keys: list[str]) -> str:
     """The newest licensed build the first key Clearcote accepts allows; returns its executable."""
     import clearcote
 
+    def one(key: str) -> str:
+        try:
+            return clearcote.download(quiet=True, auto_update=True, license_key=key)
+        except Exception as e:
+            if PEER_FAILED not in str(e):
+                raise
+        time.sleep(PEER_QUIET)
+        return clearcote.download(quiet=True, auto_update=True, license_key=key)
+
     error: Exception | None = None
     for key in keys:
         try:
-            return clearcote.download(quiet=True, auto_update=True, license_key=key)
+            return one(key)
         except Exception as e:
             error = e
     raise error or RuntimeError("No Clearcote key")

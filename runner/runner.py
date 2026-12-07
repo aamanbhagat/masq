@@ -26,6 +26,32 @@ _PYDEPS = Path(__file__).resolve().parent.parent / "build" / "pydeps"
 if _PYDEPS.is_dir():
     sys.path.append(str(_PYDEPS))
 
+
+def trust_bundled_roots() -> None:
+    """Python's own HTTPS (urllib, which the Clearcote SDK uses for its downloads, leases and personas) trusts only the
+    system's certificate store. A fresh Windows holds few roots and adds the others only when its own network code
+    first needs one, so on a new computer Clearcote's hosts failed with "certificate verify failed" while httpx, which
+    brings certifi's roots, worked. Every default context now trusts certifi's roots as well as the system's (so a
+    company's own root still counts)."""
+    import ssl
+    try:
+        import certifi
+    except ImportError:
+        return
+    system_only = ssl.create_default_context
+
+    def create_default_context(purpose=ssl.Purpose.SERVER_AUTH, *, cafile=None, capath=None, cadata=None):
+        context = system_only(purpose, cafile=cafile, capath=capath, cadata=cadata)
+        if purpose == ssl.Purpose.SERVER_AUTH and cafile is None and capath is None and cadata is None:
+            context.load_verify_locations(certifi.where())
+        return context
+
+    ssl.create_default_context = create_default_context
+    ssl._create_default_https_context = create_default_context  # what urlopen() uses when given no context
+
+
+trust_bundled_roots()
+
 # Updated SDKs (sdkupdate.update) go in front of the bundled ones, before anything imports them.
 # The app tells every runner where the engines folder is.
 import sdkupdate  # noqa: E402

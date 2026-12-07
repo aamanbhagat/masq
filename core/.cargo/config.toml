@@ -1,0 +1,5 @@
+# Windows: put the Microsoft C runtime inside masq-core.exe instead of loading VCRUNTIME140.dll, which a fresh
+# Windows (a new VM, a clean install) doesn't have. The window's program already does this (tauri-build's
+# static_vcruntime), and the runner carries its own copy (PyInstaller), so this was the one part that needed it.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
