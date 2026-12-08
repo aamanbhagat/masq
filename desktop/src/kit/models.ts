@@ -466,6 +466,8 @@ export interface BulkSpec {
   proxies: string[];
   group_id?: string;
   template_id?: string;
+  /** How many profiles get each engine, in order; the counts add up to `count`. None: the template's engine. */
+  engines?: { engine: Engine; count: number }[];
 }
 
 // MARK: Warm-up
