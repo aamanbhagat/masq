@@ -8,7 +8,7 @@ import { useStore } from "../store";
 import { useApp } from "./context";
 import { commitEditing } from "../app/AppModel";
 import { errorText, plural } from "../kit/format";
-import { countryFlag, engineHasCDP, freePoolProxies, tagColors, type BulkSpec, type ClearCategory, type Profile, type ProfileGroup, type SyncState } from "../kit/models";
+import { countryFlag, engineCases, engineFamily, engineHasCDP, engineName, freePoolProxies, tagColors, type BulkSpec, type Engine, type ClearCategory, type Profile, type ProfileGroup, type SyncState } from "../kit/models";
 import {
   Button,
   ControlSize,
@@ -26,6 +26,7 @@ import {
   SheetLayout,
   Spacer,
   StackedField,
+  Segmented,
   Swatches,
   Switch,
   TextArea,
@@ -295,35 +296,73 @@ export function ProxySheet({ profiles }: { profiles: Profile[] }) {
   );
 }
 
-/** Makes many profiles in one go, optionally one per pasted proxy. */
+/** A whole number from 0 to `max` in a small field. What is typed shows as it is until the field lets go of the
+ *  keyboard; the number is what it means, so the field can be emptied on the way to a new one. */
+function CountField({ value, onChange, max = 500, label }: { value: number; onChange: (n: number) => void; max?: number; label: string }) {
+  const [text, setText] = useState(String(value));
+  // A count set from outside (a pasted proxy list, a change of browser) shows at once.
+  const shown = Number.parseInt(text, 10);
+  const display = (Number.isNaN(shown) ? 0 : Math.min(max, Math.max(0, shown))) === value ? text : String(value);
+  return (
+    <Input
+      value={display}
+      type="number"
+      width={80}
+      aria-label={label}
+      onChange={(v) => {
+        const n = Number.parseInt(v, 10);
+        const c = Math.min(max, Math.max(0, Number.isNaN(n) ? 0 : n));
+        setText(!Number.isNaN(n) && c !== n ? String(c) : v);
+        onChange(c);
+      }}
+      onBlur={() => setText(String(value))}
+    />
+  );
+}
+
+type BulkBrowser = Engine | "mix";
+type BulkProxies = "each" | "same";
+
+/** Makes many profiles in one go: on one browser or a mix, with a proxy each, one proxy for all, or none. */
 export function BulkCreateSheet() {
   useStore();
   const app = useApp();
   const [prefix, setPrefix] = useState("Profile");
-  const [count, setCountValue] = useState(5);
-  // What the "How many" field shows while it is typed in; the count is what it means, kept within 0 to 500.
-  const [countText, setCountText] = useState("5");
+  const [count, setCount] = useState(5);
+  const [browser, setBrowser] = useState<BulkBrowser>("cloak");
+  const [mix, setMix] = useState<Partial<Record<Engine, number>>>({});
+  const [proxyMode, setProxyMode] = useState<BulkProxies>("each");
   const [proxies, setProxies] = useState("");
+  const [oneProxy, setOneProxy] = useState("");
   const [groupId, setGroupId] = useState<string | undefined>(undefined);
   const [useTemplate, setUseTemplate] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const dismiss = useDismiss();
 
-  const setCount = (n: number) => {
-    const c = Math.min(500, Math.max(0, n));
-    setCountValue(c);
-    setCountText(String(c));
+  const template = app.template;
+  // Engines this computer can't run (Settings, Browsers) are not offered.
+  const engines = engineCases.filter((e) => app.engines[e]?.supported !== false);
+  const split = engines.map((e) => ({ engine: e, count: mix[e] ?? 0 }));
+  const total = browser === "mix" ? split.reduce((n, e) => n + e.count, 0) : count;
+  const proxyList = proxyMode === "same" ? (oneProxy.trim() === "" ? [] : [oneProxy.trim()]) : lines(proxies);
+
+  const chooseBrowser = (b: BulkBrowser) => {
+    if (b === browser) return;
+    if (b === "mix") setMix(browser === "mix" ? mix : { [browser]: count });
+    else if (browser === "mix" && total > 0) setCount(Math.min(500, total));
+    setBrowser(b);
   };
 
-  const proxyList = lines(proxies);
-  const template = app.template;
-
   const create = () => {
-    commitEditing(); // "How many" takes what was typed only once it lets go of the keyboard
-    setCountText(String(count));
+    commitEditing(); // a count field takes what was typed only once it lets go of the keyboard
     setBusy(true);
-    const spec: BulkSpec = { count, name_prefix: prefix, proxies: proxyList };
+    const spec: BulkSpec = {
+      count: total,
+      name_prefix: prefix,
+      proxies: proxyList,
+      engines: browser === "mix" ? split.filter((e) => e.count > 0) : [{ engine: browser, count: total }],
+    };
     if (groupId !== undefined) spec.group_id = groupId;
     if (useTemplate && template) spec.template_id = template.id;
     void (async () => {
@@ -341,6 +380,17 @@ export function BulkCreateSheet() {
 
   const name = prefix.trim() === "" ? "Profile" : prefix.trim();
 
+  // "Profile 1–6 on CloakBrowser, 7–10 on Clearcote": which numbers each engine gets, in the order they are made.
+  let next = 1;
+  const ranges = split
+    .filter((e) => e.count > 0)
+    .map((e) => {
+      const first = next;
+      next += e.count;
+      return `${e.count === 1 ? first : `${first}–${next - 1}`} on ${engineName(e.engine)}`;
+    });
+  const mixFooter = total === 0 ? "Set how many profiles each browser gets." : `${name} ${ranges.join(", ")}. ${plural(total, "profile")} in all.`;
+
   return (
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
@@ -353,8 +403,8 @@ export function BulkCreateSheet() {
             <Button keyboardShortcut="cancelAction" onClick={dismiss}>
               Cancel
             </Button>
-            <Button kind="primary" keyboardShortcut="defaultAction" onClick={create} disabled={busy || count < 1}>
-              {busy ? "Creating…" : `Create ${plural(count, "Profile")}`}
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={create} disabled={busy || total < 1}>
+              {busy ? "Creating…" : `Create ${plural(total, "Profile")}`}
             </Button>
           </>
         }
@@ -363,22 +413,15 @@ export function BulkCreateSheet() {
           <Row label={<Explained title="Name" hint={`Named ${name} 1, ${name} 2 and so on.`} />}>
             <Input value={prefix} onChange={setPrefix} width={220} aria-label="Name" />
           </Row>
-          <Row label="How many">
-            <Input
-              value={countText}
-              type="number"
-              width={80}
-              aria-label="How many"
-              onChange={(v) => {
-                setCountText(v);
-                const n = Number.parseInt(v, 10);
-                const c = Math.min(500, Math.max(0, Number.isNaN(n) ? 0 : n));
-                setCountValue(c);
-                if (!Number.isNaN(n) && c !== n) setCountText(String(c));
-              }}
-              onBlur={() => setCountText(String(count))}
-            />
-          </Row>
+          {browser === "mix" ? (
+            <Row label={<Explained title="How many" hint="The browser counts below add up to this." />}>
+              <Input value={total} type="number" width={80} aria-label="How many" disabled />
+            </Row>
+          ) : (
+            <Row label="How many">
+              <CountField value={count} onChange={setCount} label="How many" />
+            </Row>
+          )}
           <Row label="Group">
             <Dropdown<string | undefined>
               title="Group"
@@ -390,31 +433,75 @@ export function BulkCreateSheet() {
             />
           </Row>
           {template && (
-            <Switch checked={useTemplate} onChange={setUseTemplate}>
+            <Switch
+              checked={useTemplate}
+              onChange={(on) => {
+                setUseTemplate(on);
+                if (on && browser !== "mix" && engines.includes(template.engine)) setBrowser(template.engine);
+              }}
+            >
               <Explained title={`Copy settings from “${template.name}”`} hint="Hardware, behavior, compatibility, extensions and start pages. Seeds are always new." />
             </Switch>
           )}
         </Panel>
+        <Panel title="Browser" footer={browser === "mix" ? mixFooter : undefined}>
+          <Row label={<Explained title="Engine" hint={browser === "mix" ? "Profiles are numbered in this order." : "Every profile runs on this browser."} />}>
+            <Dropdown<BulkBrowser>
+              title="Browser"
+              value={browser}
+              onChange={chooseBrowser}
+              current={browser === "mix" ? "Mix of browsers" : engineName(browser)}
+              width={220}
+              options={[...engines.map((e) => ({ value: e as BulkBrowser, label: engineName(e) })), { divider: true }, { value: "mix", label: "Mix of browsers" }]}
+            />
+          </Row>
+          {browser === "mix" &&
+            engines.map((e) => (
+              <Row key={e} label={<Explained title={engineName(e)} hint={engineFamily(e)} />}>
+                <CountField value={mix[e] ?? 0} onChange={(n) => setMix({ ...mix, [e]: n })} label={`${engineName(e)} profiles`} />
+              </Row>
+            ))}
+        </Panel>
         <Panel
           title="Proxies (optional)"
+          note={
+            <Segmented<BulkProxies>
+              value={proxyMode}
+              onChange={setProxyMode}
+              aria-label="Proxies"
+              options={[
+                { value: "each", label: "One per profile" },
+                { value: "same", label: "Same for all" },
+              ]}
+            />
+          }
           footer={
-            proxyList.length === 0
-              ? "One per line. Paste a list and the count follows it."
-              : `${proxyList.length} prox${proxyList.length === 1 ? "y" : "ies"}. One per profile, in order, repeating if there are more profiles than proxies.`
+            proxyMode === "same"
+              ? oneProxy.trim() === ""
+                ? "Every profile uses this one proxy."
+                : `All ${plural(total, "profile")} use this proxy.`
+              : proxyList.length === 0
+                ? `One per line.${browser === "mix" ? "" : " Paste a list and the count follows it."}`
+                : `${proxyList.length} prox${proxyList.length === 1 ? "y" : "ies"}. One per profile, in order, repeating if there are more profiles than proxies.`
           }
         >
-          <TextArea
-            value={proxies}
-            onChange={(v) => {
-              setProxies(v);
-              const l = lines(v);
-              if (l.length > 0) setCount(Math.min(500, l.length));
-            }}
-            mono
-            height={96}
-            placeholder={proxyPlaceholder}
-            aria-label="Proxies"
-          />
+          {proxyMode === "same" ? (
+            <Input value={oneProxy} onChange={setOneProxy} mono placeholder="socks5://user:pass@host:1080" aria-label="Proxy for every profile" />
+          ) : (
+            <TextArea
+              value={proxies}
+              onChange={(v) => {
+                setProxies(v);
+                const l = lines(v);
+                // With a mix, the counts per browser say how many; a list only hands out its proxies.
+                if (l.length > 0 && browser !== "mix") setCount(Math.min(500, l.length));
+              }}
+              mono
+              height={96}
+              placeholder={proxyPlaceholder}
+              aria-label="Proxies"
+            />
+          )}
         </Panel>
         {error !== undefined && <InlineNotice tone="error" text={error} />}
       </SheetLayout>

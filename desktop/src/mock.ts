@@ -38,7 +38,7 @@ import { isoString } from "./kit/format";
 import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
-  sameProxyAddress, tagColors, type Login, type LoginInput, type PoolProxy, type AppSettings, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
+  sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
   type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
@@ -579,14 +579,16 @@ export class MockBackend implements Backend {
         return p;
       }
       case "bulk_create": {
-        const spec = a.spec as { count: number; name_prefix: string; proxies: string[]; group_id?: string; template_id?: string };
+        const spec = a.spec as BulkSpec;
+        const engines = (spec.engines ?? []).flatMap((e) => Array<Engine>(e.count).fill(e.engine));
+        if (spec.engines && engines.length !== spec.count) throw new Error(`The browser counts must add up to ${spec.count}`);
         const template = this.profiles.find((p) => p.id === spec.template_id);
         const made: Profile[] = [];
         for (let n = 0; n < spec.count; n++) {
           const id = this.id("p");
           const base = template ? cloneJSON(template) : profile(id, "", { seed: 0 });
           const p: Profile = {
-            ...base, id, name: `${spec.name_prefix}${n + 1}`, group_id: spec.group_id ?? base.group_id ?? null, proxy: spec.proxies[n % Math.max(1, spec.proxies.length)] ?? "",
+            ...base, id, name: `${spec.name_prefix}${n + 1}`, engine: engines[n] ?? base.engine, group_id: spec.group_id ?? base.group_id ?? null, proxy: spec.proxies[n % Math.max(1, spec.proxies.length)] ?? "",
             fingerprint_seed: 10000 + Math.floor(Math.random() * 90000), last_launched_at: null, last_run_at: null, last_run_name: null,
           };
           made.push(p);

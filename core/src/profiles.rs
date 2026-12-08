@@ -307,6 +307,16 @@ pub struct BulkSpec {
     pub group_id: Option<String>,
     /// Profile whose settings are used as the template (seed is always fresh).
     pub template_id: Option<String>,
+    /// How many profiles get each engine, in this order (Profile 1.. take the first entry). Their counts add up to
+    /// `count`. Empty: every profile keeps the template's engine.
+    #[serde(default)]
+    pub engines: Vec<EngineCount>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct EngineCount {
+    pub engine: String,
+    pub count: usize,
 }
 
 pub fn bulk_create(conn: &Connection, paths: &Paths, spec: BulkSpec) -> Result<Vec<Profile>> {
@@ -315,6 +325,11 @@ pub fn bulk_create(conn: &Connection, paths: &Paths, spec: BulkSpec) -> Result<V
     }
     let prefix = spec.name_prefix.trim();
     let prefix = if prefix.is_empty() { "Profile" } else { prefix };
+    if !spec.engines.is_empty() && spec.engines.iter().map(|e| e.count).sum::<usize>() != spec.count {
+        bail!("The browser counts must add up to {}", spec.count);
+    }
+    // One engine per profile, in order; the engine itself is checked when each profile is saved.
+    let engines: Vec<&str> = spec.engines.iter().flat_map(|e| std::iter::repeat_n(e.engine.as_str(), e.count)).collect();
     let proxies: Vec<&str> = spec.proxies.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
     let mut template = match &spec.template_id {
         Some(id) => get(conn, id)?.fields,
@@ -328,6 +343,9 @@ pub fn bulk_create(conn: &Connection, paths: &Paths, spec: BulkSpec) -> Result<V
         fields.name = format!("{prefix} {}", i + 1);
         fields.fingerprint_seed = random_seed();
         fields.group_id = spec.group_id.clone();
+        if let Some(engine) = engines.get(i) {
+            fields.engine = (*engine).to_string();
+        }
         if !proxies.is_empty() {
             fields.proxy = proxies[i % proxies.len()].to_string();
         }
@@ -656,7 +674,7 @@ mod tests {
         let p = create(&conn, &paths(), ProfileFields { tags, ..Default::default() }).unwrap();
         let c = clone(&conn, &paths(), &p.id).unwrap();
         assert_eq!(c.fields.tags.iter().map(|t| t.tag.as_str()).collect::<Vec<_>>(), ["shop"]);
-        let many = bulk_create(&conn, &paths(), BulkSpec { count: 2, name_prefix: "B".into(), proxies: vec![], group_id: None, template_id: Some(p.id.clone()) }).unwrap();
+        let many = bulk_create(&conn, &paths(), BulkSpec { count: 2, name_prefix: "B".into(), proxies: vec![], group_id: None, template_id: Some(p.id.clone()), engines: vec![] }).unwrap();
         assert!(many.iter().all(|b| b.fields.tags.iter().all(|t| t.tag != WARMED_TAG)));
 
         // The same data in a home folder with another name: every profile is pointed at its folder there.
@@ -710,11 +728,33 @@ mod tests {
             proxies: vec!["p1".into(), " ".into(), "p2".into()],
             group_id: Some(g.id.clone()),
             template_id: None,
+            engines: vec![],
         };
         let out = bulk_create(&conn, &paths(), spec).unwrap();
         let got: Vec<_> = out.iter().map(|p| (p.fields.name.as_str(), p.fields.proxy.as_str())).collect();
         assert_eq!(got, vec![("Acc 1", "p1"), ("Acc 2", "p2"), ("Acc 3", "p1")]);
         assert!(out.iter().all(|p| p.fields.group_id.as_deref() == Some(g.id.as_str())));
+    }
+
+    #[test]
+    fn bulk_create_splits_engines_in_order() {
+        let conn = crate::db::memory();
+        let engines = vec![
+            EngineCount { engine: ENGINE_CLEARCOTE.into(), count: 2 },
+            EngineCount { engine: ENGINE_FIREFOX.into(), count: 0 },
+            EngineCount { engine: ENGINE_CLOAK.into(), count: 1 },
+        ];
+        let spec = BulkSpec { count: 3, name_prefix: "M".into(), proxies: vec!["http://h:1".into()], group_id: None, template_id: None, engines };
+        let out = bulk_create(&conn, &paths(), spec).unwrap();
+        let got: Vec<_> = out.iter().map(|p| (p.fields.name.as_str(), p.fields.engine.as_str(), p.fields.proxy.as_str())).collect();
+        assert_eq!(got, vec![("M 1", ENGINE_CLEARCOTE, "http://h:1"), ("M 2", ENGINE_CLEARCOTE, "http://h:1"), ("M 3", ENGINE_CLOAK, "http://h:1")]);
+
+        // Counts that don't add up, or an unknown engine, make nothing.
+        let short = BulkSpec { count: 3, name_prefix: "X".into(), proxies: vec![], group_id: None, template_id: None, engines: vec![EngineCount { engine: ENGINE_CLOAK.into(), count: 2 }] };
+        assert!(bulk_create(&conn, &paths(), short).is_err());
+        let bad = BulkSpec { count: 2, name_prefix: "Y".into(), proxies: vec![], group_id: None, template_id: None, engines: vec![EngineCount { engine: ENGINE_CLOAK.into(), count: 1 }, EngineCount { engine: "netscape".into(), count: 1 }] };
+        assert!(bulk_create(&conn, &paths(), bad).is_err());
+        assert_eq!(list(&conn).unwrap().len(), 3);
     }
 
     #[test]
