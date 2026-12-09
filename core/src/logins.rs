@@ -351,6 +351,19 @@ fn count(conn: &Connection, profile_id: &str) -> Result<usize> {
     Ok(conn.query_row("SELECT COUNT(*) FROM logins WHERE profile_id = ?1", params![profile_id], |r| r.get::<_, i64>(0))? as usize)
 }
 
+/// Puts logins carried by a backup in the store, each under a new id and locked with this computer's key; with
+/// `onto`, all on that profile, else each on the profile it names.
+pub(crate) fn import(conn: &Connection, key: &Key, logins: Vec<(Login, Secret)>, onto: Option<&str>) -> Result<()> {
+    for (mut login, secret) in logins {
+        login.id = uuid::Uuid::new_v4().to_string();
+        if let Some(p) = onto {
+            login.profile_id = p.to_string();
+        }
+        put(conn, &login, &seal(key, &login.id, &secret)?)?;
+    }
+    Ok(())
+}
+
 pub fn delete_profile(conn: &Connection, profile_id: &str) -> Result<()> {
     conn.execute("DELETE FROM logins WHERE profile_id = ?1", params![profile_id])?;
     Ok(())
@@ -495,11 +508,7 @@ impl Core {
         let n = logins.len();
         self.with_db(|c| {
             let tx = c.unchecked_transaction()?;
-            for (mut login, secret) in logins {
-                login.id = uuid::Uuid::new_v4().to_string();
-                login.profile_id = profile_id.to_string();
-                put(&tx, &login, &seal(&key, &login.id, &secret)?)?;
-            }
+            import(&tx, &key, logins, Some(profile_id))?;
             tx.commit()?;
             Ok(())
         })?;

@@ -1,11 +1,12 @@
 // Backing profiles up into one password-locked file, and restoring them from one: on this computer or another.
 // A backup holds each profile's settings, browser data (cookies, sign-ins, history; not caches), saved logins and
-// warm-up.
+// warm-up. A whole-app backup holds everything in this Masq, to move it to a new computer.
 import { useState } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { useDismiss } from "./Sheets";
 import { errorText, plural } from "../kit/format";
+import type { RestoreResult } from "../kit/api";
 import type { Profile } from "../kit/models";
 import { MiddleText } from "./ProfileList";
 import { askOpenPaths, askSavePath, Button, InlineNotice, Input, ProgressView, Sheet, SheetLayout, Spacer, StackedField } from "../ui";
@@ -34,8 +35,8 @@ function PasswordFields({ password, setPassword, again, setAgain, disabled }: { 
   );
 }
 
-/** Asks for a password, then where to save, and writes the backup. */
-export function BackupSheet({ profiles }: { profiles: Profile[] }) {
+/** Asks for a password, then where to save, and writes the backup: of these profiles, or (`whole`) of everything. */
+export function BackupSheet({ profiles, whole = false }: { profiles: Profile[]; whole?: boolean }) {
   useStore();
   const app = useApp();
   const dismiss = useDismiss();
@@ -43,25 +44,27 @@ export function BackupSheet({ profiles }: { profiles: Profile[] }) {
   const [again, setAgain] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
-  const [done, setDone] = useState<{ path: string; bytes: number; locked: string[] } | undefined>(undefined);
+  const [done, setDone] = useState<{ path: string; bytes: number; count: number; locked: string[] } | undefined>(undefined);
   const open = profiles.filter((p) => app.isActive(p.id));
-  const ready = password.length >= MIN_PASSWORD && again === password && open.length === 0 && profiles.length > 0;
-  const one = profiles.length === 1 ? profiles[0].name : undefined;
+  const ready = password.length >= MIN_PASSWORD && again === password && open.length === 0 && (whole || profiles.length > 0);
+  const one = !whole && profiles.length === 1 ? profiles[0].name : undefined;
 
   const run = () =>
     void (async () => {
-      const safe = (one ?? `${profiles.length} profiles`).replace(/[^\p{L}\p{N}_.-]+/gu, "_");
-      const path = await askSavePath(`${safe}.${EXT}`, [EXT]);
+      const name = whole ? `Masq ${new Date().toISOString().slice(0, 10)}` : (one ?? `${profiles.length} profiles`);
+      const path = await askSavePath(`${name.replace(/[^\p{L}\p{N}_.-]+/gu, "_")}.${EXT}`, [EXT]);
       if (!path) return;
       setBusy(true);
       setError(undefined);
       try {
-        const got = await app.api.backupProfiles(
-          profiles.map((p) => p.id),
-          path,
-          password,
-        );
-        setDone({ path, bytes: got.bytes, locked: got.locked_cookies });
+        const got = whole
+          ? await app.api.backupApp(path, password)
+          : await app.api.backupProfiles(
+              profiles.map((p) => p.id),
+              path,
+              password,
+            );
+        setDone({ path, bytes: got.bytes, count: got.profiles, locked: got.locked_cookies });
         setPassword("");
         setAgain("");
       } catch (e) {
@@ -73,8 +76,12 @@ export function BackupSheet({ profiles }: { profiles: Profile[] }) {
   return (
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
-        title={one ? `Back up ${one}` : `Back up ${plural(profiles.length, "profile")}`}
-        message="One file with the settings, cookies and sign-ins, history, saved logins and warm-up. Restore it here or on another computer with Masq. It is locked with the password you choose: without it, nobody can open it, Masq included."
+        title={whole ? "Back up everything" : one ? `Back up ${one}` : `Back up ${plural(profiles.length, "profile")}`}
+        message={
+          whole
+            ? "One file with everything in this Masq: the profiles with their cookies, sign-ins and history, groups, flows and schedules, run history, proxies, warm-ups, saved logins, extensions and settings. Restore it with Masq on the new computer before adding anything there. It is locked with the password you choose: without it, nobody can open it, Masq included."
+            : "One file with the settings, cookies and sign-ins, history, saved logins and warm-up. Restore it here or on another computer with Masq. It is locked with the password you choose: without it, nobody can open it, Masq included."
+        }
         width={520}
         actions={
           done ? (
@@ -99,7 +106,7 @@ export function BackupSheet({ profiles }: { profiles: Profile[] }) {
       >
         {done ? (
           <>
-            <InlineNotice tone="success" title="Backed up." text={`${plural(profiles.length, "profile")}, ${sizeText(done.bytes)}.`} />
+            <InlineNotice tone="success" title="Backed up." text={`${whole ? "Everything, with " : ""}${plural(done.count, "profile")}, ${sizeText(done.bytes)}.`} />
             <StackedField title="Saved to">
               <MiddleText text={done.path} title={done.path} className="mono selectable" />
             </StackedField>
@@ -107,17 +114,18 @@ export function BackupSheet({ profiles }: { profiles: Profile[] }) {
               <InlineNotice
                 tone="caution"
                 title="Sign-ins of some profiles stay on this computer."
-                text={`${done.locked.join(", ")} ${done.locked.length === 1 ? "saves" : "save"} cookies locked to this computer's keychain (Portable cookies is off). Restored here they work; on another computer those sites ask to sign in again. Turn on Portable cookies on the Compatibility tab before signing in to make them move.`}
+                text={`Masq couldn't read the cookies of ${done.locked.join(", ")}: ${done.locked.length === 1 ? "its" : "their"} browser or license key isn't on this computer. Restored here they work; on another computer those sites ask to sign in again. Open ${done.locked.length === 1 ? "it" : "each"} once, then back up again.`}
               />
             )}
           </>
         ) : (
           <>
             {open.length > 0 && <InlineNotice tone="caution" text={`Close ${open.map((p) => p.name).join(", ")} first: a browser changes its files while it is open.`} />}
+            {whole && <InlineNotice tone="info" text="Downloaded browsers aren't in it: Masq downloads them again on the new computer. Unpacked extensions from your own folders aren't in it either." />}
             <PasswordFields password={password} setPassword={setPassword} again={again} setAgain={setAgain} disabled={busy} />
             {busy && (
               <div className="m-hstack">
-                <ProgressView size={13} label="Backing up" /> <span>Writing the backup. A profile with a lot of data takes a minute.</span>
+                <ProgressView size={13} label="Backing up" /> <span>Reading each profile's cookies, then writing the backup. That takes a few seconds a profile, and a minute for one with a lot of data.</span>
               </div>
             )}
             {error !== undefined && <InlineNotice tone="error" text={error} title="Couldn't back up." />}
@@ -137,7 +145,7 @@ export function RestoreSheet() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
-  const [done, setDone] = useState<{ ids: string[]; missing: string[]; paused: number } | undefined>(undefined);
+  const [done, setDone] = useState<RestoreResult | undefined>(undefined);
 
   const choose = () =>
     void (async () => {
@@ -156,7 +164,8 @@ export function RestoreSheet() {
       try {
         const got = await app.api.restoreBackup(path, password);
         await app.reload();
-        setDone({ ids: got.ids, missing: got.missing_extensions, paused: got.paused_warmups });
+        if (got.app) await app.loadSettings(); // the rest is told by the core's change events
+        setDone(got);
         setPassword("");
       } catch (e) {
         setError(errorText(e));
@@ -169,16 +178,16 @@ export function RestoreSheet() {
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
         title="Restore from a backup"
-        message="Makes the profiles in a Masq backup file, with their cookies and sign-ins, saved logins and warm-up. Profiles already here are left as they are."
+        message="Makes the profiles in a Masq backup file, with their cookies and sign-ins, saved logins and warm-up. Profiles already here are left as they are. A backup of a whole Masq restores everything, into a Masq with nothing in it yet."
         width={520}
         actions={
           done ? (
             <>
-              {done.ids.length === 1 && (
+              {done.ids?.length === 1 && (
                 <Button
                   onClick={() => {
                     dismiss();
-                    app.openProfile(done.ids[0]);
+                    app.openProfile(done.ids![0]);
                   }}
                 >
                   Open Profile
@@ -204,13 +213,30 @@ export function RestoreSheet() {
       >
         {done ? (
           <>
-            <InlineNotice tone="success" title="Restored." text={`${done.ids.map((id) => app.name(id)).join(", ")}.`} />
-            {done.paused > 0 && <InlineNotice tone="info" text="The warm-up is paused. Resume it from the Warm-up tab once the proxy works on this computer." />}
-            {done.missing.length > 0 && (
+            {done.app ? (
+              <InlineNotice
+                tone="success"
+                title="Restored everything."
+                text={`${plural(done.profiles ?? 0, "profile")} and ${plural(done.flows ?? 0, "flow")}, with the groups, schedules, run history, proxies, warm-ups, saved logins, extensions and settings.`}
+              />
+            ) : (
+              <InlineNotice tone="success" title="Restored." text={`${(done.ids ?? []).map((id) => app.name(id)).join(", ")}.`} />
+            )}
+            {done.app && (done.paused_warmups > 0 || (done.paused_schedules ?? 0) > 0) ? (
+              <InlineNotice
+                tone="info"
+                text="Schedules are turned off and warm-ups are paused, so the same accounts aren't driven from two computers at once. Turn them on again once the proxies work here and the old computer no longer runs them."
+              />
+            ) : (
+              done.paused_warmups > 0 && <InlineNotice tone="info" text="The warm-up is paused. Resume it from the Warm-up tab once the proxy works on this computer." />
+            )}
+            {done.app && <InlineNotice tone="info" text="Masq downloads each profile's browser the first time it opens here. Sites stay signed in: each profile's cookies go back in when it first opens." />}
+            {done.api_error && <InlineNotice tone="caution" title="The Automation API couldn't start." text={`${done.api_error} Choose another port in Settings.`} />}
+            {done.missing_extensions.length > 0 && (
               <InlineNotice
                 tone="caution"
                 title="Some extensions aren't on this computer."
-                text={`${done.missing.join(", ")}. Add them again from the Extensions tab: the profiles open without them until then.`}
+                text={`${done.missing_extensions.join(", ")}. Add them again from the Extensions tab: the profiles open without them until then.`}
               />
             )}
           </>

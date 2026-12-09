@@ -15,7 +15,8 @@
 //   first-setup, first-setup-keys, first-setup-failed      the download screen
 //   sheet-clear, sheet-bulk, sheet-group, sheet-group-new, sheet-warmup, sheet-proxy-one, sheet-proxy-several, sheet-sync
 //   alert-delete, alert-delete-several, alert-reseed, alert-unsaved, alert-settings, alert-core-stopped
-//   settings, settings-licenses, settings-browsers, settings-browsers-unsupported, settings-api, settings-unsaved
+//   settings, settings-licenses, settings-browsers, settings-browsers-unsupported, settings-api, settings-backup, settings-unsaved
+//   backup-all, backup-all-running, backup-all-locked, restore-all   backing up everything, restoring a whole Masq
 //   flows                     the list of flows
 //   flow-steps                a flow open on its steps
 //   flow-step                 a step with a problem chosen, the flow edited
@@ -450,6 +451,8 @@ export class MockBackend implements Backend {
     } else if (screen.startsWith("first-setup")) {
       this.profiles = [];
       this.statuses = {};
+    } else if (screen.startsWith("backup-all-")) {
+      this.statuses = {}; // every profile closed, so it can be backed up
     } else if (screen === "profiles-sync") {
       this.sync = { leader: "p1", followers: [{ id: "p2", active: true }, { id: "p6", active: false }] };
     } else if (screen === "settings-browsers-unsupported") {
@@ -718,9 +721,16 @@ export class MockBackend implements Backend {
           profiles: (a.ids as string[]).length, bytes: 48_300_000,
           locked_cookies: this.profiles.filter((p) => (a.ids as string[]).includes(p.id) && p.engine !== "aliasmode-firefox" && !p.portable_cookies).map((p) => p.name),
         }));
+      case "backup_app":
+        return sleep(this.screen === "backup-all-running" ? 600000 : 1200).then(() => ({
+          profiles: this.profiles.length, bytes: 1_840_000_000, locked_cookies: this.screen === "backup-all-locked" ? ["Shop C"] : [],
+        }));
       case "restore_backup":
         return sleep(1200).then(() => {
           if (a.password !== "correct horse") throw new Error("The password is wrong, or the backup is damaged.");
+          if (this.screen === "restore-all") {
+            return { app: true, profiles: 12, flows: 4, missing_extensions: ["wallet-dev"], paused_warmups: 2, paused_schedules: 3, api_error: "Port 35100 is in use by another program." };
+          }
           return { ids: ["p1"], missing_extensions: ["Order Helper"], paused_warmups: 1 };
         });
       case "list_logins":
@@ -1038,7 +1048,8 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     return;
   }
   if (name.startsWith("backup") || name.startsWith("restore")) {
-    if (name.startsWith("backup")) app.sheet = { kind: "backup", ids: name === "backup-several" ? ["p1", "p2", "p5"] : ["p5"] };
+    if (name.startsWith("backup-all")) app.sheet = { kind: "backupAll" };
+    else if (name.startsWith("backup")) app.sheet = { kind: "backup", ids: name === "backup-several" ? ["p1", "p2", "p5"] : ["p5"] };
     else app.sheet = { kind: "restore" };
     return;
   }
@@ -1102,7 +1113,7 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     return;
   }
   if (name.startsWith("settings") && name !== "settings-unsaved") {
-    const tab = name.includes("browsers") ? "browsers" : name.includes("api") ? "api" : "licenses";
+    const tab = name.includes("browsers") ? "browsers" : name.includes("api") ? "api" : name.includes("backup") ? "backup" : "licenses";
     openSettingsAt(tab);
     app.show({ kind: "settings" });
     return;

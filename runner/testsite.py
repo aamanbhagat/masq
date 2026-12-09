@@ -187,6 +187,20 @@ CONSENT = STYLE + """<title>News - Test Site</title><h1>News</h1><p>Some text to
   d.innerHTML = 'We use cookies. <button id="no">Reject all</button> <button id="settings">Settings</button> <button id="yes">Accept all</button>';
   d.addEventListener('click', (e) => { if (e.target.id) { document.getElementById('state').textContent = (e.target.id === 'yes' ? 'accepted ' : 'other ') + (e.isTrusted ? 'real' : 'fake'); d.remove(); } });
   document.body.appendChild(d); }, 600);</script>"""
+# An article whose newsletter pop-up comes up over it a moment after it shows: with a × button outside the sign-up
+# form, or (?esc) with none at all, closed only by Escape. Its Subscribe must never be pressed.
+POPUP = STYLE + f"""<title>Reading - Test Blog</title><main><article><h1>How lamps work</h1>{"".join(f"<p>{_WORDS}</p>" for _ in range(24))}</article></main>
+<p id="state">none</p>""" + _WATCH + """<script>setTimeout(() => { const esc = location.search.includes('esc');
+  const d = document.createElement('div'); d.className = 'newsletter-overlay';
+  d.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;z-index:99';
+  d.innerHTML = '<div class="nl-box" style="background:#fff;padding:28px;width:420px;position:relative">'
+    + (esc ? '' : '<button class="modal__close" aria-label="Close" style="position:absolute;top:6px;right:8px;border:0;background:none;font-size:22px">×</button>')
+    + '<h2>Get our newsletter</h2><p>The best stories every morning.</p><form action="/subscribe" method="post"><input type="email" name="email" placeholder="Email"> <button type="submit">Subscribe</button></form></div>';
+  const shut = (how) => { document.getElementById('state').textContent = how; d.remove(); };
+  d.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); log('SUBMIT'); });
+  if (!esc) d.querySelector('.modal__close').addEventListener('click', (e) => shut('closed ' + (e.isTrusted ? 'real' : 'fake')));
+  addEventListener('keydown', (e) => { if (e.key === 'Escape' && d.isConnected) shut('escaped ' + (e.isTrusted ? 'real' : 'fake')); });
+  document.body.appendChild(d); }, 1200);</script>"""
 # A bot check that never passes by itself.
 WALL = "<title>Attention Required!</title><h1>Sorry, you have been blocked</h1>"
 CHECK = "<title>Just a moment...</title><h1>Checking your browser</h1><script>setTimeout(() => { document.title = 'Passed'; document.querySelector('h1').textContent = 'Welcome back'; }, 600);</script>"
@@ -341,7 +355,7 @@ def cross_page(cross: str) -> str:
 <script>document.getElementById('here').onclick = () => {{ const h = document.getElementById('hits'); h.textContent = +h.textContent + 1; }};</script>"""
 
 
-PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL}
+PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL}
 
 
 def serve() -> tuple[ThreadingHTTPServer, int]:

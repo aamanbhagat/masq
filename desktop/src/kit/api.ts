@@ -17,6 +17,27 @@ function wire<T>(v: T): T {
   return cloneJSON(v);
 }
 
+
+/** What a backup wrote. `locked_cookies`: profiles whose cookies couldn't be read here, so they stay on this computer. */
+export interface BackupResult {
+  profiles: number;
+  bytes: number;
+  locked_cookies: string[];
+}
+
+/** What a restore made: the profiles of a profile backup (`ids`), or everything in a whole-app backup (`app`). */
+export interface RestoreResult {
+  ids?: string[];
+  app?: boolean;
+  profiles?: number;
+  flows?: number;
+  missing_extensions: string[];
+  paused_warmups: number;
+  paused_schedules?: number;
+  /** A whole-app restore turned the Automation API on, and it couldn't start (its port is taken). */
+  api_error?: string;
+}
+
 export class API {
   readonly backend: Backend;
   constructor(backend: Backend) {
@@ -139,10 +160,14 @@ export class API {
   }
   // Backups
   /** Writes the profiles into one password-locked file. `locked_cookies`: those whose sign-ins stay on this computer. */
-  backupProfiles(ids: string[], path: string, password: string): Promise<{ profiles: number; bytes: number; locked_cookies: string[] }> {
+  backupProfiles(ids: string[], path: string, password: string): Promise<BackupResult> {
     return this.get("backup_profiles", { ids: wire(ids), path, password });
   }
-  restoreBackup(path: string, password: string): Promise<{ ids: string[]; missing_extensions: string[]; paused_warmups: number }> {
+  /** Writes everything in this Masq into one password-locked file, to move it to another computer. */
+  backupApp(path: string, password: string): Promise<BackupResult> {
+    return this.get("backup_app", { path, password });
+  }
+  restoreBackup(path: string, password: string): Promise<RestoreResult> {
     return this.get("restore_backup", { path, password });
   }
 

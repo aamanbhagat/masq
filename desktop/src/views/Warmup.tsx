@@ -23,6 +23,7 @@ const logLabels: Record<string, string> = {
   plan: "Planned",
   start: "Session started",
   consent: "Accepted cookies",
+  popup: "Closed a pop-up",
   done: "Session ended",
   search: "Searched",
   visit: "Visited",

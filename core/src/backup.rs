@@ -1,6 +1,8 @@
 //! Backing profiles up into one file and restoring them, on this computer or another: each profile's settings
 //! (fingerprint, proxy, notes, tags, group), its browser data (cookies, sign-ins, history, site data; not caches), its
-//! saved logins and its warm-up.
+//! saved logins and its warm-up. A whole-app backup holds everything in this Masq instead, to move it to a new
+//! computer: the database (profiles, groups, flows, schedules, run history, proxies, warm-ups, settings), every
+//! profile's browser data, the extension library and the saved logins.
 //!
 //! The file is locked with a password: a backup carries sign-ins and passwords. The password makes a key with
 //! Argon2id; the data, a gzipped tar, is sealed with XChaCha20-Poly1305 in 64 KiB pieces (the STREAM construction),
@@ -8,17 +10,26 @@
 //!
 //!   "MASQBK01" | Argon2 memory KiB, passes, lanes (u32 BE each) | salt (16) | stream nonce (19) | sealed pieces
 //!
-//! Inside: `manifest.json` first (settings, logins, warm-ups), then `p<N>/udd/…` and `p<N>/state/…` per profile.
+//! Inside a profile backup (version 1): `manifest.json` first (settings, logins, warm-ups), then `p<N>/udd/…` and
+//! `p<N>/state/…` per profile. Inside a whole-app backup (version 2): `manifest.json` (where it came from, the
+//! logins), `masq.db`, then `profiles/<id>/…`, `state/…` and `extensions/…` as they are in the data folder.
+//!
+//! A Chromium-based browser locks its cookies with a key this computer keeps, which another computer doesn't have.
+//! So the cookies of such profiles are read out of their browsers first and carried in plain form (inside the locked
+//! file), as `carried-cookies.json` in each one's state folder: the runner puts them back at its next launch.
 use crate::core::Core;
 use crate::logins::{Login, Secret};
-use crate::profiles::{self, ProfileFields};
-use crate::warmup;
+use crate::paths::Paths;
+use crate::profiles::{self, Profile, ProfileFields};
+use crate::{automation, warmup};
 use anyhow::{anyhow, bail, Context, Result};
 use chacha20poly1305::aead::stream::{DecryptorBE32, EncryptorBE32};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305};
 use rand::RngCore;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -184,10 +195,23 @@ impl Read for Opener {
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
+    /// 1: profiles. 2: a whole Masq (`app`).
     version: u32,
     made_at: String,
     masq: String,
+    #[serde(default)]
     profiles: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app: Option<AppPart>,
+}
+
+/// What a whole-app backup holds besides its copy of the database, which has no saved logins in it.
+#[derive(Serialize, Deserialize)]
+struct AppPart {
+    /// The data folder it was made from: profiles' extension paths under it are moved to this computer's.
+    root: String,
+    /// Every saved login, unlocked: the key that locked them stays on the computer they came from.
+    logins: Vec<(Login, Secret)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -207,6 +231,69 @@ struct Ext {
     path: String,
     name: String,
     store_id: Option<String>,
+}
+
+/// Cookies read out of their browsers before a backup is written, by profile id: those locked to this computer.
+#[derive(Default)]
+pub struct Carried {
+    cookies: HashMap<String, String>,
+}
+
+/// Where carried cookies wait, in a profile's state folder, for its next launch. The runner knows this name too.
+const CARRIED_COOKIES: &str = "carried-cookies.json";
+
+/// A Chromium-based browser locks its cookies with a key this computer keeps; Portable cookies uses one that travels.
+fn locks_cookies(p: &Profile) -> bool {
+    p.fields.engine != profiles::ENGINE_FIREFOX && !p.fields.portable_cookies
+}
+
+/// Whether the browser has saved any cookies yet (a profile never opened has none to read).
+fn has_cookies(udd: &Path) -> bool {
+    ["Default/Cookies", "Default/Network/Cookies"].iter().any(|f| udd.join(f).is_file())
+}
+
+/// Removes a file or folder when dropped: a database copy or a restore's unpacked files, whatever happens.
+struct Cleanup(PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = if self.0.is_dir() { std::fs::remove_dir_all(&self.0) } else { std::fs::remove_file(&self.0) };
+    }
+}
+
+type Archive = tar::Builder<flate2::write::GzEncoder<Sealer>>;
+
+/// Writes a locked backup at `path`: `manifest.json`, then what `fill` adds. It is written beside the target and
+/// renamed into place once whole, so a backup cut off halfway never takes the name. Answers its size.
+fn write_sealed(path: &str, password: &str, manifest: &[u8], fill: impl FnOnce(&mut Archive) -> Result<()>) -> Result<u64> {
+    let target = PathBuf::from(path);
+    let partial = target.with_file_name(format!(".{}.partial", target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+    let write = || -> Result<u64> {
+        let sealer = Sealer::new(File::create(&partial).with_context(|| format!("{} couldn't be written", target.display()))?, password)?;
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(sealer, flate2::Compression::fast()));
+        tar.mode(tar::HeaderMode::Deterministic);
+        add_bytes(&mut tar, "manifest.json", manifest)?;
+        fill(&mut tar)?;
+        Ok(tar.into_inner()?.finish()?.finish()?)
+    };
+    let bytes = match write() {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = std::fs::remove_file(&partial);
+            return Err(e);
+        }
+    };
+    std::fs::rename(&partial, &target).with_context(|| format!("{} couldn't be written", target.display()))?;
+    Ok(bytes)
+}
+
+fn add_bytes<W: Write>(tar: &mut tar::Builder<W>, name: &str, data: &[u8]) -> Result<()> {
+    let mut head = tar::Header::new_gnu();
+    head.set_size(data.len() as u64);
+    head.set_mode(0o600);
+    head.set_cksum();
+    tar.append_data(&mut head, name, data)?;
+    Ok(())
 }
 
 fn add_tree<W: Write>(tar: &mut tar::Builder<W>, dir: &Path, name: &str) -> Result<()> {
@@ -261,7 +348,52 @@ fn place(path: &Path) -> Option<(usize, bool, PathBuf)> {
     rest.components().all(|c| matches!(c, Component::Normal(_))).then_some((index, udd, rest))
 }
 
-fn check_password(password: &str) -> Result<()> {
+/// Where a whole-app archive path goes under the restore's staging folder: the database, or something inside the
+/// profiles, state or extensions folder, only if every part of it is a plain name.
+fn app_place(path: &Path) -> Option<PathBuf> {
+    let parts: Vec<Component> = path.components().collect();
+    if !parts.iter().all(|c| matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    let top = parts.first()?.as_os_str();
+    let ok = if top == "masq.db" { parts.len() == 1 } else { ["profiles", "state", "extensions"].iter().any(|t| top == *t) && parts.len() > 1 };
+    ok.then(|| path.to_path_buf())
+}
+
+/// Moves restored folders from the staging folder into the data folder. Something already there is kept (an
+/// extension this Masq has too). Answers each move, to undo them; undoes its own if one fails.
+fn move_into_place(staging: &Path, paths: &Paths) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let mut moved = Vec::new();
+    let result = (|| -> Result<()> {
+        for (part, home) in [("profiles", paths.profiles.clone()), ("state", paths.state.clone()), ("extensions", paths.extensions())] {
+            let Ok(list) = std::fs::read_dir(staging.join(part)) else { continue };
+            std::fs::create_dir_all(&home)?;
+            for item in list {
+                let from = item?.path();
+                let to = home.join(from.file_name().expect("listed"));
+                if to.exists() {
+                    continue;
+                }
+                std::fs::rename(&from, &to).with_context(|| format!("{} couldn't be put in place", to.display()))?;
+                moved.push((from, to));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        undo_moves(&moved);
+        return Err(e);
+    }
+    Ok(moved)
+}
+
+fn undo_moves(moved: &[(PathBuf, PathBuf)]) {
+    for (from, to) in moved.iter().rev() {
+        let _ = std::fs::rename(to, from);
+    }
+}
+
+pub(crate) fn check_password(password: &str) -> Result<()> {
     if password.chars().count() < MIN_PASSWORD {
         bail!("Use a password of at least {MIN_PASSWORD} characters: the backup holds the profiles' sign-ins.");
     }
@@ -271,7 +403,7 @@ fn check_password(password: &str) -> Result<()> {
 impl Core {
     /// Writes the profiles into one locked file at `path`. They must be closed. Answers what was written and what
     /// won't carry over to another computer.
-    pub fn backup(&self, ids: &[String], path: &str, password: &str) -> Result<Value> {
+    pub fn backup(&self, ids: &[String], path: &str, password: &str, carried: &Carried) -> Result<Value> {
         check_password(password)?;
         if ids.is_empty() {
             bail!("Choose the profiles to back up.");
@@ -290,7 +422,7 @@ impl Core {
             // Nothing may open it until its files are in the backup.
             held.push(self.begin_launch(id, "A profile being backed up is starting. Back it up once it is closed.")?);
             let (udd, _, state) = self.dirs(&p)?;
-            if p.fields.engine != profiles::ENGINE_FIREFOX && !p.fields.portable_cookies {
+            if locks_cookies(&p) && has_cookies(&udd) && !carried.cookies.contains_key(id) {
                 locked_cookies.push(p.fields.name.clone());
             }
             let extensions = p.fields.extension_paths.iter().map(|path| {
@@ -309,40 +441,87 @@ impl Core {
                 fields: p.fields,
                 extensions,
             });
-            dirs.push((udd, state));
+            dirs.push((id, udd, state));
         }
-        let manifest = serde_json::to_vec(&Manifest { version: 1, made_at: chrono::Utc::now().to_rfc3339(), masq: env!("CARGO_PKG_VERSION").into(), profiles: entries })?;
-
-        let target = PathBuf::from(path);
-        let partial = target.with_file_name(format!(".{}.partial", target.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
-        let write = || -> Result<u64> {
-            let sealer = Sealer::new(File::create(&partial).with_context(|| format!("{} couldn't be written", target.display()))?, password)?;
-            let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(sealer, flate2::Compression::fast()));
-            tar.mode(tar::HeaderMode::Deterministic);
-            let mut head = tar::Header::new_gnu();
-            head.set_size(manifest.len() as u64);
-            head.set_mode(0o600);
-            head.set_cksum();
-            tar.append_data(&mut head, "manifest.json", manifest.as_slice())?;
-            for (i, (udd, state)) in dirs.iter().enumerate() {
-                add_tree(&mut tar, udd, &format!("p{i}/udd"))?;
-                add_tree(&mut tar, state, &format!("p{i}/state"))?;
+        let manifest = serde_json::to_vec(&Manifest { version: 1, made_at: chrono::Utc::now().to_rfc3339(), masq: env!("CARGO_PKG_VERSION").into(), profiles: entries, app: None })?;
+        let bytes = write_sealed(path, password, &manifest, |tar| {
+            for (i, (id, udd, state)) in dirs.iter().enumerate() {
+                add_tree(tar, udd, &format!("p{i}/udd"))?;
+                add_tree(tar, state, &format!("p{i}/state"))?;
+                if let Some(cookies) = carried.cookies.get(*id) {
+                    add_bytes(tar, &format!("p{i}/state/{CARRIED_COOKIES}"), cookies.as_bytes())?;
+                }
             }
-            Ok(tar.into_inner()?.finish()?.finish()?)
-        };
-        let bytes = match write() {
-            Ok(b) => b,
-            Err(e) => {
-                let _ = std::fs::remove_file(&partial);
-                return Err(e);
-            }
-        };
-        std::fs::rename(&partial, &target).with_context(|| format!("{} couldn't be written", target.display()))?;
+            Ok(())
+        })?;
         drop(held);
         Ok(json!({ "profiles": ids.len(), "bytes": bytes, "locked_cookies": locked_cookies }))
     }
 
-    /// Makes new profiles from a backup file. Answers their ids, and the extensions that aren't on this computer.
+    /// Reads the cookies of the profiles whose browser locks them to this computer, each with a short hidden browser
+    /// that can reach nothing. One that can't be read here (its browser or license key is missing) is left out: the
+    /// backup names it. Done before the backup, which holds the profiles closed while it writes.
+    pub async fn carry_cookies(&self, ids: &[String]) -> Carried {
+        let mut out = Carried::default();
+        for id in ids {
+            let Ok(p) = self.get(id) else { continue };
+            if !locks_cookies(&p) || !has_cookies(Path::new(&p.user_data_dir)) || self.sup.is_active(id) {
+                continue;
+            }
+            if let Ok(Value::String(cookies)) = self.cookies(id, "cookies_export", json!({ "format": "json" })).await {
+                out.cookies.insert(id.clone(), cookies);
+            }
+        }
+        out
+    }
+
+    /// Writes everything in this Masq into one locked file at `path`, to move it to another computer. Every profile
+    /// must be closed. Answers what was written and whose cookies won't carry over.
+    pub fn backup_app(&self, path: &str, password: &str, carried: &Carried) -> Result<Value> {
+        check_password(password)?;
+        let all = self.list()?;
+        let mut held = Vec::new();
+        let mut dirs = Vec::new();
+        let mut logins = Vec::new();
+        let mut locked_cookies = Vec::new();
+        for p in &all {
+            if self.sup.is_active(&p.id) {
+                bail!("Close every profile first ({} is open): a browser changes its files while it is open.", p.fields.name);
+            }
+            held.push(self.begin_launch(&p.id, "A profile is starting. Back up once every profile is closed.")?);
+            let (udd, _, _) = self.dirs(p)?;
+            if locks_cookies(p) && has_cookies(&udd) && !carried.cookies.contains_key(&p.id) {
+                locked_cookies.push(p.fields.name.clone());
+            }
+            logins.extend(self.logins_with_secrets(&p.id)?);
+            dirs.push((&p.id, udd));
+        }
+        // A copy of the database as it is now, without the saved logins: those are locked with this computer's key
+        // and go in the manifest unlocked instead.
+        let copy = self.paths.root.join(format!(".backup-{}.db", uuid::Uuid::new_v4()));
+        let _copy_gone = Cleanup(copy.clone());
+        self.with_db(|c| Ok(c.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?))?;
+        Connection::open(&copy)?.execute_batch("DELETE FROM logins; DELETE FROM settings WHERE key = 'logins_key';")?;
+
+        let app = AppPart { root: self.paths.root.to_string_lossy().into_owned(), logins };
+        let manifest = serde_json::to_vec(&Manifest { version: 2, made_at: chrono::Utc::now().to_rfc3339(), masq: env!("CARGO_PKG_VERSION").into(), profiles: Vec::new(), app: Some(app) })?;
+        let bytes = write_sealed(path, password, &manifest, |tar| {
+            tar.append_file("masq.db", &mut File::open(&copy)?)?;
+            for (id, udd) in &dirs {
+                add_tree(tar, udd, &format!("profiles/{id}"))?;
+                if let Some(cookies) = carried.cookies.get(*id) {
+                    add_bytes(tar, &format!("state/{id}/{CARRIED_COOKIES}"), cookies.as_bytes())?;
+                }
+            }
+            add_tree(tar, &self.paths.state, "state")?;
+            add_tree(tar, &self.paths.extensions(), "extensions")
+        })?;
+        drop(held);
+        Ok(json!({ "profiles": all.len(), "bytes": bytes, "locked_cookies": locked_cookies }))
+    }
+
+    /// Makes new profiles from a profile backup, or everything in a whole-app backup. Answers what was made, and the
+    /// extensions that aren't on this computer.
     pub fn restore(&self, path: &str, password: &str) -> Result<Value> {
         let file = File::open(path).with_context(|| format!("{path} couldn't be opened"))?;
         let opener = Opener::new(file, password)?;
@@ -357,8 +536,11 @@ impl Core {
             (&mut first).take(256 << 20).read_to_end(&mut raw).map_err(damaged)?;
             serde_json::from_slice(&raw).context("The backup's list of profiles can't be read")?
         };
-        if manifest.version != 1 {
+        if manifest.version > 2 {
             bail!("This backup was made by a newer Masq ({}). Update Masq to restore it.", manifest.masq);
+        }
+        if let Some(app) = manifest.app {
+            return self.restore_app(app, items);
         }
 
         let mut made: Vec<String> = Vec::new();
@@ -447,6 +629,156 @@ impl Core {
     }
 }
 
+impl Core {
+    /// Restores a whole-app backup into this Masq, which must have nothing in it yet. Everything keeps its id, so
+    /// flows, schedules and warm-ups still point at their profiles. Warm-ups and schedules are paused: the same
+    /// accounts must not be driven from two computers at once. Nothing is left half-restored.
+    fn restore_app<R: Read>(&self, app: AppPart, items: tar::Entries<'_, R>) -> Result<Value> {
+        let in_use: i64 = self.with_db(|c| {
+            Ok(c.query_row(
+                "SELECT (SELECT COUNT(*) FROM profiles) + (SELECT COUNT(*) FROM groups) + (SELECT COUNT(*) FROM flows)
+                      + (SELECT COUNT(*) FROM schedules) + (SELECT COUNT(*) FROM proxies)",
+                [],
+                |r| r.get(0),
+            )?)
+        })?;
+        if in_use > 0 {
+            bail!("This is a backup of a whole Masq. It can only be restored into a Masq with nothing in it yet, such as a new install on the new computer: this one already has profiles, groups, flows, schedules or proxies.");
+        }
+        let staging = self.paths.root.join(".restoring");
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::create_dir_all(&staging)?;
+        let _staging_gone = Cleanup(staging.clone());
+        for item in items {
+            let mut item = item.map_err(damaged)?;
+            let kind = item.header().entry_type();
+            let Some(rel) = app_place(&item.path().map_err(damaged)?) else { continue };
+            let dest = staging.join(rel);
+            if kind.is_dir() {
+                std::fs::create_dir_all(&dest)?;
+            } else if kind.is_file() {
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                item.unpack(&dest).map_err(damaged)?;
+            } // links and anything else are never made
+        }
+
+        let db = staging.join("masq.db");
+        if !db.is_file() {
+            bail!("The backup is damaged: it has no database in it.");
+        }
+        let theirs = {
+            let conn = Connection::open(&db).context("The backup's database can't be opened")?;
+            let version: usize = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if version > crate::db::MIGRATIONS.len() {
+                bail!("This backup was made by a newer Masq. Update Masq to restore it.");
+            }
+            crate::db::migrate(&conn)?; // one made by an older Masq gets today's tables
+            profiles::load_settings(&conn)?
+        };
+        // Made (in the keychain) before the database is changed: the keychain may ask the person first.
+        let key = if app.logins.is_empty() { None } else { self.logins_key(true)? };
+        let moved = move_into_place(&staging, &self.paths)?;
+        let result = self.with_db(|c| {
+            c.execute("ATTACH DATABASE ?1 AS backup", [db.to_string_lossy()])?;
+            let r = self.adopt(c, theirs, &app, key.as_ref());
+            let _ = c.execute("DETACH DATABASE backup", []);
+            r
+        });
+        match result {
+            Ok(v) => {
+                for event in ["profiles-changed", "flows-changed", "schedules-changed", "runs-changed", "proxies-changed", "extensions-changed", "warmup-changed"] {
+                    (self.notify)(event, Value::Null);
+                }
+                Ok(v)
+            }
+            Err(e) => {
+                undo_moves(&moved);
+                Err(e)
+            }
+        }
+    }
+
+    /// Copies everything from the attached `backup` database into this one, in one transaction, and fits it to this
+    /// computer: folders, extension paths, settings that belong to this computer, paused warm-ups and schedules.
+    fn adopt(&self, c: &Connection, theirs: profiles::Settings, app: &AppPart, key: Option<&crate::logins::Key>) -> Result<Value> {
+        let tx = c.unchecked_transaction()?;
+        let tables: Vec<String> = tx
+            .prepare("SELECT name FROM backup.sqlite_master WHERE type = 'table' AND name NOT IN ('settings', 'logins') AND name NOT LIKE 'sqlite_%'")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for t in &tables {
+            if !t.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+                bail!("The backup's database is damaged.");
+            }
+            tx.execute(&format!("INSERT INTO main.\"{t}\" SELECT * FROM backup.\"{t}\""), [])?;
+        }
+
+        // Their settings, but this computer's Python, and the license keys of both.
+        let ours = profiles::load_settings(&tx)?;
+        let mut s = theirs;
+        s.python_path = ours.python_path;
+        for k in ours.license_keys {
+            if !s.license_keys.contains(&k) {
+                s.license_keys.push(k);
+            }
+        }
+        for k in ours.clearcote_keys {
+            if !s.clearcote_keys.contains(&k) {
+                s.clearcote_keys.push(k);
+            }
+        }
+        if s.mobilerun_key.is_empty() {
+            s.mobilerun_key = ours.mobilerun_key;
+        }
+        profiles::save_settings(&tx, &s)?;
+
+        profiles::rehome(&tx, &self.paths)?;
+        let library = Path::new(&app.root).join("extensions");
+        let mut missing: Vec<String> = Vec::new();
+        for p in profiles::list(&tx)? {
+            let paths: Vec<String> = p.fields.extension_paths.iter().filter_map(|e| {
+                let here = Path::new(e).strip_prefix(&library).map(|rest| self.paths.extensions().join(rest)).unwrap_or_else(|_| PathBuf::from(e));
+                if here.is_dir() {
+                    return Some(here.to_string_lossy().into_owned());
+                }
+                let name = Path::new(e).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if !missing.contains(&name) {
+                    missing.push(name);
+                }
+                None
+            }).collect();
+            if paths != p.fields.extension_paths {
+                profiles::store(&tx, &p.id, &ProfileFields { extension_paths: paths, ..p.fields })?;
+            }
+        }
+
+        let mut paused_warmups = 0;
+        for mut w in warmup::list(&tx)? {
+            if w.state == warmup::State::Active {
+                w.state = warmup::State::Paused;
+                w.reason = Some("Restored from a backup. Resume it once the profile's proxy works on this computer.".into());
+                warmup::save(&tx, &w)?;
+                paused_warmups += 1;
+            }
+        }
+        let paused_schedules = tx.execute(
+            "UPDATE schedules SET data = json_set(data, '$.enabled', json('false'), '$.note', ?1) WHERE coalesce(json_extract(data, '$.enabled'), 1)",
+            ["Restored from a backup and turned off. Turn it on once the profiles' proxies work on this computer, and once the old computer no longer runs it."],
+        )?;
+        automation::interrupt_stale(&tx)?; // runs that were going on the old computer when it was backed up
+        if let Some(key) = key {
+            crate::logins::import(&tx, key, app.logins.clone(), None)?;
+        }
+        let profiles: i64 = tx.query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))?;
+        let flows: i64 = tx.query_row("SELECT COUNT(*) FROM flows", [], |r| r.get(0))?;
+        tx.commit()?;
+        Ok(json!({ "app": true, "profiles": profiles, "flows": flows, "missing_extensions": missing, "paused_warmups": paused_warmups,
+            "paused_schedules": paused_schedules }))
+    }
+}
+
 fn damaged(e: io::Error) -> anyhow::Error {
     anyhow!("The backup is damaged or cut short ({e}).")
 }
@@ -524,8 +856,8 @@ mod tests {
         here.with_db(|c| warmup::save(c, &w)).unwrap();
 
         let file = a.path().join("shop.masqbackup");
-        assert!(here.backup(std::slice::from_ref(&p.id), file.to_str().unwrap(), "short").unwrap_err().to_string().contains("at least 8"));
-        let said = here.backup(std::slice::from_ref(&p.id), file.to_str().unwrap(), "correct horse").unwrap();
+        assert!(here.backup(std::slice::from_ref(&p.id), file.to_str().unwrap(), "short", &Carried::default()).unwrap_err().to_string().contains("at least 8"));
+        let said = here.backup(std::slice::from_ref(&p.id), file.to_str().unwrap(), "correct horse", &Carried::default()).unwrap();
         assert_eq!(said["locked_cookies"], json!(["Shop A"]));
         let raw = std::fs::read(&file).unwrap();
         assert!(!raw.windows(8).any(|w| w == b"pa55word") && !raw.windows(11).any(|w| w == b"cookie rows"));
@@ -559,5 +891,99 @@ mod tests {
         let before = there.list().unwrap().len();
         assert!(there.restore(file.to_str().unwrap(), "correct horse").is_err());
         assert_eq!(there.list().unwrap().len(), before);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_whole_masq_moves_to_a_new_install_with_everything_in_it() {
+        let (a, b, c) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let here = open(a.path());
+        let mut s = here.settings().unwrap();
+        s.license_keys = vec!["cloak-old".into()];
+        s.python_path = "/old/python".into();
+        s.global_vars.insert("shop".into(), "contoso".into());
+        here.with_db(|c| profiles::save_settings(c, &s)).unwrap();
+
+        // An extension from the library, and an unpacked folder that is only on this computer.
+        let ext_id = "a".repeat(32);
+        let lib = here.paths.extensions();
+        std::fs::create_dir_all(lib.join(&ext_id)).unwrap();
+        std::fs::write(lib.join(&ext_id).join("manifest.json"), b"{}").unwrap();
+        std::fs::write(lib.join(format!("{ext_id}.json")), json!({ "id": ext_id, "name": "Helper", "version": "1.0" }).to_string()).unwrap();
+        let g = here.save_group(None, "Shops", "blue").unwrap();
+        let p = here.create(ProfileFields { name: "Shop A".into(), group_id: Some(g.id.clone()),
+            extension_paths: vec![lib.join(&ext_id).to_string_lossy().into_owned(), "/nowhere/unpacked".into()], ..Default::default() }).unwrap();
+        let udd = PathBuf::from(&p.user_data_dir);
+        std::fs::create_dir_all(udd.join("Default")).unwrap();
+        std::fs::write(udd.join("Default/Cookies"), b"locked rows").unwrap();
+        std::fs::write(udd.join("Default/History"), b"history rows").unwrap();
+        here.login_save(LoginInput { profile_id: p.id.clone(), site: "example.com".into(), username: "ann".into(), password: Some("pa55word".into()), ..Default::default() }).unwrap();
+        let plan = json!({"timezone": "Europe/Athens", "locale": "el-GR", "lang": "el", "country": "GR", "persona": {}, "sessions": [{"at": "2026-12-06T10:00:00Z", "minutes": 10}]});
+        here.with_db(|c| warmup::save(c, &warmup::Warmup::from_plan(&p.id, 14, true, vec![], &plan).unwrap())).unwrap();
+        let flow = here.with_db(|c| automation::save_flow(c, json!({ "name": "Check orders", "steps": [] }))).unwrap();
+        here.with_db(|c| automation::save_schedule(c, automation::Schedule { id: String::new(), flow_id: flow["id"].as_str().unwrap().into(),
+            profile_ids: vec![p.id.clone()], rule: automation::Rule::Every { minutes: 60 }, enabled: true, concurrency: 1, last_run: None, next: None, note: None })).unwrap();
+        here.proxies_add(&["socks5://u:p@gr.example:1080".into()]).unwrap();
+
+        let file = a.path().join("all.masqbackup");
+        let mut carried = Carried::default();
+        carried.cookies.insert(p.id.clone(), r#"[{"name": "sid", "value": "s3cret-session", "domain": ".shop.example"}]"#.into());
+        let said = here.backup_app(file.to_str().unwrap(), "correct horse", &carried).unwrap();
+        assert_eq!((said["profiles"].as_u64(), said["locked_cookies"].as_array().map(Vec::len)), (Some(1), Some(0)));
+        let raw = std::fs::read(&file).unwrap();
+        assert!(!raw.windows(8).any(|w| w == b"pa55word") && !raw.windows(14).any(|w| w == b"s3cret-session"));
+        assert!(std::fs::read_dir(&here.paths.root).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".backup-")), "the database copy is gone");
+
+        // A new install, with its own license key and Python already set.
+        let there = open(b.path());
+        let mut s = there.settings().unwrap();
+        s.license_keys = vec!["cloak-new".into()];
+        s.python_path = "/new/python".into();
+        there.with_db(|c| profiles::save_settings(c, &s)).unwrap();
+        let got = there.restore(file.to_str().unwrap(), "correct horse").unwrap();
+        assert_eq!(got["app"], true);
+        assert_eq!((got["profiles"].as_i64(), got["flows"].as_i64()), (Some(1), Some(1)));
+        assert_eq!((got["paused_warmups"].as_i64(), got["paused_schedules"].as_i64()), (Some(1), Some(1)));
+        assert_eq!(got["missing_extensions"], json!(["unpacked"]));
+
+        let q = there.get(&p.id).unwrap(); // the same id: flows, schedules and warm-ups still point at it
+        assert_eq!((q.fields.name.as_str(), q.fields.group_id.as_deref(), q.fields.fingerprint_seed), ("Shop A", Some(g.id.as_str()), p.fields.fingerprint_seed));
+        assert_eq!(PathBuf::from(&q.user_data_dir), there.paths.profile_dir(&p.id));
+        assert_eq!(std::fs::read(there.paths.profile_dir(&p.id).join("Default/History")).unwrap(), b"history rows");
+        let waiting = std::fs::read_to_string(there.paths.state_dir(&p.id).join(CARRIED_COOKIES)).unwrap();
+        assert!(waiting.contains("s3cret-session"), "the cookies wait for the profile's next launch");
+        assert_eq!(q.fields.extension_paths, vec![there.paths.extensions().join(&ext_id).to_string_lossy().into_owned()]);
+        assert_eq!(there.extensions().unwrap()[0].name, "Helper");
+        assert_eq!(there.login_reveal(&there.logins(&p.id).unwrap()[0].id).unwrap()["password"], "pa55word");
+        assert_eq!(there.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap().state, warmup::State::Paused);
+        let sched = there.with_db(automation::list_schedules).unwrap();
+        assert!(!sched[0].enabled && sched[0].note.as_deref().unwrap_or("").contains("Restored"));
+        assert_eq!(there.proxy_pool().unwrap().len(), 1);
+        let s = there.settings().unwrap();
+        assert_eq!(s.license_keys, vec!["cloak-old".to_string(), "cloak-new".to_string()]);
+        assert_eq!((s.python_path.as_str(), s.global_vars.get("shop").map(String::as_str)), ("/new/python", Some("contoso")));
+        assert!(!there.paths.root.join(".restoring").exists());
+
+        // Only into a Masq with nothing in it.
+        assert!(there.restore(file.to_str().unwrap(), "correct horse").unwrap_err().to_string().contains("nothing in it yet"));
+
+        // A file cut short leaves nothing behind.
+        let third = open(c.path());
+        std::fs::write(&file, &raw[..raw.len() - 40]).unwrap();
+        assert!(third.restore(file.to_str().unwrap(), "correct horse").is_err());
+        assert!(third.list().unwrap().is_empty() && third.with_db(automation::list_schedules).unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(&third.paths.profiles).unwrap().count(), 0);
+        assert!(!third.paths.root.join(".restoring").exists());
+    }
+
+    #[test]
+    fn a_whole_app_backup_unpacks_only_plain_paths_in_its_own_folders() {
+        assert_eq!(app_place(Path::new("masq.db")), Some(PathBuf::from("masq.db")));
+        assert_eq!(app_place(Path::new("profiles/p1/Default/Cookies")), Some(PathBuf::from("profiles/p1/Default/Cookies")));
+        assert_eq!(app_place(Path::new("extensions/x.json")), Some(PathBuf::from("extensions/x.json")));
+        assert_eq!(app_place(Path::new("profiles/../../escape")), None);
+        assert_eq!(app_place(Path::new("/etc/hosts")), None);
+        assert_eq!(app_place(Path::new("engines/chromium")), None);
+        assert_eq!(app_place(Path::new("masq.db/x")), None);
+        assert_eq!(app_place(Path::new("manifest.json")), None);
     }
 }
