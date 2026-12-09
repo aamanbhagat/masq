@@ -204,6 +204,8 @@ function SheetRouter() {
       return <LoginSheet key={key} profileId={sheet.profileId} login={sheet.login} />;
     case "backup":
       return <BackupSheet key={key} profiles={model.profilesWith(sheet.ids)} />;
+    case "backupAll":
+      return <BackupSheet key={key} profiles={model.profiles} whole />;
     case "restore":
       return <RestoreSheet key={key} />;
   }

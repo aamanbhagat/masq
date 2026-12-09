@@ -131,6 +131,38 @@ const okNumber = (n) => (n.type === 'number' || n.type === 'range' || /numeric|d
   && !PRIVATE.test((n.name || '') + ' ' + (n.id || '') + ' ' + (n.autocomplete || '')) && safeForm(n.form);
 const formOf = (el) => el.form ? [...document.forms].indexOf(el.form) : -1;
 const okCalc = (c) => (c.localName === 'button' || c.type === 'button' || c.type === 'submit') && !c.disabled && !inAd(c) && CALC.test(label(c)) && !RISKY.test(label(c)) && safeForm(c.form);
+// A pop-up over the page (a newsletter sign-up, an offer, a "before you go") and what closes it. Never a cookie banner
+// (warm-up answers those itself), a bot check (left to the person) or an ad.
+const MODAL = '[role=dialog], [role=alertdialog], [aria-modal=true], dialog[open]';
+const CLOSER = 'button, [role=button], a, [aria-label], [title], [class*=close i], [id*=close i], [class*=dismiss i], [data-dismiss], [data-bs-dismiss]';
+const CLOSE = /^(close( this| the)?( dialog| window| pop-?up| modal| banner| message| overlay| form)?|dismiss|no,? thanks?( you)?|not now|maybe later|later|skip|not interested|continue (reading|to (the )?(site|article|website))|[×✕✖╳x]|schließen|nein,? danke|später|fermer|non,? merci|plus tard|cerrar|no,? gracias|ahora no|chiudi|no,? grazie|fechar|não,? obrigad[oa]|agora não|sluiten|nee,? bedankt|zamknij|nie,? dziękuję|закрыть|нет,? спасибо|не сейчас|kapat|hayır,? teşekkürler|閉じる|关闭|關閉|닫기|إغلاق|बंद करें|tutup|đóng|ปิด|lukk|stäng|sulje|luk|zavřít|bezárás|închide|κλείσιμο)$/i;
+// "modal__close", "btn-close", "closeButton", "modalClose": not "disclosure".
+const CLOSE_NAME = /(^|[^a-z])[cC]lose|[a-z]Close|dismiss|schlie|fermer|cerrar|chiud|fechar|sluit|zamkn|закры|kapat|閉じ|关闭|닫기/;
+const NOT_POPUP = /cookie|consent|gdpr|\bcmp\b|onetrust|didomi|cookiebot|usercentrics|truste|qc-cmp|sp_message|captcha|challenge/i;
+const POPUP_NAME = /modal|pop-?up|overlay|newsletter|subscri|lightbox|interstitial|sign-?up|paywall|offer|promo|exit-?intent|dialog/i;
+const named = (el) => (el.id || '') + ' ' + (el.getAttribute('class') || '');
+// A link that goes nowhere: a close button made of a link to "#".
+const stays = (a) => { const h = a.getAttribute('href'); if (!h || /^(#|javascript:)/i.test(h)) return true;
+  try { const u = new URL(a.href, location.href); return u.origin === location.origin && u.pathname === location.pathname && u.search === location.search; } catch (e) { return false; } };
+// What covers the middle of the window: the outermost fixed layer (or dialog) under a few spots there, when it is big
+// enough to be in the way and is a pop-up, not the page's own fixed frame.
+const popups = () => { const found = new Map();
+  for (const [fx, fy] of [[0.5, 0.5], [0.5, 0.3], [0.5, 0.7], [0.25, 0.5], [0.75, 0.5]]) {
+    const hit = document.elementFromPoint(vw * fx, vh * fy); let root = null, chain = '';
+    for (let e = hit; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+      chain += ' ' + named(e); if (e.matches(MODAL) || getComputedStyle(e).position === 'fixed') root = e; }
+    if (root) found.set(root, (found.get(root) || '') + chain); }
+  return [...found].filter(([p, chain]) => { const r = p.getBoundingClientRect(), text = p.innerText || '';
+    if (r.width < vw * 0.25 || r.height < vh * 0.2 || p.querySelector('iframe[src*=captcha i], iframe[src*=challenge i], #px-captcha')) return false;
+    if (NOT_POPUP.test(chain + ' ' + [...p.querySelectorAll('[id], [class]')].slice(0, 40).map(named).join(' ')) || /cookie/i.test(text.slice(0, 800))) return false;
+    return p.matches(MODAL) || !!p.querySelector(MODAL) || POPUP_NAME.test(chain) || text.length < 1500; }).map(([p]) => p); };
+// How surely a thing closes a pop-up: 2 by what it says, 1 by its name alone (an empty ×), 0 not at all. Never a
+// field or a form's send button (a sign-up's "Subscribe"), an ad, or a link to another page.
+const closes = (el) => { if (inAd(el) || (el.closest('form') && (el.type === 'submit' || el.localName === 'input')) || (el.localName === 'a' && !stays(el))) return 0;
+  const said = (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || '').trim().replace(/\s+/g, ' ');
+  if (said.length > 40) return 0;
+  if (CLOSE.test(said) || el.hasAttribute('data-dismiss') || el.hasAttribute('data-bs-dismiss')) return 2;
+  return CLOSE_NAME.test(named(el)) && (el.innerText || '').trim().length <= 2 && !RISKY.test(said) ? 1 : 0; };
 """
 
 # What is in the window now, by kind. Every item carries the part of it that shows: {x, y, width, height}.
@@ -149,6 +181,14 @@ SURVEY_JS = "(want) => {" + PRELUDE + r"""
   if (want.includes('video')) out.video = each('video', 6, (el, b) => b.width >= 200 && b.height >= 120 ? {} : null);
   return out; }"""
 
+# A pop-up over the page, and the box of the surest thing in it that closes it (null when nothing does).
+POPUP_JS = "() => {" + PRELUDE + r"""
+  const over = popups(); if (!over.length) return null;
+  let best = null, score = 0;
+  for (const p of over) for (const el of p.querySelectorAll(CLOSER)) { const s = closes(el); if (s <= score) continue;
+    const b = shown(el, 6); if (b) { best = b; score = s; } }
+  return { close: best }; }"""
+
 # Is the spot under the pointer still something of this kind that may be pressed?
 AT_JS = "([x, y, kind]) => {" + PRELUDE + r"""
   const el = document.elementFromPoint(x, y); if (!el || inAd(el)) return false;
@@ -161,6 +201,7 @@ AT_JS = "([x, y, kind]) => {" + PRELUDE + r"""
   if (kind === 'expander') return near(EXPANDER, okExpander);
   if (kind === 'number') return near('input', okNumber);
   if (kind === 'calc') return near('button, input', okCalc);
+  if (kind === 'close') { for (let e = el, i = 0; e && i < 5; e = e.parentElement, i++) if (e.matches(CLOSER) && closes(e)) return popups().some((p) => p.contains(e)); return false; }
   return false; }"""
 
 # A run of words in a paragraph in view, to select: where it starts and ends, and its first word's box.
@@ -202,6 +243,7 @@ class Visit:
         self.home = ""
         self.links_at = float("-inf")       # no link opened yet (the monotonic clock can start near 0)
         self.trouble = 0                      # things in a row that failed outright
+        self.popups = 0                       # pop-ups tried to close
 
     async def tools(self) -> tuple[Any, handslib.Hands, Any, dict]:
         page, hands, d = await self.w.tools()
@@ -277,6 +319,12 @@ class Visit:
         try:
             while self.left() > 0.4:
                 await self.run.gate()
+                try:
+                    await clear(self)
+                except (FlowError, Stopped, handslib.NotDrawn):
+                    raise
+                except Exception:                 # the page changed under the question: the next round looks again
+                    pass
                 ready = {a: wt for a, wt in weights.items() if a in ACTS and wt > 0 and not resting.get(a)}
                 resting = {a: n - 1 for a, n in resting.items() if n > 1}
                 if not ready:
@@ -334,6 +382,34 @@ async def wander(run: Run, w: Any, seconds: float) -> None:
             x, y = view["w"] * w.rng.uniform(0.08, 0.92), view["h"] * w.rng.uniform(0.10, 0.90)
         await hands.move_to(min(max(x, 6.0), view["w"] - 6.0), min(max(y, 6.0), view["h"] - 6.0), w.rng.uniform(40.0, 220.0))
         await run.sleep(max(0.0, min(end - time.monotonic(), handslib._lognorm(w.rng, 380.0 * w.pace, 0.5, 120.0, 1500.0) / 1000)))
+
+
+async def clear(v: Visit) -> bool:
+    """A pop-up that has come up over the page (a newsletter sign-up, an offer, a "before you go") is closed as people
+    close one: after a look at it, by its close button, or else with Escape. Without this everything under it is
+    hidden, and the visit has nothing to do. Cookie banners, bot checks and ads are never touched here; a pop-up is
+    tried a few times on a page at most."""
+    if v.popups >= 4:
+        return False
+    _page, hands, d, _view = await v.tools()
+    got = await d.call(POPUP_JS)
+    if not got:
+        return False
+    v.popups += 1
+    await v.idle(0.8, 2.5)
+    if got.get("close"):
+        since = time.monotonic()
+        x, y, width = _spot(v, hands, got["close"])
+        if await v.press(x, y, width, "close"):
+            await asyncio.sleep(0.8)
+            await v.settle(since)
+    if await d.call(POPUP_JS):
+        await hands.shortcut("Escape")
+        await asyncio.sleep(0.8)
+        if await d.call(POPUP_JS):
+            return False
+    v.count("close")
+    return True
 
 
 async def act_mouse(v: Visit) -> bool:
@@ -580,7 +656,7 @@ ACTS: dict[str, Callable[[Visit], Awaitable[bool]]] = {
     "read": act_read, "mouse": act_mouse, "hover": act_hover, "select": act_select, "click": act_click, "rclick": act_rclick,
     "links": act_links, "inputs": act_inputs, "watch": act_watch}
 NAMES = {"read": "read and scrolled", "mouse": "moved the mouse", "hover": "hovered", "select": "selected text", "click": "clicked",
-         "rclick": "right-clicked", "links": "opened a link", "inputs": "used the page's fields", "watch": "watched"}
+         "rclick": "right-clicked", "links": "opened a link", "inputs": "used the page's fields", "watch": "watched", "close": "closed a pop-up"}
 
 
 async def browse(run: Run, w: Any, *, kind: str, seconds: float, do: list[str] | None = None) -> dict[str, int]:

@@ -255,6 +255,22 @@ def format_cookies(cookies: list[dict], fmt: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Cookies a backup carried from another computer, waiting in the profile's state folder (the core writes this name).
+CARRIED_COOKIES = "carried-cookies.json"
+
+
+async def put_carried_cookies(ctx: Any, state_dir: Path) -> None:
+    """Puts in the cookies a backup carried, then deletes their file. They came out of a browser that locked them with
+    the other computer's key; this browser locks them again with this one's."""
+    carried = state_dir / CARRIED_COOKIES
+    if not carried.is_file():
+        return
+    cookies = parse_cookies(carried.read_text(encoding="utf-8"))
+    if cookies:
+        await ctx.add_cookies(cookies)
+    carried.unlink()
+
+
 async def cookies_command(ctx: Any, msg: dict) -> Any:
     if msg["cmd"] == "cookies_export":
         return format_cookies(await ctx.cookies(), msg.get("format", "json"))
@@ -760,6 +776,7 @@ async def run_launch(cfg: dict) -> None:
                              progress=lambda m: emit({"event": "progress", "message": m}))
     if front:
         focus.hand_back(front)
+    await put_carried_cookies(ctx, state_dir)  # before any page opens
     session = Session(ctx, profile, state_dir)
     ctx.on("close", lambda _c: session.done.set())
     ctx.on("page", session.track)
@@ -1093,6 +1110,7 @@ async def oneshot_cookies(cmd: str, payload: dict) -> Any:
     state_dir.mkdir(parents=True, exist_ok=True)
     ctx = await open_context(profile, settings, payload, state_dir, headless=True, offline=True)
     try:
+        await put_carried_cookies(ctx, state_dir)
         out = await cookies_command(ctx, {"cmd": cmd, **payload})
         if cmd == "cookies_import":
             # A browser keeps session cookies (no expiry) only while it is open, so these are gone when this one closes.

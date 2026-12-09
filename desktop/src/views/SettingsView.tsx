@@ -15,7 +15,7 @@ import { useApp } from "./context";
 import "./SettingsView.css";
 import { ProgressView } from "../ui";
 
-type SettingsTab = "licenses" | "browsers" | "api";
+type SettingsTab = "licenses" | "browsers" | "api" | "backup";
 
 /** Where CloakBrowser's own tools keep a license key, as this system writes the path. */
 const keyFile = platform === "windows" ? "%USERPROFILE%\\.cloakbrowser\\license.key" : "~/.cloakbrowser/license.key";
@@ -49,18 +49,27 @@ export function SettingsView() {
             <Segmented
               value={tab}
               onChange={setTab}
-              width={400}
+              width={500}
               aria-label="Settings"
               options={[
                 { value: "licenses", label: "Licenses" },
                 { value: "browsers", label: "Browsers" },
                 { value: "api", label: "Automation API" },
+                { value: "backup", label: "Backup" },
               ]}
             />
           </div>
           <div className="m-settings-page">
             <FormPage>
-              {tab === "browsers" ? <BrowserSettings settings={s} /> : tab === "api" ? <APISettings settings={s} /> : <LicenseSettings settings={s} saved={model.settingsSaved} />}
+              {tab === "browsers" ? (
+                <BrowserSettings settings={s} />
+              ) : tab === "api" ? (
+                <APISettings settings={s} />
+              ) : tab === "backup" ? (
+                <BackupSettings />
+              ) : (
+                <LicenseSettings settings={s} saved={model.settingsSaved} />
+              )}
             </FormPage>
           </div>
           <SaveBar
@@ -344,6 +353,24 @@ function NumberField({ value, onChange, width, label, min, max }: { value: numbe
     if (n >= min && n <= max) onChange(n);
   };
   return <Input aria-label={label} value={text} onChange={take} width={width} onBlur={() => setText(String(value))} onCommit={() => setText(String(value))} />;
+}
+
+/** Moving this whole Masq to another computer. The buttons open sheets: nothing here waits for Save. */
+function BackupSettings() {
+  const model = useApp();
+  return (
+    <Panel
+      title="Move to another computer"
+      footer="Restore it with Masq on the new computer before adding anything there. Downloaded browsers aren't in the file: Masq downloads them on the new computer."
+    >
+      <Row label={<Explained title="Back up everything" hint="Profiles with their cookies and history, groups, flows, schedules, run history, proxies, warm-ups, saved logins, extensions and settings, in one password-locked file." />}>
+        <Button onClick={() => (model.sheet = { kind: "backupAll" })}>Back Up Everything…</Button>
+      </Row>
+      <Row label={<Explained title="Restore from a backup" hint="A backup of some profiles adds them here. A backup of a whole Masq needs a Masq with nothing in it yet." />}>
+        <Button onClick={() => (model.sheet = { kind: "restore" })}>Restore from Backup…</Button>
+      </Row>
+    </Panel>
+  );
 }
 
 function APISettings({ settings }: { settings: AppSettings }) {

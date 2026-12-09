@@ -194,6 +194,26 @@ def test_cookie_access_on_a_stopped_profile_can_reach_nothing(monkeypatch, tmp_p
     assert seen["proxy"] == runner.OFFLINE_PROXY and "geoip" not in seen and "extension_paths" not in seen
 
 
+def test_cookies_a_backup_carried_go_in_once_then_their_file_is_gone(tmp_path):
+    import asyncio
+
+    class Ctx:
+        added: list = []
+
+        async def add_cookies(self, cookies):
+            self.added.extend(cookies)
+
+    ctx = Ctx()
+    asyncio.run(runner.put_carried_cookies(ctx, tmp_path))  # nothing carried: nothing happens
+    assert ctx.added == []
+    carried = tmp_path / runner.CARRIED_COOKIES
+    carried.write_text(json.dumps([{"name": "sid", "value": "1", "domain": ".shop.example", "path": "/", "expires": time.time() + 3600,
+                                    "httpOnly": True, "secure": True, "sameSite": "Lax"}]), encoding="utf-8")
+    asyncio.run(runner.put_carried_cookies(ctx, tmp_path))
+    assert [c["name"] for c in ctx.added] == ["sid"] and ctx.added[0]["httpOnly"]
+    assert not carried.exists()
+
+
 def test_replies_hide_proxy_logins_and_never_carry_nan(capsys):
     import io
     assert runner.redact("--proxy-server=http://user:pa:ss@1.2.3.4:8080 socks5://u:@h:1") == "--proxy-server=http://•••@1.2.3.4:8080 socks5://•••@h:1"

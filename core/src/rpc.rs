@@ -22,7 +22,7 @@ pub const METHODS: &[&str] = &[
     "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
     "test_element", "scrape_pick", "scrape_preview", "scrape_detect",
     "check_profile", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "check_pool_proxies", "change_proxy_ip",
-    "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "restore_backup",
+    "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "backup_app", "restore_backup",
     "list_phones", "create_phone", "start_phone", "stop_phone", "delete_phone", "phone_stream_token", "phone_details", "phone_countries",
 ];
 
@@ -57,13 +57,30 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
             json!(tokio::task::spawn_blocking(move || core.login_save(input)).await??)
         }
         // ----- backups (long file work: off the async threads) -----
+        // Locked cookies are read out of their browsers first (a few seconds each), so a short password is told before.
         "backup_profiles" => {
             let (core, ids, path, password) = (core.clone(), arg::<Vec<String>>(&p, "ids")?, arg::<String>(&p, "path")?, arg::<String>(&p, "password")?);
-            tokio::task::spawn_blocking(move || core.backup(&ids, &path, &password)).await??
+            crate::backup::check_password(&password)?;
+            let carried = core.carry_cookies(&ids).await;
+            tokio::task::spawn_blocking(move || core.backup(&ids, &path, &password, &carried)).await??
+        }
+        "backup_app" => {
+            let (core, path, password) = (core.clone(), arg::<String>(&p, "path")?, arg::<String>(&p, "password")?);
+            crate::backup::check_password(&password)?;
+            let ids: Vec<String> = core.list()?.into_iter().map(|p| p.id).collect();
+            let carried = core.carry_cookies(&ids).await;
+            tokio::task::spawn_blocking(move || core.backup_app(&path, &password, &carried)).await??
         }
         "restore_backup" => {
-            let (core, path, password) = (core.clone(), arg::<String>(&p, "path")?, arg::<String>(&p, "password")?);
-            tokio::task::spawn_blocking(move || core.restore(&path, &password)).await??
+            let (c, path, password) = (core.clone(), arg::<String>(&p, "path")?, arg::<String>(&p, "password")?);
+            let mut got = tokio::task::spawn_blocking(move || c.restore(&path, &password)).await??;
+            if got["app"] == json!(true) {
+                // The restored settings may turn the Automation API on, or move it to another port.
+                if let Err(e) = core.restart_api().await {
+                    got["api_error"] = json!(e.to_string());
+                }
+            }
+            got
         }
         "delete_login" => json!(core.login_delete(&arg::<String>(&p, "id")?)?),
         "reveal_login" => {

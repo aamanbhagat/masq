@@ -77,6 +77,7 @@ export type Sheet =
   | { kind: "proxy"; ids: string[] }
   | { kind: "login"; profileId: string; login?: Login }
   | { kind: "backup"; ids: string[] }
+  | { kind: "backupAll" }
   | { kind: "restore" }
   | { kind: "addProxies" }
   | { kind: "check"; id: string }
@@ -98,6 +99,7 @@ export function sheetId(s: Sheet): string {
     case "proxyLink": return `proxyLink-${s.id}`;
     case "login": return `login-${s.login?.id ?? "new"}`;
     case "backup": return "backup";
+    case "backupAll": return "backupAll";
     case "restore": return "restore";
   }
 }

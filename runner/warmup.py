@@ -498,12 +498,14 @@ class Session:
 
         world, flow = await self.kit()
         try:
-            await browse.browse(flow, world, kind=kind, seconds=max(1.0, min(seconds, self.left())), do=do or ["scroll", "mouse", "hover", "select", "click"])
+            done = await browse.browse(flow, world, kind=kind, seconds=max(1.0, min(seconds, self.left())), do=do or ["scroll", "mouse", "hover", "select", "click"])
         except FlowError as e:
             if e.kind != "challenge":
                 raise
             self.note("challenge", self.page.url, detail=f"{e.message}; left the site")
             return False
+        if done.get("close"):
+            self.note("popup", self.page.url, detail="closed a pop-up that covered the page")
         return True
 
     async def accept_consent(self) -> str | None:

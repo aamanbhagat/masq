@@ -286,6 +286,7 @@ export function NewProfileButton() {
           { label: "Create Several…", action: () => (app.sheet = { kind: "bulkCreate" }) },
           { label: "New Group…", action: () => (app.sheet = { kind: "group" }) },
           { divider: true },
+          { label: "Back Up Everything…", action: () => (app.sheet = { kind: "backupAll" }) },
           { label: "Restore from Backup…", action: () => (app.sheet = { kind: "restore" }) },
         ]}
       >

@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::path::Path;
 
-const MIGRATIONS: &[&str] = &[r#"
+pub(crate) const MIGRATIONS: &[&str] = &[r#"
     CREATE TABLE profiles (
         id TEXT PRIMARY KEY,
         data TEXT NOT NULL,

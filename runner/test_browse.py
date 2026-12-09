@@ -114,3 +114,16 @@ def test_browse_looks_at_a_product_in_a_shop_and_buys_nothing(b):
     _took, log, _moves, _far, where, hits, _events = visit(b, "/store", site="shop", seconds="30", do=["links"])
     assert "/product" in hits, f"a product was opened: {hits}"
     assert where == "/store" and not FORBIDDEN & set(hits), hits
+
+
+def test_browse_closes_a_pop_up_over_the_page_and_never_signs_up(b):
+    got = "return [document.getElementById('state').textContent, +document.body.dataset.far || 0, document.getElementById('log').textContent]"
+    for path, want in (("/popup", "closed real"), ("/popup?esc", "escaped real")):
+        b.server.hits.clear()
+        result, values, events = b.run([st("goto", url=b.base + path), st("browse", site="article", seconds="22"), st("js", code=got, into="got")])
+        ok(result)
+        state, far, log = values["got"]
+        assert state == want, (path, state, log)
+        assert far > 100, ("and then it read on down the page", [e.get("message") for e in events if e.get("t") == "log"])
+        assert "SUBMIT" not in log and not FORBIDDEN & set(b.server.hits), (log, b.server.hits)
+        assert any(e.get("t") == "log" and "closed a pop-up" in e.get("message", "") for e in events)
