@@ -896,9 +896,13 @@ impl Core {
     }
 
     /// Plans and starts a warm-up for each profile: a build of `days` days and, with `upkeep`, a few short sessions
-    /// a week after it until it is stopped. Returns (id, error) for those that failed.
-    pub async fn warmup_start(&self, ids: &[String], days: u32, upkeep: bool, targets: Vec<String>) -> Vec<(String, String)> {
+    /// a week after it until it is stopped; `socials`: the social accounts to use too. Returns (id, error) for those
+    /// that failed.
+    pub async fn warmup_start(&self, ids: &[String], days: u32, upkeep: bool, targets: Vec<String>, socials: Vec<String>) -> Vec<(String, String)> {
         let mut errors = Vec::new();
+        if let Err(e) = warmup::socials_of(&socials) {
+            return ids.iter().map(|id| (id.clone(), format!("{e:#}"))).collect();
+        }
         for id in ids {
             let r: Result<()> = async {
                 if self.with_db(|c| warmup::get(c, id))?.is_some_and(|w| w.is_open()) {
@@ -910,7 +914,7 @@ impl Core {
                 let p = self.get(id)?;
                 let s = self.settings()?;
                 let plan = runner::oneshot(&s, &self.paths.engines(), "warmup_plan", json!({ "profile": p, "days": days }), &self.paths.state_dir(id)).await?;
-                let mut w = Warmup::from_plan(id, days, upkeep, targets.clone(), &plan)?;
+                let mut w = Warmup::from_plan(id, days, upkeep, targets.clone(), &socials, &plan)?;
                 w.note("plan", &format!("{} sessions over {days} days{}, {} time, lives in {} ({})", w.sessions.len(),
                     if upkeep { ", then upkeep" } else { "" }, w.timezone, w.country, w.locale));
                 self.with_db(|c| warmup::save(c, &w))?;
@@ -965,6 +969,22 @@ impl Core {
                 bail!("This warm-up was stopped. Start a new one.");
             }
             w.set_upkeep(on);
+            Ok(())
+        })
+    }
+
+    /// Changes the social accounts a warm-up visits, from its next session (the person may sign in to one later).
+    pub fn warmup_set_socials(&self, id: &str, socials: Vec<String>) -> Result<Warmup> {
+        let socials = warmup::socials_of(&socials)?;
+        self.update_warmup(id, |w| {
+            if w.state == warmup::State::Stopped {
+                bail!("This warm-up was stopped. Start a new one.");
+            }
+            let names = |l: &[String]| if l.is_empty() { "none".to_string() } else { l.join(", ") };
+            if w.socials != socials {
+                w.note("plan", &format!("Social accounts: {}", names(&socials)));
+            }
+            w.socials = socials;
             Ok(())
         })
     }
@@ -1639,7 +1659,7 @@ mod e2e {
         core.save_settings(s).await.unwrap();
         let p = core.create(ProfileFields { name: "W".into(), proxy, capture_preview: false, humanize: false, ..Default::default() }).unwrap();
 
-        let errors = core.warmup_start(std::slice::from_ref(&p.id), 3, false, vec![]).await;
+        let errors = core.warmup_start(std::slice::from_ref(&p.id), 3, false, vec![], vec![]).await;
         assert!(errors.is_empty(), "{errors:?}");
         let w = core.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap();
         println!("planned: {} sessions, {} {} ip={:?}", w.sessions.len(), w.timezone, w.locale, w.ip);

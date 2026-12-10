@@ -16,7 +16,7 @@ pub const METHODS: &[&str] = &[
     "reseed_profiles", "set_proxies",
     "list_groups", "save_group", "delete_group", "set_group", "statuses", "start_profiles", "stop_profiles", "stop_all", "clear_data",
     "export_cookies", "import_cookies", "test_proxy", "runtime_info", "browser_updates", "setup", "list_engines", "install_engine", "list_extensions", "add_extension", "update_extension", "remove_extension", "check_extensions", "get_preview",
-    "get_settings", "save_settings", "regenerate_token", "list_warmups", "warmup_start", "warmup_pause", "warmup_resume", "warmup_stop", "warmup_set_upkeep",
+    "get_settings", "save_settings", "regenerate_token", "list_warmups", "warmup_start", "warmup_pause", "warmup_resume", "warmup_stop", "warmup_set_upkeep", "warmup_set_socials",
     "warmup_delete", "warmup_run_now", "sync_state", "sync_start", "sync_stop", "sync_set_follower", "sync_align", "arrange_windows", "list_flows", "save_flow",
     "delete_flow", "check_flow", "flow_inputs", "save_flow_inputs", "run_flow", "control_run", "stop_run", "list_runs", "get_run",
     "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
@@ -149,12 +149,14 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
             }
             // Upkeep is on unless it is turned off.
             let upkeep = p.get("upkeep").and_then(Value::as_bool).unwrap_or(true);
-            json!(core.warmup_start(&arg::<Vec<String>>(&p, "ids")?, days, upkeep, arg(&p, "targets")?).await)
+            let socials: Vec<String> = if p.get("socials").is_some_and(|v| !v.is_null()) { arg(&p, "socials")? } else { Vec::new() };
+            json!(core.warmup_start(&arg::<Vec<String>>(&p, "ids")?, days, upkeep, arg(&p, "targets")?, socials).await)
         }
         "warmup_pause" => json!(core.warmup_pause(&arg::<String>(&p, "id")?)?),
         "warmup_resume" => json!(core.warmup_resume(&arg::<String>(&p, "id")?)?),
         "warmup_stop" => json!(core.warmup_stop(&arg::<String>(&p, "id")?).await?),
         "warmup_set_upkeep" => json!(core.warmup_set_upkeep(&arg::<String>(&p, "id")?, arg(&p, "on")?)?),
+        "warmup_set_socials" => json!(core.warmup_set_socials(&arg::<String>(&p, "id")?, arg(&p, "socials")?)?),
         "warmup_delete" => json!(core.warmup_delete(&arg::<String>(&p, "id")?)?),
         "warmup_run_now" => json!(core.warmup_run_now(&arg::<String>(&p, "id")?)?),
         // ----- sync -----

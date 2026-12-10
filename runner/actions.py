@@ -824,6 +824,28 @@ async def do_browse(run: Run, _s: dict, p: dict) -> None:
     await browse.browse(run, W(run), kind=p.get("site") or "any", seconds=run.seconds(p.get("seconds") or "45-90"), do=p.get("do") or [])
 
 
+async def do_social(run: Run, _s: dict, p: dict) -> None:
+    """Warm up a social account: a visit to the site's feed as a signed-in new member (social.py). Never signs in: a
+    sign-in page fails the step, and an identity check waits for the person, as a bot check does."""
+    import social
+
+    w = W(run)
+    s = social.site_of(to_text(p.get("site")).strip() or "instagram")
+    seconds = run.seconds(p.get("seconds") or "180-300")
+    while True:
+        got = await social.visit(run, w, s, seconds=seconds, do=p.get("do") or [], query=to_text(p.get("query") or ""))
+        if got["state"] == "signed_out":
+            raise FlowError("value", f"No one is signed in to {s['name']} in this profile ({got['detail']}). Sign in to the account here once "
+                                     "yourself, then run the flow again: Masq never signs in for you.")
+        if got["state"] != "check":
+            break
+        if w.leaves_bot_checks:
+            raise FlowError("challenge", got["detail"])
+        run.log(f"{got['detail']}. Masq doesn't answer these: confirm it in the browser, then resume.", "warn")
+        await run.pause_for("challenge", f"{s['name']}: confirm the account")
+    run.log(f"Warmed up {s['name']} for {got['seconds']:.0f} s: {social.summary(got)}.")
+
+
 # ---------------------------------------------------------------------------
 # Keyboard
 # ---------------------------------------------------------------------------

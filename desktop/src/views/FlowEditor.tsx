@@ -28,7 +28,7 @@ const groupSymbols: Record<string, string> = {
 };
 const typeSymbols: Record<string, string> = {
   loop: "repeat", js: "chevron.left.forwardslash.chevron.right", breakpoint: "ladybug", store: "cylinder", recall: "cylinder",
-  browse: "eyeglasses", mouse_move: "cursorarrow.motionlines", consent: "checkmark.shield",
+  browse: "eyeglasses", social: "person.2", mouse_move: "cursorarrow.motionlines", consent: "checkmark.shield",
   close_browser: "xmark.rectangle", sometimes: "dice", one_of: "shuffle",
   hold: "hand.tap", dblhold: "hand.tap", image: "photo",
   wait_picture: "photo.badge.checkmark", if_picture: "photo.on.rectangle", define: "square.stack.3d.up", run_block: "play.square.stack",

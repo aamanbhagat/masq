@@ -258,7 +258,13 @@ function warmups(): Warmup[] {
       sites: { "kathimerini.gr": 4, "gazzetta.gr": 3, "in.gr": 3, "sport24.gr": 2, "protothema.gr": 2, "youtube.com": 4, "el.wikipedia.org": 2, "skroutz.gr": 1, "akispetretzikis.com": 1, "meteo.gr": 1 },
       cookies: ["search", "video", "advertising", "shopping"], cookie_sites: 34, warmed_at: null, warning: null,
       goals: [{ key: "days", has: 5, needs: 4 }, { key: "span", has: 5, needs: 5 }, { key: "sites", has: 10, needs: 12 }, { key: "returns", has: 9, needs: 4 }, { key: "searches", has: 11, needs: 1 }],
+      socials: {
+        instagram: { visits: 6, minutes: 31.4, last: ago(8300), state: "ok" },
+        tiktok: { visits: 4, minutes: 22.8, last: ago(day), state: "ok" },
+        reddit: { visits: 0, minutes: 0, last: ago(day + 6000), state: "signed_out" },
+      },
     },
+    socials: ["instagram", "tiktok", "reddit"],
     sessions: [
       { at: ago(5 * day), minutes: 7, day: 1, state: "done", note: "6 pages" }, { at: ago(4 * day), minutes: 8, day: 2, state: "done", note: "7 pages" },
       { at: ago(3 * day + 9000), minutes: 13, day: 3, state: "done", note: "11 pages" }, { at: ago(3 * day), minutes: 10, day: 3, state: "done", note: "9 pages" },
@@ -279,6 +285,7 @@ function warmups(): Warmup[] {
       { t: ago(8650), kind: "tab", url: "https://www.meteo.gr", title: "Πρόγνωση καιρού για Θεσσαλονίκη" },
       { t: ago(8500), kind: "challenge", url: "https://tickets.example.org", detail: "Just a moment…; left the site" },
       { t: ago(8400), kind: "video", url: "https://www.youtube.com/watch", title: "Light, Hawk: Αστέρια", detail: "watching about 140 s" },
+      { t: ago(8300), kind: "social", url: "https://www.instagram.com/", title: "Instagram", detail: "5 min: scrolled 14×, watched 3×, opened a post 2×, hovered 4×" },
       { t: ago(8200), kind: "shop", url: "https://www.skroutz.gr", title: "Skroutz: σύγκριση τιμών" },
       { t: ago(8050), kind: "done", detail: "8 pages" },
     ],
@@ -914,6 +921,12 @@ export class MockBackend implements Backend {
         this.emit("warmup-changed", null);
         return null;
       }
+      case "warmup_set_socials": {
+        const w = this.warmups.find((x) => x.profile_id === a.id);
+        if (w) w.socials = (a.socials as string[]).slice();
+        this.emit("warmup-changed", null);
+        return null;
+      }
       case "warmup_set_upkeep": {
         const w = this.warmups.find((x) => x.profile_id === a.id);
         if (w) w.upkeep = a.on === true;
@@ -1126,12 +1139,13 @@ export class MockBackend implements Backend {
         for (const [id, vars] of Object.entries(a.rows as Record<string, JSONObject>)) this.inputs[id] = { vars, store: this.inputs[id]?.store ?? {} };
         return null;
       case "run_flow": {
-        const asked = a.request as { flow: Flow; profile_ids: string[]; phone_ids?: string[] };
-        // As the core: a phone stands in a run as "phone:<its id>".
-        const req = { ...asked, profile_ids: [...asked.profile_ids, ...(asked.phone_ids ?? []).map((id) => `phone:${id}`)] };
+        const asked = a.request as { flow: Flow; profile_ids: string[]; phone_ids?: string[]; cloud_ids?: string[] };
+        // As the core: a phone stands in a run as "phone:<its id>", a cloud browser as "cloud:<its id>".
+        const req = { ...asked, profile_ids: [...asked.profile_ids, ...(asked.phone_ids ?? []).map((id) => `phone:${id}`), ...(asked.cloud_ids ?? []).map((id) => `cloud:${id}`)] };
         const id = this.id("r");
         const names = (pid: string) =>
-          this.profiles.find((p) => p.id === pid)?.name ?? this.phones.find((p) => `phone:${p.id}` === pid)?.name ?? pid;
+          this.profiles.find((p) => p.id === pid)?.name ?? this.phones.find((p) => `phone:${p.id}` === pid)?.name ??
+          this.cloudSessions.find((c) => `cloud:${c.id}` === pid)?.note?.toString() ?? pid;
         this.runs.unshift({
           flowId: req.flow.id,
           summary: {
@@ -1263,6 +1277,11 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
   }
   if (name.startsWith("profile-")) {
     const rest = name.slice("profile-".length);
+    if (rest === "warmup-new") {
+      app.openProfile("p1");
+      app.tab = "warmup";
+      return;
+    }
     if (rest === "hardware-firefox" || rest === "hardware-clearcote") {
       app.openProfile(rest === "hardware-firefox" ? "p3" : "p4");
       app.tab = "hardware";
@@ -1528,6 +1547,18 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     case "flow-run":
       app.show({ kind: "flows" });
       await open("f1");
+      if (flows.draft) flows.sheet = { kind: "run", flow: flows.draft, stepMode: false };
+      return;
+    case "flow-run-cloud":
+      // Besides those Masq holds: one with Keep running Masq can connect to again, one started elsewhere it can't.
+      backend.cloudSessions.push(
+        { id: "bs_4Rt6yH8jKl", status: "running", note: "Feed upkeep", country: "fr", city: "Paris", createdAt: ago(3600 * 3), keepAlive: true },
+        { id: "bs_6Wq1eR3tYu", status: "running", note: "From a script", country: "us", createdAt: ago(900) },
+      );
+      app.show({ kind: "flows" });
+      await open("f1");
+      localStorage.setItem("masq.flow.clouds.f1", JSON.stringify(["bs_7Qm2kX9aLp", "bs_4Rt6yH8jKl"]));
+      localStorage.setItem("masq.flow.profiles.f1", JSON.stringify([]));
       if (flows.draft) flows.sheet = { kind: "run", flow: flows.draft, stepMode: false };
       return;
     case "flow-record":

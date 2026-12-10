@@ -14,6 +14,7 @@ import {
   type Phone, type Profile, type Run, type RunSummary, type Schedule,
 } from "../kit/models";
 import { flowIsScraper, scrapeSummary } from "../kit/scraper";
+import { cloudCantRun, sessionLive, sessionName, sessionPlace } from "../kit/cloud";
 import type { Flow, FlowVar } from "../kit/flowTree";
 import type { FlowModel } from "../app/FlowModel";
 import type { AppModel } from "../app/AppModel";
@@ -122,7 +123,20 @@ const phoneDetail = (p: Phone) => {
   return p.state === "ready" ? kind : `${kind}, ${phoneStateLabel(p.state).toLowerCase()}`;
 };
 
-/** Chooses the profiles a flow runs in, and the Mobilerun phones, when there are any. */
+/** The Run button: "Run", "Run in 3 Profiles", "Run on 2 Cloud Browsers", "Run in 2 Profiles and 1 Phone". */
+function runLabel(profiles: number, phones: number, clouds: number): string {
+  if (profiles + phones + clouds <= 1) return "Run";
+  const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const parts = [
+    profiles > 0 ? counted(profiles, "Profile", "Profiles") : "",
+    phones > 0 ? counted(phones, "Phone", "Phones") : "",
+    clouds > 0 ? counted(clouds, "Cloud Browser", "Cloud Browsers") : "",
+  ].filter((p) => p !== "");
+  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  return `${profiles > 0 || parts.length > 1 ? "Run in" : "Run on"} ${list}`;
+}
+
+/** Chooses the profiles a flow runs in, and the Mobilerun phones and Clearcote cloud browsers, when there are any. */
 export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; stepMode: boolean }) {
   useStore();
   const app = useApp();
@@ -136,6 +150,12 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
   });
   // Phones chosen last time, kept until the list is read (then only those still there count).
   const [phoneIds, setPhoneIds] = useState<string[]>(() => (stepMode && ids.length > 0 ? [] : storedIds(phoneMemory).slice(0, stepMode ? 1 : undefined)));
+  // Cloud browsers chosen last time, likewise (only those still running count).
+  const cloud = app.cloud;
+  const cloudMemory = `masq.flow.clouds.${flow.id}`;
+  const [cloudIds, setCloudIds] = useState<string[]>(() =>
+    stepMode && ids.length + phoneIds.length > 0 ? [] : storedIds(cloudMemory).slice(0, stepMode ? 1 : undefined),
+  );
   const [limit, setLimit] = useState(3);
   const [keepOpen, setKeepOpen] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -143,34 +163,45 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
   useEffect(() => {
     if (!phones.loaded) void phones.load();
   }, [phones]);
+  // Read again each time: cloud browsers come and go. Without a Clearcote API key the list stays empty.
+  useEffect(() => {
+    void cloud.load();
+  }, [cloud]);
   const phoneList = phones.phones;
   const usablePhones = phoneIds.filter((id) => {
     const p = phoneList.find((x) => x.id === id);
     return p !== undefined && phoneCantRun(p) === null;
   });
-  const total = ids.length + usablePhones.length;
+  const cloudList = cloud.sessions.filter(sessionLive).map((s) => ({ id: s.id, name: sessionName(s), tags: [], session: s }));
+  const usableClouds = cloudIds.filter((id) => {
+    const c = cloudList.find((x) => x.id === id);
+    return c !== undefined && cloudCantRun(c.session) === null;
+  });
+  const total = ids.length + usablePhones.length + usableClouds.length;
   const dismiss = () => {
     app.flows.sheet = undefined;
   };
 
-  // Stepping goes through one browser or phone: choosing one in either list clears the other.
-  const chooseProfiles = (next: string[]) => {
-    setIds(next);
-    if (stepMode && next.length > 0) setPhoneIds([]);
+  // Stepping goes through one browser or phone: choosing one in any list clears the others.
+  const chooseIn = (set: (ids: string[]) => void) => (next: string[]) => {
+    if (stepMode && next.length > 0) {
+      for (const clear of [setIds, setPhoneIds, setCloudIds]) clear([]);
+    }
+    set(next);
   };
-  const choosePhones = (next: string[]) => {
-    setPhoneIds(next);
-    if (stepMode && next.length > 0) setIds([]);
-  };
+  const chooseProfiles = chooseIn(setIds);
+  const choosePhones = chooseIn(setPhoneIds);
+  const chooseClouds = chooseIn(setCloudIds);
 
   const start = () => {
     setBusy(true);
     setError(undefined);
     localStorage.setItem(memory, JSON.stringify(ids));
     if (phones.loaded && phones.error === undefined) localStorage.setItem(phoneMemory, JSON.stringify(usablePhones));
+    if (cloud.loaded && cloud.error === undefined) localStorage.setItem(cloudMemory, JSON.stringify(usableClouds));
     void (async () => {
       try {
-        await app.flows.startRun(flow, ids, { concurrency: limit, keepOpen: total <= 1 && keepOpen, from, stepMode, phones: usablePhones });
+        await app.flows.startRun(flow, ids, { concurrency: limit, keepOpen: total <= 1 && keepOpen, from, stepMode, phones: usablePhones, clouds: usableClouds });
         dismiss();
       } catch (e) {
         setError(errorText(e));
@@ -180,7 +211,8 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
   };
 
   const name = flow.name;
-  const onlyPhones = ids.length === 0 && usablePhones.length > 0;
+  const onlyPhones = ids.length === 0 && usableClouds.length === 0 && usablePhones.length > 0;
+  const onlyClouds = ids.length === 0 && usablePhones.length === 0 && usableClouds.length > 0;
   const iPhones = usablePhones.filter((id) => phoneList.some((p) => p.id === id && !phoneCanStop(p))).length;
   return (
     <SheetLayout
@@ -200,7 +232,7 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
             Cancel
           </Button>
           <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || total === 0}>
-            {busy ? "Starting…" : total <= 1 ? "Run" : usablePhones.length === 0 ? `Run in ${total} Profiles` : ids.length === 0 ? `Run on ${total} Phones` : `Run in ${ids.length} ${ids.length === 1 ? "Profile" : "Profiles"} and ${usablePhones.length} ${usablePhones.length === 1 ? "Phone" : "Phones"}`}
+            {busy ? "Starting…" : runLabel(ids.length, usablePhones.length, usableClouds.length)}
           </Button>
         </>
       }
@@ -230,11 +262,34 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
           )}
         </>
       )}
+      {cloudList.length > 0 && (
+        <>
+          <ProfilePicker
+            profiles={cloudList}
+            chosen={cloudIds}
+            onChange={chooseClouds}
+            single={stepMode}
+            noun={["Cloud Browser", "Cloud Browsers"]}
+            fit
+            unavailable={(c) => cloudCantRun(c.session)}
+            engineShort={(c) => sessionPlace(c.session) ?? "Cloud"}
+          />
+          {usableClouds.length > 0 && (
+            <InlineNotice
+              tone="info"
+              text={
+                "Runs in the cloud browser's front tab, through Masq's connection: watch it on the browser's live screen in Cloud Browsers. " +
+                "Clearcote bills the data it uses (€1 per GB). The browser keeps running afterwards, unless the flow closes it."
+              }
+            />
+          )}
+        </>
+      )}
       {total > 1 ? (
         <Row label={<Explained title="At the same time" hint="The rest wait their turn. Fewer at once is gentler on this computer and looks less alike." />}>
           <NumberField label="At the same time" value={limit} onChange={setLimit} min={1} max={20} width={64} />
         </Row>
-      ) : onlyPhones ? (
+      ) : onlyClouds ? null : onlyPhones ? (
         <Switch checked={keepOpen} onChange={setKeepOpen}>
           <Explained title="Leave the phone on afterwards" hint="So you can look at where it ended up. A phone that was already on stays on. An iPhone is never stopped: Mobilerun can't." />
         </Switch>
