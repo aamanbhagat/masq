@@ -12,6 +12,7 @@ mod backup;
 mod checkup;
 mod clear;
 mod cloud;
+mod connect;
 mod core;
 mod db;
 mod keys;

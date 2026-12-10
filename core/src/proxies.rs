@@ -30,6 +30,10 @@ pub struct PoolProxy {
     pub change_url: String,
     pub created_at: String,
     pub check: Option<Check>,
+    /// What the provider calls it, for a proxy Masq took from the provider's account; empty if pasted.
+    pub name: String,
+    /// The Mobilerun Connect proxy it is, when it was taken from the person's Mobilerun account; empty if not.
+    pub mobilerun_id: String,
 }
 
 /// A pool proxy as the app shows it: with the profiles that use it.
@@ -138,6 +142,25 @@ pub fn add(conn: &Connection, lines: &[String]) -> Result<Added> {
     }
     tx.commit()?;
     Ok(out)
+}
+
+/// Puts a proxy taken from a provider's account into the pool, or, when it is there already (by its id there or its
+/// address), brings that one up to date. Answers the pool proxy.
+pub fn keep(conn: &Connection, address: &str, name: &str, mobilerun_id: &str) -> Result<PoolProxy> {
+    check_proxy(address)?;
+    let have = list(conn)?;
+    let mut p = match have.into_iter().find(|p| (!mobilerun_id.is_empty() && p.mobilerun_id == mobilerun_id) || same_address(&p.address, address)) {
+        Some(p) => p,
+        None => PoolProxy { id: uuid::Uuid::new_v4().to_string(), created_at: chrono::Utc::now().to_rfc3339(), ..Default::default() },
+    };
+    if !same_address(&p.address, address) {
+        p.check = None; // another address: what the last check found was about the old one
+    }
+    p.address = address.to_string();
+    p.name = name.to_string();
+    p.mobilerun_id = mobilerun_id.to_string();
+    save(conn, &p)?;
+    Ok(p)
 }
 
 pub fn set_change_url(conn: &Connection, id: &str, url: &str) -> Result<PoolProxy> {
@@ -289,6 +312,24 @@ mod tests {
         let said = add(&conn, &["h3:80".into(), "1.2.3.4:8000:user:secret".into()]).unwrap_err().to_string();
         assert!(said.starts_with("Line 2:") && !said.contains("secret"), "{said}");
         assert_eq!(list(&conn).unwrap().len(), 2, "nothing of a refused paste is kept");
+    }
+
+    #[test]
+    fn a_proxy_from_mobilerun_is_kept_once_and_follows_its_new_address() {
+        let conn = crate::db::memory();
+        add(&conn, &["socks5://u1:old@connect.mobilerun.ai:11080".into()]).unwrap();
+        let pasted = list(&conn).unwrap()[0].clone();
+        record(&conn, &pasted.id, Check { ok: true, ..Default::default() }).unwrap();
+        // The same address, pasted before: it is that one, now named and known by its Mobilerun id, still checked.
+        let a = keep(&conn, "socks5://u1:old@connect.mobilerun.ai:11080", "India · Residential", "m1").unwrap();
+        assert_eq!((a.id.as_str(), a.name.as_str(), a.mobilerun_id.as_str(), a.check.is_some()), (pasted.id.as_str(), "India · Residential", "m1", true));
+        // A new password at Mobilerun: the same pool proxy, on its new address, to be checked again.
+        let b = keep(&conn, "socks5://u1:new@connect.mobilerun.ai:11080", "India · Residential", "m1").unwrap();
+        assert_eq!((b.id.as_str(), b.address.as_str(), b.check.is_none()), (pasted.id.as_str(), "socks5://u1:new@connect.mobilerun.ai:11080", true));
+        let c = keep(&conn, "socks5://u2:x@connect.mobilerun.ai:11080", "US · Residential", "m2").unwrap();
+        assert_ne!(c.id, b.id);
+        assert_eq!(list(&conn).unwrap().len(), 2);
+        assert!(keep(&conn, "ftp://h:1", "x", "m3").is_err());
     }
 
     #[test]

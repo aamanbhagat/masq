@@ -40,7 +40,7 @@ import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
   sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
-  type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails,
+  type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type MobilerunProxy,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
@@ -101,7 +101,7 @@ type MockPoolProxy = Omit<PoolProxy, "used_by">;
 
 function proxyPool(): MockPoolProxy[] {
   const ok = (ip: string, country: string, timezone: string, ms: number, secondsAgo = 1800) => ({ at: ago(secondsAgo), ok: true, ip, country, timezone, latency_ms: ms });
-  return [
+  const pasted: Omit<MockPoolProxy, "name" | "mobilerun_id">[] = [
     { id: "x1", address: "socks5://user:pass@gate.example.net:1080", change_url: "", created_at: ago(86400 * 20), check: ok("203.0.113.24", "US", "America/Chicago", 412) },
     { id: "x2", address: "socks5://user:pass@gate.example.net:1081", change_url: "", created_at: ago(86400 * 20), check: ok("203.0.113.77", "US", "America/New_York", 388) },
     { id: "x3", address: "http://user:pass@pr.example.com:7777", change_url: "", created_at: ago(86400 * 12), check: ok("198.51.100.14", "GR", "Europe/Athens", 640) },
@@ -109,6 +109,24 @@ function proxyPool(): MockPoolProxy[] {
     { id: "x5", address: "socks5://user:pass@gr-res.example.org:1080", change_url: "", created_at: ago(86400 * 6), check: ok("198.51.100.92", "GR", "Europe/Athens", 702) },
     { id: "x6", address: "socks5://user:pass@gr-res.example.org:1081", change_url: "", created_at: ago(86400 * 6), check: { at: ago(900), ok: false, error: "The proxy at gr-res.example.org:1081 didn't answer within 5 s." } },
     { id: "x7", address: "http://user:pass@uk.example.net:3128", change_url: "", created_at: ago(300), check: null },
+  ];
+  return [
+    ...pasted.map((x) => ({ ...x, name: "", mobilerun_id: "" })),
+    { id: "x8", address: "socks5://u_35f05bb26103ded3:demo@connect.mobilerun.ai:11080", change_url: "", created_at: ago(120), check: ok("106.51.218.98", "IN", "Asia/Kolkata", 820, 60),
+      name: "🇮🇳 India · Residential · 1d639ab6", mobilerun_id: "1d639ab6-8420-4832-89d7-9f91dc2eab26" },
+  ];
+}
+
+/** Proxies on a Mobilerun account (Mobilerun Connect). */
+function mobilerunProxies(): MobilerunProxy[] {
+  const p = (id: string, country: string, kind: string, status: string, user: string, name: string): MobilerunProxy =>
+    ({ id, name, country, kind, status, host: "connect.mobilerun.ai", port: 11080, username: user, payment_url: null, pool_id: null });
+  return [
+    p("1d639ab6-8420-4832-89d7-9f91dc2eab26", "in", "residential", "active", "u_35f05bb26103ded3", "🇮🇳 India · Residential · 1d639ab6"),
+    p("6aeb3e72-28e5-4314-b29c-62de930640e4", "us", "residential", "active", "u_13051f3276bb0626", "🇺🇸 United States · Residential · 6aeb3e72"),
+    p("71ffdca3-3931-4d24-823b-d76f832cb09a", "co", "residential", "active", "u_8bf21527607f948c", "🇨🇴 Colombia · Residential · 71ffdca3"),
+    p("a0d1e2f3-0000-4000-8000-00000000ae01", "ae", "dedicated_residential", "pending_payment", "u_ae0000000000demo", "🇦🇪 United Arab Emirates · Dedicated · a0d1e2f3"),
+    p("b0d1e2f3-0000-4000-8000-000000000002", "in", "residential", "ended", "u_ended00000000000", "🇮🇳 India · Residential · b0d1e2f3"),
   ];
 }
 
@@ -496,6 +514,7 @@ export class MockBackend implements Backend {
   extensions: ExtensionInfo[] = extensionLibrary();
   warmups: Warmup[] = warmups();
   pool: MockPoolProxy[] = proxyPool();
+  mobilerunProxies: MobilerunProxy[] = mobilerunProxies();
   phones: Phone[] = phones();
   cloudSessions: CloudSession[] = cloudSessions();
   cloudLogins: CloudLogin[] = cloudLogins();
@@ -774,7 +793,7 @@ export class MockBackend implements Backend {
           if (this.pool.some((x) => sameProxyAddress(x.address, line))) duplicates++;
           else {
             const id = `x${++this.made + 100}`;
-            this.pool.push({ id, address: line, change_url: "", created_at: isoString(new Date()), check: null });
+            this.pool.push({ id, address: line, change_url: "", created_at: isoString(new Date()), check: null, name: "", mobilerun_id: "" });
             added.push(id);
           }
         }
@@ -998,6 +1017,30 @@ export class MockBackend implements Backend {
       case "phone_details":
         return { brand: "samsung", model: "SM-S918B", android: "14", screen: "1080 × 2340", carrier: "T-Mobile", sim_country: "us",
           proxy_connected: true, proxy_name: "gate.example.net:1080" } satisfies PhoneDetails;
+      case "mobilerun_proxies":
+        if (this.settings.mobilerun_key === "") throw new Error("Add your Mobilerun API key in Settings → Licenses to use Mobilerun proxies.");
+        return this.mobilerunProxies.map((m) => ({ ...m, pool_id: this.pool.find((x) => x.mobilerun_id === m.id)?.id ?? null }));
+      case "mobilerun_proxy_create": {
+        const kind = a.kind as string;
+        const n = ++this.made;
+        const made: MobilerunProxy = { id: `mrnew-${n}`, name: `${(a.country as string).toUpperCase()} · ${kind}`, country: a.country as string, kind,
+          status: kind === "residential" ? "provisioning" : "pending_payment", host: "connect.mobilerun.ai", port: 11080, username: `u_new${n}`,
+          payment_url: kind === "residential" ? null : "https://example.com/pay", pool_id: null };
+        this.mobilerunProxies.push({ ...made, status: "active", payment_url: null });
+        return sleep(700).then(() => made);
+      }
+      case "mobilerun_proxy_take": {
+        const m = this.mobilerunProxies.find((x) => x.id === a.id);
+        if (!m || (m.status !== "active" && m.status !== "cancelling")) throw new Error("This Mobilerun proxy can't be used now.");
+        const address = `socks5://${m.username}:demo@${m.host}:${m.port}`;
+        let kept = this.pool.find((x) => x.mobilerun_id === m.id);
+        if (!kept) {
+          kept = { id: `x${++this.made + 100}`, address, change_url: "", created_at: isoString(new Date()), check: null, name: m.name, mobilerun_id: m.id };
+          this.pool.push(kept);
+        }
+        const taken = cloneJSON(kept);
+        return sleep(900).then(() => taken);
+      }
       case "phone_countries":
         return [{ code: "de", name: "Germany" }, { code: "in", name: "India" }, { code: "gb", name: "United Kingdom" }, { code: "us", name: "United States" }];
       // Cloud browsers (Clearcote)
@@ -1248,6 +1291,18 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     app.show({ kind: "proxies" });
     if (name === "proxies-add") app.sheet = { kind: "addProxies" };
     if (name === "proxies-link") app.sheet = { kind: "proxyLink", id: "x4" };
+    if (name === "proxies-mobilerun") app.sheet = { kind: "mobilerunProxies" };
+    if (name === "proxies-mobilerun-nokey") {
+      backend.settings.mobilerun_key = "";
+      app.sheet = { kind: "mobilerunProxies" };
+    }
+    if (name === "proxies-mobilerun-new") app.sheet = { kind: "newMobilerunProxy" };
+    return;
+  }
+  if (name === "profile-mobilerun-proxy") {
+    app.openProfile("p1");
+    app.tab = "network";
+    app.sheet = { kind: "newMobilerunProxy", profileId: "p1" };
     return;
   }
   if (name === "profile-check" || name === "profile-check-running") {

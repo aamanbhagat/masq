@@ -14,7 +14,7 @@ test("aPhonesStateReadsAsAPersonWouldSayIt", () => {
 });
 
 test("onlySocks5ProxiesWithALoginAreOfferedToAPhone", () => {
-  const pool = (address: string): PoolProxy => ({ id: address, address, change_url: "", created_at: "", check: null, used_by: [] });
+  const pool = (address: string): PoolProxy => ({ id: address, address, change_url: "", created_at: "", check: null, used_by: [], name: "", mobilerun_id: "" });
   const offered = phoneProxies([
     pool("socks5://u:p@h:1080"), pool(" SOCKS5H://u:p@h:1081 "), pool("socks5://h:1080"), pool("http://u:p@h:8080"), pool("h:3128"),
   ]).map((p) => p.address.trim());

@@ -8,7 +8,7 @@ import {
   decodeSchedule, profileFields, type AppSettings, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
   type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
-  type NewPhone, type Phone, type PhoneCountry, type PhoneDetails,
+  type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails,
 } from "./models.ts";
 import type { CloudList, CloudLogin, CloudObject, CloudRun, CloudSession, LiveMessage, NewCloudBrowser, NewCloudRun } from "./cloud.ts";
 import { decodeScrapeDetected, type ScrapeDetected, type ScrapePicked, type ScrapePreview, type ScraperSpec } from "./scraper.ts";
@@ -386,6 +386,20 @@ export class API {
   }
   phoneCountries(): Promise<PhoneCountry[]> {
     return this.get("phone_countries");
+  }
+
+  // Mobilerun Connect proxies
+  /** The proxies on the Mobilerun account, each with its pool proxy once it is in the pool. */
+  mobilerunProxies(): Promise<MobilerunProxy[]> {
+    return this.get("mobilerun_proxies");
+  }
+  /** Asks Mobilerun for a new proxy; a dedicated one comes back waiting for its payment, with the page that takes it. */
+  createMobilerunProxy(country: string, kind: MobilerunProxyKind): Promise<MobilerunProxy> {
+    return this.get("mobilerun_proxy_create", { country, kind });
+  }
+  /** Puts it into the pool once it is usable, waiting up to `waitSeconds` for Mobilerun to set it up or be paid. */
+  takeMobilerunProxy(id: string, waitSeconds = 0): Promise<Omit<PoolProxy, "used_by">> {
+    return this.get("mobilerun_proxy_take", { id, wait_seconds: waitSeconds });
   }
 
   /** Lays out the open windows of `ids` (in that order) in `area` of the screen; the ones it couldn't move, and why. */

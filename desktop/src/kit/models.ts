@@ -429,6 +429,60 @@ export interface PoolProxy {
   created_at: string;
   check?: ProxyCheck | null;
   used_by: string[];
+  /** What the provider calls it, for a proxy taken from the person's Mobilerun account; empty if pasted. */
+  name: string;
+  /** The Mobilerun Connect proxy it is; empty if it wasn't taken from Mobilerun. */
+  mobilerun_id: string;
+}
+
+/** A proxy on the person's Mobilerun account (Mobilerun Connect), without its password. */
+export interface MobilerunProxy {
+  id: string;
+  name: string;
+  /** Two letters, lowercase. */
+  country: string;
+  kind: string;
+  /** checking, pending_payment, provisioning, active, cancelling, ended or error. */
+  status: string;
+  host: string;
+  port: number;
+  username: string;
+  /** The page that takes the payment, while the proxy waits for it. */
+  payment_url?: string | null;
+  /** The pool proxy it is, once it is in the pool. */
+  pool_id?: string | null;
+}
+
+/** The kinds of proxy Masq asks Mobilerun for. */
+export type MobilerunProxyKind = "residential" | "dedicated_residential";
+
+/** A Mobilerun proxy a profile can use now: running, or running until the end of what was paid. */
+export function mobilerunProxyUsable(p: MobilerunProxy): boolean {
+  return p.status === "active" || p.status === "cancelling";
+}
+
+/** What the person reads for a Mobilerun proxy's kind. */
+export function mobilerunKindLabel(kind: string): string {
+  switch (kind) {
+    case "residential": return "Residential";
+    case "dedicated_residential": return "Dedicated home IP";
+    case "mobile": return "Mobile";
+    default: return kind;
+  }
+}
+
+/** What the person reads for a Mobilerun proxy's status. */
+export function mobilerunStatusLabel(status: string): string {
+  switch (status) {
+    case "active": return "Active";
+    case "cancelling": return "Ends soon";
+    case "checking":
+    case "provisioning": return "Being set up";
+    case "pending_payment": return "Waiting for payment";
+    case "ended": return "Ended";
+    case "error": return "Failed";
+    default: return status;
+  }
 }
 
 /** The pool proxies a set of profiles can be given: answering, used by none of the other profiles, in `country`
