@@ -49,6 +49,8 @@ export class CloudModel {
   onlyLive = false;
   /** The browser whose page shows. */
   open: string | undefined = undefined;
+  /** The browser's page shows its screen alone, without the details beside it (a bigger screen). */
+  hideDetails = false;
   /** One browser as last read on its own (traffic, cost, recording), by id. */
   detail: Record<string, CloudSession> = {};
   /** Its activity, by id. */
@@ -61,6 +63,8 @@ export class CloudModel {
   /** The browsers being asked about stopping. */
   stopping: string[] | undefined = undefined;
   live: LiveState | undefined = undefined;
+  /** Which opening of the live screen is the newest: an older one's answer is ignored. */
+  private liveAsk = 0;
 
   logins: CloudLogin[] | undefined = undefined;
   loginsError: string | undefined = undefined;
@@ -269,14 +273,15 @@ export class CloudModel {
   /** Opens (or reopens, to take or give back control) the live screen of a browser. */
   async openLive(id: string, control: boolean): Promise<void> {
     const before = this.live;
+    const ask = ++this.liveAsk;
     this.live = { id, generation: -1, interactive: false, connecting: true, info: before?.id === id ? before.info : {}, seen: before?.id === id && before.seen };
     try {
       const got = await this.api.cloudLiveStart(id, control);
-      if (this.live?.id !== id) return; // left meanwhile
+      if (this.liveAsk !== ask || this.live?.id !== id) return; // left, or opened again, meanwhile
       this.live = { ...this.live, generation: got.generation, interactive: got.interactive, connecting: false, ended: undefined };
       if (control && !got.interactive) this.notify("Clearcote let Masq watch this browser, but not drive it.", true);
     } catch (e) {
-      if (this.live?.id === id) this.live = { ...this.live, connecting: false, ended: errorText(e) };
+      if (this.liveAsk === ask && this.live?.id === id) this.live = { ...this.live, connecting: false, ended: errorText(e) };
     }
   }
 
@@ -302,25 +307,44 @@ export class CloudModel {
   handle(name: string, payload: unknown): void {
     const p = (payload ?? {}) as CloudObject;
     const mine = () => this.live !== undefined && this.live.id === p.id && this.live.generation === p.generation;
+    // The first pictures can come before the answer that names their screen, and a page that doesn't change sends no
+    // more: while it connects, this browser's pictures and page details are taken whatever screen they are from.
+    const shows = () => mine() || (this.live !== undefined && this.live.id === p.id && this.live.connecting);
     switch (name) {
       case "cloud-frame":
-        if (mine() && typeof p.jpeg === "string") {
+        if (shows() && typeof p.jpeg === "string") {
           if (!this.live!.seen) this.live = { ...this.live!, seen: true };
           frameSink?.(p.jpeg);
         }
         break;
       case "cloud-live":
-        if (mine()) {
+        if (shows()) {
           const info = liveInfo(p.info);
           const was = this.live!.info;
           this.live = { ...this.live!, info: { url: info.url ?? was.url, title: info.title ?? was.title, tabs: info.tabs ?? was.tabs } };
-          if (info.tabs !== undefined && info.tabs !== was.tabs && typeof p.id === "string") void this.loadTabs(p.id);
+          // A tab opened or closed, or the page changed (the tab strip shows each tab's page and title).
+          const changed = (info.tabs !== undefined && info.tabs !== was.tabs) || (info.url !== undefined && info.url !== was.url) || (info.title !== undefined && info.title !== was.title);
+          if (changed && typeof p.id === "string") void this.loadTabs(p.id);
         }
         break;
       case "cloud-live-ended":
         if (mine()) this.live = { ...this.live!, ended: typeof p.reason === "string" ? p.reason : "The live screen closed" };
         break;
-      case "cloud-changed":
+      case "cloud-changed": {
+        // Clearcote's launch of it failed, and Masq started the same browser again: this one takes its place.
+        const next = p.replaced_by as CloudSession | undefined;
+        if (typeof p.id === "string" && next !== undefined && typeof next === "object" && typeof next.id === "string") {
+          const was = this.sessions.find((s) => s.id === p.id);
+          this.sessions = [{ ...next, status: "starting", note: next.note ?? was?.note, masq_held: "connecting" as const },
+            ...this.sessions.filter((s) => s.id !== p.id && s.id !== next.id)];
+          if (this.open === p.id) {
+            this.closeLive();
+            this.open = next.id;
+          }
+          this.notify(`Clearcote couldn't launch “${this.name(next.id)}”, so Masq started it again.`);
+          void this.load();
+          break;
+        }
         if (typeof p.error === "string" && p.error !== "") {
           const id = typeof p.id === "string" ? p.id : "";
           this.notify(`“${this.name(id)}” didn't start: ${p.error}`, true);
@@ -331,6 +355,7 @@ export class CloudModel {
           void this.loadTabs(p.id);
         }
         break;
+      }
       case "cloud-notice":
         if (typeof p.text === "string") this.notify(p.text, p.error === true);
         break;

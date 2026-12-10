@@ -43,6 +43,12 @@ pub static TEST_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 const KEEP_AWAKE: Duration = Duration::from_secs(60);
 /// How long the hold waits for the browser to answer its connection: a browser with a country can take over 30 s.
 const CONNECT_PATIENCE: Duration = Duration::from_secs(120);
+/// How long the live screen waits for a browser's screen to come up. Clearcote shows it only once a client is
+/// connected to the browser (Masq's hold), and until then answers "not running": measured 10 to 30 s after starting.
+const SCREEN_PATIENCE: Duration = Duration::from_secs(60);
+/// How many times a browser whose launch failed on Clearcote's side is started again (measured: 3 of 8 launches
+/// failed so on 2026-12-11, at no charge).
+const RELAUNCHES: u8 = 2;
 /// A CDP request through the hold gives up after this.
 const CDP_PATIENCE: Duration = Duration::from_secs(30);
 /// What one New Cloud Browser may start at once.
@@ -411,7 +417,7 @@ pub fn live_message(msg: &Value) -> Result<Value> {
             let e = msg["e"].as_str().filter(|e| matches!(*e, "down" | "up")).ok_or_else(|| anyhow!("bad key event"))?;
             let key = msg["key"].as_str().filter(|k| !k.is_empty() && k.chars().count() <= 32).ok_or_else(|| anyhow!("bad key"))?;
             let mut out = json!({ "t": "key", "e": e, "key": key, "code": msg["code"].as_str().unwrap_or("").chars().take(32).collect::<String>(),
-                                  "kc": num("kc").unwrap_or(0.0).clamp(0.0, 255.0) as u8 });
+                                  "kc": num("kc").unwrap_or(0.0).clamp(0.0, 255.0) as u8, "m": (num("m").unwrap_or(0.0) as u8) & 15 });
             if let Some(text) = msg["text"].as_str().filter(|t| !t.is_empty() && t.chars().count() <= 4) {
                 out["text"] = json!(text);
             }
@@ -583,6 +589,9 @@ impl Client<'_> {
         if status == 426 || (status == 400 && text.to_ascii_lowercase().contains("websocket")) {
             return Ok((direct(), control));
         }
+        if status == 409 && text.contains("NOT_RUNNING") {
+            return Err(NotYet.into());
+        }
         if !(200..300).contains(&status) {
             return Err(failure(status, &text));
         }
@@ -691,7 +700,7 @@ fn connect_url(v: &Value) -> Result<String> {
 /// The live-screen link in Clearcote's answer, whatever the field is called: only a wss:// one.
 fn link_in(v: &Value) -> Option<String> {
     let ok = |s: &str| s.starts_with("wss://") || (cfg!(test) && s.starts_with("ws://"));
-    for key in ["url", "wsUrl", "ws", "liveUrl", "websocketUrl", "connectUrl"] {
+    for key in ["viewUrl", "url", "wsUrl", "ws", "liveUrl", "websocketUrl", "connectUrl"] {
         if let Some(s) = v[key].as_str().filter(|s| ok(s)) {
             return Some(s.to_string());
         }
@@ -837,7 +846,46 @@ impl Drop for Leave {
 pub struct CloudState {
     held: Mutex<HashMap<String, Held>>,
     live: Mutex<HashMap<String, Live>>,
+    /// The live screen being opened for each browser (its generation), while it waits for the screen to come up:
+    /// closing it, or opening another, takes it away, and it gives up.
+    opening: Mutex<HashMap<String, u64>>,
     next: AtomicU64,
+}
+
+/// Clearcote's "not running" for a browser's screen: the browser is still starting, or no client is connected to it
+/// yet (the screen shows only then).
+#[derive(Debug)]
+struct NotYet;
+
+impl std::fmt::Display for NotYet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The cloud browser's screen didn't come up. Try Show It Again in a moment.")
+    }
+}
+
+impl std::error::Error for NotYet {}
+
+/// Clearcote turned a connection away, with this HTTP status.
+#[derive(Debug)]
+struct Refused(u16);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            401 => f.write_str("The connection link expired before Masq could use it. Try again."),
+            409 => f.write_str("Something else is connected to this browser already."),
+            503 => f.write_str("Clearcote couldn't start the browser just now (its servers said they were busy). Start it again in a moment."),
+            s => write!(f, "Clearcote refused the connection (error {s})"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// A browser's status says it is over.
+fn over(session: &Value) -> bool {
+    matches!(session["status"].as_str().unwrap_or("").to_ascii_lowercase().as_str(),
+             "ended" | "stopped" | "closed" | "expired" | "failed" | "error" | "crashed" | "terminated")
 }
 
 /// Opens a WebSocket: to a link as given, or to the API's own address with the key in the handshake.
@@ -850,11 +898,7 @@ async fn open_socket(at: &str, key: Option<&str>) -> Result<tokio_tungstenite::W
         .await
         .map_err(|_| anyhow!("The cloud browser didn't answer in time"))?
         .map_err(|e| match e {
-            tokio_tungstenite::tungstenite::Error::Http(r) => match r.status().as_u16() {
-                401 => anyhow!("The connection link expired before Masq could use it. Try again."),
-                409 => anyhow!("Something else is connected to this browser already."),
-                s => anyhow!("Clearcote refused the connection (error {s})"),
-            },
+            tokio_tungstenite::tungstenite::Error::Http(r) => Refused(r.status().as_u16()).into(),
             other => anyhow!("Couldn't connect to the cloud browser: {other}"),
         })?;
     Ok(ws)
@@ -921,14 +965,15 @@ impl Core {
             let id = created["id"].as_str().unwrap_or("").to_string();
             path_id(&id)?;
             let url = connect_url(&created)?;
-            self.cloud_hold(&id, url, new.keep_running, key.clone());
+            self.cloud_hold(&id, url, new.keep_running, key.clone(), Some((body, RELAUNCHES)));
             made.push(created);
         }
         Ok(made)
     }
 
-    /// Connects to a browser and keeps it awake for as long as Masq is open.
-    fn cloud_hold(self: &std::sync::Arc<Self>, id: &str, connect: String, keep_alive: bool, key: String) {
+    /// Connects to a browser and keeps it awake for as long as Masq is open. `relaunch` is what it was started with,
+    /// and how many more times it may be started again if Clearcote's own launch of it fails.
+    fn cloud_hold(self: &std::sync::Arc<Self>, id: &str, connect: String, keep_alive: bool, key: String, relaunch: Option<(Value, u8)>) {
         let (calls, mut incoming) = mpsc::unbounded_channel::<Ask>();
         let core = std::sync::Arc::downgrade(self);
         let sid = id.to_string();
@@ -944,10 +989,28 @@ impl Core {
             let ws = match open_socket(&connect, None).await {
                 Ok(ws) => ws,
                 Err(e) => {
-                    // Not connected, it would sit there billed until it timed out: stop it.
-                    if let Some(core) = core.upgrade() {
-                        let _ = Client { http: &core.http, base: api_base(), key: &key }.stop(&sid).await;
+                    let Some(core) = core.upgrade() else { return };
+                    let client = Client { http: &core.http, base: api_base(), key: &key };
+                    // Clearcote's own launch failed (it happens: "launch_failed", nothing billed): the same browser
+                    // again, a new one in its place, which the page follows.
+                    if let Some((body, left)) = relaunch.filter(|(_, left)| *left > 0) {
+                        let failed = client.get(&sid).await.is_ok_and(|s| s["endReason"].as_str() == Some("launch_failed"));
+                        if failed {
+                            match client.create(&body).await {
+                                Ok(created) => {
+                                    if let (Some(new_id), Ok(url)) = (created["id"].as_str().filter(|i| path_id(i).is_ok()), connect_url(&created)) {
+                                        core.cloud.held.lock().unwrap().remove(&sid);
+                                        core.cloud_hold(new_id, url, keep_alive, key.clone(), Some((body, left - 1)));
+                                        (core.notify)("cloud-changed", json!({ "id": sid, "replaced_by": created }));
+                                        return;
+                                    }
+                                }
+                                Err(again) => return ended(Some(format!("{e:#} Starting it again didn't work either: {again:#}"))),
+                            }
+                        }
                     }
+                    // Not connected, it would sit there billed until it timed out: stop it.
+                    let _ = client.stop(&sid).await;
                     return ended(Some(format!("{e:#}")));
                 }
             };
@@ -1066,7 +1129,7 @@ impl Core {
         }
         let key = self.cloud_key()?;
         let url = Client { http: &self.http, base: api_base(), key: &key }.reconnect(id).await?;
-        self.cloud_hold(id, url, true, key);
+        self.cloud_hold(id, url, true, key, None);
         Ok(())
     }
 
@@ -1190,17 +1253,62 @@ impl Core {
         let key = self.cloud_key()?;
         path_id(id)?;
         self.cloud_live_stop(id);
-        let (at, interactive) = Client { http: &self.http, base: api_base(), key: &key }.live(id, control).await?;
-        let ws = match &at {
-            LiveAt::Link(url) => open_socket(url, None).await?,
-            LiveAt::Direct(url) => open_socket(url, Some(&key)).await?,
-        };
         let generation = self.cloud.next.fetch_add(1, Ordering::Relaxed) + 1;
+        self.cloud.opening.lock().unwrap().insert(id.to_string(), generation);
+        let wanted = || self.cloud.opening.lock().unwrap().get(id) == Some(&generation);
+        let forget = || {
+            let mut opening = self.cloud.opening.lock().unwrap();
+            if opening.get(id) == Some(&generation) {
+                opening.remove(id);
+            }
+        };
+        let client = Client { http: &self.http, base: api_base(), key: &key };
+        let since = tokio::time::Instant::now();
+        // A browser that has just started shows its screen only once Masq's hold is connected to it: until then,
+        // Clearcote says it isn't running, and the screen waits (while the browser is still on, and still wanted).
+        let (ws, interactive) = loop {
+            let tried = async {
+                let (at, interactive) = client.live(id, control).await?;
+                let ws = match &at {
+                    LiveAt::Link(url) => open_socket(url, None).await,
+                    LiveAt::Direct(url) => open_socket(url, Some(&key)).await,
+                };
+                // The screen's socket says 404 ("session is not running") until the browser's screen is up.
+                let ws = ws.map_err(|e| if e.downcast_ref::<Refused>().is_some_and(|r| r.0 == 404) { NotYet.into() } else { e })?;
+                Ok::<_, anyhow::Error>((ws, interactive))
+            }
+            .await;
+            match tried {
+                Ok(got) => break got,
+                Err(e) if e.is::<NotYet>() && since.elapsed() < SCREEN_PATIENCE && wanted() => {
+                    if client.get(id).await.is_ok_and(|s| over(&s)) {
+                        forget();
+                        bail!("That browser {ENDED}.");
+                    }
+                    tokio::time::sleep(Duration::from_millis(if cfg!(test) { 50 } else { 1500 })).await;
+                    if !wanted() {
+                        bail!("The live screen was closed");
+                    }
+                }
+                Err(e) => {
+                    forget();
+                    return Err(e);
+                }
+            }
+        };
         let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
         let (mut tx, mut rx) = ws.split();
         let core = std::sync::Arc::downgrade(self);
         let sid = id.to_string();
         let mut lives = self.cloud.live.lock().unwrap();
+        // Closed, or opened again, while it connected: this one isn't wanted (its socket closes as it goes).
+        {
+            let mut opening = self.cloud.opening.lock().unwrap();
+            if opening.get(id) != Some(&generation) {
+                bail!("The live screen was closed");
+            }
+            opening.remove(id);
+        }
         let task = tokio::spawn(async move {
             let notify = |name: &str, payload: Value| {
                 if let Some(core) = core.upgrade() {
@@ -1252,6 +1360,7 @@ impl Core {
     }
 
     pub fn cloud_live_stop(&self, id: &str) {
+        self.cloud.opening.lock().unwrap().remove(id);
         if let Some(l) = self.cloud.live.lock().unwrap().remove(id) {
             drop(l.out); // the task closes the socket once its queue is done
             let task = l.task;
@@ -1455,11 +1564,18 @@ mod tests {
                 }
                 let n = f.seen.lock().unwrap().len();
                 let base = f.base.lock().unwrap().clone();
+                // As Clearcote's launch now and then fails: the first browser named "flaky" can't be connected to.
+                let flaky = body["note"] == "flaky" && f.seen.lock().unwrap().iter().filter(|s| s.0 == "create" && s.1["note"] == "flaky").count() == 1;
+                if flaky {
+                    return (StatusCode::CREATED, Json(json!({ "id": "bs_flaky1", "connectUrl": format!("{}/dead", base.replace("http://", "ws://")), "expiresAt": "x" })));
+                }
                 (StatusCode::CREATED, Json(json!({ "id": format!("bs_n{n}"), "connectUrl": format!("{}/cdp?token=t", base.replace("http://", "ws://")),
                     "expiresAt": "x", "pricing": { "eurPerGb": 1, "eurPerHour": 0 } })))
             }))
             .route("/api/v1/browsers/{id}", get(|Path(id): Path<String>| async move {
                 if id == "gone" { return (StatusCode::GONE, Json(json!({ "error": "ended", "code": "ENDED" }))); }
+                if id == "over" { return (StatusCode::OK, Json(json!({ "id": id, "status": "ended" }))); }
+                if id == "bs_flaky1" { return (StatusCode::OK, Json(json!({ "id": id, "status": "ended", "endReason": "launch_failed" }))); }
                 (StatusCode::OK, Json(json!({ "id": id, "status": "running", "costEur": 0.01 })))
             }).delete(|State(f): State<Fake>, Path(id): Path<String>| async move {
                 f.seen.lock().unwrap().push((format!("stop {id}"), Value::Null));
@@ -1468,17 +1584,27 @@ mod tests {
             }))
             .route("/api/v1/browsers/{id}/live", get(|State(f): State<Fake>, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>| async move {
                 if id == "direct" { return (StatusCode::UPGRADE_REQUIRED, "use a websocket").into_response(); }
+                // As Clearcote does: "not running" while the browser starts and until a client is connected to it
+                // (the API twice, then its screen's socket once); for good once it has ended.
+                let asked = { let mut s = f.seen.lock().unwrap(); s.push((format!("ask {id}"), Value::Null)); s.iter().filter(|x| x.0 == format!("ask {id}")).count() };
+                if id == "over" || id == "never" || (id == "slow" && asked <= 2) {
+                    return (StatusCode::CONFLICT, Json(json!({ "error": "session is not running", "code": "NOT_RUNNING" }))).into_response();
+                }
                 let base = f.base.lock().unwrap().replace("http://", "ws://");
-                Json(json!({ "url": format!("{base}/screen?t=1"), "interactive": q.contains_key("control") })).into_response()
+                Json(json!({ "viewUrl": format!("{base}/screen?t={id}"), "expiresAt": "x", "interactive": q.contains_key("control") })).into_response()
             }))
-            .route("/screen", get(|ws: WebSocketUpgrade, State(f): State<Fake>| async move {
+            .route("/screen", get(|ws: WebSocketUpgrade, State(f): State<Fake>, Query(q): Query<HashMap<String, String>>| async move {
+                let first = { let mut s = f.seen.lock().unwrap(); let n = s.iter().filter(|x| x.0 == "screen slow").count(); if q.get("t").map(String::as_str) == Some("slow") { s.push(("screen slow".into(), Value::Null)); } n == 0 };
+                if q.get("t").map(String::as_str) == Some("slow") && first {
+                    return (StatusCode::NOT_FOUND, Json(json!({ "error": "session is not running" }))).into_response();
+                }
                 ws.on_upgrade(move |mut s| async move {
                     s.send(AxMessage::Binary(vec![0xff, 0xd8, 0xff].into())).await.unwrap();
                     s.send(AxMessage::Text(r#"{"url":"https://example.com/","title":"Example","tabs":1}"#.into())).await.unwrap();
                     while let Some(Ok(AxMessage::Text(t))) = s.recv().await {
                         f.seen.lock().unwrap().push(("live".into(), serde_json::from_str(t.as_str()).unwrap()));
                     }
-                })
+                }).into_response()
             }))
             .route("/cdp", get(|ws: WebSocketUpgrade| async move {
                 ws.on_upgrade(|mut s| async move {
@@ -1494,6 +1620,7 @@ mod tests {
                     }
                 })
             }))
+            .route("/dead", get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "launch failed") }))
             .route("/api/v1/browsers/{id}/recording", get(|Path(id): Path<String>| async move {
                 if id == "notyet" { return (StatusCode::CONFLICT, Json(json!({ "error": "processing", "code": "NOT_READY" }))).into_response(); }
                 (StatusCode::FOUND, [("location", "https://storage.example/v.mp4?sig=1")]).into_response()
@@ -1586,7 +1713,10 @@ mod tests {
                    json!({ "t": "mouse", "e": "down", "x": 1.0, "y": 0.25, "b": "right", "n": 2, "m": 2 }));
         assert_eq!(live_message(&json!({ "t": "mouse", "e": "move", "x": 0.5, "y": 0.5 })).unwrap(), json!({ "t": "mouse", "e": "move", "x": 0.5, "y": 0.5, "m": 0 }));
         assert_eq!(live_message(&json!({ "t": "key", "e": "down", "key": "a", "code": "KeyA", "kc": 65, "text": "a" })).unwrap(),
-                   json!({ "t": "key", "e": "down", "key": "a", "code": "KeyA", "kc": 65, "text": "a" }));
+                   json!({ "t": "key", "e": "down", "key": "a", "code": "KeyA", "kc": 65, "m": 0, "text": "a" }));
+        // The modifiers held go with the key (Ctrl+A is "a" with Ctrl's bit; a held Control key isn't counted).
+        assert_eq!(live_message(&json!({ "t": "key", "e": "down", "key": "a", "code": "KeyA", "kc": 65, "m": 2 })).unwrap()["m"], 2);
+        assert_eq!(live_message(&json!({ "t": "key", "e": "up", "key": "a", "m": 99 })).unwrap()["m"], 99 & 15);
         assert_eq!(live_message(&json!({ "t": "nav", "a": "go", "url": "example.com" })).unwrap(), json!({ "t": "nav", "a": "go", "url": "https://example.com" }));
         assert!(live_message(&json!({ "t": "nav", "a": "go", "url": "javascript:alert(1)" })).is_err());
         assert!(live_message(&json!({ "t": "eval", "code": "1" })).is_err());
@@ -1664,7 +1794,7 @@ mod tests {
         }
         assert!(!ws.is_empty(), "the browser didn't start");
         let id = "bs_e2e";
-        core.cloud_hold(id, ws, true, "cc_live_unused".into());
+        core.cloud_hold(id, ws, true, "cc_live_unused".into(), None);
         core.cloud_ready(id).await.unwrap();
 
         let pid = "cloud:bs_e2e";
@@ -1768,6 +1898,22 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(seen.lock().unwrap().iter().filter(|s| s.0 == "live").map(|s| s.1["t"].clone()).collect::<Vec<_>>(), vec![json!("mouse"), json!("text")]);
+        // A browser that has just started: its screen waits until Clearcote shows it.
+        let slow = core.cloud_live_start("slow", true).await.unwrap();
+        assert_eq!(slow["interactive"], true);
+        assert_eq!(seen.lock().unwrap().iter().filter(|s| s.0 == "ask slow").count(), 4, "asked again while not running, and after its socket's 404");
+        core.cloud_live_stop("slow");
+        // One that has ended: no waiting.
+        let since = std::time::Instant::now();
+        let said = core.cloud_live_start("over", false).await.unwrap_err().to_string();
+        assert!(said.contains("has already ended") && since.elapsed() < Duration::from_secs(5), "{said}");
+        // Closed while it waits: it gives up, and nothing is left open.
+        let waiting = { let core = core.clone(); tokio::spawn(async move { core.cloud_live_start("never", false).await }) };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        core.cloud_live_stop("never");
+        let said = waiting.await.unwrap().unwrap_err().to_string();
+        assert!(said.contains("closed"), "{said}");
+        assert!(!core.cloud.live.lock().unwrap().contains_key("never") && !core.cloud.opening.lock().unwrap().contains_key("never"));
         // A live screen at the API's own address: the key goes in the handshake.
         let direct = Client { http: &core.http, base: &base, key: KEY }.live("direct", false).await.unwrap();
         assert!(matches!(direct.0, LiveAt::Direct(ref u) if u.ends_with("/api/v1/browsers/direct/live")), "{direct:?}");
@@ -1781,5 +1927,25 @@ mod tests {
         core.cloud_quit().await;
         let stops: Vec<String> = seen.lock().unwrap().iter().filter(|s| s.0.starts_with("stop ")).map(|s| s.0.clone()).collect();
         assert_eq!(stops, vec![format!("stop {id}"), format!("stop {}", made[1]["id"].as_str().unwrap())], "Masq closing ends what it held");
+
+        // Clearcote's own launch fails: the same browser is started again, held, and the page told to follow it.
+        let made = core.cloud_create(NewBrowser { name: "flaky".into(), ..Default::default() }).await.unwrap();
+        assert_eq!(made[0]["id"], "bs_flaky1");
+        let mut replaced = Value::Null;
+        for _ in 0..100 {
+            if let Some((_, v)) = events.lock().unwrap().iter().find(|(n, v)| n == "cloud-changed" && v["id"] == "bs_flaky1") { replaced = v.clone(); break; }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let new_id = replaced["replaced_by"]["id"].as_str().unwrap_or_else(|| panic!("not started again: {replaced}")).to_string();
+        let creates: Vec<Value> = seen.lock().unwrap().iter().filter(|s| s.0 == "create" && s.1["note"] == "flaky").map(|s| s.1.clone()).collect();
+        assert_eq!(creates.len(), 2, "started once more");
+        assert_eq!(creates[0], creates[1], "with the same settings");
+        assert!(!seen.lock().unwrap().iter().any(|s| s.0 == "stop bs_flaky1"), "nothing to stop: Clearcote ended it");
+        for _ in 0..100 {
+            if core.cloud.held.lock().unwrap().get(&new_id).map(|h| h.connected) == Some(true) { break; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(core.cloud.held.lock().unwrap().get(&new_id).is_some_and(|h| h.connected) && !core.cloud.held.lock().unwrap().contains_key("bs_flaky1"));
+        core.cloud_quit().await;
     }
 }
