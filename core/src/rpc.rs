@@ -24,6 +24,7 @@ pub const METHODS: &[&str] = &[
     "check_profile", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "check_pool_proxies", "change_proxy_ip",
     "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "backup_app", "restore_backup",
     "list_phones", "create_phone", "start_phone", "stop_phone", "delete_phone", "phone_stream_token", "phone_details", "phone_countries",
+    "mobilerun_proxies", "mobilerun_proxy_create", "mobilerun_proxy_take",
     "cloud_list", "cloud_get", "cloud_create", "cloud_stop", "cloud_label", "cloud_attach", "cloud_live_start", "cloud_live_send", "cloud_live_stop",
     "cloud_tabs", "cloud_tab", "cloud_share", "cloud_events", "cloud_save_recording", "cloud_profiles", "cloud_profile_delete",
     "cloud_import_cookies", "cloud_cookies_to_profile", "cloud_runs", "cloud_run_create", "cloud_run_get", "cloud_run_cancel", "cloud_handoff_done",
@@ -174,6 +175,9 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "phone_stream_token" => json!(core.phone_stream_token(&arg::<String>(&p, "id")?).await?),
         "phone_details" => json!(core.phone_details(&arg::<String>(&p, "id")?).await?),
         "phone_countries" => json!(core.phone_countries().await?),
+        "mobilerun_proxies" => json!(core.mobilerun_proxies().await?),
+        "mobilerun_proxy_create" => json!(core.mobilerun_proxy_create(&arg::<String>(&p, "country")?, &arg::<String>(&p, "kind")?).await?),
+        "mobilerun_proxy_take" => json!(core.mobilerun_proxy_take(&arg::<String>(&p, "id")?, arg::<Option<u64>>(&p, "wait_seconds")?.unwrap_or(0)).await?),
         // ----- cloud browsers (Clearcote) -----
         "cloud_list" => core.cloud_list().await?,
         "cloud_get" => core.cloud_get(&arg::<String>(&p, "id")?).await?,

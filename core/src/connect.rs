@@ -1,0 +1,356 @@
+//! Mobilerun Connect proxies: the residential (and dedicated) proxies on the person's own Mobilerun account, put into
+//! Masq's proxy pool so profiles can use them. Measured 2026-12-11: they answer from any computer as SOCKS5 with a
+//! login at connect.mobilerun.ai, not only from Mobilerun's phones.
+//!
+//! Mobilerun keeps the proxies; the pool keeps their address (with the password Mobilerun gives for one proxy at a
+//! time) and which Mobilerun proxy each is. Taking one out of the pool doesn't cancel it at Mobilerun.
+use crate::core::Core;
+use crate::phones::{api_base, failure, Client, MAX_PAGES};
+use crate::proxies::{self, PoolProxy};
+use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+
+/// How often a new proxy is looked at while Mobilerun sets it up (or waits for its payment).
+const READY_LOOK: Duration = Duration::from_secs(3);
+/// The longest anyone waits for one: long enough to pay for a dedicated IP in the browser.
+const MOST_WAIT: u64 = 30 * 60;
+
+/// The kinds Masq asks Mobilerun for. "mobile" proxies are sold by contract, so they are only ever taken, not made.
+pub const KINDS: &[&str] = &["residential", "dedicated_residential"];
+
+/// A Mobilerun proxy as the app shows it: never with its password.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct ConnectProxy {
+    pub id: String,
+    pub name: String,
+    pub country: String,
+    /// residential, dedicated_residential or mobile.
+    pub kind: String,
+    /// checking, pending_payment, provisioning, active, cancelling, ended or error.
+    pub status: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    /// The page that takes the payment, while the proxy waits for it.
+    pub payment_url: Option<String>,
+    /// The pool proxy it is, once it is in the pool.
+    pub pool_id: Option<String>,
+}
+
+/// Mobilerun's Proxy (and ProxyWithSecret), as much of it as Masq reads.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Info {
+    id: String,
+    name: String,
+    country: String,
+    #[serde(rename = "type")]
+    kind: String,
+    status: String,
+    host: String,
+    port: u16,
+    username: String,
+    password: Option<String>,
+    payment_url: Option<String>,
+}
+
+/// Without the password, so it can't end up in a log.
+impl std::fmt::Debug for Info {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Info").field("id", &self.id).field("status", &self.status).field("host", &self.host).finish_non_exhaustive()
+    }
+}
+
+impl From<Info> for ConnectProxy {
+    fn from(i: Info) -> Self {
+        ConnectProxy {
+            id: i.id,
+            name: i.name,
+            country: i.country,
+            kind: i.kind,
+            status: i.status,
+            host: i.host,
+            port: i.port,
+            username: i.username,
+            payment_url: i.payment_url.filter(|u| u.starts_with("https://")),
+            pool_id: None,
+        }
+    }
+}
+
+/// Still on its way: Mobilerun is setting it up, or waiting to be paid.
+fn waiting(status: &str) -> bool {
+    matches!(status, "checking" | "provisioning" | "pending_payment")
+}
+
+/// Usable: running, or running until the end of what was paid.
+fn usable(status: &str) -> bool {
+    matches!(status, "active" | "cancelling")
+}
+
+/// A proxy's id as it goes into an address: only what Mobilerun's ids are made of.
+fn proxy_id(id: &str) -> Result<&str> {
+    if id.is_empty() || id.len() > 100 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        bail!("That isn't a Mobilerun proxy Masq knows");
+    }
+    Ok(id)
+}
+
+/// Everything but letters, digits and -._~ written as %XX, so a login can't end the address early.
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+/// The proxy's address as a profile uses it. Mobilerun's gateway speaks SOCKS5 (HTTP on the same port doesn't answer).
+fn address_of(i: &Info) -> Result<String> {
+    let password = i.password.as_deref().filter(|p| !p.is_empty()).ok_or_else(|| anyhow!("Mobilerun didn't give this proxy's password"))?;
+    if i.host.is_empty() || i.port == 0 || i.username.is_empty() {
+        bail!("Mobilerun didn't give this proxy's address");
+    }
+    let host = if i.host.contains(':') { format!("[{}]", i.host) } else { i.host.clone() };
+    Ok(format!("socks5://{}:{}@{host}:{}", encode(&i.username), encode(password), i.port))
+}
+
+/// Mobilerun's refusal of a proxy request, in words about proxies.
+fn proxy_failure(status: u16, body: &str) -> anyhow::Error {
+    match status {
+        404 => anyhow!("Mobilerun doesn't have that proxy any more."),
+        409 => anyhow!("Mobilerun has no free proxies of that kind in that country right now. Try another country, or again later."),
+        _ => failure(status, body),
+    }
+}
+
+impl Client<'_> {
+    /// Every Connect proxy on the account, without passwords (Mobilerun leaves them out of the list).
+    async fn connect_proxies(&self) -> Result<Vec<ConnectProxy>> {
+        #[derive(Deserialize, Default)]
+        #[serde(default, rename_all = "camelCase")]
+        struct Page {
+            items: Vec<Info>,
+            pagination: Meta,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default, rename_all = "camelCase")]
+        struct Meta {
+            has_next: bool,
+        }
+        let mut out = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let req = self.http.get(self.url("/connect/proxies")).query(&[("page", page.to_string()), ("pageSize", "100".into())]);
+            let p: Page = self.json(req).await?;
+            out.extend(p.items.into_iter().map(ConnectProxy::from));
+            if !p.pagination.has_next {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// One proxy, with its password.
+    async fn connect_proxy(&self, id: &str) -> Result<Info> {
+        let req = self.http.get(self.url(&format!("/connect/proxies/{}", proxy_id(id)?)));
+        let res = self.answer(req).await?.map_err(|(status, body)| proxy_failure(status, &body))?;
+        res.json::<Info>().await.map_err(|e| anyhow!("Mobilerun's answer couldn't be read: {e}"))
+    }
+
+    /// Asks for a new proxy. It comes back being set up, or waiting for its payment (`payment_url`).
+    async fn connect_create(&self, country: &str, kind: &str, once: &str) -> Result<ConnectProxy> {
+        let req = self.http.post(self.url("/connect/proxies")).header("Idempotency-Key", once).json(&json!({ "country": country, "type": kind }));
+        let res = self.answer(req).await?.map_err(|(status, body)| proxy_failure(status, &body))?;
+        Ok(res.json::<Info>().await.map_err(|e| anyhow!("Mobilerun's answer couldn't be read: {e}"))?.into())
+    }
+
+    /// The proxy once it is usable, with its password: looked at every `look` while it is on its way, for `wait` at
+    /// most.
+    async fn connect_ready(&self, id: &str, look: Duration, wait: Duration) -> Result<Info> {
+        let since = Instant::now();
+        loop {
+            let info = self.connect_proxy(id).await?;
+            if usable(&info.status) {
+                return Ok(info);
+            }
+            if !waiting(&info.status) {
+                bail!(match info.status.as_str() {
+                    "ended" => "This Mobilerun proxy has ended. Make a new one.".to_string(),
+                    "error" => "Mobilerun couldn't set up this proxy. Make a new one, or try another country.".to_string(),
+                    other => format!("This Mobilerun proxy can't be used now (it is “{other}”)."),
+                });
+            }
+            if since.elapsed() >= wait {
+                bail!(if info.status == "pending_payment" {
+                    "Mobilerun is still waiting for this proxy's payment. Finish paying in the page that opened, then add it from the Proxies page (Add from Mobilerun)."
+                } else {
+                    "Mobilerun is still setting up this proxy. Add it from the Proxies page (Add from Mobilerun) in a minute."
+                });
+            }
+            tokio::time::sleep(look).await;
+        }
+    }
+}
+
+impl Core {
+    fn mobilerun(&self) -> Result<String> {
+        self.mobilerun_key().map_err(|_| anyhow!("Add your Mobilerun API key in Settings → Licenses to use Mobilerun proxies."))
+    }
+
+    /// The proxies on the person's Mobilerun account, each with the pool proxy it is, if it is in the pool.
+    pub async fn mobilerun_proxies(&self) -> Result<Vec<ConnectProxy>> {
+        let key = self.mobilerun()?;
+        let mut all = Client { http: &self.http, base: api_base(), key: &key }.connect_proxies().await?;
+        let pool = self.with_db(proxies::list)?;
+        for p in &mut all {
+            p.pool_id = pool.iter().find(|x| x.mobilerun_id == p.id).map(|x| x.id.clone());
+        }
+        Ok(all)
+    }
+
+    /// Asks Mobilerun for a new proxy in `country` (two letters). A dedicated one comes back waiting for its payment,
+    /// with the page that takes it.
+    pub async fn mobilerun_proxy_create(&self, country: &str, kind: &str) -> Result<ConnectProxy> {
+        let key = self.mobilerun()?;
+        let country = country.trim().to_lowercase();
+        if country.len() != 2 || !country.chars().all(|c| c.is_ascii_lowercase()) {
+            bail!("Choose a country from the list");
+        }
+        if !KINDS.contains(&kind) {
+            bail!("Masq doesn't make Mobilerun proxies of the kind “{kind}”");
+        }
+        let once = uuid::Uuid::new_v4().to_string();
+        Client { http: &self.http, base: api_base(), key: &key }.connect_create(&country, kind, &once).await
+    }
+
+    /// Puts a Mobilerun proxy into the pool once it is usable, waiting up to `wait_seconds` for Mobilerun to set it
+    /// up or for its payment. Answers the pool proxy, which a profile can then use by its address.
+    pub async fn mobilerun_proxy_take(&self, id: &str, wait_seconds: u64) -> Result<PoolProxy> {
+        let key = self.mobilerun()?;
+        let wait = Duration::from_secs(wait_seconds.min(MOST_WAIT));
+        let info = Client { http: &self.http, base: api_base(), key: &key }.connect_ready(id, READY_LOOK, wait).await?;
+        let address = address_of(&info)?;
+        let name = if info.name.trim().is_empty() { format!("{} · {}", info.country.to_uppercase(), info.kind) } else { info.name.trim().to_string() };
+        let p = self.with_db(|c| proxies::keep(c, &address, &name, &info.id))?;
+        (self.notify)("proxies-changed", Value::Null);
+        Ok(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::{Path, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use std::sync::{Arc, Mutex};
+
+    const KEY: &str = "dr_sk_test_123";
+
+    fn proxy(id: &str, status: &str) -> Value {
+        json!({ "id": id, "name": format!("🇮🇳 India · Residential · {id}"), "country": "in", "type": "residential", "status": status,
+                "host": "connect.mobilerun.ai", "port": 11080, "username": format!("u_{id}"), "createdAt": "2026-12-05T19:20:07Z",
+                "billingMode": "included", "somethingNew": 1 })
+    }
+
+    /// What the fake was asked to make: the Idempotency-Key and the body.
+    type Made = Arc<Mutex<Vec<(Option<String>, Value)>>>;
+
+    /// A Mobilerun whose proxy "slow" is set up on the third look, "unpaid" waits for payment for ever.
+    async fn fake() -> (String, Made) {
+        let made: Made = Arc::default();
+        let looks = Arc::new(Mutex::new(0));
+        let app = Router::new()
+            .route("/v1/connect/proxies", get(|h: HeaderMap| async move {
+                if h.get("authorization").and_then(|v| v.to_str().ok()) != Some(&format!("Bearer {KEY}")) {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({ "title": "Unauthorized", "status": 401 })));
+                }
+                (StatusCode::OK, Json(json!({ "items": [proxy("p1", "active"), proxy("p2", "ended")], "pagination": { "hasNext": false } })))
+            }).post(|State(made): State<Made>, h: HeaderMap, Json(body): Json<Value>| async move {
+                let once = h.get("idempotency-key").and_then(|v| v.to_str().ok()).map(String::from);
+                made.lock().unwrap().push((once, body.clone()));
+                if body["country"] == "zz" {
+                    return (StatusCode::CONFLICT, Json(json!({ "title": "Conflict", "status": 409, "detail": "no capacity" })));
+                }
+                let mut p = proxy("new", if body["type"] == "dedicated_residential" { "pending_payment" } else { "provisioning" });
+                p["type"] = body["type"].clone();
+                p["password"] = json!("s3cr/t@x");
+                if body["type"] == "dedicated_residential" {
+                    p["paymentUrl"] = json!("https://checkout.example.com/pay/1");
+                }
+                (StatusCode::CREATED, Json(p))
+            }))
+            .route("/v1/connect/proxies/{id}", get(move |Path(id): Path<String>| {
+                let looks = looks.clone();
+                async move {
+                    let status = match id.as_str() {
+                        "slow" => {
+                            let mut n = looks.lock().unwrap();
+                            *n += 1;
+                            if *n >= 3 { "active" } else { "provisioning" }
+                        }
+                        "unpaid" => "pending_payment",
+                        "p2" => "ended",
+                        "missing" => return (StatusCode::NOT_FOUND, Json(json!({ "title": "Not Found", "status": 404 }))),
+                        _ => "active",
+                    };
+                    let mut p = proxy(&id, status);
+                    p["password"] = json!("s3cr/t@x");
+                    (StatusCode::OK, Json(p))
+                }
+            }))
+            .with_state(made.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, made)
+    }
+
+    #[tokio::test]
+    async fn the_account_s_proxies_are_listed_without_passwords_and_made_once() {
+        let (base, made) = fake().await;
+        let http = reqwest::Client::new();
+        let client = Client { http: &http, base: &base, key: KEY };
+        let all = client.connect_proxies().await.unwrap();
+        assert_eq!(all.iter().map(|p| (p.id.as_str(), p.status.as_str(), p.kind.as_str())).collect::<Vec<_>>(),
+                   vec![("p1", "active", "residential"), ("p2", "ended", "residential")]);
+        assert_eq!((all[0].host.as_str(), all[0].port, all[0].username.as_str()), ("connect.mobilerun.ai", 11080, "u_p1"));
+        let wrong = Client { http: &http, base: &base, key: "dr_sk_wrong" }.connect_proxies().await.unwrap_err().to_string();
+        assert!(wrong.contains("didn't accept the API key") && !wrong.contains("dr_sk_wrong"), "{wrong}");
+
+        let new = client.connect_create("in", "residential", "once-1").await.unwrap();
+        assert_eq!((new.status.as_str(), new.payment_url.as_deref()), ("provisioning", None));
+        assert_eq!(made.lock().unwrap()[0], (Some("once-1".into()), json!({ "country": "in", "type": "residential" })), "a retry can't buy twice");
+        let paid = client.connect_create("in", "dedicated_residential", "once-2").await.unwrap();
+        assert_eq!((paid.status.as_str(), paid.payment_url.as_deref()), ("pending_payment", Some("https://checkout.example.com/pay/1")));
+        let none = client.connect_create("zz", "residential", "once-3").await.unwrap_err().to_string();
+        assert!(none.contains("no free proxies"), "{none}");
+    }
+
+    #[tokio::test]
+    async fn a_proxy_is_taken_once_it_is_up_with_its_password_written_safely() {
+        let (base, _) = fake().await;
+        let http = reqwest::Client::new();
+        let client = Client { http: &http, base: &base, key: KEY };
+        let fast = Duration::from_millis(5);
+        let up = client.connect_ready("slow", fast, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(up.status, "active");
+        assert_eq!(address_of(&up).unwrap(), "socks5://u_slow:s3cr%2Ft%40x@connect.mobilerun.ai:11080");
+        crate::profiles::check_proxy(&address_of(&up).unwrap()).unwrap();
+        let unpaid = client.connect_ready("unpaid", fast, Duration::from_millis(30)).await.unwrap_err().to_string();
+        assert!(unpaid.contains("waiting for this proxy's payment"), "{unpaid}");
+        assert!(client.connect_ready("p2", fast, Duration::from_secs(5)).await.unwrap_err().to_string().contains("has ended"));
+        assert!(client.connect_ready("missing", fast, Duration::from_secs(5)).await.unwrap_err().to_string().contains("doesn't have that proxy"));
+        assert!(client.connect_ready("../devices", fast, Duration::from_secs(5)).await.unwrap_err().to_string().contains("isn't a Mobilerun proxy"), "no other path");
+    }
+
+    #[test]
+    fn a_proxy_without_its_password_or_address_isn_t_taken() {
+        let info = Info { host: "h".into(), port: 1, username: "u".into(), ..Default::default() };
+        assert!(address_of(&info).unwrap_err().to_string().contains("password"));
+        let v6 = Info { host: "::1".into(), port: 11080, username: "u".into(), password: Some("p".into()), ..Default::default() };
+        assert_eq!(address_of(&v6).unwrap(), "socks5://u:p@[::1]:11080");
+        assert_eq!(encode("a b~é"), "a%20b~%C3%A9");
+    }
+}

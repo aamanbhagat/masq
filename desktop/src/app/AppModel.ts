@@ -84,6 +84,8 @@ export type Sheet =
   | { kind: "addProxies" }
   | { kind: "check"; id: string }
   | { kind: "proxyLink"; id: string }
+  | { kind: "mobilerunProxies" }
+  | { kind: "newMobilerunProxy"; profileId?: string }
   | { kind: "newPhone" }
   | { kind: "newCloudBrowser"; login?: string }
   | { kind: "newCloudRun" }
@@ -111,6 +113,8 @@ export function sheetId(s: Sheet): string {
     case "cloudCookies": return `cloudCookies-${s.id}`;
     case "check": return `check-${s.id}`;
     case "proxyLink": return `proxyLink-${s.id}`;
+    case "mobilerunProxies": return "mobilerunProxies";
+    case "newMobilerunProxy": return `newMobilerunProxy-${s.profileId ?? "pool"}`;
     case "login": return `login-${s.login?.id ?? "new"}`;
     case "backup": return "backup";
     case "backupAll": return "backupAll";

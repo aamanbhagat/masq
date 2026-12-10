@@ -560,6 +560,16 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
               </Button>
             </div>
           </StackedField>
+          <div className="m-hstack">
+            <Button
+              small
+              icon="globe"
+              title="Asks your Mobilerun account for a new proxy in the country you choose, and sets it here"
+              onClick={() => (app.sheet = { kind: "newMobilerunProxy", profileId: app.open })}
+            >
+              New Mobilerun Proxy…
+            </Button>
+          </div>
           {result && "error" in result && <InlineNotice tone="error" text={result.error} title="Connection failed." />}
           {result && "ok" in result && (
             <div className="pe-proxyresult">

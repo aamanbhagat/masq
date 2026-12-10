@@ -33,7 +33,7 @@ pub static TEST_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// A stream token is good for one connection; the live view asks for a new one each time it connects.
 const STREAM_TOKEN_SECONDS: u32 = 60;
 /// Pages of phones read at most (100 a page), so a broken answer can't keep the list loading forever.
-const MAX_PAGES: u32 = 50;
+pub(crate) const MAX_PAGES: u32 = 50;
 
 /// A phone as the app shows it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -137,7 +137,7 @@ pub struct Client<'a> {
 }
 
 impl Client<'_> {
-    fn url(&self, path: &str) -> String {
+    pub(crate) fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base.trim_end_matches('/'))
     }
 
@@ -146,7 +146,7 @@ impl Client<'_> {
     }
 
     /// The answer when it is a success; otherwise its status and body. Err: Mobilerun couldn't be reached.
-    async fn answer(&self, req: reqwest::RequestBuilder) -> Result<std::result::Result<reqwest::Response, (u16, String)>> {
+    pub(crate) async fn answer(&self, req: reqwest::RequestBuilder) -> Result<std::result::Result<reqwest::Response, (u16, String)>> {
         let res = req.bearer_auth(self.key).send().await.map_err(|e| anyhow!("Couldn't reach Mobilerun: {}", reach_error(e)))?;
         if res.status().is_success() {
             return Ok(Ok(res));
@@ -155,7 +155,7 @@ impl Client<'_> {
         Ok(Err((status, res.text().await.unwrap_or_default())))
     }
 
-    async fn json<T: serde::de::DeserializeOwned>(&self, req: reqwest::RequestBuilder) -> Result<T> {
+    pub(crate) async fn json<T: serde::de::DeserializeOwned>(&self, req: reqwest::RequestBuilder) -> Result<T> {
         let res = self.send(req).await?;
         res.json::<T>().await.map_err(|e| anyhow!("Mobilerun's answer couldn't be read: {e}"))
     }
@@ -319,7 +319,7 @@ impl Client<'_> {
 }
 
 /// A phone's id as it goes into an address: only what Mobilerun's ids are made of, so it can't reach another path.
-fn path_id(id: &str) -> Result<&str> {
+pub(crate) fn path_id(id: &str) -> Result<&str> {
     if id.is_empty() || id.len() > 100 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         bail!("That isn't a phone Masq knows");
     }
@@ -339,7 +339,7 @@ fn reach_error(e: reqwest::Error) -> String {
 
 /// Mobilerun's refusal, in words a person can act on. Its own text is kept where it says what is wrong; the key is
 /// never part of it (it is only ever sent in a header).
-fn failure(status: u16, body: &str) -> anyhow::Error {
+pub(crate) fn failure(status: u16, body: &str) -> anyhow::Error {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let code = v["code"].as_str().unwrap_or("");
     let said: String = [&v["detail"], &v["message"], &v["title"]]
