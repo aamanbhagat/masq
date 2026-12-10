@@ -44,6 +44,7 @@ import {
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
+import type { CloudLogin, CloudRun, CloudSession, NewCloudBrowser, NewCloudRun } from "./kit/cloud";
 import { openSettingsAt } from "./views/SettingsView";
 
 /** The screen the address asks for (`#screen=<name>`), or "profiles". */
@@ -127,6 +128,82 @@ function phones(): Phone[] {
   ];
 }
 
+/** Cloud browsers on a Clearcote account: one running and held by Masq, one starting, two ended. */
+function cloudSessions(): CloudSession[] {
+  return [
+    { id: "bs_7Qm2kX9aLp", status: "running", note: "Shop A checkout", country: "de", city: "Munich", state: "Bavaria", createdAt: ago(42 * 60),
+      usage: { bytes: 184_300_000 }, costEur: 0.1843, keepAlive: false, masq_held: "connected", record: true,
+      recording: { status: "recording", bytes: null, durationSec: null, expiresAt: null },
+      traffic: [{ host: "shop.example.com", bytes: 96_000_000 }, { host: "cdn.example.net", bytes: 61_200_000 }, { host: "fonts.gstatic.com", bytes: 9_800_000 },
+        { host: "www.google-analytics.com", bytes: 4_100_000 }] },
+    { id: "bs_3Hn8pW1cTe", status: "queued", note: "Price check US", country: "us", createdAt: ago(5), masq_held: "connecting" },
+    { id: "bs_9Lk4vB2dQr", status: "ended", note: "Login warm-up", country: "gb", city: "London", createdAt: ago(86400 + 3600), endedAt: ago(86400),
+      usage: { bytes: 512_000_000 }, costEur: 0.512, reason: "client_disconnected",
+      recording: { status: "ready", bytes: 48_000_000, durationSec: 3480, expiresAt: at(86400 * 13) } },
+    { id: "bs_1Zx7yU5eWs", status: "ended", createdAt: ago(86400 * 3), endedAt: ago(86400 * 3 - 600), usage: { bytes: 12_400_000 }, costEur: 0.0124, reason: "idle" },
+  ];
+}
+
+function cloudLogins(): CloudLogin[] {
+  return [
+    { name: "shop-a", cookies: 214, domains: ["shop.example.com", "accounts.example.com", "pay.example.com", "cdn.example.net"], bytes: 48_000, updatedAt: ago(3600 * 6) },
+    { name: "contoso-admin", cookies: 37, domains: ["admin.contoso.example"], bytes: 9_200, updatedAt: ago(86400 * 2) },
+  ];
+}
+
+function cloudRuns(): CloudRun[] {
+  return [
+    { id: "run_8Dq2", status: "succeeded", task: "Open shop.example.com, search for “trail shoes” and bring back the first 5 products with name, price and rating",
+      createdAt: ago(3600 * 2), usage: { costEur: 0.031 },
+      result: { status: "done", output: { items: [
+        { name: "Ridge Runner 2", price: 129.0, rating: 4.6 }, { name: "Pathfinder GTX", price: 149.5, rating: 4.4 }, { name: "Summit Lite", price: 99.0, rating: 4.1 },
+        { name: "Canyon Trail", price: 112.0, rating: 4.3 }, { name: "Alpine Grip", price: 139.0, rating: 4.7 }] },
+        steps: [{ summary: "Opened shop.example.com", url: "https://shop.example.com/" }, { summary: "Typed “trail shoes” in the search box" },
+          { summary: "Read the first five results", url: "https://shop.example.com/search?q=trail+shoes" }] } },
+    { id: "run_5Kp7", status: "waiting_for_human", task: "Sign in as {{user}} with {{password}} and read the plan on the Billing page", createdAt: ago(240),
+      handoff: { state: "waiting", reason: "The site asks for a code sent by text message.", liveUrl: "https://www.clearcotelabs.com/live/bs_5Kp7#t=demo" },
+      browserId: "bs_7Qm2kX9aLp" },
+    { id: "run_2Fz9", status: "failed", task: "Read the order status of order 10442", createdAt: ago(86400), result: { status: "blocked", outputError: "The site showed an access-denied page." } },
+  ];
+}
+
+/** A cloud browser's screen, drawn here (Clearcote sends JPEG pictures; a PNG decodes the same way). */
+async function fakeScreen(url: string, frame: number): Promise<string> {
+  const c = new OffscreenCanvas(1280, 800);
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#ffffff";
+  g.fillRect(0, 0, 1280, 800);
+  g.fillStyle = "#1f2937";
+  g.fillRect(0, 0, 1280, 64);
+  g.fillStyle = "#ffffff";
+  g.font = "600 22px system-ui";
+  g.fillText("Example Shop", 32, 40);
+  g.fillStyle = "#111827";
+  g.font = "600 34px system-ui";
+  g.fillText("Trail shoes for every path", 32, 140);
+  g.font = "16px system-ui";
+  g.fillStyle = "#6b7280";
+  g.fillText(url, 32, 172);
+  for (let i = 0; i < 4; i++) {
+    g.fillStyle = ["#e0e7ff", "#fde68a", "#bbf7d0", "#fecaca"][i];
+    g.fillRect(32 + i * 305, 220, 285, 220);
+    g.fillStyle = "#111827";
+    g.font = "500 18px system-ui";
+    g.fillText(["Ridge Runner 2", "Pathfinder GTX", "Summit Lite", "Canyon Trail"][i], 32 + i * 305, 470);
+    g.fillStyle = "#4b5563";
+    g.fillText(["€129.00", "€149.50", "€99.00", "€112.00"][i], 32 + i * 305, 496);
+  }
+  g.fillStyle = "#4f5bea";
+  g.beginPath();
+  g.arc(640 + Math.sin(frame / 3) * 200, 640, 10, 0, Math.PI * 2);
+  g.fill();
+  const blob = await c.convertToBlob({ type: "image/png" });
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
 function statuses(): Record<string, StatusInfo> {
   return {
     p1: { id: "p1", status: "running", cdp_ws: "ws://127.0.0.1:52144/devtools/browser/0d6b8e0e-7a9c-4a50-9a55-1d2f3c4b5a69", error: null, license_key: "cb_demo…a1b2", progress: null },
@@ -146,7 +223,7 @@ function settings(): AppSettings {
     license_keys: ["cb_demo0000000000000000a1b2", "cb_demo0000000000000000c3d4", "cb_demo0000000000000000e5f6"], release_channel: "stable",
     clearcote_keys: ["cc_lic_demo00000000000009xk2"], python_path: "python3", api_enabled: true, api_port: 18200,
     api_token: "demo-token-7f3a9c1e5b2d4f6a8c0e", global_vars: { site: "https://shop.example.com", team: "growth" },
-    mobilerun_key: "dr_sk_demo000000000000000000m7q2",
+    mobilerun_key: "dr_sk_demo000000000000000000m7q2", clearcote_api_key: "cc_live_demo0000000000000000k4v8",
   };
 }
 
@@ -413,6 +490,11 @@ export class MockBackend implements Backend {
   warmups: Warmup[] = warmups();
   pool: MockPoolProxy[] = proxyPool();
   phones: Phone[] = phones();
+  cloudSessions: CloudSession[] = cloudSessions();
+  cloudLogins: CloudLogin[] = cloudLogins();
+  cloudRuns: CloudRun[] = cloudRuns();
+  private liveTimer: ReturnType<typeof setInterval> | undefined = undefined;
+  private liveGeneration = 0;
   private deletedPhones = new Map<string, Phone>();
   /** Reads left before Mobilerun stops listing a deleted phone. */
   private fadingPhones = new Map<string, number>();
@@ -905,6 +987,119 @@ export class MockBackend implements Backend {
           proxy_connected: true, proxy_name: "gate.example.net:1080" } satisfies PhoneDetails;
       case "phone_countries":
         return [{ code: "de", name: "Germany" }, { code: "in", name: "India" }, { code: "gb", name: "United Kingdom" }, { code: "us", name: "United States" }];
+      // Cloud browsers (Clearcote)
+      case "cloud_list":
+        if (this.settings.clearcote_api_key === "") throw new Error("Add your Clearcote API key in Settings → Licenses to use cloud browsers.");
+        return { balanceEur: 4.2913, sessions: cloneJSON(this.cloudSessions) };
+      case "cloud_get":
+        return cloneJSON(this.cloudSessions.find((x) => x.id === a.id) ?? { id: a.id, status: "ended" });
+      case "cloud_create": {
+        const spec = a.browser as unknown as NewCloudBrowser;
+        const made: CloudSession[] = Array.from({ length: spec.count || 1 }, (_, i) => ({
+          id: `bs_${Math.random().toString(36).slice(2, 12)}`, status: "starting", note: spec.name ? (spec.count > 1 ? `${spec.name} ${i + 1}` : spec.name) : undefined,
+          country: spec.country || undefined, createdAt: isoString(new Date()), masq_held: "connecting" as const, keepAlive: spec.keep_running,
+        }));
+        this.cloudSessions.unshift(...made);
+        setTimeout(() => {
+          for (const m of made) {
+            m.status = "running";
+            m.masq_held = "connected";
+            this.emit("cloud-changed", { id: m.id });
+          }
+        }, 2500);
+        return made;
+      }
+      case "cloud_stop": {
+        const x = this.cloudSessions.find((s) => s.id === a.id);
+        if (x) {
+          x.status = "ended";
+          x.endedAt = isoString(new Date());
+          x.reason = "stopped";
+          delete x.masq_held;
+        }
+        return null;
+      }
+      case "cloud_label": {
+        const x = this.cloudSessions.find((s) => s.id === a.id);
+        if (x) x.note = String(a.name).trim() || null;
+        return cloneJSON(x ?? { id: a.id });
+      }
+      case "cloud_attach":
+        return null;
+      case "cloud_live_start": {
+        clearInterval(this.liveTimer);
+        const generation = ++this.liveGeneration;
+        const id = a.id as string;
+        let frame = 0;
+        const send = () => void fakeScreen("https://shop.example.com/collections/trail", frame++).then((png) => this.emit("cloud-frame", { id, generation, jpeg: png }));
+        setTimeout(() => {
+          this.emit("cloud-live", { id, generation, info: { url: "https://shop.example.com/collections/trail", title: "Trail shoes · Example Shop", tabs: 2 } });
+          send();
+        }, 300);
+        this.liveTimer = setInterval(send, 1000);
+        return { generation, interactive: a.control === true };
+      }
+      case "cloud_live_send":
+        return null;
+      case "cloud_live_stop":
+        clearInterval(this.liveTimer);
+        return null;
+      case "cloud_tabs":
+        if (this.cloudSessions.find((s) => s.id === a.id)?.masq_held !== "connected") throw new Error("Masq isn't connected to this browser");
+        return [{ id: "T1", title: "Trail shoes · Example Shop", url: "https://shop.example.com/collections/trail" }, { id: "T2", title: "Your basket", url: "https://shop.example.com/basket" }];
+      case "cloud_tab":
+        return null;
+      case "cloud_share":
+        return { url: `https://www.clearcotelabs.com/s/${String(a.id)}#t=demo${a.control ? "&control=1" : ""}`, expiresAt: at(Number(a.minutes) * 60) };
+      case "cloud_events":
+        return [
+          { seq: 1, at: ago(42 * 60), type: "session.started", data: {} },
+          { seq: 2, at: ago(41 * 60), type: "navigation", data: { url: "https://shop.example.com/" } },
+          { seq: 3, at: ago(40 * 60), type: "checkbox", data: {} },
+          { seq: 4, at: ago(30 * 60), type: "navigation", data: { url: "https://shop.example.com/collections/trail" } },
+          { seq: 5, at: ago(12 * 60), type: "slider", data: {} },
+        ];
+      case "cloud_save_recording":
+        return 48_000_000;
+      case "cloud_profiles":
+        return cloneJSON(this.cloudLogins);
+      case "cloud_profile_delete":
+        this.cloudLogins = this.cloudLogins.filter((l) => l.name !== a.name);
+        return null;
+      case "cloud_import_cookies": {
+        const name = String(a.name);
+        if (!this.cloudLogins.some((l) => l.name === name)) this.cloudLogins.push({ name, cookies: 0, domains: [], updatedAt: isoString(new Date()) });
+        const l = this.cloudLogins.find((x) => x.name === name)!;
+        l.cookies = Number(l.cookies ?? 0) + 58;
+        l.updatedAt = isoString(new Date());
+        return { name, imported: 58 };
+      }
+      case "cloud_cookies_to_profile":
+        return { imported: 131 };
+      case "cloud_runs":
+        return cloneJSON(this.cloudRuns);
+      case "cloud_run_create": {
+        const spec = a.run as unknown as NewCloudRun;
+        const r: CloudRun = { id: `run_${Math.random().toString(36).slice(2, 6)}`, status: "running", task: spec.task, createdAt: isoString(new Date()) };
+        this.cloudRuns.unshift(r);
+        setTimeout(() => Object.assign(r, { status: "succeeded", usage: { costEur: 0.012 }, result: { status: "done", markdown: "Done: the page says the plan is **Pro**." } }), 6000);
+        return cloneJSON(r);
+      }
+      case "cloud_run_get":
+        return cloneJSON(this.cloudRuns.find((r) => r.id === a.id) ?? { id: a.id });
+      case "cloud_run_cancel": {
+        const r = this.cloudRuns.find((x) => x.id === a.id);
+        if (r) r.status = "cancelled";
+        return null;
+      }
+      case "cloud_handoff_done": {
+        const r = this.cloudRuns.find((x) => x.status === "waiting_for_human");
+        if (r) {
+          r.status = "running";
+          delete r.handoff;
+        }
+        return null;
+      }
       case "arrange_windows":
         return (a.ids as string[]).filter((id) => this.profiles.find((p) => p.id === id)?.engine === "aliasmode-firefox")
           .map((id) => [id, "AliasMode Firefox windows can't be moved by Masq"]);
@@ -1136,6 +1331,60 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       return;
     case "phones":
       app.show({ kind: "phones" });
+      return;
+    case "cloud":
+      app.show({ kind: "cloud" });
+      return;
+    case "cloud-browser":
+    case "cloud-control":
+      app.show({ kind: "cloud" });
+      await app.cloud.load();
+      app.cloud.open = "bs_7Qm2kX9aLp";
+      if (name === "cloud-control") setTimeout(() => void app.cloud.openLive("bs_7Qm2kX9aLp", true), 200);
+      return;
+    case "cloud-ended":
+      app.show({ kind: "cloud" });
+      await app.cloud.load();
+      app.cloud.open = "bs_9Lk4vB2dQr";
+      return;
+    case "cloud-runs":
+      app.show({ kind: "cloud" });
+      app.cloud.tab = "runs";
+      return;
+    case "cloud-run":
+    case "cloud-run-waiting":
+      app.show({ kind: "cloud" });
+      app.cloud.tab = "runs";
+      await app.cloud.loadRuns();
+      app.cloud.openRun = name === "cloud-run" ? "run_8Dq2" : "run_5Kp7";
+      return;
+    case "cloud-logins":
+      app.show({ kind: "cloud" });
+      app.cloud.tab = "logins";
+      return;
+    case "cloud-nokey":
+      backend.settings.clearcote_api_key = "";
+      app.show({ kind: "cloud" });
+      return;
+    case "sheet-newcloud":
+      app.show({ kind: "cloud" });
+      app.sheet = { kind: "newCloudBrowser" };
+      return;
+    case "sheet-newrun":
+      app.show({ kind: "cloud" });
+      app.cloud.tab = "runs";
+      app.sheet = { kind: "newCloudRun" };
+      return;
+    case "sheet-cloudlogin":
+      app.show({ kind: "cloud" });
+      app.cloud.tab = "logins";
+      app.sheet = { kind: "cloudLogin" };
+      return;
+    case "sheet-cloudshare":
+      app.show({ kind: "cloud" });
+      await app.cloud.load();
+      app.cloud.open = "bs_7Qm2kX9aLp";
+      app.sheet = { kind: "cloudShare", id: "bs_7Qm2kX9aLp" };
       return;
     case "phone":
       app.show({ kind: "phones" });

@@ -19,6 +19,7 @@ import { CheckSheet } from "./Check";
 import { LoginSheet } from "./Logins";
 import { AddProxiesSheet, ProxiesPage, ProxyLinkSheet } from "./Proxies";
 import { NewPhoneSheet, PhonesArea } from "./Phones";
+import { CloudArea, CloudCookiesSheet, CloudLoginSheet, CloudRenameSheet, CloudShareSheet, NewCloudBrowserSheet, NewCloudRunSheet } from "./Cloud";
 import { SettingsView } from "./SettingsView";
 import { BulkCreateSheet, ClearDataSheet, GroupSheet, ProxySheet, SyncSheet } from "./Sheets";
 import { BulkWarmupSheet } from "./Warmup";
@@ -167,6 +168,7 @@ function Page() {
   if (model.settingsInFront) return <SettingsView />;
   if (model.inProxies) return <ProxiesPage />;
   if (model.inPhones) return <PhonesArea />;
+  if (model.inCloud) return <CloudArea />;
   if (model.inAutomations) return <FlowsArea />;
   const profile = model.selected, fields = model.fields;
   if (profile && fields) return <ProfileEditor key={profile.id} profile={profile} fields={fields} />;
@@ -196,6 +198,18 @@ function SheetRouter() {
       return <AddProxiesSheet key={key} />;
     case "newPhone":
       return <NewPhoneSheet key={key} />;
+    case "newCloudBrowser":
+      return <NewCloudBrowserSheet key={key} login={sheet.login} />;
+    case "newCloudRun":
+      return <NewCloudRunSheet key={key} />;
+    case "cloudLogin":
+      return <CloudLoginSheet key={key} name={sheet.name} />;
+    case "cloudRename":
+      return <CloudRenameSheet key={key} id={sheet.id} />;
+    case "cloudShare":
+      return <CloudShareSheet key={key} id={sheet.id} video={sheet.video} />;
+    case "cloudCookies":
+      return <CloudCookiesSheet key={key} id={sheet.id} />;
     case "check":
       return <CheckSheet key={key} profile={model.profiles.find((p) => p.id === sheet.id)} />;
     case "proxyLink":
@@ -312,7 +326,8 @@ export function Sidebar() {
           <Heading title="Network" />
           {row({ kind: "proxies" }, "Proxies", "network")}
 
-          <Heading title="Mobile" />
+          <Heading title="Cloud" />
+          {row({ kind: "cloud" }, "Cloud Browsers", "cloud")}
           {row({ kind: "phones" }, "Phones", "iphone")}
         </div>
       </div>

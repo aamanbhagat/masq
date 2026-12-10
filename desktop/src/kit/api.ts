@@ -10,6 +10,7 @@ import {
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
   type NewPhone, type Phone, type PhoneCountry, type PhoneDetails,
 } from "./models.ts";
+import type { CloudList, CloudLogin, CloudObject, CloudRun, CloudSession, LiveMessage, NewCloudBrowser, NewCloudRun } from "./cloud.ts";
 import { decodeScrapeDetected, type ScrapeDetected, type ScrapePicked, type ScrapePreview, type ScraperSpec } from "./scraper.ts";
 
 /** A plain copy for the wire: no proxies, no undefined keys. */
@@ -281,6 +282,81 @@ export class API {
   syncAlign(): Promise<{ id: string; error: string }[]> {
     return this.failures("sync_align", {});
   }
+  // Cloud browsers (Clearcote)
+  cloudList(): Promise<CloudList> {
+    return this.get("cloud_list");
+  }
+  cloudGet(id: string): Promise<CloudSession> {
+    return this.get("cloud_get", { id });
+  }
+  cloudCreate(browser: NewCloudBrowser): Promise<CloudSession[]> {
+    return this.get("cloud_create", { browser: wire(browser) });
+  }
+  cloudStop(id: string): Promise<void> {
+    return this.run("cloud_stop", { id });
+  }
+  cloudLabel(id: string, name: string): Promise<CloudSession> {
+    return this.get("cloud_label", { id, name });
+  }
+  /** Connects again to a browser started with Keep running. */
+  cloudAttach(id: string): Promise<void> {
+    return this.run("cloud_attach", { id });
+  }
+  /** Opens the live screen: its pictures come as `cloud-frame` events of this generation. */
+  cloudLiveStart(id: string, control: boolean): Promise<{ generation: number; interactive: boolean }> {
+    return this.get("cloud_live_start", { id, control });
+  }
+  cloudLiveSend(id: string, messages: LiveMessage[]): Promise<void> {
+    return this.run("cloud_live_send", { id, messages });
+  }
+  cloudLiveStop(id: string): Promise<void> {
+    return this.run("cloud_live_stop", { id });
+  }
+  cloudTabs(id: string): Promise<{ id: string; title: string; url: string }[]> {
+    return this.get("cloud_tabs", { id });
+  }
+  cloudTab(id: string, op: "new" | "show" | "close", tab = "", url = ""): Promise<void> {
+    return this.run("cloud_tab", { id, op, tab, url });
+  }
+  cloudShare(id: string, opts: { control?: boolean; minutes: number; recording?: boolean }): Promise<{ url?: string; expiresAt?: string }> {
+    return this.get("cloud_share", { id, control: opts.control ?? false, minutes: opts.minutes, recording: opts.recording ?? false });
+  }
+  cloudEvents(id: string): Promise<CloudObject[]> {
+    return this.get("cloud_events", { id });
+  }
+  /** Saves the browser's video to `path`; answers its size in bytes. */
+  cloudSaveRecording(id: string, path: string): Promise<number> {
+    return this.get("cloud_save_recording", { id, path });
+  }
+  cloudLogins(): Promise<CloudLogin[]> {
+    return this.get("cloud_profiles");
+  }
+  cloudLoginDelete(name: string): Promise<void> {
+    return this.run("cloud_profile_delete", { name });
+  }
+  /** Copies cookies into a cloud login from a Masq profile or a cookie file, narrowed to `sites` when given. */
+  cloudImportCookies(name: string, from: { profile_id?: string; file?: string }, sites: string[], replace: boolean): Promise<CloudObject> {
+    return this.get("cloud_import_cookies", { name, profile_id: from.profile_id ?? null, file: from.file ?? null, sites, replace });
+  }
+  cloudCookiesToProfile(id: string, profileId: string): Promise<CloudObject> {
+    return this.get("cloud_cookies_to_profile", { id, profile_id: profileId });
+  }
+  cloudRuns(): Promise<CloudRun[]> {
+    return this.get("cloud_runs");
+  }
+  cloudRunCreate(run: NewCloudRun): Promise<CloudRun> {
+    return this.get("cloud_run_create", { run: wire(run) });
+  }
+  cloudRunGet(id: string): Promise<CloudRun> {
+    return this.get("cloud_run_get", { id });
+  }
+  cloudRunCancel(id: string): Promise<void> {
+    return this.run("cloud_run_cancel", { id });
+  }
+  cloudHandoffDone(id: string): Promise<void> {
+    return this.run("cloud_handoff_done", { id });
+  }
+
   // Phones (Mobilerun)
   listPhones(): Promise<Phone[]> {
     return this.get("list_phones");

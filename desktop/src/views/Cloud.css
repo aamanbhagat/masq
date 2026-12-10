@@ -1,0 +1,563 @@
+/* Cloud browsers: the lists' own columns (the table itself is ProfileList.css's, the glyph and lines Phones.css's look,
+   restated here so this page needs only its own file), a browser's page (its live screen on the left, the summary on
+   the right, whose blocks are ProfileEditor.css's) and the sheets' groups. */
+
+.cl-balance {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text2);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--hover);
+}
+.cl-balance-low {
+  color: var(--bad);
+  background: var(--bad-soft, var(--hover));
+}
+.cl-tabs {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 24px 14px;
+}
+.cl-notice {
+  margin: 0 24px 12px;
+}
+
+.cl-header > div,
+.cl-row > div {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.cl-row {
+  cursor: default;
+}
+.cl-header > .cl-tickcell,
+.cl-row > .cl-tickcell {
+  width: 46px;
+  justify-content: center;
+}
+.cl-col-name,
+.cl-col-task {
+  flex: 1 1 0 !important;
+  gap: 12px;
+  padding-right: 12px;
+  overflow: hidden;
+}
+.cl-col-task {
+  padding-left: 18px;
+}
+.cl-col-state {
+  width: 130px;
+}
+.cl-col-num {
+  width: 92px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text2);
+}
+.cl-col-when {
+  width: 120px;
+  font-size: 12px;
+  color: var(--text2);
+}
+.cl-col-sites {
+  width: 220px;
+  padding-right: 12px;
+  font-size: 12px;
+  color: var(--text2);
+}
+.cl-col-actions {
+  width: 170px;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-right: 14px;
+}
+.ph-glyph.cl-glyph,
+.cl-glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.cl-row .ph-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.cl-row .ph-name {
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cl-row .ph-sub {
+  font-size: 11.5px;
+  color: var(--text2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cl-row .ph-busy {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  color: var(--text2);
+}
+.cl-ellipsis {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ph-cost.cl-cost,
+.cl-cost {
+  margin: 14px 24px 24px;
+  font-size: var(--font-callout);
+  color: var(--text2);
+  max-width: 680px;
+}
+.cl-muted {
+  font-size: 12px;
+  color: var(--text3);
+}
+.cl-hint {
+  font-size: 12px;
+  color: var(--text2);
+}
+
+/* A browser's page and a run's. */
+.cl-page {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  gap: 24px;
+  padding: 8px 24px 24px;
+}
+.cl-screen-col,
+.cl-run-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.cl-run-main {
+  overflow: auto;
+}
+.cl-summary {
+  flex: none;
+  width: 290px;
+  overflow: auto;
+  padding-top: 4px;
+}
+.cl-summary .ph-cost {
+  font-size: 12px;
+  color: var(--text2);
+  margin: 0;
+}
+.cl-summary .ph-fact-value {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cl-summary .ph-id {
+  font-size: 12px;
+  color: var(--text2);
+}
+.cl-block-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.cl-block-buttons {
+  display: flex;
+  gap: 6px;
+  padding-top: 4px;
+}
+.cl-refresh {
+  position: relative;
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  background: none;
+  color: var(--text3);
+  border-radius: 4px;
+}
+.cl-refresh::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.cl-refresh:hover:enabled {
+  color: var(--text);
+}
+.cl-traffic {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.cl-traffic-site {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cl-traffic-bar {
+  flex: none;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--accent);
+  opacity: 0.55;
+}
+.cl-traffic-num {
+  flex: none;
+  width: 62px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text2);
+}
+.cl-event {
+  display: flex;
+  gap: 8px;
+  font-size: 12px;
+}
+.cl-event-what {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cl-event-when {
+  flex: none;
+  color: var(--text3);
+}
+.cl-ended,
+.cl-working {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border-radius: 12px;
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text2);
+  font-size: var(--font-callout);
+  min-height: 240px;
+}
+.cl-ended-why {
+  font-size: 12px;
+  color: var(--text3);
+}
+
+/* The live screen: its bar (back, forward, reload, the address, control), the tabs, and the picture, fitted. */
+.cl-live {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cl-livebar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cl-navbtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text2);
+}
+.cl-navbtn:hover:enabled {
+  background: var(--hover);
+  color: var(--text);
+}
+.cl-navbtn:disabled {
+  opacity: 0.4;
+}
+.cl-address {
+  flex: 1 1 auto;
+  min-width: 120px;
+}
+.cl-tabstrip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cl-tab {
+  flex: none;
+  display: flex;
+  align-items: center;
+  max-width: 200px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--hover);
+  color: var(--text2);
+}
+.cl-tab-on {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.cl-tab-name {
+  min-width: 0;
+  padding: 0 4px 0 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cl-tab-close,
+.cl-tab-new {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 3px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+}
+.cl-tab-new {
+  width: 26px;
+  height: 26px;
+  color: var(--text2);
+}
+.cl-tab-close:hover:enabled,
+.cl-tab-new:hover:enabled {
+  background: var(--hover);
+  color: var(--text);
+}
+.cl-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 240px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.cl-stage-control {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.cl-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  outline: none;
+  cursor: default;
+}
+.cl-stage-control .cl-canvas {
+  cursor: pointer;
+}
+.cl-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--text2);
+  font-size: var(--font-callout);
+  text-align: center;
+  padding: 24px;
+}
+.cl-livehint {
+  min-height: 16px;
+  font-size: 12px;
+  color: var(--text2);
+}
+
+/* A run's page. */
+.cl-run-title {
+  max-width: 520px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cl-handoff {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 560px;
+}
+.cl-run-main > .cl-live {
+  flex: 1 0 auto;
+  min-height: 520px;
+}
+.cl-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cl-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.cl-answer-text {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--sunken);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.cl-answer-rows {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: var(--sunken);
+  user-select: text;
+}
+.cl-answer-row {
+  display: flex;
+  gap: 14px;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+.cl-answer-row + .cl-answer-row {
+  border-top: 1px solid var(--line);
+}
+.cl-answer-key {
+  flex: none;
+  width: 160px;
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+.cl-answer-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cl-answer-table-wrap {
+  overflow: auto;
+  max-height: 420px;
+  border-radius: 10px;
+  background: var(--sunken);
+}
+.cl-answer-table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+  user-select: text;
+}
+.cl-answer-table th,
+.cl-answer-table td {
+  padding: 6px 12px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+.cl-answer-table th {
+  position: sticky;
+  top: 0;
+  background: var(--sunken);
+  font-weight: 600;
+  color: var(--text2);
+}
+.cl-steps {
+  margin: 0;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.cl-steps li span {
+  display: block;
+}
+.cl-step-url {
+  font-size: 11.5px;
+  color: var(--text3);
+  overflow-wrap: anywhere;
+}
+
+/* Sheets. */
+.cl-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+.cl-group + .cl-group {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.cl-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text2);
+}
+.cl-fieldrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cl-remove {
+  position: relative;
+  display: inline-flex;
+  border: 0;
+  padding: 2px;
+  background: none;
+  color: var(--text3);
+}
+.cl-remove::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+.cl-remove:hover:enabled {
+  color: var(--bad);
+}
+.cl-sheet-cost {
+  font-size: 12px;
+  color: var(--text2);
+}
+.cl-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cl-link > .m-input {
+  flex: 1 1 auto;
+}

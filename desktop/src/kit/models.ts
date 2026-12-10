@@ -299,6 +299,8 @@ export interface AppSettings {
   global_vars: Record<string, string>;
   /** The person's own Mobilerun API key (`dr_sk_…`), for cloud phones. Empty: no phones. */
   mobilerun_key: string;
+  /** The person's own Clearcote API key (`cc_live_…`), for cloud browsers. Not a license key. Empty: none. */
+  clearcote_api_key: string;
 }
 
 /** One license key's check. `valid` is null when it couldn't be checked; `used` and `limit` are a Clearcote key's seats. */

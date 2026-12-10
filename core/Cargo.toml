@@ -1,6 +1,6 @@
 [package]
 name = "masq"
-version = "0.4.10"
+version = "0.4.11"
 edition = "2021"
 
 [lib]
@@ -32,6 +32,9 @@ tar = "0.4"
 flate2 = "1"
 # Mobilerun's cloud phone API (HTTPS). rustls with the system's own certificates: no OpenSSL to ship on Linux.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+# Clearcote's cloud browsers: the connection that keeps one running (CDP) and its live screen are WebSockets.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 # The key that locks saved logins lives in the system's keychain where there is one Masq can use without extra
 # system libraries (macOS Keychain, Windows Credential Manager); on Linux it is a file only this account can read.
@@ -39,5 +42,6 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
 
 [dev-dependencies]
+axum = { version = "0.8", features = ["ws"] }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

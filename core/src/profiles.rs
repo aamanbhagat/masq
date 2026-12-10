@@ -497,6 +497,8 @@ pub struct Settings {
     pub global_vars: std::collections::BTreeMap<String, String>,
     /// The person's own Mobilerun API key (`dr_sk_…`), for cloud phones. Empty: no phones.
     pub mobilerun_key: String,
+    /// The person's own Clearcote API key (`cc_live_…`), for cloud browsers. Not a license key. Empty: none.
+    pub clearcote_api_key: String,
 }
 
 impl Default for Settings {
@@ -513,6 +515,7 @@ impl Default for Settings {
             api_token: new_token(),
             global_vars: Default::default(),
             mobilerun_key: String::new(),
+            clearcote_api_key: String::new(),
         }
     }
 }
