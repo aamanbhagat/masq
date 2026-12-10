@@ -193,6 +193,12 @@ export interface MenuPopupProps {
 const SUB_GRACE = 250;
 
 /** A menu's list of items, open over the page. */
+/** The part of an item's name that typing matches: without what it starts with that no one types (a country's flag,
+ * an emoji, a symbol), lower case. */
+export function typedName(label: string): string {
+  return label.replace(/^[^\p{L}\p{N}]+/u, "").toLowerCase();
+}
+
 export function MenuPopup({ items, anchor, onClose, returnFocus, listbox, keyboard, minWidth, onBack, opener, onPointerIn }: MenuPopupProps) {
   const all = useMemo(() => lines(items), [items]);
   const usable = (i: number) => {
@@ -355,7 +361,7 @@ export function MenuPopup({ items, anchor, onClose, returnFocus, listbox, keyboa
       for (let k = 1; k <= all.length; k++) {
         const i = (start + k + all.length) % all.length;
         const l = all[i];
-        if (usable(i) && l.kind === "item" && l.item.label.toLowerCase().startsWith(t)) {
+        if (usable(i) && l.kind === "item" && typedName(l.item.label).startsWith(t)) {
           setActive(i);
           break;
         }

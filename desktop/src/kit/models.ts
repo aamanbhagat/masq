@@ -542,6 +542,31 @@ export interface WarmupGoal {
   needs: number;
 }
 
+/** The social sites warm-up can visit (runner/social.py), each signed in to by the person in the profile. */
+export const SOCIAL_SITES: { key: string; name: string }[] = [
+  { key: "facebook", name: "Facebook" },
+  { key: "instagram", name: "Instagram" },
+  { key: "x", name: "X" },
+  { key: "tiktok", name: "TikTok" },
+  { key: "youtube", name: "YouTube" },
+  { key: "linkedin", name: "LinkedIn" },
+  { key: "reddit", name: "Reddit" },
+  { key: "pinterest", name: "Pinterest" },
+  { key: "threads", name: "Threads" },
+];
+
+export function socialName(key: string): string {
+  return SOCIAL_SITES.find((s) => s.key === key)?.name ?? key;
+}
+
+/** How warm-up's visits to one social account have gone. `state`: how the latest found it. */
+export interface WarmupSocial {
+  visits: number;
+  minutes: number;
+  last?: string | null;
+  state: "ok" | "signed_out" | "check" | string;
+}
+
 /** What the sessions have built so far. */
 export interface WarmupReport {
   days: string[];
@@ -560,6 +585,8 @@ export interface WarmupReport {
   goals: WarmupGoal[];
   /** Said when the proxy's IP, not the warm-up, is what is failing. */
   warning?: string | null;
+  /** Each social account it visits, by site. Missing in a warm-up from before social accounts. */
+  socials?: Record<string, WarmupSocial>;
 }
 
 export interface Warmup {
@@ -576,6 +603,8 @@ export interface Warmup {
   /** Carries on after the build with a few short sessions a week. */
   upkeep: boolean;
   homes: WarmupHome[];
+  /** The social accounts it visits (SOCIAL_SITES keys). Missing in a warm-up from before social accounts. */
+  socials?: string[];
   report: WarmupReport;
   log: WarmupLogEntry[];
   reason?: string | null;
@@ -899,6 +928,8 @@ export interface RunRequest {
   profile_ids: string[];
   /** Mobilerun phones to run it on too (their Mobilerun ids). */
   phone_ids: string[];
+  /** Clearcote cloud browsers to run it on too (their Clearcote ids), each running already. */
+  cloud_ids: string[];
   concurrency: number;
   from_step?: string;
   mode?: string;
@@ -906,8 +937,8 @@ export interface RunRequest {
 }
 
 /** Swift `RunRequest(flow:profileIds:concurrency:fromStep:stepMode:keepOpen:)`. */
-export function runRequest(flow: Flow, profileIds: string[], concurrency: number, fromStep: string | undefined, stepMode: boolean, keepOpen: boolean, phoneIds: string[] = []): RunRequest {
-  const r: RunRequest = { flow, profile_ids: profileIds, phone_ids: phoneIds, concurrency, keep_open: keepOpen };
+export function runRequest(flow: Flow, profileIds: string[], concurrency: number, fromStep: string | undefined, stepMode: boolean, keepOpen: boolean, phoneIds: string[] = [], cloudIds: string[] = []): RunRequest {
+  const r: RunRequest = { flow, profile_ids: profileIds, phone_ids: phoneIds, cloud_ids: cloudIds, concurrency, keep_open: keepOpen };
   if (fromStep !== undefined) r.from_step = fromStep;
   if (stepMode) r.mode = "step";
   return r;

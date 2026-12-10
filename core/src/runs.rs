@@ -1,6 +1,6 @@
 //! Running flows: in one profile or many at once, by hand, on a schedule or from the API.
 //!
-//! A run has one item per profile. Each item claims its profile, attaches to the open browser (in a
+//! A run has one item per profile (or phone, or cloud browser). Each item claims its profile, attaches to the open browser (in a
 //! new tab) or opens it, hands the flow to the runner and follows the events it streams back. A
 //! limit keeps only so many going at once; a profile whose license key or seat isn't free waits.
 use crate::automation::{self, ItemStatus, ProfileData, Rule, Run, RunItem, Schedule};
@@ -35,6 +35,9 @@ pub struct RunRequest {
     /// Mobilerun phones to run the flow on, by their Mobilerun id.
     #[serde(default)]
     pub phone_ids: Vec<String>,
+    /// Clearcote cloud browsers to run the flow on, by their Clearcote id. Each must be running already.
+    #[serde(default)]
+    pub cloud_ids: Vec<String>,
     /// Values for this run, for every profile.
     #[serde(default)]
     pub vars: Map<String, Value>,
@@ -240,8 +243,14 @@ impl Core {
                 phone_ids.push(id.clone());
             }
         }
-        if ids.is_empty() && phone_ids.is_empty() {
-            bail!("Choose at least one profile or phone to run the flow in.");
+        let mut cloud_ids: Vec<String> = Vec::new();
+        for id in &req.cloud_ids {
+            if !cloud_ids.contains(id) {
+                cloud_ids.push(id.clone());
+            }
+        }
+        if ids.is_empty() && phone_ids.is_empty() && cloud_ids.is_empty() {
+            bail!("Choose at least one profile, phone or cloud browser to run the flow in.");
         }
         let profiles = ids.iter().map(|id| self.get(id)).collect::<Result<Vec<_>>>()?;
         // A phone stands in the run as "phone:<its Mobilerun id>", where a profile's id would.
@@ -252,6 +261,19 @@ impl Core {
                 let p = have.iter().find(|p| &p.id == id).ok_or_else(|| anyhow!("One of the phones isn't on your Mobilerun account any more."))?;
                 items.push(RunItem::new(&format!("phone:{id}"), if p.name.trim().is_empty() { "Unnamed phone" } else { &p.name }));
                 ids.push(format!("phone:{id}"));
+            }
+        }
+        // A cloud browser stands in it as "cloud:<its Clearcote id>".
+        if !cloud_ids.is_empty() {
+            let have = self.cloud_list().await?;
+            let sessions = have["sessions"].as_array().cloned().unwrap_or_default();
+            for id in &cloud_ids {
+                let s = sessions.iter().find(|s| s["id"].as_str() == Some(id.as_str()))
+                    .ok_or_else(|| anyhow!("One of the cloud browsers has ended. Start a new one, then run the flow."))?;
+                let name = s["note"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(String::from)
+                    .unwrap_or_else(|| format!("Cloud browser {}", id.chars().take(8).collect::<String>()));
+                items.push(RunItem::new(&format!("cloud:{id}"), &name));
+                ids.push(format!("cloud:{id}"));
             }
         }
         let flow_id = flow["id"].as_str().unwrap_or("").to_string();
@@ -346,6 +368,9 @@ impl Core {
     async fn run_item(self: &Arc<Self>, run_id: &str, pid: &str, place: (usize, usize), sh: &Shared) {
         if runner::is_phone(pid) {
             return self.run_phone_item(run_id, pid, place, sh).await;
+        }
+        if runner::is_cloud(pid) {
+            return self.run_cloud_item(run_id, pid, place, sh).await;
         }
         let stopped = item_stopped;
         if self.stop_asked(run_id) {
@@ -460,7 +485,17 @@ impl Core {
             Err(e) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
         };
         let keep = sh.req.keep_open || sh.flow["settings"]["keep_open"] == true;
-        let result = self.run_on_phone(run_id, pid, &phone, place, sh).await;
+        let result = match (self.settings(), self.mobilerun_key()) {
+            (Ok(settings), Ok(key)) => {
+                let state_dir = self.paths.state.join("phones").join(&phone.id);
+                let config = json!({
+                    "phone": { "id": phone.id, "name": phone.name, "platform": phone.platform },
+                    "key": key, "base": crate::phones::api_base(), "state_dir": state_dir,
+                });
+                self.run_remote(run_id, pid, place, sh, ("phone", "phone's", "Saved logins belong to profiles: a phone has none."), &settings, config, state_dir).await
+            }
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        };
         let _ = self.sup.stop(pid).await; // the runner ends with the run: there is no window to keep
         if started && !keep {
             // Started for this run only: it mustn't go on using minutes.
@@ -507,22 +542,69 @@ impl Core {
         }
     }
 
-    /// The flow on a ready phone, in a runner of its own. Some(result); None: stopped before or while it ran.
-    async fn run_on_phone(&self, run_id: &str, pid: &str, phone: &crate::phones::Phone, place: (usize, usize), sh: &Shared) -> Result<Option<Value>> {
-        let settings = self.settings()?;
-        let state_dir = self.paths.state.join("phones").join(&phone.id);
-        let config = json!({
-            "phone": { "id": phone.id, "name": phone.name, "platform": phone.platform },
-            "key": self.mobilerun_key()?, "base": crate::phones::api_base(), "state_dir": state_dir,
+    /// A cloud browser's part of a run: Masq's connection to it made sure of (one with Keep running is picked up
+    /// again), a runner of its own that drives it through the core (`cloud_relay`), and afterwards the runner ended.
+    /// The browser goes on running, as it was before the run, unless the flow's Close the browser step ends it.
+    async fn run_cloud_item(self: &Arc<Self>, run_id: &str, pid: &str, place: (usize, usize), sh: &Shared) {
+        if self.stop_asked(run_id) {
+            return self.item(run_id, pid, item_stopped);
+        }
+        let _claim = match self.claim(pid, Role::Flow) {
+            Ok(c) => c,
+            Err(e) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+        };
+        self.item(run_id, pid, |i| {
+            i.status = ItemStatus::Starting;
+            i.started_at = Some(Utc::now());
+            i.note = Some("Connecting to the cloud browser".into());
         });
-        self.sup.start_phone(pid, &settings, config, state_dir).await.map_err(|e| anyhow!("Couldn't start the phone's runner: {e:#}"))?;
+        let id = pid.trim_start_matches("cloud:");
+        let ready = async {
+            self.cloud_ready(id).await?;
+            let relay = self.cloud_relay(id).await?;
+            Ok::<_, anyhow::Error>((relay, self.settings()?))
+        };
+        let (relay, settings) = match ready.await {
+            Ok(r) => r,
+            Err(_) if self.stop_asked(run_id) => return self.item(run_id, pid, item_stopped),
+            Err(e) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+        };
+        let name = self.active.lock().unwrap().get(run_id).and_then(|r| r.items.iter().find(|i| i.profile_id == pid).map(|i| i.profile_name.clone()));
+        let state_dir = self.paths.state.join("cloud").join(id);
+        let config = json!({ "endpoint": relay.url, "id": pid, "name": name, "state_dir": state_dir });
+        let what = ("cloud", "cloud browser's", "Saved logins belong to profiles: a cloud browser has none.");
+        let result = self.run_remote(run_id, pid, place, sh, what, &settings, config, state_dir).await;
+        let _ = self.sup.stop(pid).await;
+        drop(relay);
+        let close = matches!(&result, Ok(Some(r)) if r["close"] == true);
+        match result {
+            Ok(Some(result)) => self.item(run_id, pid, |i| i.finish(&result)),
+            Ok(None) => self.item(run_id, pid, item_stopped),
+            Err(e) => self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+        }
+        if close {
+            if let Err(e) = self.cloud_stop(id).await {
+                self.item(run_id, pid, |i| i.note = Some(format!("The flow asked to close the cloud browser, and it couldn't be stopped: {e:#}")));
+            }
+            (self.notify)("cloud-changed", json!({ "id": id }));
+        }
+    }
+
+    /// The flow in a runner of its own on a phone or a cloud browser, once that is ready. `what`: the runner's mode,
+    /// what to call it in a message ("phone's"), and why the flow has no saved logins. Some(result); None: stopped
+    /// before or while it ran.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_remote(&self, run_id: &str, pid: &str, place: (usize, usize), sh: &Shared, what: (&str, &str, &str),
+                        settings: &crate::profiles::Settings, config: Value, state_dir: std::path::PathBuf) -> Result<Option<Value>> {
+        let (mode, whose, no_logins) = what;
+        self.sup.start_remote(pid, mode, settings, config, state_dir).await.map_err(|e| anyhow!("Couldn't start the {whose} runner: {e:#}"))?;
         let flow_id = sh.flow["id"].as_str().unwrap_or("");
         let data = sh.data.get(pid);
         let msg = json!({
             "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
             "vars": automation::run_vars(data, &sh.req.vars, sh.req.rows.get(pid)),
             "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
-            "logins": {}, "logins_error": "Saved logins belong to profiles: a phone has none.",
+            "logins": {}, "logins_error": no_logins,
             "from_step": sh.req.from_step, "mode": sh.req.mode,
             "share": { "index": place.0, "of": place.1 },
         });
@@ -541,7 +623,7 @@ impl Core {
                 Ok(Some(result))
             }
             Err(_) if self.stop_asked(run_id) => Ok(None),
-            Err(e) => Err(anyhow!("The phone's runner ended before the flow finished ({e:#}).")),
+            Err(e) => Err(anyhow!("The {whose} runner ended before the flow finished ({e:#}).")),
         }
     }
 

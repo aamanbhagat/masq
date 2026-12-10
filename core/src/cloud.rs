@@ -9,6 +9,8 @@
 //! - a browser started here is "held": the core stays connected to it over CDP (as a script would), which is what
 //!   keeps it running. It ends when it is stopped, when its time or the balance runs out, or when Masq closes (but for
 //!   one started with Keep running, which Masq can pick up again).
+//! - a flow runs on a held browser through that same connection: a cloud browser takes one connection at a time, so
+//!   the core opens a local door (`cloud_relay`) that the flow's runner connects to, and passes its CDP messages on.
 use crate::core::Core;
 use crate::proxies;
 use anyhow::{anyhow, bail, Context, Result};
@@ -16,7 +18,7 @@ use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -190,7 +192,9 @@ pub fn browser_body(new: &NewBrowser, proxy: Option<Value>, nth: u32) -> Result<
         }
         b.insert("maxGb".into(), json!(gb));
     }
-    // Masq shows it; with no window on the server's screen, headless is what Clearcote runs anyway.
+    // Masq's flows move the mouse and type like a person themselves (runner/hands.py). Clearcote's own humanizing
+    // would add a second, slower layer on top (about a second more per click) and change the movements Masq made.
+    b.insert("humanize".into(), json!(false));
     Ok(Value::Object(b))
 }
 
@@ -781,11 +785,21 @@ pub(crate) fn check_key(key: &str) -> Result<String> {
 
 // ── held browsers and the live screen ──────────────────────────────────────────────────────────────
 
-type Call = (String, Value, oneshot::Sender<Result<Value>>);
+/// What a held browser's connection is asked to do.
+enum Ask {
+    /// One CDP request of the core's own.
+    Call(String, Value, oneshot::Sender<Result<Value>>),
+    /// A flow's runner came in through relay `n`: the browser's events, and the answers to what it sends, go to it.
+    Join(u64, mpsc::UnboundedSender<String>),
+    /// A CDP message from relay `n`'s runner, passed on.
+    Up(u64, Value),
+    /// Relay `n`'s runner left.
+    Leave(u64),
+}
 
 /// A browser Masq started and stays connected to.
 struct Held {
-    calls: mpsc::UnboundedSender<Call>,
+    calls: mpsc::UnboundedSender<Ask>,
     keep_alive: bool,
     connected: bool,
     task: tokio::task::JoinHandle<()>,
@@ -796,6 +810,27 @@ struct Live {
     out: mpsc::UnboundedSender<Message>,
     generation: u64,
     task: tokio::task::JoinHandle<()>,
+}
+
+/// A flow's way into a held browser (`Core::cloud_relay`): its runner connects to `url`. Dropped, it closes.
+pub(crate) struct Relay {
+    pub url: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Tells the hold its relay's runner has gone, however the relay ended (closed, failed or aborted).
+struct Leave(mpsc::UnboundedSender<Ask>, u64);
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        let _ = self.0.send(Ask::Leave(self.1));
+    }
 }
 
 #[derive(Default)]
@@ -894,7 +929,7 @@ impl Core {
 
     /// Connects to a browser and keeps it awake for as long as Masq is open.
     fn cloud_hold(self: &std::sync::Arc<Self>, id: &str, connect: String, keep_alive: bool, key: String) {
-        let (calls, mut incoming) = mpsc::unbounded_channel::<Call>();
+        let (calls, mut incoming) = mpsc::unbounded_channel::<Ask>();
         let core = std::sync::Arc::downgrade(self);
         let sid = id.to_string();
         // Locked until it is registered: the task looks itself up once it is connected.
@@ -925,6 +960,11 @@ impl Core {
             let (mut tx, mut rx) = ws.split();
             let mut waiting: HashMap<u64, oneshot::Sender<Result<Value>>> = HashMap::new();
             let mut n: u64 = 0;
+            // A flow's runner driving it through a relay: which relay, where its messages go, the ids its requests
+            // had (by the ids they went up with), and the page sessions it attached to.
+            let mut runner: Option<(u64, mpsc::UnboundedSender<String>)> = None;
+            let mut routed: HashMap<u64, Value> = HashMap::new();
+            let mut sessions: HashSet<String> = HashSet::new();
             let mut awake = tokio::time::interval(KEEP_AWAKE);
             awake.tick().await;
             loop {
@@ -933,22 +973,74 @@ impl Core {
                         n += 1;
                         if tx.send(Message::text(json!({ "id": n, "method": "Browser.getVersion" }).to_string())).await.is_err() { break }
                     }
-                    call = incoming.recv() => {
-                        let Some((method, params, reply)) = call else { break };
-                        n += 1;
-                        let msg = json!({ "id": n, "method": method, "params": params }).to_string();
-                        if tx.send(Message::text(msg)).await.is_err() {
-                            let _ = reply.send(Err(anyhow!("The connection to the cloud browser closed")));
-                            break;
+                    ask = incoming.recv() => match ask {
+                        None => break,
+                        Some(Ask::Call(method, params, reply)) => {
+                            n += 1;
+                            let msg = json!({ "id": n, "method": method, "params": params }).to_string();
+                            if tx.send(Message::text(msg)).await.is_err() {
+                                let _ = reply.send(Err(anyhow!("The connection to the cloud browser closed")));
+                                break;
+                            }
+                            waiting.insert(n, reply);
                         }
-                        waiting.insert(n, reply);
-                    }
+                        Some(Ask::Join(r, to)) => {
+                            runner = Some((r, to));
+                            routed.clear();
+                            sessions.clear();
+                        }
+                        Some(Ask::Up(r, mut v)) => {
+                            let Some((_, to)) = runner.as_ref().filter(|(at, _)| *at == r) else { continue };
+                            // Ending the browser is the core's to do (a Close the browser step asks it): to the
+                            // runner it is done, and the browser goes on.
+                            if v["method"] == "Browser.close" {
+                                let _ = to.send(json!({ "id": v["id"], "result": {} }).to_string());
+                                continue;
+                            }
+                            n += 1;
+                            routed.insert(n, v["id"].take());
+                            v["id"] = json!(n);
+                            if tx.send(Message::text(v.to_string())).await.is_err() { break }
+                        }
+                        Some(Ask::Leave(r)) => {
+                            if runner.as_ref().map(|(at, _)| *at) != Some(r) { continue }
+                            runner = None;
+                            routed.clear();
+                            // What it set up on this connection outlives it: tabs opened from now on would wait for
+                            // it to let them start, and its pages would go on sending it their events.
+                            let mut undo = vec![
+                                json!({ "method": "Target.setAutoAttach", "params": { "autoAttach": false, "waitForDebuggerOnStart": false, "flatten": true } }),
+                                json!({ "method": "Target.setDiscoverTargets", "params": { "discover": false } }),
+                            ];
+                            undo.extend(sessions.drain().map(|sid| json!({ "method": "Target.detachFromTarget", "params": { "sessionId": sid } })));
+                            for mut m in undo {
+                                n += 1;
+                                m["id"] = json!(n);
+                                let _ = tx.send(Message::text(m.to_string())).await;
+                            }
+                        }
+                    },
                     msg = rx.next() => match msg {
                         Some(Ok(Message::Text(t))) => {
                             let v: Value = serde_json::from_str(t.as_str()).unwrap_or(Value::Null);
-                            if let Some(reply) = v["id"].as_u64().and_then(|i| waiting.remove(&i)) {
-                                let _ = reply.send(if v["error"].is_null() { Ok(v["result"].clone()) }
-                                                   else { Err(anyhow!("The browser said: {}", v["error"]["message"].as_str().unwrap_or("no"))) });
+                            if let Some(i) = v["id"].as_u64() {
+                                if let Some(reply) = waiting.remove(&i) {
+                                    let _ = reply.send(if v["error"].is_null() { Ok(v["result"].clone()) }
+                                                       else { Err(anyhow!("The browser said: {}", v["error"]["message"].as_str().unwrap_or("no"))) });
+                                } else if let (Some(theirs), Some((_, to))) = (routed.remove(&i), runner.as_ref()) {
+                                    let mut v = v;
+                                    v["id"] = theirs;
+                                    let _ = to.send(v.to_string());
+                                }
+                            } else if let Some((_, to)) = runner.as_ref() {
+                                // An event: the core asks for none, so every one is the runner's.
+                                let sid = || v["params"]["sessionId"].as_str().map(String::from);
+                                match v["method"].as_str() {
+                                    Some("Target.attachedToTarget") => sessions.extend(sid()),
+                                    Some("Target.detachedFromTarget") => { if let Some(id) = sid() { sessions.remove(&id); } }
+                                    _ => {}
+                                }
+                                let _ = to.send(t.as_str().to_string());
                             }
                         }
                         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
@@ -984,10 +1076,96 @@ impl Core {
         {
             let held = self.cloud.held.lock().unwrap();
             let h = held.get(id).filter(|h| h.connected).ok_or_else(|| anyhow!("Masq isn't connected to this browser (it was started elsewhere, or is still starting)"))?;
-            h.calls.send((method.to_string(), params, reply)).map_err(|_| anyhow!("The cloud browser ended"))?;
+            h.calls.send(Ask::Call(method.to_string(), params, reply)).map_err(|_| anyhow!("The cloud browser ended"))?;
         }
         tokio::time::timeout(CDP_PATIENCE, answer).await.map_err(|_| anyhow!("The cloud browser didn't answer in time"))?
             .map_err(|_| anyhow!("The cloud browser ended"))?
+    }
+
+    /// Waits until Masq holds a browser and is connected to it, for a flow to run on: one started with Keep running
+    /// that Masq isn't connected to (Masq was closed since) is picked up again.
+    pub(crate) async fn cloud_ready(self: &std::sync::Arc<Self>, id: &str) -> Result<()> {
+        path_id(id)?;
+        if !self.cloud.held.lock().unwrap().contains_key(id) {
+            self.cloud_attach(id).await.map_err(|e| {
+                anyhow!("Masq can't connect to this cloud browser: {e:#}. Flows run on cloud browsers started from Masq, or started anywhere with Keep running.")
+            })?;
+        }
+        let until = tokio::time::Instant::now() + CONNECT_PATIENCE + Duration::from_secs(5);
+        loop {
+            match self.cloud.held.lock().unwrap().get(id).map(|h| h.connected) {
+                Some(true) => return Ok(()),
+                Some(false) => {}
+                None => bail!("The cloud browser ended before the flow could start"),
+            }
+            if tokio::time::Instant::now() > until {
+                bail!("The cloud browser didn't answer in time");
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+
+    /// Opens a door for a flow's runner into a held browser: `ws://127.0.0.1:<port>/<secret>`, which Playwright
+    /// connects to as it would to any browser. What the runner sends goes through Masq's own connection, so the
+    /// browser goes on (and stays held) when the runner leaves. One connection; closed when the relay is dropped,
+    /// and when the browser ends.
+    pub(crate) async fn cloud_relay(&self, id: &str) -> Result<Relay> {
+        use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+        use tokio_tungstenite::tungstenite::http::StatusCode;
+        let calls = {
+            let held = self.cloud.held.lock().unwrap();
+            held.get(id).filter(|h| h.connected).map(|h| h.calls.clone()).ok_or_else(|| anyhow!("Masq isn't connected to this cloud browser"))?
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.context("Couldn't open a local connection for the flow")?;
+        let port = listener.local_addr()?.port();
+        let path = format!("/{}", uuid::Uuid::new_v4().simple());
+        let url = format!("ws://127.0.0.1:{port}{path}");
+        let r = self.cloud.next.fetch_add(1, Ordering::Relaxed);
+        let task = tokio::spawn(async move {
+            // Only the runner was given the path. A web page can't reach it either: browsers send an Origin, and
+            // Playwright doesn't.
+            let ws = loop {
+                let Ok((stream, _)) = listener.accept().await else { return };
+                #[allow(clippy::result_large_err)] // tungstenite's handshake callback is this shape
+                let door = |req: &Request, resp: Response| -> std::result::Result<Response, ErrorResponse> {
+                    if req.uri().path() == path && !req.headers().contains_key("origin") {
+                        return Ok(resp);
+                    }
+                    let mut no = ErrorResponse::new(None);
+                    *no.status_mut() = StatusCode::NOT_FOUND;
+                    Err(no)
+                };
+                if let Ok(ws) = tokio_tungstenite::accept_hdr_async(stream, door).await {
+                    break ws;
+                }
+            };
+            drop(listener);
+            let (to_runner, mut down) = mpsc::unbounded_channel::<String>();
+            if calls.send(Ask::Join(r, to_runner)).is_err() {
+                return;
+            }
+            let _leave = Leave(calls.clone(), r);
+            let (mut tx, mut rx) = ws.split();
+            loop {
+                tokio::select! {
+                    out = down.recv() => match out {
+                        Some(t) => if tx.send(Message::text(t)).await.is_err() { break },
+                        None => break, // the browser ended
+                    },
+                    msg = rx.next() => match msg {
+                        Some(Ok(Message::Text(t))) => {
+                            if let Ok(v) = serde_json::from_str::<Value>(t.as_str()) {
+                                if calls.send(Ask::Up(r, v)).is_err() { break }
+                            }
+                        }
+                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                        _ => {}
+                    }
+                }
+            }
+            let _ = tx.close().await;
+        });
+        Ok(Relay { url, task })
     }
 
     pub async fn cloud_stop(&self, id: &str) -> Result<()> {
@@ -1291,7 +1469,7 @@ mod tests {
             .route("/api/v1/browsers/{id}/live", get(|State(f): State<Fake>, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>| async move {
                 if id == "direct" { return (StatusCode::UPGRADE_REQUIRED, "use a websocket").into_response(); }
                 let base = f.base.lock().unwrap().replace("http://", "ws://");
-                Json(json!({ "url": format!("{base}/screen?t=1"), "interactive": q.get("control").is_some() })).into_response()
+                Json(json!({ "url": format!("{base}/screen?t=1"), "interactive": q.contains_key("control") })).into_response()
             }))
             .route("/screen", get(|ws: WebSocketUpgrade, State(f): State<Fake>| async move {
                 ws.on_upgrade(move |mut s| async move {
@@ -1364,16 +1542,16 @@ mod tests {
             "note": "Shop", "url": "https://example.com", "country": "de", "state": "Bavaria", "city": "Munich", "proxySession": "shop",
             "fingerprint": "shop-1", "brand": "Edge", "profile": { "name": "shop-a", "persist": true }, "adblock": true,
             "solveSliders": false, "solveCheckboxes": false, "solvePressHold": false, "record": true, "keepAlive": true,
-            "timeoutSec": 1800, "idleTimeoutSec": 600, "maxGb": 0.5 }));
-        assert_eq!(browser_body(&NewBrowser::default(), None, 1).unwrap(), json!({}), "nothing asked: Clearcote's defaults");
+            "timeoutSec": 1800, "idleTimeoutSec": 600, "maxGb": 0.5, "humanize": false }));
+        assert_eq!(browser_body(&NewBrowser::default(), None, 1).unwrap(), json!({ "humanize": false }), "nothing asked: Clearcote's defaults, but for its humanizing (Masq's flows do their own)");
         // Several at once: each its own name, IP label and device.
         let many = NewBrowser { name: "Shop".into(), sticky: "s".into(), device: "d".into(), count: Some(3), ..Default::default() };
-        assert_eq!(browser_body(&many, None, 2).unwrap(), json!({ "note": "Shop 2", "proxySession": "s-2", "fingerprint": "d-2" }));
+        assert_eq!(browser_body(&many, None, 2).unwrap(), json!({ "note": "Shop 2", "proxySession": "s-2", "fingerprint": "d-2", "humanize": false }));
         let save_many = NewBrowser { login: "x".into(), save_login: true, count: Some(2), ..Default::default() };
         assert!(browser_body(&save_many, None, 1).unwrap_err().to_string().contains("Only one browser"));
         let proxy = proxy_of("socks5://us%40er:p%3As@gate.example.net:1080").unwrap();
         assert_eq!(proxy, json!({ "server": "socks5://gate.example.net:1080", "username": "us@er", "password": "p:s" }));
-        assert_eq!(browser_body(&NewBrowser::default(), Some(proxy.clone()), 1).unwrap(), json!({ "proxy": proxy }));
+        assert_eq!(browser_body(&NewBrowser::default(), Some(proxy.clone()), 1).unwrap(), json!({ "proxy": proxy, "humanize": false }));
         let both = NewBrowser { country: "us".into(), ..Default::default() };
         assert!(browser_body(&both, Some(proxy), 1).unwrap_err().to_string().contains("not both"));
         assert!(proxy_of("socks4://h:1").unwrap_err().to_string().contains("HTTP or SOCKS5"));
@@ -1449,6 +1627,93 @@ mod tests {
         assert_eq!(link_in(&json!({ "liveSocket": "wss://w2.example/x", "expiresAt": "soon" })), Some("wss://w2.example/x".into()));
         assert_eq!(link_in(&json!({ "url": "https://www.example/watch#t=1" })), None, "a page link isn't the socket");
         assert_eq!(ws_of("https://www.clearcotelabs.com/api/v1/browsers/a/live?control=1"), "wss://www.clearcotelabs.com/api/v1/browsers/a/live?control=1");
+    }
+
+    /// A flow on a held browser, through the relay, by the real runner. A local Chromium stands in for Clearcote's
+    /// (it speaks the same CDP). `MASQ_E2E_CHROME=<a Chromium binary> MASQ_E2E_PYTHON=<python with the runner's
+    /// packages> cargo test --lib -- --ignored a_flow_runs_on_a_held_browser`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn a_flow_runs_on_a_held_browser_through_the_relay() {
+        use crate::paths::Paths;
+        use crate::profiles::Settings;
+        let chrome = std::env::var("MASQ_E2E_CHROME").expect("set MASQ_E2E_CHROME");
+        let python = std::env::var("MASQ_E2E_PYTHON").expect("set MASQ_E2E_PYTHON");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("data"), tmp.path().join("cache"));
+        std::fs::create_dir_all(&paths.root).unwrap();
+        let core = Core::open(paths, Arc::new(|_: &crate::runner::StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        core.save_settings(Settings { python_path: python, ..core.settings().unwrap() }).await.unwrap();
+
+        let profile = tmp.path().join("chrome");
+        let mut browser = std::process::Command::new(chrome)
+            .args(["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", "about:blank"])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .spawn().unwrap();
+        let mut ws = String::new();
+        for _ in 0..150 {
+            if let Ok(t) = std::fs::read_to_string(profile.join("DevToolsActivePort")) {
+                let mut lines = t.lines();
+                if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
+                    ws = format!("ws://127.0.0.1:{port}{path}");
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!ws.is_empty(), "the browser didn't start");
+        let id = "bs_e2e";
+        core.cloud_hold(id, ws, true, "cc_live_unused".into());
+        core.cloud_ready(id).await.unwrap();
+
+        let pid = "cloud:bs_e2e";
+        let page = "data:text/html,<title>start</title><button id=b onclick=\"document.title='clicked'\">Go</button>";
+        let step = |id: &str, kind: &str, p: Value| json!({ "id": id, "type": kind, "p": p });
+        let flow = json!({ "name": "On the cloud", "outputs": ["title", "who"], "settings": { "pace": "quick" },
+            "steps": [step("s1", "goto", json!({ "url": page })), step("s2", "click", json!({ "target": "#b" })),
+                      step("s3", "page_info", json!({ "what": "title", "into": "title" })),
+                      step("s4", "set", json!({ "name": "who", "value": "{{ profile.name }}" }))] });
+        // Twice: the second runner comes in after the first has gone, as the next run would. The first is stopped;
+        // the second has its connection cut under it, as a crash would.
+        for round in 1..=2 {
+            let relay = core.cloud_relay(id).await.unwrap();
+            let state = tmp.path().join("state");
+            let config = json!({ "endpoint": relay.url, "id": pid, "name": "Shop", "state_dir": state });
+            core.sup.start_remote(pid, "cloud", &core.settings().unwrap(), config, state.clone()).await.unwrap();
+            let msg = json!({ "cmd": "flow_run", "run_id": format!("r{round}:{pid}"), "flow": flow, "flows": {}, "vars": {}, "store": {},
+                              "globals": {}, "logins": {}, "logins_error": "none", "share": { "index": 0, "of": 1 } });
+            let result = core.sup.command_within(pid, msg, Duration::from_secs(120)).await.unwrap();
+            assert_eq!((result["status"].clone(), result["outputs"].clone()), (json!("ok"), json!({ "title": "clicked", "who": "Shop" })), "round {round}: {result}");
+            if round == 1 {
+                core.sup.stop(pid).await.unwrap();
+                drop(relay);
+            } else {
+                drop(relay);
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let _ = core.sup.stop(pid).await;
+            }
+        }
+        // Nothing of the runner's stays attached to the pages (its sessions would go on reporting to Masq's
+        // connection, with what it switched on left on).
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let targets = core.cloud_cdp(id, "Target.getTargets", json!({})).await.unwrap();
+        let attached: Vec<&Value> = targets["targetInfos"].as_array().unwrap().iter().filter(|t| t["type"] == "page" && t["attached"] == true).collect();
+        assert!(attached.is_empty(), "still attached: {attached:?}");
+        // The browser goes on, held: a tab opened now runs without waiting for anyone.
+        core.cloud_cdp(id, "Target.createTarget", json!({ "url": "data:text/html,<script>document.title='ran'</script>" })).await.unwrap();
+        let mut loaded = false;
+        for _ in 0..50 {
+            let targets = core.cloud_cdp(id, "Target.getTargets", json!({})).await.unwrap();
+            if targets["targetInfos"].as_array().unwrap().iter().any(|t| t["title"] == "ran") {
+                loaded = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(loaded, "a new tab waited for the runner that left");
+        let _ = browser.kill();
+        let _ = browser.wait();
     }
 
     /// Start, hold, live screen with control, tabs, cookies to a profile's import, recording link: the core against a

@@ -456,6 +456,64 @@ async def run_phone(cfg: dict) -> None:
     reader.cancel()
 
 
+class CloudSession:
+    """A runner for flows on one Clearcote cloud browser. Masq's core holds the browser's one connection and relays
+    this runner's CDP through it (`endpoint`, a local address), so the browser goes on when the runner stops."""
+
+    def __init__(self, profile: dict, state_dir: Path):
+        self.profile, self.state_dir = profile, state_dir
+        self.ctx: Any = None
+        self._pw: Any = None
+        self._browser: Any = None
+        self.closing = False
+        self.done = asyncio.Event()
+        self.window_limit = None
+
+    async def connect(self, endpoint: str) -> None:
+        from playwright.async_api import async_playwright
+
+        self._pw = await async_playwright().start()
+        try:
+            self._browser = await self._pw.chromium.connect_over_cdp(endpoint, timeout=60_000)
+        except Exception as e:
+            await self._pw.stop()
+            from flow import first_line
+            raise RuntimeError(f"Couldn't reach the cloud browser: {first_line(e)}") from None
+        # Its own window: the tabs the person sees on the live screen. A flow runs in the one in front.
+        self.ctx = self._browser.contexts[0] if self._browser.contexts else await self._browser.new_context()
+        self._browser.on("disconnected", lambda *_: self.done.set())
+
+    async def stop(self) -> None:
+        if self.closing:
+            return
+        self.closing = True
+        # Over a CDP connection close() only lets go: the browser is the core's to end.
+        for close in (lambda: self._browser.close(), lambda: self._pw.stop()):
+            try:
+                await asyncio.wait_for(close(), 10)
+            except Exception:
+                pass
+        self.done.set()
+
+
+async def run_cloud(cfg: dict) -> None:
+    """A runner for flows on a cloud browser: `{endpoint, id, name?, state_dir}`."""
+    endpoint = str(cfg.get("endpoint") or "")
+    if not endpoint.startswith("ws://127.0.0.1:"):
+        raise RuntimeError("No connection to the cloud browser was given.")
+    state_dir = Path(cfg["state_dir"])
+    state_dir.mkdir(parents=True, exist_ok=True)
+    # What a flow sees as {{ profile }}. Its browser steps go by Chromium, which Clearcote's browser is.
+    profile = {"id": str(cfg.get("id") or "cloud"), "name": str(cfg.get("name") or "Cloud browser"), "engine": "clearcote",
+               "tags": [], "notes": "", "proxy": ""}
+    session = CloudSession(profile, state_dir)
+    await session.connect(endpoint)
+    emit({"event": "ready"})
+    reader = asyncio.ensure_future(read_stdin_lines(session))
+    await session.done.wait()
+    reader.cancel()
+
+
 async def stdin_reader() -> asyncio.StreamReader:
     """The manager's commands as they arrive on stdin, for `readline()`."""
     loop = asyncio.get_running_loop()
@@ -1133,8 +1191,8 @@ def main() -> int:
             asyncio.run(run_launch(cfg))
             emit({"event": "closed"})
             return 0
-        if mode == "phone":
-            asyncio.run(run_phone(cfg))
+        if mode in ("phone", "cloud"):
+            asyncio.run(run_phone(cfg) if mode == "phone" else run_cloud(cfg))
             emit({"event": "closed"})
             return 0
         if mode == "oneshot":
@@ -1195,7 +1253,7 @@ def main() -> int:
             return 0
         raise ValueError(f"unknown mode {mode}")
     except Exception as e:
-        if mode == "phone":
+        if mode in ("phone", "cloud"):
             emit({"event": "error", "message": redact(str(e))})
         elif mode == "launch":
             import clearcote_engine

@@ -66,6 +66,36 @@ pub struct Planned {
     pub upkeep: bool,
 }
 
+/// The social sites warm-up can visit (runner/social.py `SITES`), each the person signs in to in the profile themselves.
+pub const SOCIALS: [&str; 9] = ["facebook", "instagram", "x", "tiktok", "youtube", "linkedin", "reddit", "pinterest", "threads"];
+
+/// The social accounts a warm-up visits, as asked: known ones only, each once, in the order given.
+pub fn socials_of(asked: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for s in asked.iter().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
+        if !SOCIALS.contains(&s.as_str()) {
+            return Err(anyhow!("Warm-up can't visit the social site {s:?}"));
+        }
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+/// How warm-up's visits to one social account have gone.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct SocialSeen {
+    /// Visits in which it used the site (not those stopped at a sign-in page or a check).
+    pub visits: u32,
+    pub minutes: f64,
+    pub last: Option<DateTime<Utc>>,
+    /// How the latest visit found it: "ok", "signed_out" (sign in to it in the profile) or "check" (it wants the
+    /// person to confirm the account).
+    pub state: String,
+}
+
 /// One of the things a profile needs before it is called warmed: how much of it there is, and how much is needed.
 /// `key`: days, span, sites, returns or searches.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -105,6 +135,8 @@ pub struct Report {
     pub goals: Vec<Goal>,
     /// Said when the proxy's IP, not the warm-up, is what is failing.
     pub warning: Option<String>,
+    /// Each social account it visits, by site.
+    pub socials: BTreeMap<String, SocialSeen>,
 }
 
 impl Report {
@@ -145,6 +177,19 @@ impl Report {
         if let Some(kinds) = stats["cookies"].as_array() {
             self.cookies = kinds.iter().filter_map(|v| v.as_str().map(String::from)).collect();
             self.cookie_sites = n("cookie_sites");
+        }
+        for v in result["social"].as_array().into_iter().flatten() {
+            let (Some(site), Some(state)) = (v["site"].as_str(), v["state"].as_str()) else { continue };
+            if !SOCIALS.contains(&site) || !matches!(state, "ok" | "signed_out" | "check") {
+                continue; // skipped for want of time, or left at a bot check: nothing learnt about the account
+            }
+            let seen = self.socials.entry(site.to_string()).or_default();
+            seen.state = state.to_string();
+            seen.last = Some(now);
+            if state == "ok" {
+                seen.visits += 1;
+                seen.minutes += v["seconds"].as_f64().unwrap_or(0.0) / 60.0;
+            }
         }
         self.recent.push([pages, n("refused") + n("challenges"), n("searches"), n("search_refused")]);
         let excess = self.recent.len().saturating_sub(3);
@@ -212,6 +257,9 @@ pub struct Warmup {
     pub upkeep: bool,
     #[serde(default)]
     pub targets: Vec<String>,
+    /// Social accounts (`SOCIALS`) the person signed in to in the profile, visited from the first day.
+    #[serde(default)]
+    pub socials: Vec<String>,
     /// The sites the profile's person keeps going back to, chosen by the first sessions.
     #[serde(default)]
     pub homes: Vec<Value>,
@@ -228,7 +276,7 @@ pub struct Warmup {
 
 impl Warmup {
     /// Builds a warm-up from the runner's `warmup_plan` result.
-    pub fn from_plan(profile_id: &str, days: u32, upkeep: bool, targets: Vec<String>, plan: &Value) -> Result<Self> {
+    pub fn from_plan(profile_id: &str, days: u32, upkeep: bool, targets: Vec<String>, socials: &[String], plan: &Value) -> Result<Self> {
         let s = |k: &str| plan[k].as_str().map(String::from).ok_or_else(|| anyhow!("warm-up plan is missing {k}"));
         let sessions: Vec<Planned> = plan["sessions"]
             .as_array()
@@ -263,6 +311,7 @@ impl Warmup {
             sessions,
             upkeep,
             targets: targets.into_iter().map(|t| t.trim().to_string()).filter(|t| t.starts_with("http")).collect(),
+            socials: socials_of(socials)?,
             homes: Vec::new(),
             visited: Vec::new(),
             report: Report::new(),
@@ -417,6 +466,8 @@ impl Warmup {
             "revisit": revisit,
             // Sites the user wants visited (logged out), from day 3, once the profile has some history.
             "targets": if s.day >= 3 { self.targets.clone() } else { Vec::new() },
+            // Signed in to by the person, so visited from the first day: a new account is used from its first day.
+            "socials": self.socials,
         })
     }
 
@@ -514,7 +565,7 @@ mod tests {
 
     #[test]
     fn due_missed_and_done() {
-        let mut w = Warmup::from_plan("p1", 3, false, vec![], &plan(&["2026-11-27T08:00:00Z", "2026-11-27T12:00:00Z", "2026-11-28T09:00:00Z"])).unwrap();
+        let mut w = Warmup::from_plan("p1", 3, false, vec![], &[], &plan(&["2026-11-27T08:00:00Z", "2026-11-27T12:00:00Z", "2026-11-28T09:00:00Z"])).unwrap();
         assert_eq!(w.due(t("2026-11-27T07:59:00Z")), None);
         assert_eq!(w.due(t("2026-11-27T08:01:00Z")), Some(0));
         w.record(0, &json!({"ip": "1.2.3.4", "log": [{"kind": "visit"}], "visited": ["https://a.example/x"]}), t("2026-11-27T08:10:00Z"));
@@ -541,7 +592,7 @@ mod tests {
     #[test]
     fn a_warm_up_where_no_session_ran_ends_stopped_not_done() {
         for upkeep in [false, true] {
-            let mut w = Warmup::from_plan("p1", 2, upkeep, vec![], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
+            let mut w = Warmup::from_plan("p1", 2, upkeep, vec![], &[], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
             assert!(w.mark_missed(t("2026-12-05T08:00:00Z")), "Masq was closed all week");
             assert!(!w.wants_upkeep(), "nothing was built, so there is nothing to keep up");
             assert!(w.finish_if_complete());
@@ -553,7 +604,7 @@ mod tests {
 
     #[test]
     fn a_postponed_session_is_still_missed_counting_from_its_planned_time() {
-        let mut w = Warmup::from_plan("p1", 1, false, vec![], &plan(&["2026-11-27T10:00:00Z"])).unwrap();
+        let mut w = Warmup::from_plan("p1", 1, false, vec![], &[], &plan(&["2026-11-27T10:00:00Z"])).unwrap();
         assert_eq!(w.due(t("2026-11-27T10:01:00Z")), Some(0));
         w.sessions[0].retry_at = Some(t("2026-11-27T10:21:00Z")); // the profile was open
         assert_eq!(w.due(t("2026-11-27T10:10:00Z")), None, "not before the retry");
@@ -564,8 +615,26 @@ mod tests {
     }
 
     #[test]
+    fn social_accounts_are_visited_from_day_one_and_reported_one_by_one() {
+        assert!(socials_of(&["myspace".into()]).unwrap_err().to_string().contains("myspace"));
+        assert_eq!(socials_of(&[" Instagram".into(), "x".into(), "instagram".into(), "".into()]).unwrap(), vec!["instagram", "x"]);
+        let mut w = Warmup::from_plan("p1", 2, false, vec![], &["instagram".into(), "reddit".into()], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
+        assert_eq!(w.plan_for(0)["socials"], json!(["instagram", "reddit"]), "unlike targets, from the first day");
+        let now = Utc::now();
+        let session = |social: Value| json!({ "visited": ["https://news.example/a"], "stats": { "pages": 1, "sites": ["news.example"] }, "social": social });
+        w.record(0, &session(json!([{ "site": "instagram", "state": "ok", "seconds": 240 }, { "site": "reddit", "state": "signed_out", "seconds": 4 }])), now);
+        w.record(1, &session(json!([{ "site": "instagram", "state": "ok", "seconds": 120 }, { "site": "reddit", "state": "skipped", "seconds": 0 },
+                                     { "site": "tiktok", "state": "challenge", "seconds": 0 }])), now);
+        let ig = &w.report.socials["instagram"];
+        assert_eq!((ig.visits, ig.minutes, ig.state.as_str()), (2, 6.0, "ok"));
+        assert_eq!(w.report.socials["reddit"].state, "signed_out", "a skipped visit doesn't hide that it was signed out");
+        assert_eq!(w.report.socials["reddit"].visits, 0);
+        assert!(!w.report.socials.contains_key("tiktok"), "a bot check says nothing about the account");
+    }
+
+    #[test]
     fn paused_runs_nothing_and_targets_wait_for_day_three() {
-        let mut w = Warmup::from_plan("p1", 3, false, vec!["https://target.example".into(), "not a url".into()],
+        let mut w = Warmup::from_plan("p1", 3, false, vec!["https://target.example".into(), "not a url".into()], &[],
             &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z", "2026-11-29T08:00:00Z"])).unwrap();
         assert_eq!(w.targets, vec!["https://target.example"]);
         assert!(w.plan_for(0)["targets"].as_array().unwrap().is_empty());
@@ -579,7 +648,7 @@ mod tests {
     #[test]
     fn storage_roundtrip() {
         let conn = crate::db::memory();
-        let mut w = Warmup::from_plan("p1", 1, true, vec![], &plan(&["2026-11-27T08:00:00Z"])).unwrap();
+        let mut w = Warmup::from_plan("p1", 1, true, vec![], &[], &plan(&["2026-11-27T08:00:00Z"])).unwrap();
         w.record(0, &session("2026-11-27", &["zeit.de", "spiegel.de"], 1), t("2026-11-27T08:20:00Z"));
         save(&conn, &w).unwrap();
         let back = get(&conn, "p1").unwrap().unwrap();
@@ -594,7 +663,7 @@ mod tests {
 
     #[test]
     fn a_warm_up_stored_before_reports_existed_still_loads() {
-        let mut old = serde_json::to_value(Warmup::from_plan("p1", 1, false, vec![], &plan(&["2026-11-27T08:00:00Z"])).unwrap()).unwrap();
+        let mut old = serde_json::to_value(Warmup::from_plan("p1", 1, false, vec![], &[], &plan(&["2026-11-27T08:00:00Z"])).unwrap()).unwrap();
         for k in ["upkeep", "homes", "report"] {
             old.as_object_mut().unwrap().remove(k);
         }
@@ -607,7 +676,7 @@ mod tests {
     fn warmed_is_earned_by_what_was_built_not_by_the_days_running_out() {
         let days = ["2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02"];
         let times: Vec<String> = days.iter().map(|d| format!("{d}T08:00:00Z")).collect();
-        let mut w = Warmup::from_plan("p1", 6, false, vec![], &plan(&times.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
+        let mut w = Warmup::from_plan("p1", 6, false, vec![], &[], &plan(&times.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
         let sites = [
             vec!["zeit.de", "spiegel.de", "google.com", "youtube.com"],
             vec!["zeit.de", "kicker.de", "wikipedia.org", "chefkoch.de"],
@@ -633,7 +702,7 @@ mod tests {
 
     #[test]
     fn each_goal_says_how_far_it_has_got() {
-        let mut w = Warmup::from_plan("p1", 2, false, vec![], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
+        let mut w = Warmup::from_plan("p1", 2, false, vec![], &[], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
         let goals = |w: &Warmup| w.report.goals.iter().map(|g| (g.key.clone(), g.has, g.needs)).collect::<Vec<_>>();
         let g = |k: &str, has: u32, needs: u32| (k.to_string(), has, needs);
         assert_eq!(goals(&w), vec![g("days", 0, 4), g("span", 0, 5), g("sites", 0, 12), g("returns", 0, 4), g("searches", 0, 1)], "set out before anything ran");
@@ -651,13 +720,13 @@ mod tests {
             json!({"log": [], "visited": [], "stats": {"date": date, "pages": pages, "sites": [], "searches": searches, "search_refused": search_refused,
                    "refused": refused, "challenges": challenges}})
         };
-        let mut w = Warmup::from_plan("p1", 3, false, vec![], &plan(&times)).unwrap();
+        let mut w = Warmup::from_plan("p1", 3, false, vec![], &[], &plan(&times)).unwrap();
         w.record(0, &refused("2026-11-27", 1, 2, 1, 0, 0), t(times[0]));
         assert!(w.report.warning.is_none(), "one session is not a pattern");
         w.record(1, &refused("2026-11-28", 1, 1, 2, 0, 0), t(times[1]));
         assert!(w.report.warning.as_deref().unwrap().contains("another proxy"), "{:?}", w.report.warning);
 
-        let mut w = Warmup::from_plan("p1", 3, false, vec![], &plan(&times)).unwrap();
+        let mut w = Warmup::from_plan("p1", 3, false, vec![], &[], &plan(&times)).unwrap();
         w.record(0, &refused("2026-11-27", 6, 0, 0, 0, 1), t(times[0]));
         w.record(1, &refused("2026-11-28", 5, 0, 0, 0, 2), t(times[1]));
         assert!(w.report.warning.as_deref().unwrap().contains("No search engine"), "{:?}", w.report.warning);
@@ -667,7 +736,7 @@ mod tests {
 
     #[test]
     fn upkeep_carries_on_after_the_build_and_the_schedule_does_not_grow_for_ever() {
-        let mut w = Warmup::from_plan("p1", 2, true, vec![], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
+        let mut w = Warmup::from_plan("p1", 2, true, vec![], &[], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
         assert!(!w.wants_upkeep());
         w.record(0, &session("2026-11-27", &["zeit.de"], 1), t("2026-11-27T08:20:00Z"));
         w.record(1, &session("2026-11-28", &["zeit.de"], 1), t("2026-11-28T08:20:00Z"));
@@ -705,7 +774,7 @@ mod tests {
     #[test]
     fn three_sessions_running_that_could_not_run_pause_it() {
         let times = ["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z", "2026-11-29T08:00:00Z", "2026-11-30T08:00:00Z", "2026-12-01T08:00:00Z"];
-        let mut w = Warmup::from_plan("p1", 5, true, vec![], &plan(&times)).unwrap();
+        let mut w = Warmup::from_plan("p1", 5, true, vec![], &[], &plan(&times)).unwrap();
         w.record(0, &session("2026-11-27", &["zeit.de"], 1), t(times[0]));
         let fail = |w: &mut Warmup, i: usize| {
             w.sessions[i].state = SessionState::Failed;

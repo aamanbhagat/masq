@@ -40,6 +40,19 @@ MIN_GAP_MIN = 90          # minutes between two sessions on the same day
 MISSED_AFTER = timedelta(hours=3)
 MAX_DAYS = 21             # the longest build; upkeep carries on after it
 UPKEEP_WEEKS = 4          # how far ahead upkeep is planned at a time
+# Minutes a session spends on one social account (the low and high ends): a few at first, more as the build goes on.
+def social_minutes(day: int, upkeep: bool) -> tuple[float, float]:
+    if upkeep:
+        return 3.0, 7.0
+    if day <= 2:
+        return 2.0, 4.0
+    if day <= 5:
+        return 3.0, 6.0
+    if day <= 9:
+        return 4.0, 8.0
+    return 5.0, 10.0
+
+
 SOCKS4 = "Warm-up can't run through a SOCKS4 proxy. Change this profile's proxy to SOCKS5 or HTTP first."
 
 # What people follow, and how many do. Sections of the country's own news first; then pastimes, each looked up by
@@ -319,6 +332,8 @@ async def challenged(page: Any) -> str | None:
     try:
         if "/sorry/" in page.url:
             return "google unusual traffic"
+        if "js_challenge=" in page.url:
+            return "javascript check"
         title = await page.title()
         if CHALLENGE_TITLE.search(title or ""):
             return title.strip()[:60]
@@ -421,6 +436,11 @@ class Session:
         self.feeds = region.Feeds(self.fetch, self.country, self.langs, self.rng)
         self.homes: list[dict] = [h for h in plan.get("homes") or [] if isinstance(h, dict) and h.get("url")]
         self.targets, self.revisit = list(plan.get("targets") or []), list(plan.get("revisit") or [])
+        # The social accounts the person signed in to in this profile; a session looks at one to three of them.
+        import social as sociallib
+        self.socials = [k for k in plan.get("socials") or [] if k in sociallib.SITES]
+        self.social_cap = self.rng.randint(1, min(3, len(self.socials))) if self.socials else 0
+        self.social_done: list[dict] = []
         self.day = int(plan.get("day") or 1)
         self.asked: set[str] = set()   # what was searched for in this session: nothing twice
         self.blank: dict[str, int] = {}  # searches an engine answered with nothing this session could open
@@ -1143,6 +1163,38 @@ class Session:
             self.note("error", self.page.url, detail=f"video click: {str(e).splitlines()[0]}")
             return False
 
+    async def social(self) -> None:
+        """A few minutes on one of the profile's social accounts, as a new member spends them (social.py): the feed,
+        its videos, a post or two, now and then a search. Longer as the build goes on. A site that shows its sign-in
+        page or an identity check is left at once, and the report says so."""
+        import social as sociallib
+        from flow import FlowError
+
+        key = self.rng.choice([k for k in self.socials if k not in {d["site"] for d in self.social_done}])
+        s = sociallib.SITES[key]
+        lo, hi = social_minutes(self.day, bool(self.plan.get("upkeep")))
+        seconds = min(self.left() - 20, self.rng.uniform(lo, hi) * 60)
+        done = {"site": key, "state": "skipped", "seconds": 0}
+        self.social_done.append(done)
+        if seconds < 45:
+            return
+        query = (await self.query() or "") if s.get("search") and self.day >= 2 and self.rng.random() < 0.3 else ""
+        world, flow = await self.kit()
+        try:
+            got = await sociallib.visit(flow, world, key, seconds=seconds, query=query)
+        except FlowError as e:
+            kind = "challenge" if e.kind == "challenge" else "error"
+            self.note(kind, self.page.url, title=s["name"], detail=f"{e.message}; left {s['name']}")
+            done["state"] = kind
+            return
+        done.update(state=got["state"], seconds=round(got["seconds"]))
+        if got["state"] == "signed_out":
+            self.note("social_out", self.page.url, title=s["name"], detail=f"{got['detail']}: sign in to it in this profile")
+        elif got["state"] == "check":
+            self.note("social_check", self.page.url, title=s["name"], detail=got["detail"])
+        else:
+            self.note("social", self.page.url, title=s["name"], detail=f"{got['seconds'] / 60:.0f} min: {sociallib.summary(got)}")
+
     def can(self, act: str) -> bool:
         """Whether there is anything of this kind left to do in this session."""
         if act == "home":
@@ -1157,6 +1209,8 @@ class Session:
             return self.day >= 3 and bool(self.targets)
         if act == "revisit":
             return self.day >= 2 and bool(self.revisit)
+        if act == "social":
+            return len(self.social_done) < self.social_cap and self.left() > 90
         return True
 
     async def run(self) -> dict:
@@ -1190,10 +1244,13 @@ class Session:
             local = datetime.now()
         self.plan["hour"] = local.hour
         name, mix = sitting(local, self.pack["weekend"], self.p)
+        if self.socials:
+            mix["social"] = 0.45 * (1.3 if local.hour >= 19 or local.weekday() in self.pack["weekend"] else 1.0)
         self.note("start", detail=f"{'upkeep, ' if self.plan.get('upkeep') else ''}day {self.day}, {name}, about {self.plan.get('minutes')} min, "
                                   f"exit IP {ip or 'unknown'}, {self.country}, reads {' and '.join(self.langs)}")
         await self.settle_homes()
-        acts = {"home": self.home, "search": self.search, "video": self.video, "wiki": self.wiki, "shop": self.shop, "revisit": self.again, "target": self.target}
+        acts = {"home": self.home, "search": self.search, "video": self.video, "wiki": self.wiki, "shop": self.shop, "revisit": self.again, "target": self.target,
+                "social": self.social}
         errors, first = 0, True
         try:
             while self.left() > 25 and errors < 4:
@@ -1228,7 +1285,7 @@ class Session:
         except Exception:
             cookies = []
         self.note("done", detail=f"{len(self.visited)} pages")
-        return {"ip": ip, "log": self.log, "visited": self.visited, "homes": self.homes,
+        return {"ip": ip, "log": self.log, "visited": self.visited, "homes": self.homes, "social": self.social_done,
                 "stats": {**self.stats, "date": local.date().isoformat(), "pages": len(self.visited), "sites": sorted({site_of(u) for u in self.visited if site_of(u)}),
                           "cookies": cookie_families(cookies, self.pack["shops"]), "cookie_sites": len({str(c.get("domain") or "").lstrip(".") for c in cookies})}}
 

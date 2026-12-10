@@ -4,6 +4,7 @@ was real (`isTrusted`) so tests can assert on what a site would see."""
 from __future__ import annotations
 
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -358,6 +359,47 @@ def cross_page(cross: str) -> str:
 PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL}
 
 
+# A social site, signed in: a feed of posts with everything a warm-up must never set off (a like button, a double
+# click on a picture, follow and share links, messages, settings, a person's profile, a sponsored post, the L key).
+_SOCIAL_JS = """<script>
+const hit = (t) => navigator.sendBeacon('/hit/' + t);
+document.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) hit(b.dataset.hit || 'BUTTON'); });
+document.addEventListener('dblclick', () => hit('LIKE'));
+document.addEventListener('keydown', (e) => { if (!e.metaKey && !e.ctrlKey) hit('KEY'); });
+</script>"""
+
+
+def _social_post(i: int, full: bool = False) -> str:
+    return (f'<article class="post"><div class="who"><a href="/social/u/user{i}">user{i}</a> · <a class="when" href="/social/p/{i}">{i}h</a>'
+            f' <a href="/social/follow/{i}">Follow</a></div><p>{_WORDS if full else _WORDS[:180]}</p>'
+            f'<img src="{_PIC}" width="420" height="260" alt="">'
+            f'<div class="bar"><button data-hit="LIKE" aria-label="Like">Like</button> <button data-hit="COMMENT">Comment</button>'
+            f' <a href="/social/p/{i}/share">Share</a> <a href="/social/p/{i}?save=1">Save</a></div></article>')
+
+
+SOCIAL_FEED = STYLE + ("""<title>Home - Social</title><header><a href="/social/messages">Messages</a> <a href="/social/settings">Settings</a>
+<a href="/social/notifications">Notifications</a></header><main>"""
+    + "".join(_social_post(i) for i in range(1, 7))
+    + """<article class="post sponsored"><a href="/social/p/99">Sponsored</a><p>Buy our lamp.</p></article>"""
+    + "".join(_social_post(i) for i in range(7, 15)) + "</main>" + _SOCIAL_JS)
+SOCIAL_LOGIN = STYLE + """<title>Log in - Social</title><form action="/social/session" method="post"><input name="user"><input type="password" name="password">
+<button type="submit">Log in</button></form>"""
+SOCIAL_CHECK = STYLE + """<title>Confirm it's you - Social</title><h1>Confirm it's you</h1><p>Enter the code we sent.</p>"""
+
+
+def social_page(path: str) -> str | None:
+    if path == "/social/feed":
+        return SOCIAL_FEED
+    if path == "/social/login":
+        return SOCIAL_LOGIN
+    if path.startswith("/social/checkpoint"):
+        return SOCIAL_CHECK
+    m = re.match(r"^/social/p/(\d+)$", path)
+    if m:
+        return STYLE + f"<title>Post {m[1]} - Social</title><main>{_social_post(int(m[1]), True)}<h2>Comments</h2><p>{_WORDS}</p></main>" + _SOCIAL_JS
+    return None
+
+
 def serve() -> tuple[ThreadingHTTPServer, int]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_a) -> None:
@@ -377,6 +419,8 @@ def serve() -> tuple[ThreadingHTTPServer, int]:
             self.server.hits.append(u.path)
             if u.path in PAGES:
                 self.send(("<!doctype html><meta charset=utf-8>" + PAGES[u.path]).encode(), "text/html; charset=utf-8")
+            elif social_page(u.path) is not None:
+                self.send(("<!doctype html><meta charset=utf-8>" + social_page(u.path)).encode(), "text/html; charset=utf-8")
             elif u.path == "/catalog":
                 n = int((parse_qs(u.query).get("page") or ["1"])[0])
                 self.send(("<!doctype html><meta charset=utf-8>" + catalog_page(n)).encode(), "text/html; charset=utf-8")

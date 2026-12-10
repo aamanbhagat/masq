@@ -1135,6 +1135,107 @@
    "hint": "Acts as a visitor does on the page that is open: reads and scrolls, moves the pointer, hovers, selects text, clicks and right-clicks, for as long as you say."
   },
   {
+   "type": "social",
+   "group": "human",
+   "label": "Warm up a social account",
+   "summary": "Warm up {site} for {seconds} s",
+   "fields": [
+    {
+     "key": "site",
+     "label": "Site",
+     "kind": "choice",
+     "options": [
+      [
+       "facebook",
+       "Facebook"
+      ],
+      [
+       "instagram",
+       "Instagram"
+      ],
+      [
+       "x",
+       "X (Twitter)"
+      ],
+      [
+       "tiktok",
+       "TikTok"
+      ],
+      [
+       "youtube",
+       "YouTube"
+      ],
+      [
+       "linkedin",
+       "LinkedIn"
+      ],
+      [
+       "reddit",
+       "Reddit"
+      ],
+      [
+       "pinterest",
+       "Pinterest"
+      ],
+      [
+       "threads",
+       "Threads"
+      ]
+     ],
+     "default": "instagram",
+     "hint": "Sign in to the account in this profile once yourself first. Masq never signs in."
+    },
+    {
+     "key": "seconds",
+     "label": "For",
+     "kind": "seconds",
+     "placeholder": "180-300",
+     "hint": "Seconds, or a range such as 180-300."
+    },
+    {
+     "key": "do",
+     "label": "Only do",
+     "kind": "choices",
+     "options": [
+      [
+       "scroll",
+       "Scroll the feed"
+      ],
+      [
+       "watch",
+       "Watch videos"
+      ],
+      [
+       "posts",
+       "Open posts"
+      ],
+      [
+       "hover",
+       "Hover"
+      ],
+      [
+       "mouse",
+       "Move the mouse"
+      ],
+      [
+       "search",
+       "Search"
+      ]
+     ],
+     "hint": "Leave all off to do what suits the site. Whatever is chosen, it never likes, follows, comments, shares, saves, posts or sends a message."
+    },
+    {
+     "key": "query",
+     "label": "Search for",
+     "kind": "text",
+     "placeholder": "running shoes, or {{ topic }}",
+     "hint": "Optional. Looked up with the site's own search, part way through."
+    }
+   ],
+   "timeout": false,
+   "hint": "Opens the site's home feed and uses it as a new member does: scrolls and reads, watches videos, opens a post now and then and comes back. It stops at a sign-in page or an identity check, and leaves bot checks to you."
+  },
+  {
    "type": "mouse_move",
    "group": "human",
    "label": "Move the mouse",

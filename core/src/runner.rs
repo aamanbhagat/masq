@@ -268,9 +268,9 @@ impl Supervisor {
         self.procs.lock().unwrap().get(id).map(|p| p.info.clone()).unwrap_or_else(|| StatusInfo::stopped(id, None))
     }
 
-    /// The profiles' browsers (a phone's flow runner isn't one).
+    /// The profiles' browsers (a phone's or a cloud browser's flow runner isn't one).
     pub fn statuses(&self) -> Vec<StatusInfo> {
-        self.procs.lock().unwrap().iter().filter(|(id, _)| !is_phone(id)).map(|(_, p)| p.info.clone()).collect()
+        self.procs.lock().unwrap().iter().filter(|(id, _)| !is_remote(id)).map(|(_, p)| p.info.clone()).collect()
     }
 
     pub fn is_active(&self, id: &str) -> bool {
@@ -318,13 +318,14 @@ impl Supervisor {
         self.spawn(&profile.id, "launch", config, settings, lease, state_dir).await
     }
 
-    /// A runner for flows on a phone (Mobilerun): no browser of its own; `id` is the phone's run id, "phone:<id>".
-    /// `config` carries the phone and the Mobilerun key (runner.py `run_phone`).
-    pub async fn start_phone(&self, id: &str, settings: &Settings, config: Value, state_dir: PathBuf) -> Result<StatusInfo> {
+    /// A runner for flows on something that isn't a profile's own browser, with `id` its run id: `mode` "phone" for a
+    /// Mobilerun phone ("phone:<id>", `config` carries the phone and the key: runner.py `run_phone`), "cloud" for a
+    /// cloud browser ("cloud:<id>", `config` carries the core's relay to it: runner.py `run_cloud`).
+    pub async fn start_remote(&self, id: &str, mode: &str, settings: &Settings, config: Value, state_dir: PathBuf) -> Result<StatusInfo> {
         if let Some(info) = self.open_or_busy(id)? {
             return Ok(info);
         }
-        self.spawn(id, "phone", config, settings, None, state_dir).await
+        self.spawn(id, mode, config, settings, None, state_dir).await
     }
 
     /// Starts `runner <mode>` with `config` and waits until it says it is ready.
@@ -564,9 +565,9 @@ impl Supervisor {
         }
     }
 
-    /// Stop All: every open browser, with the patience any stop has. A flow running on a phone goes on.
+    /// Stop All: every open browser, with the patience any stop has. A flow running on a phone or a cloud browser goes on.
     pub async fn stop_all(&self) {
-        let ids: Vec<String> = self.running_ids().into_iter().filter(|id| !is_phone(id)).collect();
+        let ids: Vec<String> = self.running_ids().into_iter().filter(|id| !is_remote(id)).collect();
         self.stop_many(&ids).await;
     }
 
@@ -609,6 +610,16 @@ impl Supervisor {
 /// A phone's run id ("phone:<Mobilerun id>"), which stands where a profile id does in runs and runners.
 pub fn is_phone(id: &str) -> bool {
     id.starts_with("phone:")
+}
+
+/// A cloud browser's run id ("cloud:<Clearcote id>"), likewise.
+pub fn is_cloud(id: &str) -> bool {
+    id.starts_with("cloud:")
+}
+
+/// A runner that drives something other than a profile's own browser: a phone or a cloud browser.
+pub fn is_remote(id: &str) -> bool {
+    is_phone(id) || is_cloud(id)
 }
 
 /// Runs `runner.py oneshot <cmd>` and returns its `data`.

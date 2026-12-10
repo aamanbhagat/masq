@@ -244,8 +244,12 @@ export class API {
   listWarmups(): Promise<Warmup[]> {
     return this.get("list_warmups");
   }
-  warmupStart(ids: string[], days: number, upkeep: boolean, targets: string[]): Promise<{ id: string; error: string }[]> {
-    return this.failures("warmup_start", { ids: wire(ids), days, upkeep, targets: wire(targets) });
+  warmupStart(ids: string[], days: number, upkeep: boolean, targets: string[], socials: string[] = []): Promise<{ id: string; error: string }[]> {
+    return this.failures("warmup_start", { ids: wire(ids), days, upkeep, targets: wire(targets), socials: wire(socials) });
+  }
+  /** The social accounts a warm-up visits, from its next session. */
+  warmupSetSocials(id: string, socials: string[]): Promise<void> {
+    return this.run("warmup_set_socials", { id, socials: wire(socials) });
   }
   warmupSetUpkeep(id: string, on: boolean): Promise<void> {
     return this.run("warmup_set_upkeep", { id, on });

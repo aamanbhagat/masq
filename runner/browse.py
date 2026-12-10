@@ -173,6 +173,7 @@ SURVEY_JS = "(want) => {" + PRELUDE + r"""
   if (want.includes('text')) out.text = each(TEXT, 60, (el, b) => { const t = (el.innerText || '').trim(); if (t.length < 40 || !plain(el) || el.querySelector(TEXT)) return null;
     return { words: Math.round(t.split(/\s+/).length * Math.min(1, b.height / (el.getBoundingClientRect().height || 1))) }; });
   if (want.includes('links')) out.links = each('a[href]', 80, (el) => inAd(el) ? null : { safe: safeLink(el), pic: !!el.querySelector('img, picture'),
+    href: el.href, label: label(el), blank: !!(el.target && el.target !== '_self'), form: !!el.closest('form'), dl: el.hasAttribute('download'),
     main: !!el.closest('main, article, [role=main], [class*=product i], [class*=card i], [class*=post i], [class*=item i]') && !el.closest('nav, header, footer, aside') });
   if (want.includes('images')) out.images = each('img', 60, (el, b) => inAd(el) || b.width < 60 || b.height < 60 ? null : { press: okImage(el) });
   if (want.includes('expanders')) out.expanders = each(EXPANDER, 20, (el) => okExpander(el) ? {} : null);
@@ -190,13 +191,15 @@ POPUP_JS = "() => {" + PRELUDE + r"""
   return { close: best }; }"""
 
 # Is the spot under the pointer still something of this kind that may be pressed?
-AT_JS = "([x, y, kind]) => {" + PRELUDE + r"""
+AT_JS = "([x, y, kind, href]) => {" + PRELUDE + r"""
   const el = document.elementFromPoint(x, y); if (!el || inAd(el)) return false;
   if (kind === 'free') return true;
   if (kind === 'text') return plain(el) && (el.innerText || '').trim().length > 0;
   const near = (sel, ok) => { const e = el.closest(sel); return !!e && ok(e); };
   // The link itself is what is pressed: not a button inside it (a heart on a product card that adds to a wishlist).
   if (kind === 'link') return near('a[href]', safeLink) && el.closest(USED) === el.closest('a[href]');
+  // A link chosen by its address (a post on a social site): that very link, and nothing inside it.
+  if (kind === 'post') return near('a[href]', (a) => a.href === href && !a.closest('form')) && el.closest(USED) === el.closest('a[href]');
   if (kind === 'image') return near('img', okImage);
   if (kind === 'expander') return near(EXPANDER, okExpander);
   if (kind === 'number') return near('input', okNumber);
@@ -244,6 +247,11 @@ class Visit:
         self.links_at = float("-inf")       # no link opened yet (the monotonic clock can start near 0)
         self.trouble = 0                      # things in a row that failed outright
         self.popups = 0                       # pop-ups tried to close
+        # Which links may be opened (social.py: posts only, chosen by address), and what is done on the page one leads
+        # to, for how long. The defaults are the Browse step's: any safe link on the site, read for 8 to 25 s.
+        self.link_ok: Callable[[dict], bool] | None = None
+        self.inner: dict[str, Any] = {"read": 5.0, "mouse": 1.2, "hover": 1.0}
+        self.stay: tuple[float, float] = (8.0, 25.0)
 
     async def tools(self) -> tuple[Any, handslib.Hands, Any, dict]:
         page, hands, d = await self.w.tools()
@@ -265,18 +273,18 @@ class Visit:
         _page, _hands, d, _view = await self.tools()
         return await d.call(SURVEY_JS, list(kinds)) or {}
 
-    async def press(self, x: float, y: float, width: float, kind: str, *, button: str = "left", count: int = 1) -> bool:
+    async def press(self, x: float, y: float, width: float, kind: str, *, button: str = "left", count: int = 1, href: str | None = None) -> bool:
         """Moves to a spot and presses there, unless by then it is no longer what was aimed at (the page moved,
         or something slid over it)."""
         _page, hands, d, _view = await self.tools()
         await hands.move_to(x, y, width)
         await hands.rest(hands.p.dwell, 0.38, 48.0, 700.0)
-        if not await d.call(AT_JS, [x, y, kind]):
+        if not await d.call(AT_JS, [x, y, kind, href]):
             return False
         if button == "right":
             await d.call(NO_MENU_JS)
         for n in range(1, count + 1):
-            if n > 1 and not await d.call(AT_JS, [x, y, kind]):
+            if n > 1 and not await d.call(AT_JS, [x, y, kind, href]):
                 return True                     # the first press changed what is there: no second one on something else
             await hands.press(button, n)
             try:
@@ -535,7 +543,7 @@ async def act_links(v: Visit) -> bool:
     page, hands, _d, _view = await v.tools()
     if time.monotonic() - v.links_at < 20 or v.left() < 12 or len(v.ends) > 1:
         return False
-    links = [a for a in (await v.look("links")).get("links") or [] if a["safe"]]
+    links = [a for a in (await v.look("links")).get("links") or [] if (v.link_ok(a) if v.link_ok else a["safe"])]
     if not links:
         return False
     link = v.rng.choices(links, [3.0 if a["main"] else 1.0 for a in links])[0]
@@ -548,7 +556,7 @@ async def act_links(v: Visit) -> bool:
             leaving.append(True)
     page.on("request", on_request)
     try:
-        if not await v.press(x, y, width, "link"):
+        if not await (v.press(x, y, width, "post", href=link["href"]) if v.link_ok else v.press(x, y, width, "link")):
             return False
         v.links_at = time.monotonic()
         # The address changes when the next page starts to arrive; through a slow proxy that can take a while
@@ -567,7 +575,7 @@ async def act_links(v: Visit) -> bool:
         await v.settle(since)                 # a link on this site that sent the browser elsewhere (a /go/ redirect): left at once
         return True
     await v.w.landed(v.run)
-    await v.spend(min(v.left() * 0.5, v.rng.uniform(8.0, 25.0)), {"read": 5.0, "mouse": 1.2, "hover": 1.0})
+    await v.spend(min(v.left() * 0.5, v.rng.uniform(*v.stay)), v.inner)
     await v.settle(since)
     return True
 

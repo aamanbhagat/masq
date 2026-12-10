@@ -855,7 +855,7 @@ mod tests {
         std::fs::write(here.paths.state_dir(&p.id).join("runner.log"), b"log").unwrap();
         here.login_save(LoginInput { profile_id: p.id.clone(), site: "example.com".into(), username: "ann".into(), password: Some("pa55word".into()), ..Default::default() }).unwrap();
         let plan = json!({"timezone": "Europe/Athens", "locale": "el-GR", "lang": "el", "country": "GR", "persona": {}, "sessions": [{"at": "2026-12-06T10:00:00Z", "minutes": 10}]});
-        let w = warmup::Warmup::from_plan(&p.id, 14, true, vec![], &plan).unwrap();
+        let w = warmup::Warmup::from_plan(&p.id, 14, true, vec![], &[], &plan).unwrap();
         here.with_db(|c| warmup::save(c, &w)).unwrap();
 
         let file = a.path().join("shop.masqbackup");
@@ -921,7 +921,7 @@ mod tests {
         std::fs::write(udd.join("Default/History"), b"history rows").unwrap();
         here.login_save(LoginInput { profile_id: p.id.clone(), site: "example.com".into(), username: "ann".into(), password: Some("pa55word".into()), ..Default::default() }).unwrap();
         let plan = json!({"timezone": "Europe/Athens", "locale": "el-GR", "lang": "el", "country": "GR", "persona": {}, "sessions": [{"at": "2026-12-06T10:00:00Z", "minutes": 10}]});
-        here.with_db(|c| warmup::save(c, &warmup::Warmup::from_plan(&p.id, 14, true, vec![], &plan).unwrap())).unwrap();
+        here.with_db(|c| warmup::save(c, &warmup::Warmup::from_plan(&p.id, 14, true, vec![], &[], &plan).unwrap())).unwrap();
         let flow = here.with_db(|c| automation::save_flow(c, json!({ "name": "Check orders", "steps": [] }))).unwrap();
         here.with_db(|c| automation::save_schedule(c, automation::Schedule { id: String::new(), flow_id: flow["id"].as_str().unwrap().into(),
             profile_ids: vec![p.id.clone()], rule: automation::Rule::Every { minutes: 60 }, enabled: true, concurrency: 1, last_run: None, next: None, note: None })).unwrap();

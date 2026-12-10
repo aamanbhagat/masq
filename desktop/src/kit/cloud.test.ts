@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  bytesText, euro, keyMessage, liveInfo, modifierBits, pointOnPicture, runOutput, runPhase, runSteps, schemaOf, sessionBytes, sessionName,
+  bytesText, cloudCantRun, euro, keyMessage, liveInfo, modifierBits, pointOnPicture, runOutput, runPhase, runSteps, schemaOf, sessionBytes, sessionName,
   sessionPhase, sessionPlace, sessionTraffic, type CloudSession,
 } from "./cloud.ts";
 
@@ -64,4 +64,13 @@ test("aPointMapsOntoThePictureFittedInItsBox", () => {
   assert.deepEqual(pointOnPicture(0, 125, { width: 500, height: 500 }, { width: 1000, height: 500 }), { x: 0, y: 0 });
   assert.equal(pointOnPicture(250, 50, { width: 500, height: 500 }, { width: 1000, height: 500 }), undefined, "above the picture");
   assert.deepEqual(liveInfo({ url: "https://a", title: "A", tabs: [{}, {}] }), { url: "https://a", title: "A", tabs: 2 });
+});
+
+test("aFlowRunsOnlyOnARunningCloudBrowserMasqCanDrive", () => {
+  const held: CloudSession = { id: "bs_1", status: "running", masq_held: "connected" };
+  assert.equal(cloudCantRun(held), null);
+  assert.equal(cloudCantRun({ id: "bs_2", status: "running", keepAlive: true }), null, "Keep running: Masq connects again");
+  assert.equal(cloudCantRun({ id: "bs_3", status: "running" }), "Started outside Masq");
+  assert.equal(cloudCantRun({ id: "bs_4", status: "running", masq_held: "connecting" }), "Starting");
+  assert.equal(cloudCantRun({ id: "bs_5", status: "ended", masq_held: "connected" }), "Ended");
 });

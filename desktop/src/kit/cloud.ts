@@ -134,6 +134,15 @@ export function phaseLabel(p: CloudPhase): string {
   }
 }
 
+/** Why a flow can't run on this cloud browser now, or null when it can. Masq runs a flow through its own connection to
+ *  the browser, so it must hold it (started from Masq), or be able to connect again (started with Keep running). */
+export function cloudCantRun(s: CloudSession): string | null {
+  const phase = sessionPhase(s);
+  if (phase !== "running") return phaseLabel(phase);
+  if (s.masq_held === undefined && !sessionKeepsRunning(s)) return "Started outside Masq";
+  return null;
+}
+
 /** Whether it still uses (and may bill) anything: it can be stopped. */
 export function sessionLive(s: CloudSession): boolean {
   const p = sessionPhase(s);
