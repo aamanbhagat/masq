@@ -381,8 +381,10 @@ export function mouseButton(button: number): string {
 }
 
 /** A key press for the live screen. On a Mac ⌘ goes as Control. A character typed with Ctrl (a shortcut) carries no
- *  text, or the page would get the letter too. */
-export function keyMessage(e: { type: string; key: string; code: string; keyCode: number; ctrlKey: boolean; metaKey: boolean; altKey: boolean }, mac: boolean): LiveMessage | undefined {
+ *  text, or the page would get the letter too. The modifiers held go with every key (`m`): Clearcote doesn't count
+ *  a Control key it was sent as held, so without them ⌘A reached the page as a plain A (measured). A Mac's Option
+ *  letter is a character of its own (Option-E, é), so it goes as that character, without Alt. */
+export function keyMessage(e: { type: string; key: string; code: string; keyCode: number; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey?: boolean }, mac: boolean): LiveMessage | undefined {
   let { key, code } = e;
   let kc = e.keyCode;
   if (mac && key === "Meta") {
@@ -391,9 +393,13 @@ export function keyMessage(e: { type: string; key: string; code: string; keyCode
     kc = 17;
   }
   if (key === "" || key === "Unidentified" || key === "Dead" || key === "Process") return undefined;
-  const msg: LiveMessage = { t: "key", e: e.type === "keyup" ? "up" : "down", key, code, kc };
   const shortcut = e.ctrlKey || (mac && e.metaKey) || (!mac && e.altKey);
-  if (e.type !== "keyup" && [...key].length === 1 && !shortcut) msg.text = key;
+  const typed = e.type !== "keyup" && [...key].length === 1 && !shortcut;
+  // Read field by field: a DOM event's fields are getters, which spreading it wouldn't copy.
+  const held = { altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey ?? false };
+  const m = modifierBits(held, mac) & (typed && mac ? ~1 : ~0);
+  const msg: LiveMessage = { t: "key", e: e.type === "keyup" ? "up" : "down", key, code, kc, m };
+  if (typed) msg.text = key;
   else if (e.type !== "keyup" && key === "Enter") msg.text = "\r";
   return msg;
 }

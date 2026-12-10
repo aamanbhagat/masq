@@ -46,12 +46,36 @@ test("theAnswersShapeIsAJsonSchemaOfItsFields", () => {
 });
 
 test("theLiveScreenGetsKeysAsTheCloudBrowsersWindowsWouldMeanThem", () => {
-  const ev = (type: string, key: string, code: string, keyCode: number, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean }> = {}) =>
-    ({ type, key, code, keyCode, ctrlKey: false, metaKey: false, altKey: false, ...mods });
-  assert.deepEqual(keyMessage(ev("keydown", "a", "KeyA", 65), true), { t: "key", e: "down", key: "a", code: "KeyA", kc: 65, text: "a" });
+  const ev = (type: string, key: string, code: string, keyCode: number, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) =>
+    ({ type, key, code, keyCode, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods });
+  assert.deepEqual(keyMessage(ev("keydown", "a", "KeyA", 65), true), { t: "key", e: "down", key: "a", code: "KeyA", kc: 65, m: 0, text: "a" });
   // ⌘ on a Mac is Control there, and ⌘C carries no letter.
-  assert.deepEqual(keyMessage(ev("keydown", "Meta", "MetaLeft", 91, { metaKey: true }), true), { t: "key", e: "down", key: "Control", code: "ControlLeft", kc: 17 });
+  assert.deepEqual(keyMessage(ev("keydown", "Meta", "MetaLeft", 91, { metaKey: true }), true), { t: "key", e: "down", key: "Control", code: "ControlLeft", kc: 17, m: 2 });
   assert.equal(keyMessage(ev("keydown", "c", "KeyC", 67, { metaKey: true }), true)?.text, undefined);
+  // An event whose fields are getters, as a DOM KeyboardEvent's are: they are read, not copied.
+  class Ev {
+    readonly f: ReturnType<typeof ev>;
+    constructor(f: ReturnType<typeof ev>) {
+      this.f = f;
+    }
+    get type() { return this.f.type; }
+    get key() { return this.f.key; }
+    get code() { return this.f.code; }
+    get keyCode() { return this.f.keyCode; }
+    get ctrlKey() { return this.f.ctrlKey; }
+    get metaKey() { return this.f.metaKey; }
+    get altKey() { return this.f.altKey; }
+    get shiftKey() { return this.f.shiftKey; }
+  }
+  assert.equal(keyMessage(new Ev(ev("keydown", "a", "KeyA", 65, { metaKey: true })), true)?.m, 2, "⌘A from a real event is Ctrl+A");
+  // The modifiers go on the key itself: Clearcote doesn't hold a Control key down for the next one (measured).
+  assert.equal(keyMessage(ev("keydown", "a", "KeyA", 65, { metaKey: true }), true)?.m, 2, "⌘A is Ctrl+A");
+  assert.equal(keyMessage(ev("keyup", "a", "KeyA", 65, { metaKey: true }), true)?.m, 2);
+  assert.equal(keyMessage(ev("keydown", "a", "KeyA", 65, { ctrlKey: true }), false)?.m, 2);
+  assert.equal(keyMessage(ev("keydown", "A", "KeyA", 65, { shiftKey: true }), true)?.m, 8, "Shift stays with a capital");
+  // A Mac's Option letter is its own character: no Alt, or Windows would take it as a menu shortcut.
+  assert.deepEqual(keyMessage(ev("keydown", "é", "KeyE", 69, { altKey: true }), true), { t: "key", e: "down", key: "é", code: "KeyE", kc: 69, m: 0, text: "é" });
+  assert.equal(keyMessage(ev("keydown", "f", "KeyF", 70, { altKey: true }), false)?.m, 1, "Alt+F off a Mac is Alt+F");
   assert.equal(keyMessage(ev("keyup", "a", "KeyA", 65), true)?.text, undefined);
   assert.equal(keyMessage(ev("keydown", "Dead", "Quote", 0), true), undefined);
   assert.equal(modifierBits({ altKey: false, ctrlKey: false, metaKey: true, shiftKey: true }, true), 2 | 8);

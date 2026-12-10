@@ -369,6 +369,13 @@
   background: var(--sunken);
   box-shadow: inset 0 0 0 1px var(--line);
 }
+/* Shaped like the picture (its aspect-ratio set from the first one): as wide as the column, as tall as that makes it,
+   shrinking (and the picture with it, letterboxed) when the column is too short. */
+.cl-stage-shaped {
+  flex: 0 1 auto;
+  width: 100%;
+  max-height: 100%;
+}
 .cl-stage-control {
   box-shadow: 0 0 0 2px var(--accent);
 }

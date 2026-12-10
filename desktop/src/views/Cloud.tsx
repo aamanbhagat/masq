@@ -422,6 +422,16 @@ function BrowserPage({ session }: { session: CloudSession }) {
                 Stop
               </Button>
             )}
+            {live && (
+              <Button
+                icon="sidebar.trailing"
+                aria-pressed={!cloud.hideDetails}
+                onClick={() => (cloud.hideDetails = !cloud.hideDetails)}
+                title={cloud.hideDetails ? "Show the browser's details beside the screen" : "Hide the details for a bigger screen"}
+              >
+                {cloud.hideDetails ? "Show Details" : "Hide Details"}
+              </Button>
+            )}
             <Menu className="pe-more" align="end" title="More" aria-label="More" items={menu}>
               <Icon name="ellipsis" size={13} weight="semibold" />
             </Menu>
@@ -431,7 +441,7 @@ function BrowserPage({ session }: { session: CloudSession }) {
       <div className="cl-page">
         <div className="cl-screen-col">
           {live ? (
-            <LiveScreen id={id} starting={phase === "starting"} />
+            <LiveScreen id={id} starting={phase === "starting"} controlFirst />
           ) : (
             <div className="cl-ended">
               <Icon name="cloud" size={22} />
@@ -440,7 +450,7 @@ function BrowserPage({ session }: { session: CloudSession }) {
             </div>
           )}
         </div>
-        <aside className="pe-summary cl-summary">
+        <aside className="pe-summary cl-summary" hidden={live && cloud.hideDetails}>
           <Block title="Browser">
             <Fact label="Status" value={phaseLabel(phase)} />
             <Fact label="Location" value={sessionPlace(session) ?? "Clearcote IP"} />
@@ -563,6 +573,7 @@ function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: stri
   const tabs = cloud.tabs[id];
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const picture = useRef({ width: 0, height: 0 });
+  const [shape, setShape] = useState<string | undefined>(undefined);
   const [address, setAddress] = useState("");
   const editing = useRef(false);
 
@@ -592,6 +603,7 @@ function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: stri
             }
             c.getContext("2d")?.drawImage(bmp, 0, 0);
             picture.current = { width: bmp.width, height: bmp.height };
+            setShape(`${bmp.width} / ${bmp.height}`);
           }
           bmp.close();
         } catch {
@@ -645,6 +657,11 @@ function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: stri
   };
 
   const showing = live?.ended === undefined && live?.seen === true;
+  // The screen takes the keyboard once it shows with control, unless the person is typing somewhere else.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (interactive && showing && (active === null || active === document.body)) canvas.current?.focus();
+  }, [interactive, showing]);
   return (
     <div className="cl-live">
       <div className="cl-livebar">
@@ -711,7 +728,7 @@ function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: stri
           </button>
         </div>
       )}
-      <div className={`cl-stage${interactive ? " cl-stage-control" : ""}`}>
+      <div className={`cl-stage${interactive ? " cl-stage-control" : ""}${shape && showing ? " cl-stage-shaped" : ""}`} style={shape && showing ? { aspectRatio: shape } : undefined}>
         <canvas
           ref={canvas}
           className="cl-canvas"
@@ -791,7 +808,7 @@ function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: stri
       <div className="cl-livehint">
         {interactive
           ? `You're using the browser. Click into the screen to type; ${isMac ? "⌘" : "Ctrl+"}V pastes from this computer. It runs on Windows, so ${isMac ? "⌘ shortcuts are sent as Ctrl" : "shortcuts are as on Windows"}.`
-          : live?.ended === undefined
+          : showing && !live?.connecting
             ? "Watching. Take Control to use it with your mouse and keyboard."
             : ""}
       </div>
