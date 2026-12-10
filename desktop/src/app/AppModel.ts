@@ -17,6 +17,7 @@ import {
 import { flowIsScraper } from "../kit/scraper";
 import { FlowModel } from "./FlowModel";
 import { PhonesModel } from "./PhonesModel";
+import { CloudModel } from "./CloudModel";
 
 /** Ends typing in the page, so what was typed counts before it is saved or left. (In Swift a number field took what
  *  was typed only on Return or when it lost the keyboard; here fields commit as they are typed, so this only takes
@@ -39,6 +40,7 @@ export type SidebarItem =
   | { kind: "scrapers" }
   | { kind: "proxies" }
   | { kind: "phones" }
+  | { kind: "cloud" }
   | { kind: "settings" };
 
 /** Swift `==` on SidebarItem. */
@@ -82,7 +84,13 @@ export type Sheet =
   | { kind: "addProxies" }
   | { kind: "check"; id: string }
   | { kind: "proxyLink"; id: string }
-  | { kind: "newPhone" };
+  | { kind: "newPhone" }
+  | { kind: "newCloudBrowser"; login?: string }
+  | { kind: "newCloudRun" }
+  | { kind: "cloudLogin"; name?: string }
+  | { kind: "cloudRename"; id: string }
+  | { kind: "cloudShare"; id: string; video?: boolean }
+  | { kind: "cloudCookies"; id: string };
 
 /** Swift `sheet.id`. */
 export function sheetId(s: Sheet): string {
@@ -95,6 +103,12 @@ export function sheetId(s: Sheet): string {
     case "proxy": return "proxy";
     case "addProxies": return "addProxies";
     case "newPhone": return "newPhone";
+    case "newCloudBrowser": return "newCloudBrowser";
+    case "newCloudRun": return "newCloudRun";
+    case "cloudLogin": return `cloudLogin-${s.name ?? "new"}`;
+    case "cloudRename": return `cloudRename-${s.id}`;
+    case "cloudShare": return `cloudShare-${s.id}-${s.video ? "video" : "live"}`;
+    case "cloudCookies": return `cloudCookies-${s.id}`;
     case "check": return `check-${s.id}`;
     case "proxyLink": return `proxyLink-${s.id}`;
     case "login": return `login-${s.login?.id ?? "new"}`;
@@ -176,6 +190,7 @@ export class AppModel {
   readonly api: API;
   readonly flows: FlowModel;
   readonly phones: PhonesModel;
+  readonly cloud: CloudModel;
 
   // What the core holds.
   profiles: Profile[] = [];
@@ -252,6 +267,7 @@ export class AppModel {
     this.api = ref(api);
     this.flows = new FlowModel(this.api);
     this.phones = new PhonesModel(this.api);
+    this.cloud = new CloudModel(this.api);
   }
 
   get settingsDirty(): boolean {
@@ -269,6 +285,11 @@ export class AppModel {
   /** The Phones page (or a phone's) is the one showing. */
   get inPhones(): boolean {
     return this.sidebar.kind === "phones";
+  }
+
+  /** The Cloud Browsers page (or a browser's, or a run's) is the one showing. */
+  get inCloud(): boolean {
+    return this.sidebar.kind === "cloud";
   }
 
   // MARK: Start
@@ -345,7 +366,8 @@ export class AppModel {
         if (typeof payload === "string" && payload !== "") this.coreStoppedWhy = payload;
         break;
       default:
-        this.flows.handle(event);
+        if (event.name.startsWith("cloud-")) this.cloud.handle(event.name, event.payload);
+        else this.flows.handle(event);
     }
   }
 
@@ -613,6 +635,7 @@ export class AppModel {
       case "scrapers": return this.flows.scrapers.length;
       case "proxies": return this.proxyPool.length;
       case "phones": return this.phones.phones.length;
+      case "cloud": return this.cloud.sessions.filter((x) => x.masq_held !== undefined).length;
       case "settings": return 0;
     }
   }
@@ -629,6 +652,7 @@ export class AppModel {
       case "scrapers": return "Scrapers";
       case "proxies": return "Proxies";
       case "phones": return "Phones";
+      case "cloud": return "Cloud Browsers";
       case "settings": return "Settings";
     }
   }
@@ -765,6 +789,10 @@ export class AppModel {
         this.phones.reset(); // another key may be another account
         if (kept.mobilerun_key !== "") void this.phones.load();
       }
+      if (kept.clearcote_api_key !== before?.clearcote_api_key) {
+        this.cloud.reset(); // another key may be another account
+        if (kept.clearcote_api_key !== "") void this.cloud.load();
+      }
       this.settingsDraft = cloneJSON(kept);
       this.settingsSaved = kept;
       this.settingsError = undefined;
@@ -797,7 +825,7 @@ export class AppModel {
     if (id === this.open) return;
     this.guarded(() => {
       this.saveError = undefined;
-      if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones) this.sidebar = { kind: "all" };
+      if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud) this.sidebar = { kind: "all" };
       this.open = id;
       this.tab = "identity";
       this.syncDraft();
@@ -815,7 +843,8 @@ export class AppModel {
 
   /** A choice in the sidebar: shows that list (or the Settings page), leaving whatever profile or flow was open. */
   show(item: SidebarItem): void {
-    if (sameSidebarItem(item, this.sidebar) && this.open === undefined && this.flows.selectedID === undefined && this.phones.open === undefined) return;
+    if (sameSidebarItem(item, this.sidebar) && this.open === undefined && this.flows.selectedID === undefined && this.phones.open === undefined
+      && this.cloud.open === undefined && this.cloud.openRun === undefined) return;
     this.guarded(() => {
       this.flows.leave();
       if (!sameSidebarItem(item, this.sidebar)) this.selection = new Set();
@@ -827,6 +856,12 @@ export class AppModel {
       if (item.kind === "phones") {
         this.phones.open = undefined;
         void this.phones.load();
+      }
+      if (item.kind !== "cloud" || this.cloud.open !== undefined) this.cloud.closeLive(); // the live screen shows only on its page
+      if (item.kind === "cloud") {
+        this.cloud.open = undefined;
+        this.cloud.openRun = undefined;
+        void this.cloud.load();
       }
     });
   }
@@ -1041,7 +1076,7 @@ export class AppModel {
       this.run(async () => {
         const p = await this.api.cloneProfile(id);
         this.profiles = [...this.profiles, p];
-        if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones) this.sidebar = { kind: "all" };
+        if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.open = p.id;
         this.tab = "identity";
@@ -1126,5 +1161,6 @@ export function createApp(backend: Backend): AppModel {
   const app = observable(new AppModel(new API(backend)));
   app.flows.connect(app);
   app.phones.connect(app);
+  app.cloud.connect(app);
   return app;
 }

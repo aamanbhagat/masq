@@ -116,8 +116,10 @@ pub struct Core {
     pub(crate) notify: Notify,
     /// The key that locks saved logins, once read (the keychain is asked once a session).
     pub(crate) logins_key: Mutex<Option<crate::logins::Key>>,
-    /// For Mobilerun's phone API: one client, so its connections are reused.
+    /// For Mobilerun's phone API and Clearcote's cloud one: one client, so its connections are reused.
     pub(crate) http: reqwest::Client,
+    /// Cloud browsers Masq is connected to, and their live screens.
+    pub(crate) cloud: crate::cloud::CloudState,
 }
 
 impl Core {
@@ -177,6 +179,7 @@ impl Core {
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .timeout(std::time::Duration::from_secs(60))
                 .build()?,
+            cloud: Default::default(),
         });
         let listener = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -341,6 +344,7 @@ impl Core {
         s.license_keys = profiles::normalize_keys(&s.license_keys)?;
         s.clearcote_keys = profiles::normalize_keys(&s.clearcote_keys)?;
         s.mobilerun_key = crate::phones::check_key(&s.mobilerun_key)?;
+        s.clearcote_api_key = crate::cloud::check_key(&s.clearcote_api_key)?;
         let before = self.settings()?;
         self.with_db(|c| profiles::save_settings(c, &s))?;
         if let Err(e) = self.restart_api().await {

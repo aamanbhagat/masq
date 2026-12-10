@@ -732,6 +732,9 @@ impl Core {
         if s.mobilerun_key.is_empty() {
             s.mobilerun_key = ours.mobilerun_key;
         }
+        if s.clearcote_api_key.is_empty() {
+            s.clearcote_api_key = ours.clearcote_api_key;
+        }
         profiles::save_settings(&tx, &s)?;
 
         profiles::rehome(&tx, &self.paths)?;

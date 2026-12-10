@@ -11,6 +11,7 @@ mod automation;
 mod backup;
 mod checkup;
 mod clear;
+mod cloud;
 mod core;
 mod db;
 mod keys;
@@ -112,8 +113,8 @@ pub async fn serve() -> anyhow::Result<()> {
             let _ = out.send(reply.to_string());
         });
     }
-    // Close browsers gracefully so tabs and previews are saved.
-    core.sup.quit().await;
+    // Close browsers gracefully so tabs and previews are saved; cloud browsers Masq started end with it.
+    tokio::join!(core.sup.quit(), core.cloud_quit());
     drop(out);
     drop(event);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), writer).await;
