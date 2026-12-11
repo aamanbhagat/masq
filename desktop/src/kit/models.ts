@@ -34,7 +34,7 @@ export function engineFamily(e: Engine): string {
 export function engineIsAliasMode(e: Engine): boolean {
   return e === "aliasmode-chromium" || e === "aliasmode-firefox";
 }
-/** Sync, recording and element picking drive the browser over CDP, which Firefox doesn't have. */
+/** Sync and element picking drive the browser over CDP, which Firefox doesn't have (recording works in every engine). */
 export function engineHasCDP(e: Engine): boolean {
   return e !== "aliasmode-firefox";
 }
