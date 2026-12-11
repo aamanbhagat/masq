@@ -11,7 +11,9 @@
 //!   - a page that wants the person (signed out, "Verify it's you", a disabled account, no Gmail app) holds the
 //!     warm-up until they press Try Again;
 //!   - a phone that is on when its session comes is left alone (someone may be using it) and asked again later;
-//!   - at most `AT_ONCE` phones are in a session at a time.
+//!   - at most `AT_ONCE` phones are in a session at a time;
+//!   - a phone a session started is stopped again, also when Masq quits in the middle of the session (or, if Masq was
+//!     ended without a chance to, as soon as it starts again).
 use std::sync::Arc;
 
 use anyhow::{bail, Result};
@@ -89,6 +91,10 @@ pub struct PhoneWarmup {
     pub sessions: u32,
     pub mails: u32,
     pub seconds: u64,
+    /// A session started the phone and it hasn't been stopped since: Masq quit or was ended in the middle of the
+    /// session, or stopping it failed. Such a phone is stopped as soon as no session is running on it, so it doesn't
+    /// go on using Mobilerun minutes (and isn't taken for a phone someone turned on).
+    pub woke: bool,
     /// In a session now. Never stored: the list answers it.
     #[serde(skip_deserializing)]
     pub running: bool,
@@ -112,6 +118,7 @@ impl Default for PhoneWarmup {
             sessions: 0,
             mails: 0,
             seconds: 0,
+            woke: false,
             running: false,
         }
     }
@@ -348,10 +355,13 @@ impl Core {
             bail!("Gmail warm-up works on Android phones: Mobilerun can't stop an iPhone between sessions, so it would use minutes all day.");
         }
         let w = self.with_db(|c| {
-            if get(c, id)?.is_some_and(|w| w.is_open()) {
+            let old = get(c, id)?;
+            if old.as_ref().is_some_and(|w| w.is_open()) {
                 bail!("This phone is already warming up.");
             }
-            let w = PhoneWarmup::new(id, upkeep, Utc::now(), &mut rand::thread_rng());
+            let mut w = PhoneWarmup::new(id, upkeep, Utc::now(), &mut rand::thread_rng());
+            // A phone the last one left on is still to be stopped.
+            w.woke = old.is_some_and(|o| o.woke);
             save(c, &w)?;
             Ok(w)
         })?;
@@ -421,13 +431,21 @@ impl Core {
         }
         let now = Utc::now();
         let Ok(all) = self.with_db(list) else { return };
+        // Phones a session started and nobody stopped (whatever the warm-up's state now): stopped before anything else.
+        let leftover: Vec<String> = {
+            let warming = self.warming.lock().unwrap();
+            all.iter().filter(|w| w.woke && !warming.contains(&key(&w.phone_id))).map(|w| w.phone_id.clone()).collect()
+        };
+        for id in &leftover {
+            self.phone_warmup_put_away(id, "Masq stopped the phone it had started for a session that was cut short.").await;
+        }
         let mut running = {
             let warming = self.warming.lock().unwrap();
             all.iter().filter(|w| warming.contains(&key(&w.phone_id))).count()
         };
         for id in all.into_iter().filter(|w| w.state == State::Active).map(|w| w.phone_id) {
             let k = key(&id);
-            if self.warming.lock().unwrap().contains(&k) {
+            if leftover.contains(&id) || self.warming.lock().unwrap().contains(&k) {
                 continue;
             }
             let busy = self.busy_with(&k).is_some();
@@ -496,7 +514,7 @@ impl Core {
                 _ => {}
             }
             if let Some(e) = &stop_failed {
-                w.note = Some(format!("Masq started the phone for the session and couldn't stop it again, so it may still be using minutes: {e}"));
+                w.note = Some(format!("Masq started the phone for the session and couldn't stop it again, so it may still be using minutes. Masq keeps trying: {e}"));
             }
             save(c, &w)
         });
@@ -516,14 +534,20 @@ impl Core {
             "ready" if !forced => return (Ok(Outcome::Later(30, "Postponed: the phone was on, so someone may be using it.")), None),
             "ready" => {}
             "stopped" => {
-                if let Err(e) = self.phone_warmup_wake(id).await {
-                    // It may have come up after all: it mustn't go on using minutes.
-                    let stop = self.phone_stop(id).await.err().map(|e| format!("{e:#}"));
-                    return (Err(e), stop);
+                // Written down before the phone is started: if Masq ends in the middle, it is stopped later.
+                if let Err(e) = self.phone_warmup_set_woke(id, true) {
+                    return (Err(e), None);
                 }
-                let result = self.phone_warmup_run(&phone, day, upkeep).await;
+                let result = match self.phone_warmup_wake(id).await {
+                    // It may have come up after all: it mustn't go on using minutes.
+                    Err(e) => Err(e),
+                    Ok(()) => self.phone_warmup_run(&phone, day, upkeep).await.map(Outcome::Ran),
+                };
                 let stop = self.phone_stop(id).await.err().map(|e| format!("{e:#}"));
-                return (result.map(Outcome::Ran), stop);
+                if stop.is_none() {
+                    let _ = self.phone_warmup_set_woke(id, false);
+                }
+                return (result, stop);
             }
             "terminated" => return (Ok(Outcome::Gone("Stopped: the phone was deleted at Mobilerun.".into())), None),
             "maintenance" => return (Ok(Outcome::Later(60, "Postponed: Mobilerun has the phone in maintenance.")), None),
@@ -531,6 +555,49 @@ impl Core {
         }
         // On already, and Run Now asked: it is left on afterwards, as it was.
         (self.phone_warmup_run(&phone, day, upkeep).await.map(Outcome::Ran), None)
+    }
+
+    fn phone_warmup_set_woke(&self, id: &str, woke: bool) -> Result<()> {
+        self.with_db(|c| {
+            if let Some(mut w) = get(c, id)? {
+                w.woke = woke;
+                save(c, &w)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Stops a phone a session started and left on; once it is stopped (or gone), it is no longer the warm-up's to
+    /// stop. A failure is tried again at the next tick.
+    async fn phone_warmup_put_away(&self, id: &str, note: &str) {
+        let stopped = match self.phone_stop(id).await {
+            Ok(()) => true,
+            // Refused, perhaps because it is off already (Mobilerun's auto-stop) or gone: then there's nothing to do.
+            Err(e) => {
+                format!("{e:#}").contains("doesn't have that phone")
+                    || self.phone_get(id).await.is_ok_and(|p| matches!(p.state.as_str(), "stopped" | "terminated"))
+            }
+        };
+        if !stopped {
+            return;
+        }
+        let _ = self.with_db(|c| {
+            let Some(mut w) = get(c, id)? else { return Ok(()) };
+            w.woke = false;
+            w.note = Some(note.to_string());
+            save(c, &w)
+        });
+        self.phone_warmup_changed(id);
+    }
+
+    /// At quit: stops the phones sessions started, also those in the middle of a session (its runner ends with Masq).
+    pub async fn phone_warmup_quit(&self) {
+        let Ok(all) = self.with_db(list) else { return };
+        let woke = all.into_iter().filter(|w| w.woke).map(|w| w.phone_id);
+        futures_util::future::join_all(woke.map(|id| async move {
+            self.phone_warmup_put_away(&id, "Masq stopped the phone when it quit, in the middle of a session.").await;
+        }))
+        .await;
     }
 
     /// Starts a stopped phone and waits until Mobilerun has it ready.

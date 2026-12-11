@@ -451,11 +451,15 @@ impl Warmup {
                 self.new_ip = (seen != "unknown").then(|| seen.to_string());
                 let why = match there {
                     None => format!(" Couldn't tell which country {seen} is in, so it's paused."),
-                    Some(_) if self.has_gmail() => " This profile warms up a Gmail account, so any new network pauses it: Google would see the account jump from one network to another (switching Wi-Fi does this). If this is now the profile's usual network,".into(),
+                    Some(_) if self.has_gmail() => " This profile warms up a Gmail account, so any new network pauses it: Google would see the account jump from one network to another (switching Wi-Fi does this).".into(),
                     Some(_) if !self.follow_ip => " It's paused because Keep going on a new IP is off.".into(),
                     Some(_) => " It's paused.".into(),
                 };
-                let what = if self.has_gmail() { " resume to carry on with it; if not, go back to the usual network first." } else { " Resume to carry on with the new IP, or fix the proxy first." };
+                let what = if self.has_gmail() {
+                    " If this is now the profile's usual network, resume to carry on with it; if not, go back to the usual network first."
+                } else {
+                    " Resume to carry on with the new IP, or fix the proxy first."
+                };
                 format!("The exit IP changed from {old} to {seen}.{why}{what}")
             }
         });
@@ -789,6 +793,10 @@ mod tests {
         w.pause_for_ip(0, &json!({"aborted": "ip_changed", "ip": "5.6.7.8", "country": "DE", "log": []}));
         assert!(w.reason.as_deref().unwrap().contains("Gmail"), "{:?}", w.reason);
         assert_eq!(w.new_ip.as_deref(), Some("5.6.7.8"), "Resume takes the new network on");
+        w.resume(Utc::now());
+        w.pause_for_ip(0, &json!({"aborted": "ip_changed", "ip": "9.9.9.9", "country": "", "log": []}));
+        let reason = w.reason.clone().unwrap();
+        assert!(reason.contains("so it's paused. If this is now the profile's usual network, resume"), "{reason}");
         w.resume(Utc::now());
 
         let session = |state: &str| json!({ "visited": ["https://news.example/a"], "stats": { "pages": 1, "sites": ["news.example"] },

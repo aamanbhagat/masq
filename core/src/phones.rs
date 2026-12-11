@@ -693,9 +693,11 @@ mod tests {
         client.set_proxy("a1", &country).await.unwrap();
         let pool = network_of("", Some((socks5_of("socks5://u:p@gate.example.net:1080").unwrap(), "gate.example.net:1080".into()))).unwrap();
         client.set_proxy("a1", &pool).await.unwrap();
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen[0], ("POST /devices/a1/proxy".into(), None, json!({ "connect": { "country": "in" }, "smartIp": true })));
-        assert_eq!(seen[1].2, json!({ "socks5": { "host": "gate.example.net", "port": 1080, "user": "u", "password": "p" }, "name": "gate.example.net:1080", "smartIp": true }));
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen[0], ("POST /devices/a1/proxy".into(), None, json!({ "connect": { "country": "in" }, "smartIp": true })));
+            assert_eq!(seen[1].2, json!({ "socks5": { "host": "gate.example.net", "port": 1080, "user": "u", "password": "p" }, "name": "gate.example.net:1080", "smartIp": true }));
+        }
         assert_eq!(network_of("", None), None, "neither: nothing to put it on");
         assert!(client.set_proxy("../x", &country).await.is_err(), "an id can't reach another path");
     }
@@ -912,10 +914,21 @@ mod tests {
         }
         let names: Vec<_> = run.items.iter().map(|i| (i.profile_id.as_str(), i.outputs["who"].as_str().unwrap_or(""))).collect();
         assert_eq!(names, vec![("phone:p1", "Shop phone"), ("phone:p2", "Spare phone")]);
-        let asked: Vec<String> = asked.lock().unwrap().iter().map(|a| a.0.clone()).collect();
-        assert_eq!(asked.iter().filter(|a| a.starts_with("tap ")).count(), 2, "{asked:?}");
-        assert!(asked.contains(&"resume p2".to_string()) && asked.contains(&"stop p2".to_string()), "{asked:?}");
-        assert!(!asked.iter().any(|a| a == "resume p1" || a == "stop p1"), "a phone that was running is left running: {asked:?}");
+        let said: Vec<String> = asked.lock().unwrap().iter().map(|a| a.0.clone()).collect();
+        assert_eq!(said.iter().filter(|a| a.starts_with("tap ")).count(), 2, "{said:?}");
+        assert!(said.contains(&"resume p2".to_string()) && said.contains(&"stop p2".to_string()), "{said:?}");
+        assert!(!said.iter().any(|a| a == "resume p1" || a == "stop p1"), "a phone that was running is left running: {said:?}");
         assert_eq!(states.lock().unwrap()["p2"], "stopped");
+
+        // A Gmail warm-up session cut short (Masq ended in the middle of it) left p1 on: the next tick stops it,
+        // whatever the warm-up's state.
+        use crate::phone_warmup::{self as pw, PhoneWarmup};
+        let left = PhoneWarmup { phone_id: "p1".into(), state: pw::State::Paused, woke: true, ..Default::default() };
+        core.with_db(|c| pw::save(c, &left)).unwrap();
+        core.phone_warmup_tick().await;
+        assert!(asked.lock().unwrap().iter().any(|a| a.0 == "stop p1"));
+        let w = core.with_db(|c| pw::get(c, "p1")).unwrap().unwrap();
+        assert!(!w.woke && w.note.as_deref().unwrap_or("").contains("cut short"), "{w:?}");
+        assert_eq!(states.lock().unwrap()["p1"], "stopped");
     }
 }

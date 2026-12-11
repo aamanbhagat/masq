@@ -149,3 +149,42 @@ def test_an_inbox_that_never_shows_is_an_error_not_a_hold():
     fake = Fake(first=[loading] * 200)
     got = go(fake)
     assert got["state"] == "error" and "inbox" in got["detail"], got
+
+
+def test_a_tap_that_selects_a_mail_is_let_go_with_back_not_followed_by_more_taps():
+    class Selecting(Fake):
+        """The first tap on a mail selects it (the selection bar comes up) instead of opening it."""
+
+        def __init__(self):
+            super().__init__()
+            self.selected = False
+            self.taps = 0
+
+        def screen(self):
+            if self.where == "inbox" and self.selected:
+                return screen(*self.inbox, node(desc="Archive", rid="archive", box=(700, 80, 800, 180)))
+            return super().screen()
+
+        def __call__(self, req):
+            path = req.url.path.removeprefix("/v1/devices/d1")
+            body = json.loads(req.content) if req.content else None
+            if path == "/tap" and self.where == "inbox":
+                self.taps += 1
+                if self.taps == 1:
+                    self.asked.append((req.method, path, body))
+                    self.selected = True
+                    return httpx.Response(204)
+                assert not self.selected, "a tap while a mail is selected would select more"
+            if path == "/global" and body["action"] == 1 and self.selected:
+                self.asked.append((req.method, path, body))
+                self.selected = False
+                return httpx.Response(204)
+            return super().__call__(req)
+
+    fake = Selecting()
+    got = go(fake)
+    assert got["state"] == "ok" and got["mails"] >= 1, got
+    assert not fake.selected
+    assert phone_gmail.selecting(screen(*INBOX, node(desc="Archive", box=(700, 80, 800, 180))))
+    assert not phone_gmail.selecting(screen(*INBOX)), "the plain list"
+    assert not phone_gmail.selecting(screen(row(0, "Ana", "Delete"))), "a mail's own words aren't the bar"

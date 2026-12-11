@@ -119,11 +119,12 @@ pub async fn serve() -> anyhow::Result<()> {
             let _ = out.send(reply.to_string());
         });
     }
-    // Close browsers gracefully so tabs and previews are saved; cloud browsers Masq started end with it. Nothing
-    // new starts meanwhile, and a run gets a moment to wind down (the app's shell ends the core after 18 seconds).
+    // Close browsers gracefully so tabs and previews are saved; cloud browsers Masq started end with it, and so do phones
+    // a Gmail warm-up session started. Nothing new starts meanwhile, and a run gets a moment to wind down (the app's
+    // shell ends the core after 18 seconds).
     let closing = tokio::time::Instant::now();
     core.begin_quit();
-    tokio::join!(core.sup.quit(), core.cloud_quit());
+    tokio::join!(core.sup.quit(), core.cloud_quit(), core.phone_warmup_quit());
     let _ = tokio::time::timeout_at(closing + std::time::Duration::from_secs(16), core.runs_ended()).await;
     let _ = out.send(String::new());
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), writer).await;
