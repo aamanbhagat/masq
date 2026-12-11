@@ -1249,7 +1249,11 @@ class Session:
         if seconds < 45:
             return
         ip = await self.exit_ip()
-        if ip and self.ip and ip != self.ip:
+        if not ip or not self.ip:
+            # Can't tell whether the network is still the one the session began on: it may be a new one.
+            self.note("ip", detail="couldn't read the exit IP, so Gmail wasn't opened in this session")
+            return
+        if ip != self.ip:
             self.note("ip", detail=f"exit IP changed from {self.ip} to {ip} during the session: Gmail not opened, and the session ended")
             self.deadline = time.monotonic()
             return

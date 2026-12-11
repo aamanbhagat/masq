@@ -250,7 +250,7 @@ koi link ya attachment nahi kholta, aur kabhi kuch type nahi karta.
 
 - **Naya network = pause.** Gmail on ho to koi bhi naya exit IP warm-up ko pause kar deta hai, chahe country same ho
   (Wi-Fi badalne se yahi hota hai). Gmail khulne se theek pehle IP dobara check hota hai: agar session ke beech badal
-  gaya, to Gmail nahi khulta.
+  gaya, ya Masq use padh nahi paaya, to us session mein Gmail nahi khulta.
 - **Google check = hold.** "Verify it's you", recovery-details page, Gmail mein koi sawaal, ya disabled account dikhe
   to Masq us profile mein Gmail kholna band kar deta hai aur kaaran batata hai.
 - **Ek saath max 2.** Ek waqt par 2 se zyaada Gmail profiles warm up nahi hote; baaki 20 minute rukte hain.
@@ -297,7 +297,8 @@ phone par rehta hai.
 - Ek saath max 2 phones session mein hote hain. Lagataar 3 session na chal paayein (minutes khatam, Mobilerun busy) to
   yeh kaaran ke saath pause ho jaata hai.
 - Har session kuch Mobilerun minutes aur thoda proxy data use karta hai. Sessions ke liye Masq khula hona chahiye;
-  band rehte chhoota session agle sahi time par khisak jaata hai, raat mein nahi chalta.
+  band rehte chhoota session agle sahi time par khisak jaata hai, raat mein nahi chalta. Session ke beech Masq band
+  karo to Masq apna chalu kiya phone stop kar deta hai (na kar paaye to agli baar khulte hi stop karta hai).
 - Sirf Android phones: Mobilerun iPhone ko sessions ke beech stop nahi kar sakta.
 
 PC par shift hone ke baad phone ka warm-up upkeep par chalne do: isse phone account ka doosra device bana rehta hai,

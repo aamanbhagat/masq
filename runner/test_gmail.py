@@ -47,6 +47,27 @@ def test_gmail_is_its_own_visit_in_a_session_not_one_of_the_social_feeds():
     assert social.site_of("gmail") is gmail.SITE
 
 
+def test_gmail_is_opened_only_on_the_network_the_session_began_on(monkeypatch):
+    """An exit IP that can't be read may be a new network: Gmail isn't opened. One that changed ends the session."""
+    import asyncio
+    import time
+
+    async def never(*_a, **_k):
+        raise AssertionError("Gmail was opened")
+    monkeypatch.setattr(gmail, "visit", never)
+    for start, now, ends in [(None, "1.2.3.4", False), ("1.2.3.4", None, False), ("1.2.3.4", "5.6.7.8", True)]:
+        s = warmup.Session(None, {"seed": 7, "socials": ["gmail"], "day": 5})
+        s.deadline = time.monotonic() + 600
+        s.ip = start
+
+        async def exit_ip(now=now):
+            return now
+        s.exit_ip = exit_ip
+        asyncio.run(s.gmail_visit())
+        assert s.log[-1]["kind"] == "ip" and s.gmail_done["state"] == "skipped", s.log
+        assert (s.left() <= 0) == ends, (start, now)
+
+
 @pytest.fixture()
 def site(b):
     """The test site's Gmail as a site Masq knows, for the step's "site"."""

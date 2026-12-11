@@ -248,8 +248,8 @@ never types.
 **Its guards**
 
 - **New network = pause.** With Gmail on, any new exit IP pauses the warm-up, even in the same country (switching
-  Wi-Fi does this). The IP is checked again just before Gmail opens: if it changed during the session, Gmail isn't
-  opened.
+  Wi-Fi does this). The IP is checked again just before Gmail opens: if it changed during the session, or Masq can't
+  read it, Gmail isn't opened in that session.
 - **Google check = hold.** At "Verify it's you", a recovery-details page, a question in Gmail, or a disabled account,
   Masq stops opening Gmail in that profile and says why.
 - **At most 2 at once.** No more than 2 Gmail profiles warm up at the same moment; the others wait 20 minutes.
@@ -294,7 +294,8 @@ the move.
 - At most 2 phones are in a session at once. Three sessions in a row that can't run (no minutes left, Mobilerun busy)
   pause it, with the reason.
 - Each session uses a few Mobilerun minutes and some proxy data. Masq must be open for sessions to run; one missed
-  while it was closed is moved to the next good time, not run at night.
+  while it was closed is moved to the next good time, not run at night. If you quit Masq in the middle of a session,
+  Masq stops the phone it started (and if Masq couldn't, it stops it as soon as it is open again).
 - Android phones only: Mobilerun can't stop an iPhone between sessions.
 
 After the move to the PC, leave the phone's warm-up on upkeep: it keeps the phone in use as the account's second

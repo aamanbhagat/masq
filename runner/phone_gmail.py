@@ -31,6 +31,10 @@ ROW_IDS = ("viewified_conversation_item_view", "conversation_item_view", "conver
 # What shows only while a mail is open.
 OPEN_IDS = ("conversation_pager", "conversation_view", "conversation_container", "subject_and_folder_view", "message_header")
 OPEN_WORDS = {"reply", "reply all", "forward"}
+# The bar that comes up over the list while mails are selected (a tap on a mail's picture selects it), never on the
+# plain list: its buttons, or Android's own selection bar.
+SELECT_IDS = ("action_mode_bar", "action_mode_close_button")
+SELECT_WORDS = {"archive", "delete", "mark as read", "mark as unread", "mark read", "mark unread", "move to", "snooze"}
 AD_WORDS = {"ad", "sponsored"}
 # First-run screens' own buttons: the only buttons a session presses. Whole matches only.
 ONBOARD = {"got it", "ok, got it", "take me to gmail"}
@@ -117,6 +121,16 @@ def is_open(screen: dict) -> bool:
         if rid(n) in OPEN_IDS or (shown(n) and label(n).casefold() in OPEN_WORDS):
             return True
     return False
+
+
+def selecting(screen: dict) -> bool:
+    """Whether mails are selected in the list (the selection bar shows). Text inside the mails is never read for it."""
+    if app_of(screen) != APP:
+        return False
+    in_rows = {id(n) for r in rows_of(screen) for n in walk(r)}
+    return any(id(n) not in in_rows and shown(n) and (rid(n) in SELECT_IDS or label(n).casefold() in SELECT_WORDS
+                                                    or label(n).casefold().endswith(" selected"))
+               for n in walk(screen.get("a11y_tree")))
 
 
 def look(screen: dict) -> tuple[str, Any]:
@@ -226,8 +240,9 @@ class Session:
             await self.pause(1.5, 2.5)
             opened = await self.phone.screen()
             if not is_open(opened):
-                # Didn't open (the tap landed between rows, or a mail got selected): Back leaves either as it was.
-                if look(opened)[0] != "inbox":
+                # Didn't open: the tap landed between rows (the list is as it was), it selected the mail (Back lets
+                # it go: another tap would select more), or something else came up (Back leaves it).
+                if look(opened)[0] != "inbox" or selecting(opened):
                     await self.phone.system(GLOBAL["back"])
                     await self.pause(1, 2)
                 continue
