@@ -31,6 +31,123 @@ MAX_ELEMENTS = 5000   # elements one For each element loop goes through
 FIELDS = "input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]):not([type=file]), textarea, [contenteditable=''], [contenteditable=true]"
 
 
+# Looking for a picture that isn't in view (`Seek`). A picture says how with `seek`: "scroll" (the default) wheels the
+# page a screen at a time and looks after each, "view" looks only at what the window shows.
+SEEK_GRACE = 1.0       # seconds of looking where it is first: a page still drawing may put the picture there
+SEEK_SCREENS = 40      # screens down in one search at most: a feed that keeps loading isn't searched for ever
+SEEK_REST = (1.5, 2.5)  # seconds between one search through the page and the next (it may change meanwhile)
+
+
+def seeks(spec: Any) -> bool:
+    """Whether a picture may be looked for beyond what the window shows."""
+    return isinstance(spec, dict) and (spec.get("seek") or "scroll") != "view"
+
+
+class Seek:
+    """One search through a page for a picture, a screen at a time, as a person scrolls to look for something: down to
+    the bottom, then back up to where it started and on to the top, looking after each scroll has settled; then a rest
+    and the same again, until the step's time limit. The wheel is the hands' own (flicks paced by the screen's frames).
+    `within`: the scrolling area the step names; the pointer goes over it first, as the wheel scrolls what it is over.
+
+    Only the time spent looking and waiting for a scroll to settle counts against the step's time limit, as with any
+    wait (Run.waiting_for); the scrolling itself is the step's work."""
+
+    def __init__(self, w: "World", run: Run, specs: list[dict], within: Any = None):
+        self.w, self.run, self.within = w, run, within
+        # A screen's scroll leaves the tallest picture's height in view twice, so one cut by the window's edge is
+        # seen whole on the next screen.
+        self.tallest = max((float(s.get("h") or 0) for s in specs), default=0.0)
+        self.start: float | None = None
+        self.way = "down"
+        self.screens = 0
+        self.still = 0
+        self.rest_until = 0.0
+        self.placed = False
+        self.area_h: float | None = None     # the scrolling area's height, when it is a panel and not the page
+
+    async def _place(self, hands: handslib.Hands, d: domlib.Dom, view: dict) -> None:
+        if self.within not in (None, "", {}) and domlib.normalize(self.within).get("by"):
+            waiting = self.run.waiting_for
+            _loc, box, (x, y) = await self.w.reach(self.run, self.within, image_ok=False)
+            await hands.move_to(x, y, min(box["width"], box["height"]))
+            self.run.waiting_for = waiting
+            self.area_h = box["height"]
+            return
+        await over_page(self.w, hands, view)
+        await self._off_panels(hands, d, view)
+
+    async def _off_panels(self, hands: handslib.Hands, d: domlib.Dom, view: dict) -> None:
+        """The page is what is searched: a panel with its own scroll bar under the pointer (one that scrolled under
+        it, too) would take the wheel instead, so the pointer moves to a place over the page itself. A page that
+        doesn't scroll at all is a frame round a panel that does (a web app): that panel is what is scrolled."""
+        x, y = hands.pos or (view["w"] / 2, view["h"] / 2)
+        inner, page_scrolls = await d.call(OVER_PANEL_JS, [x, y])
+        if not inner or not page_scrolls:
+            return
+        for _ in range(8):
+            x, y = view["w"] * self.w.rng.uniform(0.2, 0.8), view["h"] * self.w.rng.uniform(0.25, 0.75)
+            if not (await d.call(OVER_PANEL_JS, [x, y]))[0]:
+                await hands.move_to(x, y, 300)
+                return
+
+    async def _at(self, hands: handslib.Hands, d: domlib.Dom) -> tuple[float, float, float]:
+        """How far the area searched has scrolled: a panel on its own (when it ends, the wheel would go on to scroll
+        the page under it, which moves the panel away), or the page."""
+        if self.area_h is None:
+            return await scrolled(hands, d)
+        up, down, full = await d.call(SCROLLED_INNER_JS, list(hands.pos or (200.0, 200.0)))
+        return float(up), float(down), float(full)
+
+    async def move(self) -> bool:
+        """Scrolls on to the next screen to look at and waits for it to settle. False when there is nothing to scroll
+        now: resting between two searches. A search that can't move the page (it has no more of it) ends at once."""
+        if time.monotonic() < self.rest_until:
+            return False
+        run, w = self.run, self.w
+        _page, hands, d = await w.tools()
+        view = await w.pointer(hands, d)
+        if not self.placed:
+            await self._place(hands, d, view)
+            self.placed = True
+        elif self.area_h is None:
+            await self._off_panels(hands, d, view)
+        at = await self._at(hands, d)
+        if self.start is None:
+            self.start, self.way, self.screens, self.still = at[0], "down", 0, 0
+        h = self.area_h or view["h"]
+        screen = max(40.0, min(h * w.rng.uniform(0.7, 0.88), h - self.tallest - 24))
+        if self.way == "down" and (at[1] < 1 or self.screens >= SEEK_SCREENS or self.still >= 2):
+            self.way, self.still = "up", 0
+        if self.way == "up" and (at[0] <= 0 or self.still >= 2):
+            # Seen from top to bottom: a rest, then the same again from here (the page may have changed).
+            self.start, self.rest_until = None, time.monotonic() + w.rng.uniform(*SEEK_REST)
+            return False
+        if self.way == "down":
+            distance = min(at[1] + 40, screen)
+            self.screens += 1
+        elif at[0] - self.start > h * 0.5:
+            distance = -min(at[0] - self.start, h * 2.5)             # back over what was seen, quickly, to where it began
+        else:
+            distance = -min(at[0] + 40, screen)
+        waiting = run.waiting_for
+        run.waiting_for = None                                       # scrolling is the step's work, not waiting
+        try:
+            await hands.wheel(distance)
+        finally:
+            run.waiting_for = waiting
+        # The page glides on a little after the last wheel step: wait until it stands still.
+        await run.sleep(w.rng.uniform(0.12, 0.2))
+        last = await self._at(hands, d)
+        for _ in range(10):
+            await run.sleep(0.08)
+            now = await self._at(hands, d)
+            if abs(now[0] - last[0]) < 1:
+                break
+            last = now
+        self.still = self.still + 1 if abs(last[0] - at[0]) < 2 else 0
+        return True
+
+
 class World:
     """The browser side of one run: the tabs, the hands and eyes for each, and what the run collects."""
 
@@ -146,9 +263,11 @@ class World:
         await hands.pause(ms * self.pace, 0.4, 60.0, 4000.0)
 
     # ---- elements ----
-    async def find(self, run: Run, target: Any, *, hidden_ok: bool = False, image_ok: bool = False) -> Any:
+    async def find(self, run: Run, target: Any, *, hidden_ok: bool = False, image_ok: bool = False, seek: bool = True) -> Any:
         """Waits for the element (the step's time limit ends the wait) and returns its locator. With `image_ok` (a
-        step that only points and presses), a picture among its ways may stand in: then a `picture.Hit` comes back."""
+        step that only points and presses), a picture among its ways may stand in: then a `picture.Hit` comes back.
+        A picture not in view is scrolled to (`Seek`) unless it says not to, or `seek` is False (the place to drop a
+        drag onto: scrolling would move the place the drag starts from)."""
         if isinstance(target, dict) and "__loc" in target:       # an element the caller already holds (warm-up's result links)
             return target["__loc"]
         t = domlib.normalize(target)
@@ -158,9 +277,12 @@ class World:
         if pictures and not elements and not image_ok:
             raise FlowError("value", "This step needs the element itself (it reads, selects or changes it), which a picture can't stand in for. "
                                      "Add another way of finding it, or use a Mouse step.")
-        run.waiting_for, run.waiting_missing = f"{what} to appear", True
+        searching = Seek(self, run, pictures, t.get("within")) if image_ok and seek and any(seeks(p) for p in pictures) else None
+        began = time.monotonic()
         next_look = 0.0
         while True:
+            # (Set each time round: finding the scrolling area a search scrolls says what it waits for, then nothing.)
+            run.waiting_for, run.waiting_missing = f"{what} to appear", True
             loc, info = None, {}
             if elements:
                 try:
@@ -176,6 +298,9 @@ class World:
                         run.waiting_for = None
                         return hit
                 next_look = time.monotonic() + 0.4
+                if searching and time.monotonic() - began >= SEEK_GRACE and await searching.move():
+                    next_look = 0.0                      # a new screen: look at it at once
+                    continue
             if loc is not None and (hidden_ok or not info.get("hidden")):
                 if info.get("fallback"):
                     run.emit("log", level="warn", message=f"Found {what} by a fallback way of finding it (number {info['used'] + 1}). The page may have changed.")
@@ -649,14 +774,23 @@ async def do_dblhold(run: Run, _s: dict, p: dict) -> None:
     await _hold(run, p, count=2)
 
 
-def _pictured(spec: Any) -> dict:
-    return {"by": [{"image": spec if isinstance(spec, dict) else {}}], "name": "the picture"}
+def _pictured(spec: Any, seek: Any = None, within: Any = None) -> dict:
+    """A target that is only a picture. `seek`: the step's "If it's not in view" choice (scroll | view), which a
+    picture step keeps as a field of its own; `within`: the scrolling area to look through."""
+    image = dict(spec) if isinstance(spec, dict) else {}
+    if seek in ("scroll", "view"):
+        image["seek"] = seek
+    t: dict = {"by": [{"image": image}], "name": "the picture"}
+    if within not in (None, "", {}):
+        t["within"] = within
+    return t
 
 
 async def do_image(run: Run, step: dict, p: dict) -> None:
     """Every mouse action, on a picture instead of an element: the same hands and rules as the element steps."""
     what = p.get("do") or "click"
-    q = {**p, "target": _pictured(p.get("image"))}
+    seek = p.get("seek") or "scroll"
+    q = {**p, "target": _pictured(p.get("image"), seek, p.get("within") if seek == "scroll" else None)}
     if what in ("click", "dblclick", "rclick"):
         await _click(run, {**q, "on": "element"}, button="right" if what == "rclick" else "left", count=2 if what == "dblclick" else 1)
     elif what in ("hover", "move"):
@@ -665,7 +799,7 @@ async def do_image(run: Run, step: dict, p: dict) -> None:
         await _hold(run, {**q, "on": "element"}, count=2 if what == "dblhold" else 1)
     elif what == "drag":
         onto = (p.get("to") or "image") == "image"
-        await do_drag(run, step, {**q, "to": "element" if onto else "offset", "dest": _pictured(p.get("dest")) if onto else None})
+        await do_drag(run, step, {**q, "to": "element" if onto else "offset", "dest": _pictured(p.get("dest"), "view") if onto else None})
     else:
         raise FlowError("value", f"Unknown mouse action {what!r}.")
 
@@ -683,7 +817,7 @@ async def do_drag(run: Run, _s: dict, p: dict) -> None:
     _loc, box, start = await w.reach(run, p.get("target"))
     _page, hands, _d = await w.tools()
     if (p.get("to") or "element") == "element":
-        dest_loc = await w.find(run, p.get("dest"), image_ok=True)
+        dest_loc = await w.find(run, p.get("dest"), image_ok=True, seek=False)   # the drag starts where it was found: no scrolling now
         if isinstance(dest_loc, picture.Hit):
             dest = dest_loc.box
             end = picture.point(dest_loc, w.rng, start)
@@ -709,6 +843,20 @@ SCROLLED_JS = """([x, y]) => { let up = 0, down = 0, full = 0;
     if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll|overlay/.test(getComputedStyle(el).overflowY)) add(el, el.clientHeight); }
   add(root, root.clientHeight || innerHeight);
   return [up, down, full]; }"""
+
+
+# Whether a scrolling area other than the page is under a point, and whether the page itself scrolls.
+OVER_PANEL_JS = """([x, y]) => { const root = document.scrollingElement || document.documentElement; let inner = false;
+  for (let el = document.elementFromPoint(x, y); el && el !== root && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+    if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll|overlay/.test(getComputedStyle(el).overflowY)) { inner = true; break; } }
+  return [inner, root.scrollHeight > (root.clientHeight || innerHeight) + 1]; }"""
+
+
+# The same for only the innermost scrolling area under the point (the page when there is none).
+SCROLLED_INNER_JS = """([x, y]) => { const root = document.scrollingElement || document.documentElement; let area = root, view = root.clientHeight || innerHeight;
+  for (let el = document.elementFromPoint(x, y); el && el !== root && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+    if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll|overlay/.test(getComputedStyle(el).overflowY)) { area = el; view = el.clientHeight; break; } }
+  return [area.scrollTop, Math.max(0, area.scrollHeight - view - area.scrollTop), area.scrollHeight]; }"""
 
 
 async def scrolled(hands: handslib.Hands, d: domlib.Dom) -> tuple[float, float, float]:
@@ -1010,7 +1158,13 @@ async def do_wait_element(run: Run, _s: dict, p: dict) -> None:
 
 
 async def do_wait_picture(run: Run, step: dict, p: dict) -> None:
-    await do_wait_element(run, step, {"target": _pictured(p.get("image")), "state": "hidden" if p.get("state") == "hidden" else "visible"})
+    if p.get("state") != "hidden" and p.get("seek") == "scroll":
+        # Scrolled to: it shows once it is found anywhere on the page. (Waiting for one to go away only ever looks at
+        # what is showing: scrolling would make anything "go away".)
+        await W(run).find(run, _pictured(p.get("image"), "scroll", p.get("within")), image_ok=True)
+        run.waiting_for = None
+        return
+    await do_wait_element(run, step, {"target": _pictured(p.get("image"), "view"), "state": "hidden" if p.get("state") == "hidden" else "visible"})
 
 
 async def do_wait_text(run: Run, _s: dict, p: dict) -> None:

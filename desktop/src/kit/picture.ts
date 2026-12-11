@@ -74,13 +74,26 @@ export class StepPicture {
   set match(m: string) {
     setKey(this.object, "match", m === "normal" ? undefined : m);
   }
+  /** When it isn't in view: "scroll" (look for it by scrolling the page, the default) or "view" (only look at what
+   *  the window shows). Kept on the picture of an element's way of finding it; a picture step has a field instead. */
+  get seek(): string {
+    return asString(this.object.seek) === "view" ? "view" : "scroll";
+  }
+  set seek(s: string) {
+    setKey(this.object, "seek", s === "view" ? "view" : undefined);
+  }
+  static readonly seeks: { value: string; label: string }[] = [
+    { value: "scroll", label: "Scroll to look for it" },
+    { value: "view", label: "Only look at what's showing" },
+  ];
 
   /** A new picture drops the old one's press point and look-alike number (they were about the old picture) and keeps
-   *  how closely to match. */
+   *  how closely to match, and whether to scroll to look for it. */
   replace(taken: JSONValue): void {
-    const keep = this.match;
+    const keep = this.match, seek = this.seek;
     this.object = isJSONObject(taken) ? cloneJSON(taken) : {};
     this.match = keep;
+    this.seek = seek;
   }
 }
 

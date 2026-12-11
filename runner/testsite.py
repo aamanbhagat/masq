@@ -263,6 +263,19 @@ for (const el of document.querySelectorAll('.badge')) {
     const at = ev === 'click' ? '@' + (e.offsetX / el.offsetWidth).toFixed(2) + ',' + (e.offsetY / el.offsetHeight).toFixed(2) : ev === 'mouseup' ? ':' + Math.round(performance.now() - downAt) : '';
     if (ev !== 'mouseover' || log[log.length - 1] !== el.id + ':mouseover') log.push(el.id + ':' + ev + at + (e.isTrusted ? '' : ':fake')); put(); }); }</script>"""
 
+# The same badges far down a long page, and inside a panel with its own scroll bar, for pictures that have to be
+# scrolled to (World.find's Seek). The panel sits at the left edge, away from where the pointer scrolls the page.
+PICS_FAR = STYLE + """<title>Far pictures - Test Site</title><style>.badge{position:absolute;width:110px;height:44px;border-radius:9px;background:#5b67f1;color:#fff;
+font:bold 17px/44px Arial,sans-serif;text-align:center;user-select:none}.badge i{position:absolute;left:8px;top:8px;width:10px;height:28px;background:#ffd24a;border-radius:3px}
+.badge.green{background:#1fa97a}#panel{position:absolute;left:8px;top:1150px;width:240px;height:260px;overflow:auto;border:1px solid #ccc}</style>
+<h1>Far pictures</h1><div style="height:2300px"></div>
+<div class="badge" id="top" style="left:360px;top:200px"><i></i>GO</div>
+<div class="badge green" id="far" style="left:360px;top:1900px"><i></i>GO</div>
+<div id="panel"><div style="position:relative;height:1400px"><div class="badge green" id="inpanel" style="left:60px;top:900px"><i></i>GO</div></div></div>
+<p id="log" style="position:absolute;top:60px;left:360px"></p>
+<script>const log = [], put = () => { document.querySelector('#log').textContent = log.join(' '); };
+for (const el of document.querySelectorAll('.badge')) el.addEventListener('click', (e) => { log.push(el.id + ':click' + (e.isTrusted ? '' : ':fake')); put(); });</script>"""
+
 # Every way a page can move by itself or after a press, for the recorders to tell apart (test_adaptive.py).
 NAV = STYLE + """<title>Moves - Test Site</title><h1>Moves</h1><p><a id="link" href="/terms">Terms by link</a> · <a id="frag" href="#part">Down by link</a>
  · <a id="pop" href="/terms" target="_blank">Terms in a new tab</a></p>
@@ -358,7 +371,7 @@ def cross_page(cross: str) -> str:
 <script>document.getElementById('here').onclick = () => {{ const h = document.getElementById('hits'); h.textContent = +h.textContent + 1; }};</script>"""
 
 
-PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL}
+PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL}
 
 
 # A social site, signed in: a feed of posts with everything a warm-up must never set off (a like button, a double

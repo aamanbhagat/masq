@@ -30,7 +30,7 @@
 //   flow-scraper-1 … flow-scraper-3, flow-scraper-sheet              the Scraper action in a flow
 //   flow-hold-1 … flow-hold-4                                        click and hold, a click on a place, a stop point
 //   flow-recording, flow-recording-paused, flow-picture-big          recording (paused), a step's picture shown large
-//   flow-picture-1 … flow-picture-3                                  pictures
+//   flow-picture-1 … flow-picture-5                                  pictures (4, 5: scrolling to look for one)
 //   flow-blocks-1 … flow-blocks-4                                    named blocks
 //   scrapers, scraper, scraper-runs, scrapers-none, scraper-pages
 import type { AppModel } from "./app/AppModel";
@@ -622,6 +622,8 @@ export class MockBackend implements Backend {
         step("image", { image: pic.json, do: "click" }),
         step("click", { target: { by: [{ role: "button", name: "Go" }, { image: green }], name: "Go button" } }),
         step("image", { image: blue, do: "drag", dest: green }),
+        step("image", { image: green, do: "click", within: { by: [{ css: "#results" }], name: "Results list" } }),
+        step("wait_picture", { image: blue, seek: "scroll" }),
       ];
       this.flows = [flowOf("f12", "Pictures", steps)];
       this.marks.steps = steps.map((s) => s.id);

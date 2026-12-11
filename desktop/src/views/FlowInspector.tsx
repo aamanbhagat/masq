@@ -801,6 +801,7 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
                 value={cand.image}
                 onChange={(v) => setWay(i, { ...cand, image: v ?? {} })}
                 onRemove={by.length > 1 ? () => removeWay(i) : undefined}
+                seekChoice
               />
             </div>
           );
