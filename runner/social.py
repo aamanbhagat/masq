@@ -185,7 +185,7 @@ async def where(run: Run, w: Any, s: dict) -> tuple[str, str]:
         try:
             sign = await d.call(OUT_JS, s.get("out") or "input[type=password]")
         except Exception:
-            sign = None
+            sign = "loading"   # the page changed under the question: asked again, never taken for "signed in"
         if sign != "loading":
             break
         await run.sleep(1.0)
@@ -256,7 +256,9 @@ async def visit(run: Run, w: Any, site: str | dict, *, seconds: float, do: list[
     searching = bool(query.strip()) and bool(s.get("search")) and (not do or "search" in do)
     left = max(1.0, seconds - (time.monotonic() - started))
     await v.spend(left * (0.6 if searching else 1.0), plan)
+    searched = False
     if searching and seconds - (time.monotonic() - started) > 10:
+        searched = True
         await go(run, w, s["search"].format(q=quote_plus(query.strip())))
         state, why = await where(run, w, s)
         if state != "ok":
@@ -265,7 +267,7 @@ async def visit(run: Run, w: Any, site: str | dict, *, seconds: float, do: list[
         await v.spend(max(1.0, seconds - (time.monotonic() - started)), plan)
     # Signed out under it (the site ended the session)?
     state, why = await where(run, w, s) if on_site(s, w.page.url) else ("ok", "")
-    return {"site": key, "state": state, "detail": why, "seconds": time.monotonic() - started, "done": v.done, "searched": searching}
+    return {"site": key, "state": state, "detail": why, "seconds": time.monotonic() - started, "done": v.done, "searched": searched}
 
 
 NAMES = {"read": "scrolled", "watch": "watched", "links": "opened a post", "hover": "hovered", "mouse": "moved the mouse", "close": "closed a pop-up"}

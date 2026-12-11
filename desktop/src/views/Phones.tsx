@@ -8,7 +8,7 @@ import { useApp } from "./context";
 import { useDismiss } from "./Sheets";
 import { openSettingsAt } from "./SettingsView";
 import { errorText, plural, proxyLabel, timeAgo } from "../kit/format";
-import { openUrl } from "../native";
+import { openUrl, swallowSecondClick } from "../native";
 import {
   countryFlag, minutesText, phoneCanStop, phoneIsChanging, phoneProxies, phoneStateLabel, phoneTimeLeft, type Phone,
 } from "../kit/models";
@@ -258,9 +258,15 @@ function PhoneRow({ phone, last }: { phone: Phone; last: boolean }) {
       className={`pl-row ph-row${ticked ? " pl-row-ticked" : ""}${last ? " pl-row-last" : ""}`}
       role="row"
       tabIndex={0}
-      onClick={(e) => (commandClick(e) ? phones.tick(phone.id) : open())}
+      onClick={(e) => {
+        if (commandClick(e)) phones.tick(phone.id);
+        else {
+          open();
+          swallowSecondClick();
+        }
+      }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") open();
+        if (e.key === "Enter" && e.target === e.currentTarget) open();
       }}
     >
       <button
@@ -556,7 +562,12 @@ export function NewPhoneSheet() {
     return p ? (proxyLabel(p.address)?.host ?? "Proxy") : "None";
   };
 
+  // Held in a ref, not only in state: Return in the name field twice before the sheet redraws would otherwise make
+  // two phones, each paid for.
+  const making = useRef(false);
   const create = () => {
+    if (making.current) return;
+    making.current = true;
     setBusy(true);
     setError(undefined);
     void (async () => {
@@ -566,6 +577,7 @@ export function NewPhoneSheet() {
       } catch (e) {
         setError(errorText(e));
         setBusy(false);
+        making.current = false;
       }
     })();
   };

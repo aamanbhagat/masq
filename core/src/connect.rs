@@ -5,7 +5,7 @@
 //! Mobilerun keeps the proxies; the pool keeps their address (with the password Mobilerun gives for one proxy at a
 //! time) and which Mobilerun proxy each is. Taking one out of the pool doesn't cancel it at Mobilerun.
 use crate::core::Core;
-use crate::phones::{api_base, failure, Client, MAX_PAGES};
+use crate::phones::{api_base, failure, null_default, Client, MAX_PAGES};
 use crate::proxies::{self, PoolProxy};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -43,14 +43,22 @@ pub struct ConnectProxy {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Info {
+    #[serde(deserialize_with = "null_default")]
     id: String,
+    #[serde(deserialize_with = "null_default")]
     name: String,
+    #[serde(deserialize_with = "null_default")]
     country: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "null_default")]
     kind: String,
+    #[serde(deserialize_with = "null_default")]
     status: String,
+    // Null until Mobilerun has set the proxy up (one waiting for its payment has no address yet).
+    #[serde(deserialize_with = "null_default")]
     host: String,
+    #[serde(deserialize_with = "null_default")]
     port: u16,
+    #[serde(deserialize_with = "null_default")]
     username: String,
     password: Option<String>,
     payment_url: Option<String>,
@@ -150,11 +158,14 @@ impl Client<'_> {
         Ok(out)
     }
 
-    /// One proxy, with its password.
-    async fn connect_proxy(&self, id: &str) -> Result<Info> {
+    /// One proxy, with its password. The inner error is Mobilerun's refusal (its status and what it said); the outer
+    /// one, that Mobilerun couldn't be reached or its answer read.
+    async fn connect_proxy(&self, id: &str) -> Result<std::result::Result<Info, (u16, String)>> {
         let req = self.http.get(self.url(&format!("/connect/proxies/{}", proxy_id(id)?)));
-        let res = self.answer(req).await?.map_err(|(status, body)| proxy_failure(status, &body))?;
-        res.json::<Info>().await.map_err(|e| anyhow!("Mobilerun's answer couldn't be read: {e}"))
+        match self.answer(req).await? {
+            Ok(res) => Ok(Ok(res.json::<Info>().await.map_err(|e| anyhow!("Mobilerun's answer couldn't be read: {e}"))?)),
+            Err(refused) => Ok(Err(refused)),
+        }
     }
 
     /// Asks for a new proxy. It comes back being set up, or waiting for its payment (`payment_url`).
@@ -169,7 +180,17 @@ impl Client<'_> {
     async fn connect_ready(&self, id: &str, look: Duration, wait: Duration) -> Result<Info> {
         let since = Instant::now();
         loop {
-            let info = self.connect_proxy(id).await?;
+            let info = match self.connect_proxy(id).await {
+                Ok(Ok(info)) => info,
+                // Mobilerun out of reach, or busy for a moment (429, 5xx): one failed look doesn't end a wait that a
+                // payment may be half-way through. Any other refusal (the key, a proxy that is gone) ends it at once.
+                Err(_) | Ok(Err((429 | 500..=599, _))) if since.elapsed() < wait => {
+                    tokio::time::sleep(look).await;
+                    continue;
+                }
+                Err(e) => return Err(e),
+                Ok(Err((status, body))) => return Err(proxy_failure(status, &body)),
+            };
             if usable(&info.status) {
                 return Ok(info);
             }
@@ -352,5 +373,15 @@ mod tests {
         let v6 = Info { host: "::1".into(), port: 11080, username: "u".into(), password: Some("p".into()), ..Default::default() };
         assert_eq!(address_of(&v6).unwrap(), "socks5://u:p@[::1]:11080");
         assert_eq!(encode("a b~é"), "a%20b~%C3%A9");
+    }
+
+    #[test]
+    fn a_proxy_not_set_up_yet_reads_with_its_address_empty() {
+        // Before it is paid for and set up, Mobilerun has no address for it: null, not left out.
+        let v = json!({ "id": "p1", "name": null, "country": "in", "type": "dedicated_residential", "status": "pending_payment",
+                        "host": null, "port": null, "username": null, "password": null, "paymentUrl": "https://pay.example/1" });
+        let info: Info = serde_json::from_value(v).unwrap();
+        assert_eq!((info.status.as_str(), info.host.as_str(), info.port, info.payment_url.as_deref()), ("pending_payment", "", 0, Some("https://pay.example/1")));
+        assert!(address_of(&info).is_err());
     }
 }

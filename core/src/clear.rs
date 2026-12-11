@@ -62,6 +62,10 @@ pub fn targets(dirs: &ProfileDirs, cats: &[Category]) -> Result<Vec<PathBuf>> {
     let default = dirs.udd.join("Default");
     let mut out = Vec::new();
     for cat in cats {
+        if matches!(cat, Category::Cookies | Category::Everything) {
+            // Cookies a restore brought along, waiting for the next launch to be put back: cleared with the rest.
+            out.push(dirs.state.join(crate::backup::CARRIED_COOKIES));
+        }
         match cat {
             Category::Everything => {}
             _ if dirs.firefox => {
@@ -208,7 +212,11 @@ mod tests {
     #[test]
     fn cookies_and_cache() {
         let f = fixture();
+        touch(&f.state.join(crate::backup::CARRIED_COOKIES)); // cookies a backup carried, waiting for the next launch
+        clear(&dirs(&f), &[Category::Cache]).unwrap();
+        assert!(f.state.join(crate::backup::CARRIED_COOKIES).exists());
         clear(&dirs(&f), &[Category::Cookies, Category::Cache]).unwrap();
+        assert!(!f.state.join(crate::backup::CARRIED_COOKIES).exists(), "cleared cookies must not come back at the next launch");
         assert!(!f.udd.join("Default/Cookies").exists());
         assert!(!f.udd.join("Default/Local Storage").exists());
         assert!(!f.udd.join("GPUPersistentCache").exists());

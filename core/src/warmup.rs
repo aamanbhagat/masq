@@ -31,6 +31,10 @@ pub const WARM_RETURNS: u32 = 4;
 /// expired would otherwise fail unseen for months.
 pub const FAILING: usize = 3;
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
@@ -248,8 +252,15 @@ pub struct Warmup {
     pub locale: String,
     pub lang: String,
     pub country: String,
-    /// Exit IP seen when the warm-up began; a different one pauses it.
+    /// The exit IP the warm-up browses from: the one seen when it began, or the latest it carried on with.
     pub ip: Option<String>,
+    /// Whether a new exit IP in the profile's own country (a rotating or mobile proxy's) is taken on and the
+    /// warm-up carries on, instead of pausing. A new IP in another country pauses it either way.
+    #[serde(default = "yes")]
+    pub follow_ip: bool,
+    /// The new exit IP a session found and wasn't run on, while the warm-up is paused for it: Resume takes it on.
+    #[serde(default)]
+    pub new_ip: Option<String>,
     pub persona: Value,
     pub sessions: Vec<Planned>,
     /// Whether it carries on after the build with a few short sessions a week, until it is stopped.
@@ -307,10 +318,19 @@ impl Warmup {
             lang: s("lang")?,
             country: s("country")?,
             ip: plan["ip"].as_str().map(String::from),
+            follow_ip: true,
+            new_ip: None,
             persona: plan["persona"].clone(),
             sessions,
             upkeep,
-            targets: targets.into_iter().map(|t| t.trim().to_string()).filter(|t| t.starts_with("http")).collect(),
+            // "example.com" is how people write a site: it is the one at https://. What isn't a web address is left out.
+            targets: targets.iter().map(|t| t.trim()).filter_map(|t| {
+                if t.starts_with("http://") || t.starts_with("https://") {
+                    Some(t.to_string())
+                } else {
+                    (t.contains('.') && !t.contains("://") && !t.contains(char::is_whitespace)).then(|| format!("https://{t}"))
+                }
+            }).collect(),
             socials: socials_of(socials)?,
             homes: Vec::new(),
             visited: Vec::new(),
@@ -379,6 +399,50 @@ impl Warmup {
             self.reason = Some("The sessions are over, but the profile isn't warmed yet: the report shows what is still short. Turn on upkeep to carry on from here.".into());
         }
         true
+    }
+
+    /// Pauses at session `i`, which wasn't run because the proxy's exit IP changed (the runner's `aborted:
+    /// ip_changed` result: the new IP and its country, if known), saying why and what to do. A new IP the profile
+    /// could live on (its own country, or one that can't be told) is kept for Resume to take on.
+    pub fn pause_for_ip(&mut self, i: usize, result: &Value) {
+        let old = self.ip.clone().unwrap_or_else(|| "unknown".into());
+        let seen = result["ip"].as_str().unwrap_or("unknown");
+        let there = result["country"].as_str().filter(|c| !c.is_empty());
+        self.sessions[i].state = SessionState::Pending;
+        self.state = State::Paused;
+        self.new_ip = None;
+        self.reason = Some(match there {
+            Some(c) if !c.eq_ignore_ascii_case(&self.country) => format!(
+                "The proxy's exit IP moved from {old} ({here}) to {seen} ({c}). This profile's sites, language and clock are {here}'s, so the warm-up is paused. Give it a proxy in {here} and resume, or start a new warm-up for {c}.",
+                here = self.country),
+            _ => {
+                self.new_ip = (seen != "unknown").then(|| seen.to_string());
+                let why = match there {
+                    None => format!(" Couldn't tell which country {seen} is in, so it's paused."),
+                    Some(_) if !self.follow_ip => " It's paused because Keep going on a new IP is off.".into(),
+                    Some(_) => " It's paused.".into(),
+                };
+                format!("The proxy's exit IP changed from {old} to {seen}.{why} Resume to carry on with the new IP, or fix the proxy first.")
+            }
+        });
+        for e in result["log"].as_array().into_iter().flatten() {
+            self.log.push(e.clone());
+        }
+    }
+
+    /// Resumes a paused warm-up, on the new exit IP it was paused for, if any.
+    pub fn resume(&mut self, now: DateTime<Utc>) {
+        if self.state != State::Paused {
+            return;
+        }
+        if let Some(ip) = self.new_ip.take() {
+            self.note("new_ip", &format!("Carrying on with the new exit IP {ip}"));
+            self.ip = Some(ip);
+        }
+        self.state = State::Active;
+        self.reason = None;
+        self.mark_missed(now);
+        self.finish_if_complete();
     }
 
     /// Turns upkeep on or off. On, a warm-up whose build has ended carries on from where it is; off, the upkeep
@@ -462,6 +526,7 @@ impl Warmup {
             "country": self.country,
             "persona": self.persona,
             "expected_ip": self.ip,
+            "follow_ip": self.follow_ip,
             "homes": self.homes,
             "revisit": revisit,
             // Sites the user wants visited (logged out), from day 3, once the profile has some history.
@@ -473,8 +538,9 @@ impl Warmup {
 
     /// Stores a finished session's result, and adds it to the report.
     pub fn record(&mut self, i: usize, result: &Value, now: DateTime<Utc>) {
-        if self.ip.is_none() {
-            self.ip = result["ip"].as_str().map(String::from);
+        // The IP it browsed from: a new one when the session carried on with it (`follow_ip`).
+        if let Some(ip) = result["ip"].as_str() {
+            self.ip = Some(ip.to_string());
         }
         for e in result["log"].as_array().into_iter().flatten() {
             self.log.push(e.clone());
@@ -590,6 +656,47 @@ mod tests {
     }
 
     #[test]
+    fn a_new_exit_ip_is_taken_on_in_the_profiles_country_and_pauses_it_elsewhere() {
+        let times = ["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"];
+        let mut w = Warmup::from_plan("p1", 2, false, vec![], &[], &plan(&times)).unwrap();
+        assert_eq!((w.plan_for(0)["expected_ip"].as_str(), w.plan_for(0)["follow_ip"].as_bool()), (Some("1.2.3.4"), Some(true)));
+        // A session that carried on with a rotated IP: the next one expects that one.
+        w.record(0, &json!({"ip": "1.2.3.9", "log": [], "visited": []}), t("2026-11-27T08:10:00Z"));
+        assert_eq!(w.plan_for(1)["expected_ip"], "1.2.3.9");
+        // A session that couldn't look the IP up says nothing about it.
+        w.record(0, &json!({"ip": null, "log": [], "visited": []}), t("2026-11-27T08:10:00Z"));
+        assert_eq!(w.ip.as_deref(), Some("1.2.3.9"));
+
+        // Another country: paused, and Resume doesn't take that IP on.
+        w.pause_for_ip(1, &json!({"aborted": "ip_changed", "ip": "8.8.8.8", "country": "US", "log": [{"kind": "ip"}]}));
+        assert_eq!((w.state, w.sessions[1].state, w.new_ip.as_deref()), (State::Paused, SessionState::Pending, None));
+        let why = w.reason.clone().unwrap();
+        assert!(why.contains("8.8.8.8 (US)") && why.contains("proxy in DE"), "{why}");
+        assert_eq!(w.log.last().unwrap()["kind"], "ip");
+        w.resume(t("2026-11-28T08:01:00Z"));
+        assert_eq!((w.state, w.ip.as_deref(), w.reason.as_deref()), (State::Active, Some("1.2.3.9"), None));
+
+        // The same country with Keep going off, or a country that can't be told: Resume takes the new IP on.
+        for (country, says) in [(json!("de"), "Keep going on a new IP is off"), (Value::Null, "Couldn't tell which country")] {
+            w.follow_ip = country.is_null();
+            w.pause_for_ip(1, &json!({"aborted": "ip_changed", "ip": "5.6.7.8", "country": country, "log": []}));
+            assert!(w.reason.as_deref().unwrap().contains(says), "{:?}", w.reason);
+            assert_eq!(w.new_ip.as_deref(), Some("5.6.7.8"));
+            w.resume(t("2026-11-28T08:02:00Z"));
+            assert_eq!((w.state, w.ip.as_deref(), w.new_ip.as_deref()), (State::Active, Some("5.6.7.8"), None));
+            assert!(w.log.last().unwrap()["detail"].as_str().unwrap().contains("5.6.7.8"));
+            w.ip = Some("1.2.3.9".into());
+        }
+
+        // A warm-up saved before this setting keeps going on a new IP too.
+        let mut old = serde_json::to_value(&w).unwrap();
+        old.as_object_mut().unwrap().remove("follow_ip");
+        old.as_object_mut().unwrap().remove("new_ip");
+        let old: Warmup = serde_json::from_value(old).unwrap();
+        assert!(old.follow_ip && old.new_ip.is_none());
+    }
+
+    #[test]
     fn a_warm_up_where_no_session_ran_ends_stopped_not_done() {
         for upkeep in [false, true] {
             let mut w = Warmup::from_plan("p1", 2, upkeep, vec![], &[], &plan(&["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z"])).unwrap();
@@ -604,6 +711,10 @@ mod tests {
 
     #[test]
     fn a_postponed_session_is_still_missed_counting_from_its_planned_time() {
+        // The person's own sites, as people write them: one without https:// gets it, what isn't a site is left out.
+        let own = ["https://shop.example/a", " news.example ", "httpbin.example", "", "not a site", "ftp://files.example"].map(String::from).to_vec();
+        let w = Warmup::from_plan("p1", 1, false, own, &[], &plan(&["2026-11-27T10:00:00Z"])).unwrap();
+        assert_eq!(w.targets, ["https://shop.example/a", "https://news.example", "https://httpbin.example"]);
         let mut w = Warmup::from_plan("p1", 1, false, vec![], &[], &plan(&["2026-11-27T10:00:00Z"])).unwrap();
         assert_eq!(w.due(t("2026-11-27T10:01:00Z")), Some(0));
         w.sessions[0].retry_at = Some(t("2026-11-27T10:21:00Z")); // the profile was open

@@ -450,6 +450,39 @@ def test_read_a_text_file_whole_or_as_lines(tmp_path):
     assert r.scope.values["urls"] == ["https://a.example", "https://b.example"] and r.scope.values["second"] == "https://b.example"
 
 
+def test_written_files_read_back_whatever_was_in_them_before(tmp_path):
+    import actions
+
+    def go(steps, status="ok"):
+        r = Run({"id": "main", "name": "Main", "steps": steps}, handlers={**flow.CORE, **actions.HANDLERS}, emit=lambda _e: None, values={}, flows={})
+        result = asyncio.run(r.run())
+        assert result["status"] == status, result
+        return result if status != "ok" else r.scope.values
+
+    # A CSV a spreadsheet saved with no line end after its last row: the new row is a row of its own, under its header.
+    sheet = tmp_path / "orders.csv"
+    sheet.write_bytes(b"\xef\xbb\xbfitem,count\r\nlamp,7")
+    got = go([st("file_write", path=str(sheet), format="csv", value="{{ {'count': 2, 'item': 'desk'} }}", mode="append"),
+              st("file_read", path=str(sheet), format="csv", into="rows")])
+    assert got["rows"] == [{"item": "lamp", "count": "7"}, {"item": "desk", "count": "2"}]
+    # Saved as Unicode Text: rows aren't added in another encoding, and the step says why.
+    wide = tmp_path / "wide.csv"
+    wide.write_bytes("item,count\r\n".encode("utf-16"))
+    failed = go([st("file_write", path=str(wide), format="csv", value="{{ {'item': 'desk'} }}", mode="append")], status="failed")
+    assert "UTF-16" in failed["error"]["message"] and wide.read_bytes() == "item,count\r\n".encode("utf-16")
+    # A text file someone saved without a last line end: the new line starts a line of its own.
+    notes = tmp_path / "notes.txt"
+    notes.write_text("first", encoding="utf-8")
+    got = go([st("file_write", path=str(notes), value="second", mode="append"), st("file_read", path=str(notes), format="lines", into="lines")])
+    assert got["lines"] == ["first", "second"]
+    # JSON written whole, then added to: still read back, as a list of its values.
+    data = tmp_path / "seen.json"
+    got = go([st("file_write", path=str(data), format="json", value="{{ {'a': [1, 2]} }}", mode="overwrite"),
+              st("file_write", path=str(data), format="json", value="{{ {'b': 3} }}", mode="append"),
+              st("file_read", path=str(data), format="json", into="back")])
+    assert got["back"] == [{"a": [1, 2]}, {"b": 3}]
+
+
 def test_a_block_runs_only_when_called_from_anywhere_like_a_function():
     greet = st("define", [br("body", [st("change", name="calls"), st("set", name="said", value="{{ said }}{{ who }};"),
                                       st("if", [br("then", [st("return", values={"short": "yes"})], cond=rows(("{{ len(who) }}", "lt", "4")))]),
@@ -647,6 +680,11 @@ def test_secrets_stay_hidden_across_the_preview_cut_and_as_numbers():
     text = json.dumps(events)
     assert "hunter2" not in text and "626291" not in text, text
     assert result["outputs"]["pin"] == "•••" and out["pin"] == 626291
+    # A long secret early in a value, hidden as •••, pulls the text after it into the preview: a second one there,
+    # which the cut fell inside, isn't shown in part.
+    other = "Zq9-wallet-seed-phrase"
+    result, _, events = run([st("set", name="body", value=pw * 8 + "y" * 30 + "{{ other }}" + "z" * 400)], {"pw": pw, "other": other}, secrets=[pw, other])
+    assert "Zq9" not in json.dumps(events), json.dumps(events)
     # A secret that looks like an event's own field doesn't change the event.
     result, _, events = run([st("set", name="a", value="ok")], {"s": "step_start"}, secrets=["step_start", "ok"])
     assert any(e["t"] == "step_start" for e in events) and result["status"] == "ok"

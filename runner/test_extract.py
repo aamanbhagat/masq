@@ -42,6 +42,12 @@ def test_other_finds():
     assert v("Call +44 20 7946 0958 today, room 12", "phone") == ["+44 20 7946 0958"]
     assert v("Your PIN is: 7788\nBye", "between", after="pin is:") == ["7788"]
     assert v("id=[a1] id=[b2]", "between", after="[", before="]") == ["a1", "b2"]
+    assert v("Code:A1; code:B2;", "between", after="CODE:", before=";") == ["A1", "B2"]
+    # A long page full of the start and without the end takes no time (it once read the rest from every start).
+    import time
+    started = time.monotonic()
+    assert v("[" * 200_000, "between", after="[", before="]") == []
+    assert time.monotonic() - started < 1
     assert v("Order A-1234 and A-99", "pattern", pattern=r"A-(\d+)") == ["1234", "99"]
     assert v("  hello  ", "all") == ["hello"] and v("   ", "all") == []
     with pytest.raises(extract.ExtractError):

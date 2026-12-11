@@ -136,7 +136,7 @@ def run_self(args: list[str], env: dict | None = None, payload: dict | None = No
     """Runs another runner (`runner.py oneshot …`) and returns its JSON result line."""
     cmd = [sys.executable, *args] if getattr(sys, "frozen", False) else [sys.executable, str(Path(__file__).with_name("runner.py")), *args]
     try:
-        done = subprocess.run(cmd, input=json.dumps(payload or {}) + "\n", capture_output=True, text=True,
+        done = subprocess.run(cmd, input=json.dumps(payload or {}) + "\n", capture_output=True, text=True, encoding="utf-8", errors="replace",
                               env=env or dict(os.environ), timeout=timeout)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"it took longer than {timeout / 60:g} minutes"}

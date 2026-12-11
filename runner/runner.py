@@ -89,15 +89,18 @@ def emit(obj: dict) -> None:
     _PROTO.flush()
 
 
-_LOGIN_IN_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]*@")
+# The password runs to the last @ before the host: one may have an @ in it, and its tail must not be left showing.
+_LOGIN_IN_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/]*@")
 # A proxy written without a scheme (`user:pass@host:port`), which Masq accepts too.
-_LOGIN_BARE = re.compile(r"(?<![\w/@:.-])[^\s/@:'\"(]+:[^\s/@'\"]*@(?=[\w.-]+:\d+)")
+_LOGIN_BARE = re.compile(r"(?<![\w/@:.-])[^\s/@:'\"(]+:[^\s/'\"]*@(?=[\w.-]+:\d+)")
+# Clearcote's engine is given a proxy's login in a switch of its own.
+_LOGIN_SWITCH = re.compile(r"(--(?:socks5-credentials|proxy-auth)=)[^\s'\"]+")
 
 
 def redact(text: str) -> str:
     """A proxy's login must never reach the app (an error shown to the person, a warm-up's log): browsers and
     Playwright repeat the command line, proxy address and all, in their launch errors."""
-    return _LOGIN_BARE.sub("•••@", _LOGIN_IN_URL.sub(r"\1•••@", text))
+    return _LOGIN_SWITCH.sub(r"\1•••", _LOGIN_BARE.sub("•••@", _LOGIN_IN_URL.sub(r"\1•••@", text)))
 
 
 def redact_errors(d: dict) -> dict:
@@ -261,13 +264,31 @@ CARRIED_COOKIES = "carried-cookies.json"
 
 async def put_carried_cookies(ctx: Any, state_dir: Path) -> None:
     """Puts in the cookies a backup carried, then deletes their file. They came out of a browser that locked them with
-    the other computer's key; this browser locks them again with this one's."""
+    the other computer's key; this browser locks them again with this one's. The file must never stop the profile
+    from opening at every launch: one that can't be read is set aside under another name, and when the browser
+    refuses a cookie (it takes all or none) the others go in one at a time."""
     carried = state_dir / CARRIED_COOKIES
     if not carried.is_file():
         return
-    cookies = parse_cookies(carried.read_text(encoding="utf-8"))
+    try:
+        cookies = parse_cookies(carried.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as e:
+        print(f"carried cookies couldn't be read: {type(e).__name__}", file=sys.stderr)
+        carried.replace(state_dir / (CARRIED_COOKIES + ".unread"))
+        return
     if cookies:
-        await ctx.add_cookies(cookies)
+        try:
+            await ctx.add_cookies(cookies)
+        except Exception:
+            refused = 0
+            for c in cookies:
+                try:
+                    await ctx.add_cookies([c])
+                except Exception:
+                    refused += 1
+            if refused == len(cookies):
+                raise  # none went in: the browser itself is in trouble, and the cookies wait for the next launch
+            print(f"{refused} of {len(cookies)} carried cookies were refused by the browser", file=sys.stderr)
     carried.unlink()
 
 
@@ -389,7 +410,10 @@ class Session:
             return
         if self._save_handle:
             self._save_handle.cancel()
-        self.save_tabs()
+        try:
+            self.save_tabs()
+        except Exception as e:  # a full disk, a page gone this instant: the browser is closed all the same
+            print(f"tabs not saved: {e}", file=sys.stderr)
         if self.profile.get("capture_preview"):
             await self.capture_preview()
         self.closing = True
@@ -936,8 +960,9 @@ def check_proxy_reachable(proxy: str, timeout: float = PROXY_CONNECT_TIMEOUT) ->
 def oneshot_test_proxy(payload: dict) -> dict:
     os.environ.setdefault("CLOAKBROWSER_GEOIP_TIMEOUT_SECONDS", TEST_GEOIP_TIMEOUT)
     from cloakbrowser.geoip import resolve_proxy_geo_with_ip
+    import engines
 
-    proxy = (payload.get("proxy") or "").strip() or None
+    proxy = engines.with_scheme((payload.get("proxy") or "").strip() or None)
     started = time.monotonic()
     if proxy:
         check_proxy_reachable(proxy)
@@ -965,32 +990,21 @@ def oneshot_proxy_change_ip(payload: dict) -> dict:
 
 
 def exit_country(ip: str | None) -> str | None:
-    """The country an exit IP lies in, from the database the engines already keep."""
-    if not ip:
-        return None
-    try:
-        import geoip2.database
-        from cloakbrowser.geoip import _ensure_geoip_db
-
-        db = _ensure_geoip_db()
-        if not db:
-            return None
-        with geoip2.database.Reader(str(db)) as reader:
-            return reader.city(ip).country.iso_code
-    except Exception:
-        return None
+    import region
+    return region.exit_country(ip)
 
 
 def oneshot_warmup_plan(payload: dict) -> dict:
     """Where a new warm-up's profile lives (exit IP's time zone and country, the browser's language), who it is
     there (the persona) and the schedule of its build."""
     from datetime import datetime, timezone
+    import engines
     import region
     import warmup
 
     profile = payload["profile"]
     days = max(1, min(warmup.MAX_DAYS, int(payload.get("days") or 14)))
-    proxy = (profile.get("proxy") or "").strip() or None
+    proxy = engines.with_scheme((profile.get("proxy") or "").strip() or None)
     if proxy and proxy.lower().startswith("socks4://"):
         raise RuntimeError(warmup.SOCKS4)   # said now, not by sessions that would each fail days later
     tz = locale = ip = country = None
@@ -1023,7 +1037,9 @@ def oneshot_warmup_upkeep(payload: dict) -> dict:
     import warmup
 
     seed = int((payload.get("profile") or {}).get("fingerprint_seed") or 1)
-    born = datetime.fromisoformat(str(payload["born"]).replace("Z", "+00:00")) if payload.get("born") else None
+    # The core writes a time with up to nine digits of a second; Python before 3.11 reads six at most, and the
+    # warm-up was paused with "couldn't plan the next upkeep sessions".
+    born = datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", str(payload["born"]).replace("Z", "+00:00"))) if payload.get("born") else None
     return {"sessions": warmup.plan_upkeep(seed, payload["timezone"], datetime.now(timezone.utc), country=payload.get("country") or "US", born=born)}
 
 

@@ -14,7 +14,8 @@ export interface Choice {
 
 export interface FieldWhen {
   key: string;
-  in: string[];
+  /** The choices it shows under: texts, or for a switch true (or false). */
+  in: (string | boolean)[];
 }
 
 export interface Field {
@@ -110,18 +111,27 @@ interface RawCatalog {
   operators: { value: RawChoice[]; element: RawChoice[]; page: RawChoice[]; unary: string[] };
 }
 
+/** Windows or Linux: the catalogue names keys as a Mac does, and the runner holds Alt and Ctrl for them there. */
+const offMac = typeof navigator !== "undefined" && /Windows|Linux|X11|CrOS/i.test(navigator.userAgent ?? "");
+
+/** A Mac key's name as said on Windows and Linux (`Meta` is the shortcut key: the runner holds Ctrl for it there). */
+const OFF_MAC_KEYS: Record<string, string> = { Alt: "Alt", Meta: "Command (Ctrl here)" };
+
 export class Catalog {
   groups: ActionGroup[];
   actions: Action[];
   operators: Operators;
 
-  constructor(raw: RawCatalog) {
+  constructor(raw: RawCatalog, mac = !offMac) {
     this.groups = raw.groups;
     this.actions = raw.actions.map((a) => ({
       ...a,
       fields: a.fields.map((f) => {
         const { options, ...rest } = f;
-        return options ? { ...rest, options: choices(options) } : rest;
+        if (!mac && rest.kind === "keys" && rest.placeholder) rest.placeholder = rest.placeholder.replace(/\bMeta\+/g, "Control+");
+        if (!options) return rest;
+        const said = choices(options);
+        return { ...rest, options: mac || f.key !== "modifiers" ? said : said.map((c) => ({ ...c, label: OFF_MAC_KEYS[c.value] ?? c.label })) };
       }),
     }));
     this.operators = new Operators({
@@ -150,7 +160,9 @@ export class Catalog {
     const falsy =
       given === undefined || given === null || given === false || given === 0 || given === "" ||
       (Array.isArray(given) && given.length === 0) || (isJSONObject(given) && Object.keys(given).length === 0);
-    if (!when.in.includes(textOf(falsy ? other?.default : given))) return false;
+    // Compared as text on both sides: the catalogue says `true` for a switch that is on.
+    const chosen = textOf(falsy ? other?.default : given);
+    if (!when.in.some((v) => textOf(v) === chosen)) return false;
     return other ? depth > 8 || this.shows(other, spec, p, depth + 1) : true;
   }
 

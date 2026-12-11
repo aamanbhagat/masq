@@ -38,6 +38,9 @@ pub async fn serve() -> anyhow::Result<()> {
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
         while let Some(line) = lines.recv().await {
+            if line.is_empty() {
+                break; // the end, said by `serve`: the channel itself stays open as long as any task holds the core
+            }
             if stdout.write_all(line.as_bytes()).await.is_err() || stdout.write_all(b"\n").await.is_err() || stdout.flush().await.is_err() {
                 break;
             }
@@ -114,10 +117,13 @@ pub async fn serve() -> anyhow::Result<()> {
             let _ = out.send(reply.to_string());
         });
     }
-    // Close browsers gracefully so tabs and previews are saved; cloud browsers Masq started end with it.
+    // Close browsers gracefully so tabs and previews are saved; cloud browsers Masq started end with it. Nothing
+    // new starts meanwhile, and a run gets a moment to wind down (the app's shell ends the core after 18 seconds).
+    let closing = tokio::time::Instant::now();
+    core.begin_quit();
     tokio::join!(core.sup.quit(), core.cloud_quit());
-    drop(out);
-    drop(event);
+    let _ = tokio::time::timeout_at(closing + std::time::Duration::from_secs(16), core.runs_ended()).await;
+    let _ = out.send(String::new());
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), writer).await;
     Ok(())
 }

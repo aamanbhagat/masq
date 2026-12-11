@@ -459,8 +459,8 @@ export async function askOpenPaths({ folders = false, many = false, types = [] }
   return one ? [one] : [];
 }
 
-export function copyToClipboard(text: string): void {
-  void copyText(text);
+export function copyToClipboard(text: string): Promise<boolean> {
+  return copyText(text).then(() => true, () => false);
 }
 
 /** A text field is being typed in, so Copy, Paste, Undo and Delete belong to it. */
@@ -474,20 +474,21 @@ export function textIsFocused(): boolean {
 
 /** A button that copies some text and shows for a moment that it did. */
 export function CopyButton({ text, what }: { text: string; what: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<boolean | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => () => clearTimeout(timer.current), []);
   return (
     <Button
       kind="icon"
-      icon={copied ? "checkmark" : "doc.on.doc"}
-      title={copied ? "Copied" : `Copy ${what}`}
+      icon={copied === true ? "checkmark" : copied === false ? "xmark" : "doc.on.doc"}
+      title={copied === true ? "Copied" : copied === false ? "Couldn't copy" : `Copy ${what}`}
       aria-label={`Copy ${what}`}
       onClick={() => {
-        copyToClipboard(text);
-        setCopied(true);
-        clearTimeout(timer.current);
-        timer.current = setTimeout(() => setCopied(false), 1500);
+        void copyToClipboard(text).then((done) => {
+          setCopied(done);
+          clearTimeout(timer.current);
+          timer.current = setTimeout(() => setCopied(null), 1500);
+        });
       }}
     />
   );

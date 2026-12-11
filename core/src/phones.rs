@@ -57,19 +57,32 @@ pub struct Phone {
     pub stop_reason: Option<String>,
 }
 
-/// Mobilerun's DeviceInfo, as much of it as Masq reads. Everything has a default so a field they add or drop
-/// doesn't break the list.
+/// A field Mobilerun sends as `null` (a stopped phone's stream, a proxy not set up yet) reads as its empty value,
+/// like one it leaves out: one such field mustn't make the whole answer unreadable.
+pub(crate) fn null_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> std::result::Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// Mobilerun's DeviceInfo, as much of it as Masq reads. Everything has a default so a field they add, drop or
+/// leave null doesn't break the list.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct DeviceInfo {
+    #[serde(deserialize_with = "null_default")]
     id: String,
+    #[serde(deserialize_with = "null_default")]
     name: String,
+    #[serde(deserialize_with = "null_default")]
     state: String,
+    #[serde(deserialize_with = "null_default")]
     state_message: String,
+    #[serde(deserialize_with = "null_default")]
     platform: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "null_default")]
     device_type: String,
+    #[serde(deserialize_with = "null_default")]
     stream_url: String,
+    #[serde(deserialize_with = "null_default")]
     created_at: String,
     terminates_at: Option<String>,
     idle_timeout_minutes: Option<u32>,
@@ -745,6 +758,14 @@ mod tests {
             Country { code: "de".into(), name: "Germany".into() },
             Country { code: "us".into(), name: "United States".into() },
         ]);
+    }
+
+    #[test]
+    fn a_phone_with_empty_fields_still_reads() {
+        // A stopped phone has no stream, and a new one no message yet: null, not left out.
+        let v = json!({ "id": "d1", "name": null, "state": "stopped", "stateMessage": null, "streamUrl": null, "platform": "android", "type": null, "createdAt": null });
+        let d: DeviceInfo = serde_json::from_value(v).unwrap();
+        assert_eq!((d.id.as_str(), d.state.as_str(), d.stream_url.as_str(), d.name.as_str()), ("d1", "stopped", "", ""));
     }
 
     #[test]

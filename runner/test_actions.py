@@ -510,3 +510,23 @@ def test_errors_without_text_and_proxy_logins_in_them():
     assert actions.first_line(TimeoutError()) == "TimeoutError" and actions.first_line(ValueError("a\nb")) == "a"
     said = actions._hide_proxy("Unknown scheme for proxy URL URL('http://bob:hunter2pw@10.0.0.9:8080')", "http://bob:hunter2pw@10.0.0.9:8080")
     assert "hunter2" not in said and "bob" not in said
+
+
+def test_an_empty_frame_rule_is_left_out_not_a_dead_end():
+    import dom
+
+    class Frame:
+        def __init__(self, name, url):
+            self.name, self.url = name, url
+
+    main = Frame("", "https://a.test/")
+    inner = Frame("pay", "https://pay.test/form")
+
+    class Page:
+        frames = [main, inner]
+        main_frame = main
+
+    page = Page()
+    assert dom.scopes(page, {"frame": [{"url": ""}]}) == [page]
+    assert dom.scopes(page, {"frame": [{}, {"name": ""}]}) == [page]
+    assert dom.scopes(page, {"frame": [{"url": ""}, {"name": "pay"}]}) == [inner]

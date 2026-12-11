@@ -295,7 +295,7 @@ class Steps(record.Steps):
 
     def moved(self, ev: dict, now: float, tab: int) -> None:
         self.clock = now
-        how, last = ev.get("how"), self.last
+        how, last = ev.get("how"), self.actor()   # past any scrolling and pointing recorded since the press
         if tab == self.fresh:
             self.fresh = None                # the first address of a tab a press opened: Wait for new tab covers it
             return

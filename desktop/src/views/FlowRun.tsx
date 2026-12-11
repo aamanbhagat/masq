@@ -597,6 +597,11 @@ export function VariablesTab({ flow }: { flow: Flow }) {
                   onChange={(name) => {
                     const next = clean(name);
                     flows.edit((f) => {
+                      // The name its Data values are saved under, noted the first time a saved per-profile variable
+                      // is renamed, and dropped when the name is put back.
+                      const savedAs = v.was ?? (f.vars.filter((x) => x.name === v.name).length === 1 && flows.base?.vars.some((b) => b.name === v.name && b.per_profile === true) ? v.name : undefined);
+                      if (savedAs === undefined || savedAs === next) delete f.vars[i].was;
+                      else f.vars[i].was = savedAs;
                       f.vars[i].name = next;
                       f.inputs = f.inputs.map((x) => (x === v.name ? next : x));
                       f.outputs = f.outputs.map((x) => (x === v.name ? next : x));
@@ -810,7 +815,12 @@ export function FlowDataTab({ flow }: { flow: Flow }) {
     const row = flows.dataRows[pid];
     if (row) row[name] = value;
     else flows.dataRows[pid] = { [name]: value };
+    // Typed over under its new name: the value under the name it was saved with is no longer the one to move.
+    const was = cols.find((c) => c.name === name)?.was;
+    if (was !== undefined) delete flows.dataRows[pid][was];
   };
+  /** A cell's text: under the variable's name, or the one it was saved with while a rename isn't saved yet. */
+  const cell = (pid: string, c: FlowVar) => rows[pid]?.[c.name] ?? (c.was !== undefined ? rows[pid]?.[c.was] : undefined) ?? "";
 
   const save = () => {
     setBusy(true);
@@ -892,7 +902,7 @@ export function FlowDataTab({ flow }: { flow: Flow }) {
                 <Input
                   key={`${p.id}-${c.name}`}
                   type={c.type === "secret" ? "password" : "text"}
-                  value={rows[p.id]?.[c.name] ?? ""}
+                  value={cell(p.id, c)}
                   onChange={(v) => setCell(p.id, c.name, v)}
                   aria-label={`${c.name} for ${p.name}`}
                   prompt={c.type === "secret" ? undefined : textOf(c.default)}

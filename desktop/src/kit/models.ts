@@ -320,6 +320,8 @@ export interface RuntimeInfo {
   /** One entry per saved CloakBrowser key, in Settings order. Absent when none are saved. */
   licenses?: KeyStatus[] | null;
   clearcote_licenses?: KeyStatus[] | null;
+  /** The Automation API is turned on and isn't answering: why (its port is in use by another program). */
+  api_error?: string | null;
 }
 
 /** An AliasMode engine's install state on this computer. */
@@ -652,6 +654,10 @@ export interface Warmup {
   locale: string;
   country: string;
   ip?: string | null;
+  /** Takes on a new exit IP in the profile's country and carries on, instead of pausing. */
+  follow_ip: boolean;
+  /** The new exit IP it is paused for: Resume takes it on. */
+  new_ip?: string | null;
   persona: WarmupPersona;
   sessions: WarmupSession[];
   /** Carries on after the build with a few short sessions a week. */

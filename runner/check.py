@@ -58,6 +58,20 @@ def _public(ip: str) -> bool:
         return False   # a name like 3f2a….local: WebRTC hiding the address, as it should
 
 
+def _version(ip: str) -> int:
+    return ipaddress.ip_address(ip).version
+
+
+def _same_ip(a: str | None, b: str | None) -> bool:
+    """The same address, however it is written (an IPv6 one has a short and a long form)."""
+    if not a or not b:
+        return False
+    try:
+        return ipaddress.ip_address(a) == ipaddress.ip_address(b)
+    except ValueError:
+        return a == b
+
+
 def _offset(tz: str | None) -> Any:
     if not tz or ZoneInfo is None:
         return None
@@ -147,9 +161,16 @@ def judge(f: dict) -> list[dict]:
         add("webrtc", "warn", "WebRTC couldn't be checked", f.get("webrtc_error") or "")
     else:
         public = [ip for ip in ips if _public(ip)]
-        others = [ip for ip in public if ip not in {seen, exit_ip}]
-        if proxy and others:
-            own = real in others
+        others = [ip for ip in public if not any(_same_ip(ip, known) for known in (seen, exit_ip))]
+        own = any(_same_ip(ip, real) for ip in others)
+        # A rotating proxy had yet another exit when the browser opened, and that is the address WebRTC was given.
+        # Only an IPv4 one is taken for it: this computer's IPv4 is known and isn't it, its IPv6 isn't known.
+        rotated = bool(exit_ip and seen and not _same_ip(seen, exit_ip)) and not own and all(_version(ip) == 4 for ip in others)
+        if proxy and others and rotated:
+            add("webrtc", "warn", "WebRTC shows another of the proxy's addresses",
+                f"{', '.join(others)}: not this computer's, but not the IP the page saw either. A rotating proxy changes its IP "
+                "between connections; on a proxy that keeps one IP the two are the same.")
+        elif proxy and others:
             add("webrtc", "bad", "WebRTC shows " + ("this computer's own IP" if own else "an address that isn't the proxy's"),
                 f"{', '.join(others)}. Sites can read it without asking. Launch the profile again; if it stays, tell us which engine it is on.")
         elif public:

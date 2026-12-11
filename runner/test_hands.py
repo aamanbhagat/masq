@@ -281,6 +281,23 @@ def test_the_command_key_of_a_flow_is_control_off_a_mac(monkeypatch):
     assert keys("Meta") == ["Meta"], "the key by itself is still that key"
 
 
+def test_the_two_clicks_of_a_double_click_are_at_least_45_ms_apart(monkeypatch):
+    import asyncio
+    import dataclasses
+    who = dataclasses.replace(H.persona(1), dbl_gap=60, hold=110)    # a quick person: the gap left after the hold is short
+    h = H.Hands(None, who, rng=random.Random(3))
+    async def nothing(*_a, **_k):
+        return None
+    for name in ("move_to", "rest", "press", "hold", "let_go"):
+        monkeypatch.setattr(h, name, nothing)
+    slept = []
+    real = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda s, *a: slept.append(s) or real(0))
+    for _ in range(20):
+        asyncio.run(h.click_at(10, 10, 20, count=2))
+    assert slept and min(slept) >= 0.045, min(slept)
+
+
 def test_wheel_plans_cover_the_distance_with_real_shapes():
     for seed in range(30):
         for distance in (300, 1500, -800, 40):

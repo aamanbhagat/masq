@@ -163,10 +163,13 @@ export function RestoreSheet() {
     void (async () => {
       try {
         const got = await app.api.restoreBackup(path, password);
-        await app.reload();
-        if (got.app) await app.loadSettings(); // the rest is told by the core's change events
         setDone(got);
         setPassword("");
+        // Restored by now: a list that can't be read again is told as that, not as a failed restore.
+        await app.attempt(async () => {
+          await app.reload();
+          if (got.app) await app.loadSettings(); // the rest is told by the core's change events
+        });
       } catch (e) {
         setError(errorText(e));
       }
@@ -232,6 +235,13 @@ export function RestoreSheet() {
             )}
             {done.app && <InlineNotice tone="info" text="Masq downloads each profile's browser the first time it opens here. Sites stay signed in: each profile's cookies go back in when it first opens." />}
             {done.api_error && <InlineNotice tone="caution" title="The Automation API couldn't start." text={`${done.api_error} Choose another port in Settings.`} />}
+            {(done.without_launch_args ?? 0) > 0 && (
+              <InlineNotice
+                tone="info"
+                title="Launch arguments were left out."
+                text={`${plural(done.without_launch_args ?? 0, "profile")} in the backup had launch arguments. They change how the browser starts, so a backup doesn't bring them: add them again on the profile's Extensions tab if you want them.`}
+              />
+            )}
             {done.missing_extensions.length > 0 && (
               <InlineNotice
                 tone="caution"

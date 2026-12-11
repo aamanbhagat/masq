@@ -152,12 +152,16 @@ def values(text: str, find: str, p: dict) -> list[Any]:
         after, before = str(p.get("after") or ""), str(p.get("before") or "")
         if not after:
             return []
-        end = re.escape(before) if before else r"\n|$"
-        out = []
-        for m in re.finditer(re.escape(after) + r"(.*?)(?:" + end + ")", text, re.I | re.S):
-            v = m.group(1).strip()
+        # Each start looked for once, then the nearest end after it: one regex for both read the rest of the text again
+        # from every start when there is no end, which on a long page with the start in it often took minutes.
+        start_rx = re.compile(re.escape(after), re.I)
+        end_rx = re.compile(re.escape(before), re.I) if before else re.compile(r"\n|$")
+        out, at = [], 0
+        while (m := start_rx.search(text, at)) and (e := end_rx.search(text, m.end())):
+            v = text[m.end():e.start()].strip()
             if v:
                 out.append(v)
+            at = max(e.end(), m.end())
         return out
     if find == "pattern":
         try:

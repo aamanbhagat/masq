@@ -437,7 +437,12 @@ async def do_phone_screenshot(run: Run, _s: dict, p: dict) -> None:
     path = to_text(p.get("path")).strip()
     world = run.world
     folder = getattr(world, "downloads", None) or Path.home() / "Downloads"
-    dest = Path(path).expanduser() if path else Path(folder) / f"masq-phone-{time.strftime('%Y%m%d-%H%M%S')}.png"
+    # Named to the millisecond: two taken in one second (a loop) would otherwise be one file, the first lost.
+    dest = Path(path).expanduser() if path else Path(folder) / f"masq-phone-{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000:03d}.png"
+    n = 2
+    while not path and dest.exists():
+        dest = dest.with_name(f"{dest.stem.rsplit('~', 1)[0]}~{n}.png")
+        n += 1
     if not dest.is_absolute():
         dest = Path(folder) / dest
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -557,7 +562,10 @@ def needs_browser(flow: dict, flows: dict, core: set[str]) -> bool:
             elif st.get("branches") is None and kind not in core and kind not in NO_PAGE and not kind.startswith("phone_") \
                     and kind not in ("run_block", "comment", "wait_cond"):
                 return True
-            if kind == "wait_cond" and cond_needs((st.get("p") or {}).get("cond") or st.get("cond")):
+            p = st.get("p") or {}
+            # A test in the step's own settings (Wait until, a loop's while or until, Retry's until) may read the page,
+            # and so does a loop over the page's elements.
+            if cond_needs(p.get("cond") or st.get("cond")) or cond_needs(p.get("until")) or (kind == "loop" and p.get("mode") == "elements"):
                 return True
             for b in st.get("branches") or []:
                 if cond_needs(b.get("cond")) or walk(b.get("steps") or []):

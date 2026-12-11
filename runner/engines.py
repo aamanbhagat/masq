@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 CLOAK = "cloak"
 CHROMIUM = "aliasmode-chromium"
@@ -351,7 +351,7 @@ def _unpack(url: str, archive: Path, into: Path) -> None:
         raise RuntimeError(f"Unpacking the browser needs {os.path.basename(cmd[0])}. Install it, then try again.")
     if url.endswith(".tar.zst") and not shutil.which("zstd"):
         raise RuntimeError("Unpacking AliasMode Chromium needs zstd. Install it (for example `sudo apt install zstd`), then try again.")
-    done = subprocess.run(cmd, capture_output=True, text=True)
+    done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if done.returncode != 0:
         raise RuntimeError(f"Couldn't unpack the browser: {(done.stderr or done.stdout).strip()[:300]}")
 
@@ -638,9 +638,17 @@ class Geo:
     ip: str | None = None
 
 
+def with_scheme(proxy: str | None) -> str | None:
+    """A proxy written as host:port (an HTTP one, which Masq accepts) with http:// before it. The exit-IP lookup
+    reads the address as a URL: without a scheme it found no exit at all, so a working proxy failed its test, a
+    profile that takes its time zone from the exit didn't open, and WebRTC wasn't given the exit's address."""
+    return proxy if not proxy or "://" in proxy else f"http://{proxy}"
+
+
 def resolve_geo(profile: dict, proxy: str | None) -> Geo:
     from cloakbrowser.geoip import resolve_proxy_exit_ip, resolve_proxy_geo_with_ip
 
+    proxy = with_scheme(proxy)
     if profile.get("geoip"):
         tz, locale, ip = resolve_proxy_geo_with_ip(proxy)
         return Geo(tz, locale, ip)
@@ -682,9 +690,23 @@ def _is_ipv4(ip: str | None) -> bool:
 # ---------------------------------------------------------------------------
 
 def _chromium_proxy(proxy: str) -> str:
-    # The engine takes the credential straight from --proxy-server; socks5h:// with one is refused,
-    # and socks5:// already resolves names on the proxy.
-    return "socks5://" + proxy[len("socks5h://"):] if proxy.startswith("socks5h://") else proxy
+    """The proxy as --proxy-server takes it; the engine reads the login straight from it. The flag is a list of
+    rules in which `=`, `;` and `,` have a meaning, so a login with one of them in it was read as something else:
+    with `=` the browser used no proxy at all and loaded sites from the computer's own address (measured on the
+    engine, as was that it reads %XX back). So the login is written with everything but letters, digits and -._~
+    as %XX; one written that way already stays as it is. socks5h:// is refused with a login, and socks5:// already
+    resolves names on the proxy."""
+    scheme, sep, rest = proxy.partition("://")
+    if not sep:
+        scheme, rest = "http", proxy
+    scheme = scheme.lower()
+    if scheme == "socks5h":
+        scheme = "socks5"
+    login, at, host = re.split(r"[/?#]", rest, maxsplit=1)[0].rpartition("@")
+    if at:
+        user, colon, password = login.partition(":")
+        login = quote(unquote(user), safe="") + (colon and ":" + quote(unquote(password), safe=""))
+    return f"{scheme}://{login}{at}{host}"
 
 
 # What a window leaves of its screen's height for the menu bar and Dock (or the taskbar).
@@ -849,7 +871,8 @@ def _firefox_proxy(proxy: str) -> tuple[dict | None, tuple | None]:
     user, password = unquote(u.username or ""), unquote(u.password or "")
     if scheme in ("socks5", "socks5h") and user:
         return None, (u.hostname, u.port or 1080, user, password)
-    opt: dict = {"server": f"{'socks5' if scheme == 'socks5h' else scheme}://{u.hostname}:{u.port or (1080 if scheme.startswith('socks') else 443 if scheme == 'https' else 80)}"}
+    host = f"[{u.hostname}]" if ":" in (u.hostname or "") else u.hostname   # an IPv6 address keeps its brackets
+    opt: dict = {"server": f"{'socks5' if scheme == 'socks5h' else scheme}://{host}:{u.port or (1080 if scheme.startswith('socks') else 443 if scheme == 'https' else 80)}"}
     if user:
         opt.update(username=user, password=password)
     return opt, None

@@ -32,7 +32,7 @@ import zipfile
 from collections import deque
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from xml.etree import ElementTree as ET
 
 from record import MADE_JS
@@ -448,7 +448,23 @@ def _cell_number(text: str | None) -> int | float | str:
 OFFLINE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"
 
 
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _whole(v: Any) -> Any:
+    """A value with half a character (a lone surrogate, which a page's text can hold) made a �: no file can be written
+    with one in it, and the rows already scraped would be lost with the file."""
+    if isinstance(v, str):
+        return _LONE_SURROGATE.sub("\ufffd", v)
+    if isinstance(v, list):
+        return [_whole(x) for x in v]
+    if isinstance(v, dict):
+        return {_whole(k): _whole(x) for k, x in v.items()}
+    return v
+
+
 def write_rows(path: Path, fmt: str, rows: list[dict], title: str = "") -> None:
+    rows = _whole(rows)
     cols = columns(rows)
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -471,7 +487,9 @@ def write_rows(path: Path, fmt: str, rows: list[dict], title: str = "") -> None:
         # Element names from column names, made unique: "price €" and "price $" would both be price__ otherwise.
         tags: dict[str, str] = {}
         for c in cols:
-            t = re.sub(r"[^\w.-]", "_", c if re.match(r"[^\W\d]", c) else "_" + c)
+            # Letters, digits, - . and _ of ASCII only: some of what Python takes for a letter or a digit (², ½)
+            # isn't allowed in an XML name, and the file wouldn't open. The column's own name goes in name=.
+            t = re.sub(r"[^A-Za-z0-9_.-]", "_", c if re.match(r"[A-Za-z_]", c) else "_" + c)
             base, n = t, 2
             while t in tags.values():
                 t, n = f"{base}_{n}", n + 1
@@ -575,11 +593,14 @@ def read_rows(path: Path, fmt: str) -> list[dict]:
         return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
     if fmt == "csv":
         csv.field_size_limit(2**31 - 1)          # a page's whole text in one cell is longer than csv's default limit (sys.maxsize overflows a C long on Windows)
-        # The ' put before text a spreadsheet would run (see inert) comes off again, so the row reads as it was scraped.
-        return [{k: (v[1:] if isinstance(v, str) and v[:1] == "'" and v[1:2] in ("=", "+", "-", "@", "\t", "\r") else v) for k, v in r.items()}
-                for r in csv.DictReader(io.StringIO(path.read_text(encoding="utf-8-sig")))]
+        # The ' put before text a spreadsheet would run (see inert) comes off again, so the row reads as it was scraped:
+        # the header's names too, or a field named "-price" would come back as another field, "'-price".
+        def un(v: Any) -> Any:
+            return v[1:] if isinstance(v, str) and v[:1] == "'" and v[1:2] in ("=", "+", "-", "@", "\t", "\r") else v
+        return [{un(k): un(v) for k, v in r.items()} for r in csv.DictReader(io.StringIO(path.read_text(encoding="utf-8-sig")))]
     if fmt == "sqlite":
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        # As a URI, the path's own ?, # and % would be read as its parts: they are written as %XX.
+        con = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True)
         try:
             cur = con.execute("SELECT * FROM rows")
             names = [d[0] for d in cur.description]
@@ -1370,6 +1391,8 @@ class Scrape:
             if "html" in want:
                 path = folder / (base + ".html")
                 page_html = await d.call(HTML_JS, None, timeout=30.0) or ""
+                # Nor go to the site by itself: a page that refreshes into another would, CSP or not.
+                page_html = re.sub(r"(?is)<meta\b[^>]*http-equiv\s*=\s*[\"']?\s*refresh\b[^>]*>", "", page_html)
                 # Opened later in a normal browser, the copy must not run the site's scripts or fetch from it.
                 path.write_text(f'<meta http-equiv="Content-Security-Policy" content="{OFFLINE_CSP}">\n' + page_html, encoding="utf-8")
                 out["html_file"] = str(path)
@@ -1411,7 +1434,8 @@ class Scrape:
             for i, table in enumerate(rows[0]["tables"], 1):
                 folder.mkdir(parents=True, exist_ok=True)
                 with (folder / f"{self.pages:04d}-{i}.csv").open("w", newline="", encoding="utf-8-sig") as f:
-                    csv.writer(f).writerows(table)
+                    # A cell a spreadsheet would run as a formula is written as text, as in the scraper's own file.
+                    csv.writer(f).writerows([[inert(_whole(c)) for c in row] for row in table])
         rows = [{**r, **files} for r in rows]
         return self.stamp(rows, url)
 

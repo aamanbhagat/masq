@@ -355,6 +355,10 @@ fn count(conn: &Connection, profile_id: &str) -> Result<usize> {
 /// `onto`, all on that profile, else each on the profile it names.
 pub(crate) fn import(conn: &Connection, key: &Key, logins: Vec<(Login, Secret)>, onto: Option<&str>) -> Result<()> {
     for (mut login, secret) in logins {
+        // What typing one in would refuse (`parse_totp`): a code can't be worked out from it.
+        if secret.totp.as_ref().is_some_and(|t| !(6..=8).contains(&t.digits) || !(1..=300).contains(&t.period)) {
+            bail!("The backup is damaged: it holds a 2FA secret Masq can't use.");
+        }
         login.id = uuid::Uuid::new_v4().to_string();
         if let Some(p) = onto {
             login.profile_id = p.to_string();
@@ -464,7 +468,8 @@ impl Core {
         let (_, s) = self.unlock(id)?;
         let t = s.totp.ok_or_else(|| anyhow!("This login has no 2FA secret."))?;
         let now = unix_now();
-        Ok(json!({ "code": code_at(&t, now), "left": t.period - now % t.period, "period": t.period }))
+        let period = t.period.max(1);
+        Ok(json!({ "code": code_at(&t, now), "left": period - now % period, "period": period }))
     }
 
     /// A profile's logins as a flow gets them, by site. Errors only when there are logins that can't be unlocked.
@@ -626,6 +631,14 @@ mod tests {
         core.logins_import(&other.id, core.logins_with_secrets(&p.id).unwrap()).unwrap();
         assert_eq!(core.logins(&other.id).unwrap()[0].site, "example.com");
         assert_ne!(core.logins(&other.id).unwrap()[0].id, saved.id);
+        // A backup someone else made can say anything: a 2FA secret no code can come from is refused, not kept.
+        for (digits, period) in [(64, 30), (6, 0)] {
+            let mut odd = core.logins_with_secrets(&p.id).unwrap();
+            let t = odd[0].1.totp.as_mut().unwrap();
+            (t.digits, t.period) = (digits, period);
+            assert!(core.logins_import(&other.id, odd).unwrap_err().to_string().contains("2FA secret"));
+        }
+        assert_eq!(core.logins(&other.id).unwrap().len(), 1);
 
         core.delete(std::slice::from_ref(&p.id)).await.unwrap();
         assert!(core.logins(&p.id).unwrap().is_empty());

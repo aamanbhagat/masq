@@ -413,6 +413,9 @@ function APISettings({ settings }: { settings: AppSettings }) {
             />
           </Row>
         </Disabled>
+        {settings.api_enabled && model.info?.api_error && (
+          <InlineNotice tone="caution" title="The API isn't running." text={`${model.info.api_error}. Choose another port and save.`} />
+        )}
       </Panel>
       {settings.api_enabled && (
         <Panel title="Example">

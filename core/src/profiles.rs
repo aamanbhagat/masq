@@ -138,7 +138,11 @@ pub fn check_proxy(proxy: &str) -> Result<()> {
     }
     let (scheme, rest) = proxy.split_once("://").unwrap_or(("http", proxy));
     if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "socks5" | "socks5h" | "socks4") {
-        bail!("Masq can't use a {scheme}:// proxy. Use http://, https://, socks5:// or socks4://.");
+        // Only a real scheme is repeated: with none written, what stands before a "://" can be the login.
+        if scheme.len() <= 12 && scheme.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            bail!("Masq can't use a {scheme}:// proxy. Use http://, https://, socks5:// or socks4://.");
+        }
+        bail!("Masq can't use this kind of proxy. Use http://, https://, socks5:// or socks4://.");
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if !authority.contains('@') && rest[authority.len()..].contains('@') {
@@ -243,7 +247,8 @@ pub fn rehome(conn: &Connection, paths: &Paths) -> Result<usize> {
     let mut moved = 0;
     for (id, udd) in rows {
         let here = paths.profile_dir(&id);
-        let ours = std::path::Path::new(&udd).file_name().is_some_and(|n| n == id.as_str());
+        // By either slash: a backup of a Windows Masq, restored on a Mac, brings paths this system doesn't split.
+        let ours = udd.rsplit(['/', '\\']).next() == Some(id.as_str());
         if ours && std::path::Path::new(&udd) != here {
             conn.execute("UPDATE profiles SET user_data_dir = ?2 WHERE id = ?1", params![id, here.to_string_lossy()])?;
             moved += 1;
@@ -603,6 +608,10 @@ mod tests {
             assert!(said.contains("%2F") && !said.contains("cret") && !said.contains("user:"), "{said}");
         }
         assert!(check_proxy("http://[::1]junk").is_err() && check_proxy("http://[::1]").is_ok());
+        // The scheme is named only when it is one: what stands before a "://" can be a login.
+        assert!(check_proxy("ftp://h:21").unwrap_err().to_string().contains("ftp://"));
+        let login_first = check_proxy("user:secret@socks5://1.2.3.4:1080").unwrap_err().to_string();
+        assert!(!login_first.contains("secret") && !login_first.contains("user"), "{login_first}");
     }
 
     #[test]
@@ -687,6 +696,11 @@ mod tests {
         assert_eq!(std::path::Path::new(&again.user_data_dir), std::path::Path::new(&format!("/Users/new/Library/Application Support/Masq/profiles/{}", p.id)));
         assert!(moved.owns_profile_dir(std::path::Path::new(&again.user_data_dir)));
         assert_eq!(rehome(&conn, &moved).unwrap(), 0, "nothing to do the second time");
+
+        // A path a Windows Masq wrote, in a backup restored here.
+        conn.execute("UPDATE profiles SET user_data_dir = ?2 WHERE id = ?1", params![p.id, format!(r"C:\Users\ann\AppData\Roaming\Masq\profiles\{}", p.id)]).unwrap();
+        assert_eq!(rehome(&conn, &moved).unwrap(), 1);
+        assert!(moved.owns_profile_dir(std::path::Path::new(&get(&conn, &p.id).unwrap().user_data_dir)));
     }
 
     #[test]

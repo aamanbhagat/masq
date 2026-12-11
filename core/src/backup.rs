@@ -240,7 +240,7 @@ pub struct Carried {
 }
 
 /// Where carried cookies wait, in a profile's state folder, for its next launch. The runner knows this name too.
-const CARRIED_COOKIES: &str = "carried-cookies.json";
+pub(crate) const CARRIED_COOKIES: &str = "carried-cookies.json";
 
 /// A Chromium-based browser locks its cookies with a key this computer keeps; Portable cookies uses one that travels.
 fn locks_cookies(p: &Profile) -> bool {
@@ -296,7 +296,8 @@ fn add_bytes<W: Write>(tar: &mut tar::Builder<W>, name: &str, data: &[u8]) -> Re
     Ok(())
 }
 
-fn add_tree<W: Write>(tar: &mut tar::Builder<W>, dir: &Path, name: &str) -> Result<()> {
+/// `whole`: every file goes in. Otherwise the caches and locks of a browser's folder are left out (`skipped`).
+fn add_tree<W: Write>(tar: &mut tar::Builder<W>, dir: &Path, name: &str, whole: bool) -> Result<()> {
     let mut stack = vec![(dir.to_path_buf(), PathBuf::from(name))];
     while let Some((from, to)) = stack.pop() {
         let list = match std::fs::read_dir(&from) {
@@ -307,7 +308,7 @@ fn add_tree<W: Write>(tar: &mut tar::Builder<W>, dir: &Path, name: &str) -> Resu
         for item in list {
             let item = item?;
             let file_name = item.file_name();
-            if skipped(&file_name.to_string_lossy()) {
+            if !whole && skipped(&file_name.to_string_lossy()) {
                 continue;
             }
             let path = item.path();
@@ -374,7 +375,7 @@ fn move_into_place(staging: &Path, paths: &Paths) -> Result<Vec<(PathBuf, PathBu
                 if to.exists() {
                     continue;
                 }
-                std::fs::rename(&from, &to).with_context(|| format!("{} couldn't be put in place", to.display()))?;
+                rename_patiently(&from, &to).with_context(|| format!("{} couldn't be put in place", to.display()))?;
                 moved.push((from, to));
             }
         }
@@ -385,6 +386,21 @@ fn move_into_place(staging: &Path, paths: &Paths) -> Result<Vec<(PathBuf, PathBu
         return Err(e);
     }
     Ok(moved)
+}
+
+/// A rename that is tried again for a few seconds when it is refused: on Windows a virus scanner or the indexer may
+/// still have a just-unpacked file open, and one refusal would undo the whole restore.
+fn rename_patiently(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            done => return done,
+        }
+    }
 }
 
 fn undo_moves(moved: &[(PathBuf, PathBuf)]) {
@@ -446,8 +462,8 @@ impl Core {
         let manifest = serde_json::to_vec(&Manifest { version: 1, made_at: chrono::Utc::now().to_rfc3339(), masq: env!("CARGO_PKG_VERSION").into(), profiles: entries, app: None })?;
         let bytes = write_sealed(path, password, &manifest, |tar| {
             for (i, (id, udd, state)) in dirs.iter().enumerate() {
-                add_tree(tar, udd, &format!("p{i}/udd"))?;
-                add_tree(tar, state, &format!("p{i}/state"))?;
+                add_tree(tar, udd, &format!("p{i}/udd"), false)?;
+                add_tree(tar, state, &format!("p{i}/state"), false)?;
                 if let Some(cookies) = carried.cookies.get(*id) {
                     add_bytes(tar, &format!("p{i}/state/{CARRIED_COOKIES}"), cookies.as_bytes())?;
                 }
@@ -508,13 +524,14 @@ impl Core {
         let bytes = write_sealed(path, password, &manifest, |tar| {
             tar.append_file("masq.db", &mut File::open(&copy)?)?;
             for (id, udd) in &dirs {
-                add_tree(tar, udd, &format!("profiles/{id}"))?;
+                add_tree(tar, udd, &format!("profiles/{id}"), false)?;
                 if let Some(cookies) = carried.cookies.get(*id) {
                     add_bytes(tar, &format!("state/{id}/{CARRIED_COOKIES}"), cookies.as_bytes())?;
                 }
             }
-            add_tree(tar, &self.paths.state, "state")?;
-            add_tree(tar, &self.paths.extensions(), "extensions")
+            add_tree(tar, &self.paths.state, "state", false)?;
+            // An extension's own files, whatever they are called (one may well have a folder named "Cache").
+            add_tree(tar, &self.paths.extensions(), "extensions", true)
         })?;
         drop(held);
         Ok(json!({ "profiles": all.len(), "bytes": bytes, "locked_cookies": locked_cookies }))
@@ -547,6 +564,7 @@ impl Core {
         let result = (|| -> Result<Value> {
             let mut missing: Vec<String> = Vec::new();
             let mut paused = 0;
+            let mut without_args = 0;
             let names: Vec<String> = self.list()?.into_iter().map(|p| p.fields.name).collect();
             for entry in &manifest.profiles {
                 let mut fields = entry.fields.clone();
@@ -574,9 +592,20 @@ impl Core {
                 if names.contains(&fields.name) {
                     fields.name = format!("{} (restored)", fields.name);
                 }
-                let p = self.with_db(|c| profiles::create(c, &self.paths, fields.clone()))
+                // Launch arguments go on the browser's command line, and some of them run a program: a backup, which
+                // may come from someone else, doesn't bring its own. The person adds them again if they want them.
+                if !std::mem::take(&mut fields.launch_args).is_empty() {
+                    without_args += 1;
+                }
+                // A proxy written a way that is refused today (an older Masq took it) comes back as it was, as
+                // `profiles::store` keeps one: it mustn't stop the whole backup from being restored.
+                let old_proxy = profiles::check_proxy(fields.proxy.trim()).is_err().then(|| std::mem::take(&mut fields.proxy));
+                let mut p = self.with_db(|c| profiles::create(c, &self.paths, fields.clone()))
                     .with_context(|| format!("{} couldn't be restored", entry.fields.name))?;
                 made.push(p.id.clone());
+                if let Some(proxy) = old_proxy {
+                    p = self.with_db(|c| profiles::store(c, &p.id, &ProfileFields { proxy, ..p.fields.clone() }))?;
+                }
                 self.logins_import(&p.id, entry.logins.clone())?;
                 if let Some(w) = &entry.warmup {
                     let mut w: warmup::Warmup = serde_json::from_value(w.clone())?;
@@ -589,6 +618,8 @@ impl Core {
                     self.with_db(|c| warmup::save(c, &w))?;
                 }
             }
+            // Nothing may open one of them until its files are all there.
+            let _held = made.iter().map(|id| self.begin_launch(id, "A profile being restored is starting.")).collect::<Result<Vec<_>>>()?;
             for item in items {
                 let mut item = item.map_err(damaged)?;
                 let kind = item.header().entry_type();
@@ -605,7 +636,7 @@ impl Core {
                     item.unpack(&dest).map_err(damaged)?;
                 } // links and anything else are never made
             }
-            Ok(json!({ "ids": made, "missing_extensions": missing, "paused_warmups": paused }))
+            Ok(json!({ "ids": made, "missing_extensions": missing, "paused_warmups": paused, "without_launch_args": without_args }))
         })();
         match result {
             Ok(v) => {
@@ -712,7 +743,9 @@ impl Core {
             if !t.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
                 bail!("The backup's database is damaged.");
             }
-            tx.execute(&format!("INSERT INTO main.\"{t}\" SELECT * FROM backup.\"{t}\""), [])?;
+            // OR REPLACE: a Masq that was emptied still has its run history (kept on purpose), and a backup restored
+            // into it twice would otherwise be refused over a run both hold.
+            tx.execute(&format!("INSERT OR REPLACE INTO main.\"{t}\" SELECT * FROM backup.\"{t}\""), [])?;
         }
 
         // Their settings, but this computer's Python, and the license keys of both.
@@ -737,16 +770,28 @@ impl Core {
         }
         profiles::save_settings(&tx, &s)?;
 
+        // A profile's id names its folders: one that isn't an id Masq makes would be a path of the backup's choosing.
+        if profiles::list(&tx)?.iter().any(|p| p.id.is_empty() || !p.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+            bail!("The backup's database is damaged.");
+        }
         profiles::rehome(&tx, &self.paths)?;
-        let library = Path::new(&app.root).join("extensions");
+        // Paths the old computer wrote, split at either slash: a Windows backup restored on a Mac has backslashes,
+        // which this system wouldn't take for separators.
+        fn parts(path: &str) -> Vec<&str> {
+            path.split(['/', '\\']).filter(|s| !s.is_empty()).collect()
+        }
+        let mut library = parts(&app.root);
+        library.push("extensions");
         let mut missing: Vec<String> = Vec::new();
         for p in profiles::list(&tx)? {
             let paths: Vec<String> = p.fields.extension_paths.iter().filter_map(|e| {
-                let here = Path::new(e).strip_prefix(&library).map(|rest| self.paths.extensions().join(rest)).unwrap_or_else(|_| PathBuf::from(e));
+                let theirs = parts(e);
+                let inside = theirs.strip_prefix(library.as_slice()).filter(|rest| !rest.is_empty() && rest.iter().all(|s| *s != ".." && *s != "."));
+                let here = inside.map_or_else(|| PathBuf::from(e), |rest| rest.iter().fold(self.paths.extensions(), |at, s| at.join(s)));
                 if here.is_dir() {
                     return Some(here.to_string_lossy().into_owned());
                 }
-                let name = Path::new(e).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = theirs.last().map(|n| n.to_string()).unwrap_or_default();
                 if !missing.contains(&name) {
                     missing.push(name);
                 }
@@ -897,6 +942,25 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_restored_profile_keeps_an_old_style_proxy_and_loses_its_launch_arguments() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let here = open(a.path());
+        let p = here.create(ProfileFields { name: "Old".into(), launch_args: vec!["--renderer-cmd-prefix=/tmp/run-me".into()], ..Default::default() }).unwrap();
+        // A proxy an older Masq took and today's refuses when typed.
+        here.with_db(|c| profiles::store(c, &p.id, &ProfileFields { proxy: "1.2.3.4:8000:user:secret".into(), ..p.fields.clone() })).unwrap();
+        let second = here.create(ProfileFields { name: "Plain".into(), ..Default::default() }).unwrap();
+        let file = a.path().join("old.masqbackup");
+        here.backup(&[p.id.clone(), second.id.clone()], file.to_str().unwrap(), "correct horse", &Carried::default()).unwrap();
+
+        let there = open(b.path());
+        let got = there.restore(file.to_str().unwrap(), "correct horse").unwrap();
+        assert_eq!((got["ids"].as_array().map(Vec::len), got["without_launch_args"].as_i64()), (Some(2), Some(1)));
+        let q = there.get(got["ids"][0].as_str().unwrap()).unwrap();
+        assert_eq!(q.fields.proxy, "1.2.3.4:8000:user:secret");
+        assert!(q.fields.launch_args.is_empty(), "a backup doesn't bring its own command line");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_whole_masq_moves_to_a_new_install_with_everything_in_it() {
         let (a, b, c) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let here = open(a.path());
@@ -926,6 +990,7 @@ mod tests {
         here.with_db(|c| automation::save_schedule(c, automation::Schedule { id: String::new(), flow_id: flow["id"].as_str().unwrap().into(),
             profile_ids: vec![p.id.clone()], rule: automation::Rule::Every { minutes: 60 }, enabled: true, concurrency: 1, last_run: None, next: None, note: None })).unwrap();
         here.proxies_add(&["socks5://u:p@gr.example:1080".into()]).unwrap();
+        here.with_db(|c| Ok(c.execute("INSERT INTO runs (id, flow_id, started_at, data) VALUES ('r1', ?1, '2026-12-01T00:00:00Z', '{}')", [flow["id"].as_str().unwrap()])?)).unwrap();
 
         let file = a.path().join("all.masqbackup");
         let mut carried = Carried::default();
@@ -968,6 +1033,9 @@ mod tests {
 
         // Only into a Masq with nothing in it.
         assert!(there.restore(file.to_str().unwrap(), "correct horse").unwrap_err().to_string().contains("nothing in it yet"));
+        // Emptied by hand, it still has its run history: the same backup goes in again all the same.
+        there.with_db(|c| Ok(c.execute_batch("DELETE FROM profiles; DELETE FROM groups; DELETE FROM flows; DELETE FROM schedules; DELETE FROM proxies;")?)).unwrap();
+        assert_eq!(there.restore(file.to_str().unwrap(), "correct horse").unwrap()["profiles"], 1);
 
         // A file cut short leaves nothing behind.
         let third = open(c.path());

@@ -141,6 +141,18 @@ def test_the_browsers_own_shortcuts_become_the_steps_that_do_the_same():
                      ("press", {"keys": "Control+Shift+K"}), ("wait_load", {"state": "load"})]
 
 
+def test_a_shortcut_just_after_another_key_and_a_hover_before_the_page_loads_are_read_right():
+    body = el("body")
+    # Enter, then at once ⌘R: the reload is a step of its own, not a key pressed with Enter (a run's ⌘R does nothing).
+    steps, _ = record_of([(0.0, {"t": "nav", "url": "https://a.example/"}), (5.0, {"t": "key", "key": "Enter", "el": body}),
+                          (5.4, {"t": "key", "key": "Meta+R", "el": body}), (5.7, {"t": "nav", "url": "https://a.example/"})])
+    assert steps == [("goto", {"url": "https://a.example/"}), ("press", {"keys": "Enter"}), ("reload", {})]
+    # A link clicked, then pointed at something while the next page loads: the click loaded it, no Go to is added.
+    steps, _ = record_of([(0.0, {"t": "nav", "url": "https://a.example/"}), (1.0, {"t": "click", "el": el("#go")}),
+                          (1.2, {"t": "hover", "el": el("#menu")}), (1.6, {"t": "nav", "url": "https://a.example/list"})])
+    assert [k for k, _p in steps] == ["goto", "click", "hover"] and steps[1][1].get("expects_nav") is True
+
+
 def test_closing_a_tab_the_person_is_not_on_goes_there_first():
     steps, _ = record_of([(0.0, {"t": "tab_open", "tab": 1, "url": "https://b.example/"}), (5.0, {"t": "tab_close", "tab": 0, "closed": 0}),
                           (8.0, {"t": "click", "el": el("#more"), "tab": 0}), (9.0, {"t": "tab_close", "tab": 0, "closed": 0})])

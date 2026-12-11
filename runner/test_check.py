@@ -49,6 +49,15 @@ def test_webrtc_showing_another_address_is_a_leak():
     # This computer's IPv6 address, which the IPv4 echo never showed.
     assert states({**GOOD, "webrtc": ["2401:4900:8814:e2fb::1", "2a00:1450:4001:80e::200e"]})["webrtc"] == "bad"
     assert states({**GOOD, "webrtc": ["x.local", "10.0.0.4"]})["webrtc"] == "ok", "private and hidden addresses aren't leaks"
+    # The same IPv6 address written long and short is one address.
+    six = {**GOOD, "exit_ip": "2a02:587:1::7", "browser_ip": "2a02:587:1::7", "webrtc": ["2a02:0587:0001:0000:0000:0000:0000:0007"]}
+    assert states(six)["webrtc"] == "ok"
+    # A rotating proxy: the address WebRTC was given is the exit the browser opened with, a third one. Not a leak,
+    # unless it is this computer's own, or an IPv6 one (this computer's IPv6 isn't known, so it can't be ruled out).
+    rotating = {**GOOD, "browser_ip": "94.66.20.99"}
+    assert states({**rotating, "webrtc": ["94.66.21.7"]})["webrtc"] == "warn"
+    assert states({**rotating, "webrtc": ["94.66.21.7", "49.36.10.5"]})["webrtc"] == "bad"
+    assert states({**rotating, "webrtc": ["2401:4900:8814:e2fb::1"]})["webrtc"] == "bad"
     assert states({**GOOD, "webrtc": None, "webrtc_error": "RTCPeerConnection is not defined"})["webrtc"] == "warn"
 
 

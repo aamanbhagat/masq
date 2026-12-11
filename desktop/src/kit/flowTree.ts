@@ -43,6 +43,9 @@ export interface FlowVar {
   type: string;
   default?: JSONValue;
   per_profile?: boolean;
+  /** Only while a rename isn't saved yet: the name a per-profile variable has in the saved flow. Its values on the
+   *  Data tab are kept by name, so they are found under this one until the save, when the core moves them. */
+  was?: string;
 }
 
 export interface FlowSettings {

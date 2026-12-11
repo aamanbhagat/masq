@@ -221,7 +221,8 @@ pub fn web_address(s: &str) -> Result<String> {
 
 /// A cloud login's name as Clearcote takes it in an address: plain letters, numbers, dashes and dots.
 pub fn check_login_name(name: &str) -> Result<()> {
-    if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+    // Dots alone ("..") would be read as a step in the address it goes into, not as a name.
+    if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) || name.chars().all(|c| c == '.') {
         bail!("A cloud login's name is up to 64 letters, numbers, dashes, dots or underscores");
     }
     Ok(())
@@ -811,6 +812,8 @@ struct Held {
     calls: mpsc::UnboundedSender<Ask>,
     keep_alive: bool,
     connected: bool,
+    /// The API key it was started (or picked up) with: the one that can end it, whatever Settings holds by then.
+    key: String,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -849,6 +852,9 @@ pub struct CloudState {
     /// The live screen being opened for each browser (its generation), while it waits for the screen to come up:
     /// closing it, or opening another, takes it away, and it gives up.
     opening: Mutex<HashMap<String, u64>>,
+    /// Held by the one connecting again to a browser: a second asker (its page and a flow at once) waits and finds
+    /// it held, instead of opening a second connection that pushes out the first.
+    attaching: tokio::sync::Mutex<()>,
     next: AtomicU64,
 }
 
@@ -888,13 +894,19 @@ fn over(session: &Value) -> bool {
              "ended" | "stopped" | "closed" | "expired" | "failed" | "error" | "crashed" | "terminated")
 }
 
+/// A whole page's picture or text comes as one CDP answer, larger than a WebSocket allows by default (16 MiB a
+/// frame): as much room as Playwright's own connection to a browser gives.
+fn roomy() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(256 << 20)).max_frame_size(Some(256 << 20))
+}
+
 /// Opens a WebSocket: to a link as given, or to the API's own address with the key in the handshake.
 async fn open_socket(at: &str, key: Option<&str>) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>> {
     let mut req = at.into_client_request().map_err(|_| anyhow!("Clearcote gave a connection Masq can't open"))?;
     if let Some(key) = key {
         req.headers_mut().insert("Authorization", format!("Bearer {key}").parse().map_err(|_| anyhow!("The API key has characters it can't have"))?);
     }
-    let (ws, _) = tokio::time::timeout(CONNECT_PATIENCE, tokio_tungstenite::connect_async(req))
+    let (ws, _) = tokio::time::timeout(CONNECT_PATIENCE, tokio_tungstenite::connect_async_with_config(req, Some(roomy()), false))
         .await
         .map_err(|_| anyhow!("The cloud browser didn't answer in time"))?
         .map_err(|e| match e {
@@ -977,6 +989,9 @@ impl Core {
         let (calls, mut incoming) = mpsc::unbounded_channel::<Ask>();
         let core = std::sync::Arc::downgrade(self);
         let sid = id.to_string();
+        // Started here, or one that was running already (Keep running) and is only being connected to again.
+        let started_here = relaunch.is_some();
+        let held_key = key.clone();
         // Locked until it is registered: the task looks itself up once it is connected.
         let mut held = self.cloud.held.lock().unwrap();
         let task = tokio::spawn(async move {
@@ -1008,6 +1023,12 @@ impl Core {
                                 Err(again) => return ended(Some(format!("{e:#} Starting it again didn't work either: {again:#}"))),
                             }
                         }
+                    }
+                    if !started_here {
+                        // It was running before Masq asked, and goes on: only Masq's connection to it failed.
+                        core.cloud.held.lock().unwrap().remove(&sid);
+                        (core.notify)("cloud-changed", json!({ "id": sid, "error": format!("{e:#}"), "attach": true }));
+                        return;
                     }
                     // Not connected, it would sit there billed until it timed out: stop it.
                     let _ = client.stop(&sid).await;
@@ -1116,7 +1137,7 @@ impl Core {
             }
             ended(None);
         });
-        let old = held.insert(id.to_string(), Held { calls, keep_alive, connected: false, task });
+        let old = held.insert(id.to_string(), Held { calls, keep_alive, connected: false, key: held_key, task });
         if let Some(old) = old {
             old.task.abort();
         }
@@ -1124,6 +1145,7 @@ impl Core {
 
     /// Connects again to a browser started with Keep running (after Masq was closed).
     pub async fn cloud_attach(self: &std::sync::Arc<Self>, id: &str) -> Result<()> {
+        let _one = self.cloud.attaching.lock().await;
         if self.cloud.held.lock().unwrap().contains_key(id) {
             return Ok(());
         }
@@ -1198,7 +1220,7 @@ impl Core {
                     *no.status_mut() = StatusCode::NOT_FOUND;
                     Err(no)
                 };
-                if let Ok(ws) = tokio_tungstenite::accept_hdr_async(stream, door).await {
+                if let Ok(ws) = tokio_tungstenite::accept_hdr_async_with_config(stream, door, Some(roomy())).await {
                     break ws;
                 }
             };
@@ -1503,23 +1525,23 @@ impl Core {
         Client { http: &self.http, base: api_base(), key: &key }.handoff_done(id).await
     }
 
-    /// When Masq closes: the browsers it holds end with it (but for Keep running ones), said out loud rather than left
-    /// for Clearcote to notice the connection went.
+    /// When Masq closes, or its Clearcote API key changes: the browsers it holds end with it (but for Keep running
+    /// ones), said out loud rather than left for Clearcote to notice the connection went. Each with the key it was
+    /// started with, which Settings may no longer hold.
     pub async fn cloud_quit(&self) {
-        let ending: Vec<String> = {
+        let ending: Vec<(String, String)> = {
             let mut held = self.cloud.held.lock().unwrap();
-            let ids = held.iter().filter(|(_, h)| !h.keep_alive).map(|(id, _)| id.clone()).collect();
-            for (_, h) in held.drain() {
-                h.task.abort();
-            }
-            ids
+            held.drain()
+                .filter_map(|(id, h)| {
+                    h.task.abort();
+                    (!h.keep_alive).then_some((id, h.key))
+                })
+                .collect()
         };
         for (_, l) in self.cloud.live.lock().unwrap().drain() {
             l.task.abort();
         }
-        let Ok(key) = self.cloud_key() else { return };
-        let client = Client { http: &self.http, base: api_base(), key: &key };
-        let stops = ending.iter().map(|id| client.stop(id));
+        let stops = ending.iter().map(|(id, key)| async move { Client { http: &self.http, base: api_base(), key }.stop(id).await });
         let _ = tokio::time::timeout(Duration::from_secs(5), futures_util::future::join_all(stops)).await;
     }
 }
@@ -1592,6 +1614,12 @@ mod tests {
                 }
                 let base = f.base.lock().unwrap().replace("http://", "ws://");
                 Json(json!({ "viewUrl": format!("{base}/screen?t={id}"), "expiresAt": "x", "interactive": q.contains_key("control") })).into_response()
+            }))
+            .route("/api/v1/browsers/{id}/connect", post(|State(f): State<Fake>, Path(id): Path<String>| async move {
+                f.seen.lock().unwrap().push((format!("connect {id}"), Value::Null));
+                let base = f.base.lock().unwrap().replace("http://", "ws://");
+                // "bs_keptdead": a browser left running whose connection can't be opened just now.
+                Json(json!({ "connectUrl": if id == "bs_keptdead" { format!("{base}/dead") } else { format!("{base}/cdp?token=t") }, "expiresAt": "x" }))
             }))
             .route("/screen", get(|ws: WebSocketUpgrade, State(f): State<Fake>, Query(q): Query<HashMap<String, String>>| async move {
                 let first = { let mut s = f.seen.lock().unwrap(); let n = s.iter().filter(|x| x.0 == "screen slow").count(); if q.get("t").map(String::as_str) == Some("slow") { s.push(("screen slow".into(), Value::Null)); } n == 0 };
@@ -1687,6 +1715,8 @@ mod tests {
         assert!(browser_body(&NewBrowser { url: "file:///etc/passwd".into(), ..Default::default() }, None, 1).is_err());
         assert!(browser_body(&NewBrowser { minutes: Some(500), ..Default::default() }, None, 1).is_err());
         assert!(browser_body(&NewBrowser { login: "../x".into(), ..Default::default() }, None, 1).is_err());
+        assert!(check_login_name("..").is_err() && check_login_name(".").is_err(), "a step in the address, not a name");
+        assert!(check_login_name("shop.a").is_ok() && check_login_name(".shop").is_ok());
     }
 
     #[test]
@@ -1947,5 +1977,28 @@ mod tests {
         }
         assert!(core.cloud.held.lock().unwrap().get(&new_id).is_some_and(|h| h.connected) && !core.cloud.held.lock().unwrap().contains_key("bs_flaky1"));
         core.cloud_quit().await;
+
+        // A browser left running (Keep running) that Masq can't connect to again: it isn't Masq's to end. It goes on
+        // running, and its page is told the connection failed.
+        core.cloud_attach("bs_keptdead").await.unwrap();
+        let mut told = Value::Null;
+        for _ in 0..100 {
+            if let Some((_, v)) = events.lock().unwrap().iter().find(|(n, v)| n == "cloud-changed" && v["id"] == "bs_keptdead") { told = v.clone(); break; }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(told["attach"] == true && told["error"].is_string(), "{told}");
+        assert!(!seen.lock().unwrap().iter().any(|s| s.0 == "stop bs_keptdead"), "not stopped: it was running before Masq asked");
+        assert!(!core.cloud.held.lock().unwrap().contains_key("bs_keptdead"));
+        // Asked for twice at once (its page and a flow): connected to once.
+        let (a, b) = tokio::join!(core.cloud_attach("bs_kept"), core.cloud_attach("bs_kept"));
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(seen.lock().unwrap().iter().filter(|s| s.0 == "connect bs_kept").count(), 1);
+        // Another API key saved: the browsers held with the old one are let go of, Keep running ones left running.
+        let mut s = core.settings().unwrap();
+        s.clearcote_api_key = "cc_live_other_456".into();
+        core.save_settings(s).await.unwrap();
+        assert!(core.cloud.held.lock().unwrap().is_empty());
+        assert!(!seen.lock().unwrap().iter().any(|s| s.0 == "stop bs_kept"));
     }
 }

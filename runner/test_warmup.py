@@ -362,6 +362,54 @@ def test_what_a_session_holds_follows_the_hour_and_the_day():
     assert "day off" in friday
 
 
+def test_a_missing_page_isnt_a_visit_and_a_refusal_is_counted_once():
+    import asyncio
+
+    class Resp:
+        def __init__(self, status):
+            self.status = status
+
+    class Page:
+        url = "https://www.google.com/"
+        status = 404
+
+        async def goto(self, url, **_):
+            self.url = url
+            return Resp(self.status)
+
+        async def title(self):
+            return "Some page"
+
+    s = warmup.Session(None, {"seed": 7, "country": "GR", "lang": "el"})
+    s.page = Page()
+    assert not asyncio.run(s.goto("https://news.example/gone", "visit"))
+    assert s.log[-1]["kind"] == "error" and "404" in s.log[-1]["detail"] and not s.visited
+    # A search engine that turns the proxy away: one refusal in the report, not two.
+    s.page.status = 429
+    name = s.engines[0]
+    asyncio.run(s.search("weather"))
+    assert s.stats["refused"] == 1 and s.stats["search_refused"] == 1 and name not in s.engines
+
+
+def test_a_new_exit_ip_in_the_profiles_country_is_taken_on_and_one_elsewhere_stops_the_session(monkeypatch):
+    where = {"5.6.7.8": "GR", "8.8.8.8": "US"}
+    monkeypatch.setattr(region, "exit_country", lambda ip: where.get(ip))
+
+    def check(ip, **plan):
+        s = warmup.Session(None, {"seed": 7, "country": "GR", "lang": "el", "expected_ip": "1.2.3.4", **plan})
+        return asyncio.run(s.new_ip(ip)), s.log
+
+    assert check("1.2.3.4") == (None, []), "the same IP"
+    assert check(None) == (None, []), "an IP that couldn't be looked up isn't a change"
+    assert check("5.6.7.8", expected_ip=None) == (None, []), "nothing to compare with"
+    moved, log = check("5.6.7.8")
+    assert moved is None and log[-1]["kind"] == "new_ip" and "still in GR" in log[-1]["detail"], log
+    for ip, plan, country in [("8.8.8.8", {}, "US"), ("9.9.9.9", {}, None), ("5.6.7.8", {"follow_ip": False}, "GR")]:
+        moved, log = check(ip, **plan)
+        assert moved == {"aborted": "ip_changed", "ip": ip, "country": country, "log": log, "visited": []}, (ip, moved)
+        assert log[-1]["kind"] == "ip" and "session not run" in log[-1]["detail"]
+
+
 def test_cookie_kinds():
     cookies = [{"domain": ".google.com"}, {"domain": "www.youtube.com"}, {"domain": ".doubleclick.net"}, {"domain": ".skroutz.gr"}, {"domain": "www.in.gr"}]
     assert warmup.cookie_families(cookies, ["skroutz.gr"]) == ["search", "video", "advertising", "shopping"]

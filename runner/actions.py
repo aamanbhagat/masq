@@ -10,6 +10,7 @@ import csv
 import io
 import json
 import locale
+import os
 import random
 import re
 import sys
@@ -636,7 +637,7 @@ async def _hold(run: Run, p: dict, *, count: int = 1) -> None:
         try:
             await hands.release("left", count)
         except Exception as e:                # don't hide why the step ended behind a failed release
-            run.emit("log", level="warn", message=f"Couldn't let go of the mouse button: {e}")
+            run.emit("log", level="warn", message=f"Couldn't let go of the mouse button: {first_line(e)}")
     await w.breathe(hands)
 
 
@@ -1304,19 +1305,40 @@ async def do_file_read(run: Run, _s: dict, p: dict) -> None:
     run.set_var(p.get("into") or "", value)
 
 
+def _end_last_line(path: Path) -> None:
+    """Before adding to a file whose last line has no line end (one a person or a spreadsheet saved), one is put
+    there: what is added would otherwise run on from that line, two rows glued into one."""
+    try:
+        with path.open("rb") as f:
+            wide = f.read(2) in (b"\xff\xfe", b"\xfe\xff")   # UTF-16: its line ends are two bytes, and it is left alone
+            f.seek(-1, os.SEEK_END)
+            last = f.read(1)
+    except OSError:   # not there, or empty
+        return
+    if not wide and last not in (b"\n", b"\r"):
+        with path.open("ab") as f:
+            f.write(b"\r\n" if path.suffix.lower() == ".csv" else b"\n")
+
+
 async def do_file_write(run: Run, _s: dict, p: dict) -> None:
     path, fmt, value = _file(p), p.get("format") or "text", p.get("value")
     append = (p.get("mode") or "append") == "append"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        if append:
+            _end_last_line(path)
         if fmt == "csv":
             rows = [] if value == [] else value if isinstance(value, list) and value and isinstance(value[0], (list, dict)) else [value]
             fresh = not (append and path.exists() and path.stat().st_size)
             # Rows of named values go under the file's own header, in its order, whatever order their keys are in.
             header: list[str] = []
             if not fresh:
-                with path.open(newline="", encoding="utf-8-sig") as f:
-                    header = next((r for r in csv.reader(f) if any(c.strip() for c in r)), [])
+                data = path.read_bytes()
+                if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+                    # Rows added in UTF-8 would make the rest of it unreadable.
+                    raise FlowError("value", f"{path.name} is saved as Unicode Text (UTF-16). Save it as CSV UTF-8 to add rows to it.")
+                # Read as File read reads it: on Windows a spreadsheet's own CSV is in the system's code page.
+                header = next((r for r in csv.reader(io.StringIO(_decoded(data, path), newline="")) if any(c.strip() for c in r)), [])
             with path.open("a" if append else "w", newline="", encoding="utf-8") as f:
                 out = csv.writer(f)
                 for row in rows:
@@ -1335,7 +1357,9 @@ async def do_file_write(run: Run, _s: dict, p: dict) -> None:
             with path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(_finite(value), ensure_ascii=False) + "\n")
         else:
-            text = json.dumps(_finite(value), ensure_ascii=False, indent=2) if fmt == "json" else to_text(value)
+            # JSON on one line: a later Write to file that adds to it makes one value per line, which File read
+            # takes back as a list; a value spread over lines would leave the file unreadable.
+            text = json.dumps(_finite(value), ensure_ascii=False) if fmt == "json" else to_text(value)
             with path.open("a" if append else "w", encoding="utf-8") as f:
                 f.write(text + ("\n" if not text.endswith("\n") else ""))
     except OSError as e:

@@ -161,7 +161,9 @@ const popups = () => { const found = new Map();
 const closes = (el) => { if (inAd(el) || (el.closest('form') && (el.type === 'submit' || el.localName === 'input')) || (el.localName === 'a' && !stays(el))) return 0;
   const said = (el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || '').trim().replace(/\s+/g, ' ');
   if (said.length > 40) return 0;
-  if (CLOSE.test(said) || el.hasAttribute('data-dismiss') || el.hasAttribute('data-bs-dismiss')) return 2;
+  if (CLOSE.test(said)) return 2;
+  // A page's own "dismiss" mark is on every button that closes the dialog, its "Sign me up" as well as its ×.
+  if ((el.hasAttribute('data-dismiss') || el.hasAttribute('data-bs-dismiss')) && !RISKY.test(said)) return 2;
   return CLOSE_NAME.test(named(el)) && (el.innerText || '').trim().length <= 2 && !RISKY.test(said) ? 1 : 0; };
 """
 
@@ -292,11 +294,13 @@ class Visit:
             finally:
                 await hands.let_go(button, n)
             if n < count:
-                await asyncio.sleep(max(0.045, self.rng.gauss(hands.p.dbl_gap, 22.0) - hands.p.hold) / 1000)
+                await asyncio.sleep(max(45.0, self.rng.gauss(hands.p.dbl_gap, 22.0) - hands.p.hold) / 1000)   # ms: at least 45 between the clicks
         return True
 
-    async def settle(self, since: float) -> None:
-        """After a press: a tab it opened is closed, and a page it led to by accident is left again."""
+    async def settle(self, since: float, stay: str | None = None) -> None:
+        """After a press: a tab it opened is closed, and a page it led to by accident is left again. `stay`: the page
+        the press was made on, when that isn't the visit's own page (one of the site's pages a link led to): it is
+        gone back to, not the visit's page."""
         page, _hands, _d, _view = await self.tools()
         for at, tab in list(self.w.opened):
             if at >= since and tab is not page and not tab.is_closed():
@@ -304,6 +308,14 @@ class Visit:
                     await tab.close()
                 except Exception:
                     pass
+        if stay is not None and _bare(stay) != _bare(self.home):
+            if _bare(page.url) != _bare(stay):
+                try:
+                    await page.go_back(wait_until="load", timeout=30_000)
+                except Exception:
+                    pass
+            if _bare(page.url) == _bare(stay):
+                return
         if _bare(page.url) != _bare(self.home):
             await self.back()
 
@@ -406,11 +418,11 @@ async def clear(v: Visit) -> bool:
     v.popups += 1
     await v.idle(0.8, 2.5)
     if got.get("close"):
-        since = time.monotonic()
+        since, was = time.monotonic(), _page.url
         x, y, width = _spot(v, hands, got["close"])
         if await v.press(x, y, width, "close"):
             await asyncio.sleep(0.8)
-            await v.settle(since)
+            await v.settle(since, stay=was)       # on one of the site's inner pages, that page is kept
     if await d.call(POPUP_JS):
         await hands.shortcut("Escape")
         await asyncio.sleep(0.8)
@@ -479,6 +491,7 @@ async def act_select(v: Visit) -> bool:
     if not got:
         return False
     word = got["word"]
+    since, was = time.monotonic(), _page.url
     if v.rng.random() < 0.3:
         if not await v.press(word["x"] + word["width"] / 2, word["y"] + word["height"] / 2, word["height"], "text", count=2):
             return False
@@ -489,6 +502,8 @@ async def act_select(v: Visit) -> bool:
                                 check=lambda: d.call(AT_JS, [start[0], start[1], "text"])):
             return False
     await v.idle(0.6, 2.5)
+    # A word in a link, or a drag that ended on one, may have opened something: as after any press.
+    await v.settle(since, stay=was)
     return True
 
 
