@@ -3,6 +3,7 @@ Skipped when that engine isn't installed. Timing uses a deliberately quick hand 
 how human the input looks is test_hands.py's job."""
 import asyncio
 import dataclasses
+import io
 import json
 import os
 import shutil
@@ -45,11 +46,12 @@ def rows(*r, any=False):
 
 
 class Browser:
-    def __init__(self):
+    def __init__(self, engine: str = ENGINE):
+        self.engine = engine
         self.loop = asyncio.new_event_loop()
         self.server, self.port = testsite.serve()
         self.udd = tempfile.mkdtemp(prefix="masq-flowtest-")
-        self.profile = {"id": "p1", "name": "Test profile", "engine": ENGINE, "fingerprint_seed": 43210, "user_data_dir": self.udd, "proxy": "", "geoip": False,
+        self.profile = {"id": "p1", "name": "Test profile", "engine": engine, "fingerprint_seed": 43210, "user_data_dir": self.udd, "proxy": "", "geoip": False,
                         "timezone": "", "locale": "", "screen_w": 0, "screen_h": 0, "humanize": False, "launch_args": [], "extension_paths": [], "tags": [{"name": "vip"}]}
         self.ctx = self.loop.run_until_complete(engines.launch(self.profile, ENGINES, Path(self.udd), headless=True, offline=True))
         self.base = f"http://127.0.0.1:{self.port}"
@@ -60,7 +62,7 @@ class Browser:
         events = []
 
         async def go():
-            run, world = await actions.run_flow(self.ctx, self.profile, None, ENGINE, {
+            run, world = await actions.run_flow(self.ctx, self.profile, None, self.engine, {
                 "run_id": "r1", "flow": {"id": "main", "name": "Main", "steps": steps, "settings": {"pace": "quick", "step_timeout": 12}, **(flow or {})},
                 "flows": flows or {}, "vars": values or {}, "downloads": str(self.downloads), **msg}, events.append, persona=QUICK)
             self.world = world
@@ -445,6 +447,60 @@ def test_wait_for_a_picture_and_if_a_picture_shows(b):
     assert (values["a"], values["b"], values["c"], values["why"]) == ("shows", "still there", "gone", "not_found")
 
 
+def _far_steps(blue, green):
+    """A long page: the green badge is far below, the blue one above where the search starts, and another green one
+    inside a panel that scrolls on its own."""
+    return [
+        st("goto", url="/picsfar"),
+        st("image", image=green),                                              # below the fold: scrolled down to
+        st("image", image=blue),                                               # above where it starts: down, then back up
+        st("try", [br("try", [st("image", image=green, seek="view", _timeout="1")]),
+                   br("catch", [st("set", name="why", value="{{ error.type }}")])]),
+        st("image", image=green, within={"by": [{"css": "#panel"}]}),         # inside the panel, under the mouse
+        st("wait_picture", image=blue, seek="scroll"),
+        st("read_text", target="#log", into="log")]
+
+
+def _with_base(steps, base):
+    for s in steps:
+        if s["type"] == "goto":
+            s["p"]["url"] = base + s["p"]["url"]
+    return steps
+
+
+def test_a_picture_out_of_view_is_scrolled_to_with_the_wheel(b):
+    blue, green = _pictures(b)
+    result, values, events = b.run(_with_base(_far_steps(blue, green), b.base))
+    ok(result)
+    assert values["log"].split() == ["far:click", "top:click", "inpanel:click"], values["log"]
+    assert values["why"] == "not_found", "only what is showing: not found without scrolling"
+    # Scrolled by the wheel only: no step jumped the page.
+    assert not any("without the wheel" in e.get("message", "") for e in events if e["t"] == "log")
+
+
+def test_a_search_that_finds_nothing_ends_at_the_time_limit_counting_only_waiting(b):
+    blue, _green = _pictures(b)
+    import picture
+    import base64
+    from PIL import Image
+    # A picture of something the page doesn't have: the badge with its colours turned round.
+    img = Image.open(io.BytesIO(base64.b64decode(blue["png"]))).convert("RGB")
+    other = {**blue, "png": base64.b64encode(_png(Image.merge("RGB", img.split()[::-1]))).decode()}
+    picture.template(other)
+    started = time.monotonic()
+    result, _values, _events = b.run([st("goto", url=b.base + "/picsfar"), st("image", image=other, _timeout="4")])
+    took = time.monotonic() - started
+    assert result["status"] != "ok" and result["error"]["type"] == "not_found", result
+    assert "Waited 4 seconds" in result["error"]["message"]
+    assert took > 5, "the scrolling itself didn't count against the 4 seconds of waiting"
+
+
+def _png(img):
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()
+
+
 def test_finding_a_picture_before_a_run_shows_every_match(b):
     import record
 
@@ -530,3 +586,24 @@ def test_an_empty_frame_rule_is_left_out_not_a_dead_end():
     assert dom.scopes(page, {"frame": [{"url": ""}]}) == [page]
     assert dom.scopes(page, {"frame": [{}, {"name": ""}]}) == [page]
     assert dom.scopes(page, {"frame": [{"url": ""}, {"name": "pay"}]}) == [inner]
+
+
+FIREFOX = "aliasmode-firefox"
+
+
+@pytest.fixture(scope="module")
+def ff():
+    if not any(p.name.startswith(FIREFOX) for p in Path(ENGINES).iterdir()):
+        pytest.skip("AliasMode Firefox isn't installed")
+    browser = Browser(FIREFOX)
+    yield browser
+    browser.close()
+
+
+def test_a_picture_out_of_view_is_scrolled_to_in_firefox(ff):
+    """Firefox takes its screenshot through Playwright rather than CDP, and wheels by lines."""
+    blue, green = _pictures(ff)
+    result, values, _events = ff.run(_with_base(_far_steps(blue, green), ff.base))
+    ok(result)
+    assert values["log"].split() == ["far:click", "top:click", "inpanel:click"], values["log"]
+    assert values["why"] == "not_found"

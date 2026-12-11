@@ -352,6 +352,8 @@ export interface RuntimeInfo {
   clearcote_licenses?: KeyStatus[] | null;
   /** The Automation API is turned on and isn't answering: why (its port is in use by another program). */
   api_error?: string | null;
+  /** This start undid a restore that a force quit or a crash had stopped part-way: what to tell, once. */
+  restore_undone?: string | null;
 }
 
 /** An AliasMode engine's install state on this computer. */

@@ -22,7 +22,7 @@ pub const METHODS: &[&str] = &[
     "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
     "test_element", "scrape_pick", "scrape_preview", "scrape_detect",
     "check_profile", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "set_proxy_phone", "list_android_phones", "check_pool_proxies", "change_proxy_ip",
-    "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "backup_app", "restore_backup",
+    "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "backup_app", "restore_backup", "restore_stop",
     "list_phones", "create_phone", "start_phone", "stop_phone", "delete_phone", "phone_stream_token", "phone_details", "phone_countries",
     "mobilerun_proxies", "mobilerun_proxy_create", "mobilerun_proxy_take", "phone_link", "phone_link_take", "phone_set_network", "phone_set_idle_timeout", "phone_screen", "phone_warmups", "phone_warmup_start", "phone_warmup_op",
     "cloud_list", "cloud_get", "cloud_create", "cloud_stop", "cloud_label", "cloud_attach", "cloud_live_start", "cloud_live_send", "cloud_live_stop",
@@ -88,6 +88,8 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
             }
             got
         }
+        // Quitting from the window while a restore runs: the window waits for it, or asks it to stop and undo itself.
+        "restore_stop" => json!(core.restore.stop()),
         "delete_login" => json!(core.login_delete(&arg::<String>(&p, "id")?)?),
         "reveal_login" => {
             let (core, id) = (core.clone(), arg::<String>(&p, "id")?);

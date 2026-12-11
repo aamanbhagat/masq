@@ -193,6 +193,27 @@ describe("PictureTests", () => {
     assert.ok(p.point === undefined && p.nth === undefined && p.match === "loose", "a new picture drops what was about the old one, keeps how closely to match");
   });
 
+  test("aPictureNotInViewIsScrolledToUnlessTheStepSaysNot", () => {
+    const pic: JSONValue = { png: "abc", scale: 1, w: 20, h: 10 };
+    assert.equal(line(c.newStep("image", { image: pic })), "Click the picture", "scrolling is the usual way: not said");
+    assert.equal(c.newStep("image", { image: pic }).p.seek, "scroll");
+    assert.equal(line(c.newStep("image", { image: pic, seek: "view" })), "Click the picture (no scrolling)");
+    assert.equal(line(c.newStep("image", { image: pic, within: { by: [{ css: "#results" }] } })), "Click the picture, scrolling #results");
+    assert.equal(line(c.newStep("wait_picture", { image: pic, seek: "scroll" })), "Wait until the picture shows, scrolling to look");
+    assert.equal(line(c.newStep("wait_picture", { image: pic, state: "hidden", seek: "scroll" })), "Wait until the picture is gone", "going away never scrolls");
+    const wait = c.spec("wait_picture")!;
+    const within = wait.fields.find((f) => f.key === "within")!;
+    assert.ok(!c.shows(within, wait, { state: "hidden", seek: "scroll" }) && c.shows(within, wait, { seek: "scroll" }) && !c.shows(within, wait, {}));
+    assert.ok(c.spec("if_picture")!.fields.every((f) => f.key !== "seek"), "a condition looks once, at what is showing");
+    const p = new StepPicture(pic);
+    assert.equal(p.seek, "scroll");
+    p.seek = "view";
+    p.replace({ png: "y", w: 20, h: 8 });
+    assert.equal(p.seek, "view", "a new picture keeps how it is looked for");
+    p.seek = "scroll";
+    assert.equal(p.object.seek, undefined, "the usual way isn't stored");
+  });
+
   test("picturesInTargetsSummariesAndChecks", () => {
     const pic: JSONValue = { png: "abc", scale: 1, w: 20, h: 10 };
     assert.ok(new Target({ by: [{ image: {} }] }).isFilled === false && new Target({ by: [{ image: pic }] }).isFilled);

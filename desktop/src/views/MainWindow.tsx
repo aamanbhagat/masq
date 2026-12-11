@@ -225,7 +225,7 @@ function SheetRouter() {
     case "backupAll":
       return <BackupSheet key={key} profiles={model.profiles} whole />;
     case "restore":
-      return <RestoreSheet key={key} />;
+      return <RestoreSheet key={key} file={sheet.file} />;
   }
 }
 

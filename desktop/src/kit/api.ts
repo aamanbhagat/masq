@@ -182,6 +182,10 @@ export class API {
   restoreBackup(path: string, password: string): Promise<RestoreResult> {
     return this.get("restore_backup", { path, password });
   }
+  /** Asks the restore going on to stop and undo itself. Answers whether one was going on. */
+  stopRestore(): Promise<boolean> {
+    return this.get("restore_stop", {});
+  }
 
   // Saved logins
   listLogins(profileId: string): Promise<Login[]> {

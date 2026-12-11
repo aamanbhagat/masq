@@ -17,6 +17,7 @@
 //   alert-delete, alert-delete-several, alert-reseed, alert-unsaved, alert-settings, alert-core-stopped
 //   settings, settings-licenses, settings-browsers, settings-browsers-unsupported, settings-api, settings-backup, settings-unsaved
 //   backup-all, backup-all-running, backup-all-locked, restore-all   backing up everything, restoring a whole Masq
+//   restore-quitting, restore-undone   quitting during a restore; a restore undone at the start
 //   flows                     the list of flows
 //   flow-steps                a flow open on its steps
 //   flow-step                 a step with a problem chosen, the flow edited
@@ -29,7 +30,7 @@
 //   flow-scraper-1 … flow-scraper-3, flow-scraper-sheet              the Scraper action in a flow
 //   flow-hold-1 … flow-hold-4                                        click and hold, a click on a place, a stop point
 //   flow-recording, flow-recording-paused, flow-picture-big          recording (paused), a step's picture shown large
-//   flow-picture-1 … flow-picture-3                                  pictures
+//   flow-picture-1 … flow-picture-5                                  pictures (4, 5: scrolling to look for one)
 //   flow-blocks-1 … flow-blocks-4                                    named blocks
 //   scrapers, scraper, scraper-runs, scrapers-none, scraper-pages
 //   sheet-autostop, sheet-autostop-off   a phone's Auto-Stop sheet (Mobilerun's default; off, with its warning)
@@ -601,6 +602,8 @@ export class MockBackend implements Backend {
     } else if (screen.startsWith("first-setup")) {
       this.profiles = [];
       this.statuses = {};
+    } else if (screen === "restore-undone") {
+      this.info.restore_undone = "A restore was stopped part-way and was undone. Run it again.";
     } else if (screen.startsWith("backup-all-")) {
       this.statuses = {}; // every profile closed, so it can be backed up
     } else if (screen === "profiles-sync") {
@@ -654,6 +657,8 @@ export class MockBackend implements Backend {
         step("image", { image: pic.json, do: "click" }),
         step("click", { target: { by: [{ role: "button", name: "Go" }, { image: green }], name: "Go button" } }),
         step("image", { image: blue, do: "drag", dest: green }),
+        step("image", { image: green, do: "click", within: { by: [{ css: "#results" }], name: "Results list" } }),
+        step("wait_picture", { image: blue, seek: "scroll" }),
       ];
       this.flows = [flowOf("f12", "Pictures", steps)];
       this.marks.steps = steps.map((s) => s.id);
@@ -906,6 +911,8 @@ export class MockBackend implements Backend {
           }
           return { ids: ["p1"], missing_extensions: ["Order Helper"], paused_warmups: 1 };
         });
+      case "restore_stop":
+        return true;
       case "list_logins":
         return this.logins.filter((l) => l.profile_id === a.profile_id).map(({ password: _p, totp: _t, ...l }) => l);
       case "save_login": {
@@ -1468,10 +1475,15 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     app.sheet = { kind: "check", id: "p1" };
     return;
   }
-  if (name.startsWith("backup") || name.startsWith("restore")) {
+  if (name.startsWith("backup") || (name.startsWith("restore") && name !== "restore-undone")) {
     if (name.startsWith("backup-all")) app.sheet = { kind: "backupAll" };
     else if (name.startsWith("backup")) app.sheet = { kind: "backup", ids: name === "backup-several" ? ["p1", "p2", "p5"] : ["p5"] };
-    else app.sheet = { kind: "restore" };
+    else if (name === "restore-quitting") {
+      // A restore going on, and Quit asked meanwhile: the sheet says what the quit waits for.
+      app.sheet = { kind: "restore", file: "/Users/ana/Documents/Masq 2026-12-10.masqbackup" };
+      app.restoring = true;
+      app.quitAfterRestore = () => {};
+    } else app.sheet = { kind: "restore" };
     return;
   }
   if (name.startsWith("logins")) {

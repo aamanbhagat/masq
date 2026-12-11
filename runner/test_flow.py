@@ -376,6 +376,23 @@ def test_check_lists_problems_with_their_steps():
     assert ok["id"] not in by and all(s["id"] not in by for s in ok["branches"][0]["steps"])
 
 
+def test_check_knows_how_a_picture_is_looked_for():
+    pic = {"png": "iVBOR", "scale": 1, "w": 40, "h": 20}
+    good = st("image", image=pic, seek="scroll", within={"by": [{"css": "#results"}]})
+    odd = st("image", image=pic, seek="everywhere")
+    panel_by_picture = st("image", image=pic, within={"by": [{"image": pic}]})                   # seek defaults to scroll
+    hidden_field = st("image", image=pic, seek="view", within={"by": [{"image": pic}]})          # not scrolling: not used
+    waits = st("wait_picture", image=pic, state="hidden", seek="everywhere")                    # going away never scrolls
+    target_pic = st("click", target={"by": [{"css": "#go"}, {"image": {**pic, "seek": "sideways"}}]})
+    scroll_over_picture = st("scroll", mode="bottom", within={"by": [{"image": pic}]})        # pointed at where it shows
+    problems = flow.check({"id": "main", "steps": [good, odd, panel_by_picture, hidden_field, waits, target_pic, scroll_over_picture]})
+    by = {p["step"]: p["message"] for p in problems}
+    assert good["id"] not in by and hidden_field["id"] not in by and waits["id"] not in by and scroll_over_picture["id"] not in by
+    assert "must be Scroll to look for it" in by[odd["id"]]
+    assert "other than its picture" in by[panel_by_picture["id"]]
+    assert "unknown choice for when it's not in view" in by[target_pic["id"]]
+
+
 def test_catalogue_matches_what_the_runner_can_do():
     import actions
     import phone

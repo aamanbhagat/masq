@@ -125,7 +125,8 @@ pub async fn serve() -> anyhow::Result<()> {
     let closing = tokio::time::Instant::now();
     core.begin_quit();
     tokio::join!(core.sup.quit(), core.cloud_quit(), core.phone_warmup_quit());
-    let _ = tokio::time::timeout_at(closing + std::time::Duration::from_secs(16), core.runs_ended()).await;
+    // A restore stopped by the quit undoes itself before the core ends, or finishes if it was putting things in place.
+    let _ = tokio::time::timeout_at(closing + std::time::Duration::from_secs(16), async { tokio::join!(core.runs_ended(), core.restore_ended()) }).await;
     let _ = out.send(String::new());
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), writer).await;
     Ok(())

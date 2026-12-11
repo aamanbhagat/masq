@@ -23,7 +23,7 @@ export function pictureImage(base64: string | null | undefined): string | undefi
 
 /** A step's picture: taken by clicking the element in an open browser or chosen from a file; where to press on it;
  *  how closely the page must match; and, when several places look alike, which one a run uses. */
-export function PictureEditor({ value, onChange, onRemove }: { value: JSONValue | undefined; onChange: (v: JSONValue | undefined) => void; onRemove?: () => void }) {
+export function PictureEditor({ value, onChange, onRemove, seekChoice = false }: { value: JSONValue | undefined; onChange: (v: JSONValue | undefined) => void; onRemove?: () => void; seekChoice?: boolean }) {
   useStore();
   const app = useApp();
   const flows = app.flows;
@@ -108,6 +108,19 @@ export function PictureEditor({ value, onChange, onRemove }: { value: JSONValue 
               const digits = t.replace(/\D/g, "");
               set((p) => void (p.nth = digits === "" ? undefined : Number(digits)));
             }}
+          />
+        </div>
+      )}
+      {!pic.isEmpty && seekChoice && (
+        <div className="fp-hstack">
+          <span className="fp-callout fp-text2">If it's not in view</span>
+          <ChoiceDropdown
+            title="If it's not in view"
+            value={pic.seek}
+            onChange={(v) => set((p) => void (p.seek = v))}
+            choices={StepPicture.seeks}
+            width={200}
+            help="When a step presses or points at it by its picture: scrolling looks a screen at a time, down to the bottom and then up from where it started. Waits and conditions only look at what is showing."
           />
         </div>
       )}
