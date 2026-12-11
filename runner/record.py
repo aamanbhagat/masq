@@ -6,7 +6,12 @@ Here it reports what was done to which element, described in several ways (test 
 label, text, CSS) so replay can still find it when the page changes a little.
 
 `Steps` turns those reports into steps and is pure: typing becomes one Type step, a click that
-loads a page is marked as such, a password becomes a secret variable. Chromium engines only.
+loads a page is marked as such, a password becomes a secret variable.
+
+Firefox has no CDP. There Playwright's own scripts run in a sandbox the page can't see into (AliasMode Firefox keeps
+evaluate apart from the page: its globals, listeners and calls aren't the page's), so the same capture script runs in
+that sandbox of every frame, and its reports wait in a queue there that Masq reads with a call that answers as soon
+as there is something in it (`firefox_js`, `Recorder.ff_loop`).
 """
 from __future__ import annotations
 
@@ -160,9 +165,13 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
   });
   addEventListener('pagehide', () => { if (window.__masqRec === BIND) settle(); }, true);
   // A press on a scroll bar is no click or drag: the scrolling it does is the step.
+  // An element that can't scroll has no bar: an inline one (a link) has no client size, and Firefox gives it a scroll size.
   const bar = (e) => { const el = top(e), html = document.documentElement;
     if (el === html || el === root()) return e.clientX >= html.clientWidth || e.clientY >= html.clientHeight;
-    return el.nodeType === 1 && ((el.scrollHeight > el.clientHeight + 1 && e.offsetX >= el.clientWidth) || (el.scrollWidth > el.clientWidth + 1 && e.offsetY >= el.clientHeight)); };
+    if (el.nodeType !== 1 || !el.clientWidth || !el.clientHeight) return false;
+    const style = getComputedStyle(el), scrolls = (v) => /auto|scroll|overlay/.test(v);
+    return (el.scrollHeight > el.clientHeight + 1 && scrolls(style.overflowY) && e.offsetX >= el.clientWidth)
+      || (el.scrollWidth > el.clientWidth + 1 && scrolls(style.overflowX) && e.offsetY >= el.clientHeight); };
 
   // Hovers that showed what the person then pressed: a menu that opens under the pointer, by the page's script or by
   // its style. While the pointer moves, what can be pressed is looked at; a press on something that came into sight
@@ -285,6 +294,40 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
 
 
 CAPTURE_JS = capture_js()
+
+
+def firefox_js(binding: str, script: str) -> str:
+    """For Firefox: the capture script `script`, with what it reports through (`binding`) made in the sandbox it runs
+    in. Reports wait in a queue there until `<binding>_poll()` takes them: at once if there are some, else the
+    moment one comes (so a report sent as a page goes, a press on a link say, still gets out). `<binding>_stop()`
+    ends this recording here: the listeners go quiet and a poll waiting answers null. The page's own moves (a link,
+    a script, a timed refresh, history.back()) are reported as `asked` by the Navigation API, which the browser
+    doesn't fire for the person's own (an address typed, Reload). Nothing here is the page's: a sandbox's globals are
+    its own."""
+    return r"""(() => {
+  const BIND = """ + json.dumps(binding) + r""";
+  if (typeof window[BIND] === 'function') return;
+  const box = { q: [], wake: null };
+  window[BIND] = (s) => { if (box.q.length < 2000) box.q.push(s); if (box.wake) { const w = box.wake; box.wake = null; w(box.q.splice(0)); } };
+  window[BIND + '_poll'] = () => new Promise((r) => { if (box.wake) box.wake([]); if (box.q.length) r(box.q.splice(0)); else box.wake = r; });
+  window[BIND + '_stop'] = () => { if (window.__masqRec === BIND) window.__masqRec = null;
+    delete window[BIND]; delete window[BIND + '_poll']; const w = box.wake; box.wake = null; if (w) w(null); };
+  try {
+    if (window === window.top) navigation.addEventListener('navigate', (e) => {
+      if (window.__masqRec === BIND && typeof window[BIND] === 'function')
+        window[BIND](JSON.stringify({ t: 'asked', url: e.destination.url, how: e.navigationType, same: e.destination.sameDocument, user: e.userInitiated }));
+    });
+  } catch (x) {}
+  """ + script + r""";
+})()"""
+
+
+def is_firefox(ctx: Any) -> bool:
+    """The context is AliasMode Firefox's (no CDP)."""
+    try:
+        return ctx.browser.browser_type.name == "firefox"
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -623,6 +666,11 @@ class Recorder:
         self.script = capture_js(self.describe, self.finish, self.binding)
         self.steps = self.steps_class(lambda op: self.emit({"event": "record", **op}))
         self.loop = asyncio.get_event_loop()
+        self.firefox = is_firefox(ctx)
+        self.ended = False                  # stopped: Firefox's readers end
+        self.polling: set = set()           # Firefox: the frames whose reports are being read
+        self.tasks: set = set()
+        self.poll_js = "(() => { const p = window[" + json.dumps(self.binding + "_poll") + "]; return typeof p === 'function' ? p() : 'none'; })()"
 
     def now(self) -> float:
         return self.loop.time()
@@ -644,11 +692,16 @@ class Recorder:
 
     async def stop(self) -> dict:
         self.on = False
+        self.ended = True
         try:
             self.ctx.remove_listener("page", self.on_page)
         except Exception:
             pass
+        if self.firefox:
+            await self.ff_stop()
         for cdp in list(self.sessions.values()) + [cdp for _p, cdp in self.frames.values()]:
+            if cdp is None:
+                continue
             try:
                 await cdp.detach()                       # takes the binding and the per-document script with it
             except Exception:
@@ -690,6 +743,9 @@ class Recorder:
 
     async def attach(self, page: Any) -> None:
         if page in self.sessions:           # attached by an earlier start that didn't finish: once is enough
+            return
+        if self.firefox:
+            await self.ff_attach(page)
             return
         cdp = await self.ctx.new_cdp_session(page)
         self.sessions[page] = cdp
@@ -751,7 +807,77 @@ class Recorder:
             report = json.loads(payload)
         except (ValueError, TypeError):
             return
+        if not isinstance(report, dict):
+            return
+        if report.get("t") == "asked":
+            self.asked(page, report)
+            return
         self.report(report, self.index(page))
+
+    def asked(self, page: Any, report: dict) -> None:
+        """Firefox: the page in tab `page` asked to go somewhere (see `firefox_js`). The Adaptive Recorder uses it."""
+
+    # ---- Firefox: the capture script in Playwright's sandbox of each frame, read by a waiting call ----
+
+    async def ff_attach(self, page: Any) -> None:
+        self.sessions[page] = None
+        self.listen(page, "close", lambda _p: self.on_close(page))
+        # Each frame is read by one reader, which follows it from document to document and puts the script in each.
+        self.listen(page, "frameattached", lambda f: self.ff_read(page, f))
+        self.listen(page, "framenavigated", lambda f: self.ff_read(page, f))
+        self.follow(page, None)
+        await asyncio.gather(*(self.ff_install(f) for f in page.frames))     # the documents open now, before anything is done
+        for f in page.frames:
+            self.ff_read(page, f)
+
+    async def ff_install(self, frame: Any) -> bool:
+        try:
+            await asyncio.wait_for(frame.evaluate(firefox_js(self.binding, self.script)), 5)
+            return True
+        except Exception:
+            return False
+
+    def ff_read(self, page: Any, frame: Any) -> None:
+        if self.ended or frame in self.polling or page.is_closed() or len(self.polling) >= 60 * max(1, len(self.pages)):
+            return
+        self.polling.add(frame)
+        task = asyncio.ensure_future(self.ff_loop(page, frame))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def ff_loop(self, page: Any, frame: Any) -> None:
+        """Reads one frame's reports for as long as the recording and the frame last."""
+        misses = 0
+        try:
+            while not self.ended and not page.is_closed() and not frame.is_detached():
+                try:
+                    got = await frame.evaluate(self.poll_js)
+                except Exception:
+                    # The document went (a new one comes, and gets the script) or isn't ready yet.
+                    misses += 1
+                    await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                    continue
+                if got == "none":
+                    if not await self.ff_install(frame):
+                        misses += 1
+                        await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                    continue
+                misses = 0
+                if got is None:
+                    break                        # this recording was stopped there
+                for payload in got:
+                    if self.on:
+                        self.take(page, payload)
+        finally:
+            self.polling.discard(frame)
+
+    async def ff_stop(self) -> None:
+        stop = "(() => { const s = window[" + json.dumps(self.binding + "_stop") + "]; if (typeof s === 'function') s(); })()"
+        frames = [f for p in self.pages if not p.is_closed() for f in p.frames if not f.is_detached()]
+        await asyncio.gather(*(asyncio.wait_for(f.evaluate(stop), 2) for f in frames), return_exceptions=True)
+        for task in list(self.tasks):
+            task.cancel()
+        self.polling.clear()
 
     def report(self, ev: dict, tab: int) -> None:
         """Something that happened, from tab number `tab`, handed on in the order it happened."""
@@ -910,7 +1036,13 @@ _outlines: set = set()
 
 
 async def _showing(ctx: Any, page: Any) -> bool:
-    """Whether a tab's page is the one showing in its window. Asked from a script world of our own."""
+    """Whether a tab's page is the one showing in its window. Asked from a script world of our own (Firefox:
+    Playwright's sandbox, which is apart from the page there; never so on a Chromium engine)."""
+    if is_firefox(ctx):
+        try:
+            return await asyncio.wait_for(page.evaluate("document.visibilityState"), 2) == "visible"
+        except Exception:
+            return False
     cdp = None
     try:
         cdp = await ctx.new_cdp_session(page)

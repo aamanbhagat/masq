@@ -337,9 +337,13 @@ class Steps(record.Steps):
 # Capture
 # ---------------------------------------------------------------------------
 
+def _bare(url: str) -> str:
+    return (url or "").split("#")[0]
+
+
 @dataclass
 class Tab:
-    """What a tab's CDP session said about its navigations."""
+    """What a tab's CDP session said about its navigations (Chromium), or what Masq saw of them (Firefox)."""
     main: str = ""                 # the main frame's id
     asked: str | None = None       # why the page asked to go somewhere, until that navigation starts
     cause: str | None = None       # the same, for the navigation that has started
@@ -347,6 +351,58 @@ class Tab:
     starts: bool = False           # this browser reports navigations starting
     known: set = field(default_factory=set)    # history entries the tab was on while recording
     index: int = -1                # the entry it is on
+    # Firefox, which has no CDP: the tab's history as seen while recording, the page's own requests to move (from
+    # the Navigation API, which the browser doesn't fire for an address typed or Reload), and the document in it.
+    entries: list = field(default_factory=list)    # the addresses of the history entries seen, in order
+    at: int = -1                   # the one it is on
+    asks: list = field(default_factory=list)       # (when, report) the page asked to go somewhere, not yet matched
+    origin: float | None = None    # the document's performance.timeOrigin: the same after a move = the same document
+    first: str = ""                # the address the latest navigation request asked for, before any redirect
+
+    def ask_for(self, url: str, first: str, now: float) -> dict | None:
+        """The page's request that led to `url` (directly, or through redirects from `first`), taken from the
+        waiting ones."""
+        self.asks = [(t, a) for t, a in self.asks if now - t < 20.0]
+        for i in range(len(self.asks) - 1, -1, -1):
+            a = self.asks[i][1]
+            if _bare(a.get("url") or "") in (_bare(url), _bare(first)):
+                del self.asks[i]
+                return a
+        return None
+
+    def moved(self, url: str, origin: float | None, kind: str, ask: dict | None) -> str:
+        """Firefox: who moved the tab to `url`, as `classify` says it for Chromium, and the history as it is now.
+        `origin`: the document's timeOrigin after the move; `kind`: its navigation type ("navigate", "reload",
+        "back_forward"); `ask`: what the page asked for, if it did (`Tab.ask_for`)."""
+        same = bool(ask.get("same")) if ask else (origin is not None and origin == self.origin)
+        if origin is not None:
+            self.origin = origin
+        how_asked = (ask or {}).get("how")
+        if how_asked == "traverse" or (not ask and not same and kind == "back_forward"):
+            if self.at > 0 and self.entries[self.at - 1] == url:
+                self.at -= 1
+                return "back"
+            if 0 <= self.at < len(self.entries) - 1 and self.entries[self.at + 1] == url:
+                self.at += 1
+                return "forward"
+            self.entries, self.at = [url], 0     # to a page from before the recording: as good as going there
+            return "same" if same else "goto"
+        if how_asked == "replace" or (same and not how_asked) or how_asked == "reload" or (not ask and kind == "reload"):
+            if 0 <= self.at < len(self.entries):
+                self.entries[self.at] = url
+            else:
+                self.entries, self.at = [url], 0
+        else:
+            self.entries = self.entries[:self.at + 1] + [url]
+            self.at = len(self.entries) - 1
+        if same:
+            return "same"
+        if ask:
+            return "page"
+        return "reload" if kind == "reload" else "goto"
+
+
+FF_DOC_JS = "[performance.timeOrigin, (performance.getEntriesByType('navigation')[0] || {}).type || '', location.href]"
 
 
 class Recorder(record.Recorder):
@@ -405,6 +461,9 @@ class Recorder(record.Recorder):
                 self.queue.task_done()
 
     def follow(self, page: Any, cdp: Any) -> None:
+        if cdp is None:
+            self.ff_follow(page)
+            return
         tab = self.tabs[page] = Tab()
 
         def requested(ev: dict) -> None:
@@ -454,8 +513,68 @@ class Recorder(record.Recorder):
         history = asyncio.ensure_future(cdp.send("Page.getNavigationHistory"))     # asked now: the tab may move on
         self.report({"t": "commit", "page": page, "url": url, "cause": cause, "same": same, "history": history}, self.index(page))
 
+    # ---- Firefox: no CDP, so what the page asked for comes from the capture script, the rest from the document ----
+
+    def ff_follow(self, page: Any) -> None:
+        tab = self.tabs[page] = Tab(entries=[page.url], at=0)
+
+        def requested(r: Any) -> None:
+            try:
+                if r.is_navigation_request() and r.frame == page.main_frame and r.redirected_from is None:
+                    tab.first = r.url
+            except Exception:
+                pass
+        self.listen(page, "request", requested)
+        self.listen(page, "framenavigated", lambda f: f == page.main_frame and self.ff_committed(page, f.url))
+        asyncio.ensure_future(self.ff_origin(page, tab))
+
+    async def ff_origin(self, page: Any, tab: Tab) -> None:
+        try:
+            got = await asyncio.wait_for(page.evaluate(FF_DOC_JS), 3)
+            if tab.origin is None:
+                tab.origin = got[0]
+        except Exception:
+            pass
+
+    def asked(self, page: Any, report: dict) -> None:
+        tab = self.tabs.get(page)
+        if tab is not None:
+            tab.asks = (tab.asks + [(self.now(), report)])[-20:]
+
+    def ff_committed(self, page: Any, url: str) -> None:
+        if not self.on:
+            return
+        tab = self.tabs[page]
+        look = asyncio.ensure_future(self.ff_look(page, url))     # started now: the tab may move on
+        self.report({"t": "commit", "page": page, "url": url, "ff": look, "first": tab.first}, self.index(page))
+
+    async def ff_look(self, page: Any, url: str) -> tuple[float | None, str]:
+        """The document a move left in the tab: its timeOrigin and navigation type, read at once in Playwright's
+        sandbox (Firefox keeps it apart from the page). None if the tab has moved on already. Then a moment, for the
+        page's own request to move (sent as the old document went) to arrive."""
+        began, got = self.now(), None
+        for _ in range(20):
+            try:
+                got = await asyncio.wait_for(page.evaluate(FF_DOC_JS), 2)
+                break
+            except Exception:
+                if page.is_closed():
+                    break
+                await asyncio.sleep(0.05)
+        await asyncio.sleep(max(0.0, began + 0.15 - self.now()))
+        if not got or _bare(got[2]) != _bare(url):
+            return None, ""
+        return got[0], got[1] or ""
+
     async def classified(self, ev: dict) -> dict:
         tab = self.tabs[ev["page"]]
+        if "ff" in ev:
+            origin, kind = await ev["ff"]
+            url, first = ev["url"], ev.get("first") or ""
+            how = tab.moved(url, origin, kind, tab.ask_for(url, first, self.now()))
+            if how == "goto":
+                url = asked_url(first, url)          # before redirects (the address typed)
+            return {"t": "nav", "how": how, "url": url}
         try:
             h = await ev["history"]
         except Exception:

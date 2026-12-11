@@ -10,7 +10,7 @@ import {
 import { errorText, isoString, parseDate, parseTable, plural, ruleText, timeAgo, weekdayNames, whenText } from "../kit/format";
 import { textOf, type JSONValue } from "../kit/json";
 import {
-  engineHasCDP, engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, scheduleTargets, type ItemStatus,
+  engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, scheduleTargets, type ItemStatus,
   type Phone, type Profile, type Run, type RunSummary, type Schedule,
 } from "../kit/models";
 import { flowIsScraper, scrapeSummary } from "../kit/scraper";
@@ -433,7 +433,6 @@ export function RecordSheet() {
         chosen={ids}
         onChange={setIds}
         single
-        unavailable={(p) => (engineHasCDP(p.engine) ? null : "Firefox can't record")}
         isRunning={isRunningIn(app)}
         engineShort={shortOf}
       />

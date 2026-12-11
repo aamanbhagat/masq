@@ -373,6 +373,11 @@ def test_hands_send_raw_browser_input_only(monkeypatch):
         h = H.Hands(page, H.persona(8), cdp=cdp, rng=random.Random(8), dpr=2)
         h.pos = (50.0, 50.0)
         await h.click({"x": 300, "y": 200, "width": 80, "height": 30})
+        asked = [(i, p["enabled"]) for i, (m, p) in enumerate(cdp.sent) if m == "Input.setInterceptDrags"]
+        pressed_at = next(i for i, (m, p) in enumerate(cdp.sent) if p.get("type") == "mousePressed")
+        assert [on for _i, on in asked] == [True, False] and asked[0][0] == pressed_at - 1 and asked[1][0] == len(cdp.sent) - 1, \
+            "the browser hands over a drag it starts only while the left button is down"
+        cdp.sent[:] = [x for x in cdp.sent if x[0] != "Input.setInterceptDrags"]
         sent = [p for _m, p in cdp.sent]
         kinds = [p["type"] for p in sent]
         assert set(m for m, _p in cdp.sent) == {"Input.dispatchMouseEvent"}
@@ -389,7 +394,7 @@ def test_hands_send_raw_browser_input_only(monkeypatch):
         assert abs(press["timestamp"] - time.time()) < 5 and release["timestamp"] >= press["timestamp"], "presses carry the time they were made"
         cdp.sent.clear()
         await h.drag((320, 215), (600, 215))
-        held = [p for _m, p in cdp.sent if p["type"] == "mouseMoved" and p["buttons"] == 1]
+        held = [p for _m, p in cdp.sent if p.get("type") == "mouseMoved" and p["buttons"] == 1]
         assert held and all(p["button"] == "left" and p["force"] == 0.5 for p in held), "a held move names the button, or the page loses the drag"
         await h.shortcut("Meta+A")
         mod = "Meta" if H.ON_MAC else "Control"     # off a Mac, Meta+key goes to the browser as Control+key
@@ -407,6 +412,51 @@ def test_hands_send_raw_browser_input_only(monkeypatch):
         await h.shortcut("Backspace")
         assert [(p["type"], p["key"], p["commands"] if p["type"] != "keyUp" else None) for _m, p in cdp.sent] == \
             [("rawKeyDown", "Backspace", ["deleteBackward"] if H.ON_MAC else []), ("keyUp", "Backspace", None)]
+    asyncio.run(scenario())
+
+
+class DraggingCdp(FakeCdp):
+    """A browser whose page starts its own drag (draggable="true") once the pointer moves a few pixels with the button down."""
+
+    def __init__(self):
+        super().__init__()
+        self.handlers, self.intercept = {}, False
+
+    def on(self, event, fn):
+        self.handlers[event] = fn
+
+    async def send(self, method, params):
+        await super().send(method, params)
+        if method == "Input.setInterceptDrags":
+            self.intercept = params["enabled"]
+        elif params.get("type") == "mousePressed":
+            self.at = (params["x"], params["y"])
+        elif params.get("type") == "mouseMoved" and params.get("buttons") == 1 and self.intercept and abs(params["x"] - self.at[0]) + abs(params["y"] - self.at[1]) > 4:
+            self.handlers["Input.dragIntercepted"]({"data": {"items": [{"mimeType": "text/plain", "data": "card"}], "dragOperationsMask": 1}})
+
+
+def test_a_drag_the_browser_starts_goes_on_as_drag_events_along_the_same_path():
+    async def scenario():
+        cdp = DraggingCdp()
+        page = types.SimpleNamespace(keyboard=object(), mouse=object())
+        h = H.Hands(page, H.persona(8), cdp=cdp, rng=random.Random(8), dpr=2)
+        h.pos = (50.0, 50.0)
+        await h.drag((320, 215), (600, 215))
+        seq = [(m.split(".")[1], p.get("type") or p.get("enabled")) for m, p in cdp.sent]
+        at = seq.index(("dispatchMouseEvent", "mousePressed"))
+        assert seq[at - 1] == ("setInterceptDrags", True) and seq[-1] == ("setInterceptDrags", False)
+        after = seq[at + 1:-1]
+        first = after.index(("dispatchDragEvent", "dragEnter"))
+        assert first >= 1 and set(after[:first]) == {("dispatchMouseEvent", "mouseMoved")}, "the pointer moves with the button down until the page's drag starts"
+        assert set(after[first + 1:-1]) == {("dispatchDragEvent", "dragOver")} and after[-1] == ("dispatchDragEvent", "drop")
+        overs = [p for m, p in cdp.sent if m == "Input.dispatchDragEvent" and p["type"] == "dragOver"]
+        assert len(overs) > 8 and all(p["data"]["items"][0]["data"] == "card" for p in overs), "one drag move per frame, as the pointer's were"
+        assert ("dispatchMouseEvent", "mouseReleased") not in after, "a drop ends a drag: the page gets no mouseup after it"
+        drop = cdp.sent[-2][1]
+        assert 560 < drop["x"] < 640 and h.buttons == 0 and h.dragging is None
+        cdp.sent.clear()
+        await h.click({"x": 300, "y": 200, "width": 80, "height": 30})
+        assert not any(m == "Input.dispatchDragEvent" for m, _p in cdp.sent), "a click after it is a click"
     asyncio.run(scenario())
 
 
@@ -439,7 +489,7 @@ def test_the_pointer_creeps_during_some_presses_and_never_far(monkeypatch):
             await h.hold(60.0)
             await h.release()
             out.append(math.hypot(h.pos[0] - at[0], h.pos[1] - at[1]))
-        drift = [p for _m, p in cdp.sent if p["type"] == "mouseMoved"]
+        drift = [p for _m, p in cdp.sent if p.get("type") == "mouseMoved"]
         assert all(p["buttons"] == 1 and p["button"] == "left" and p["force"] == 0.5 and "timestamp" in p for p in drift)
         return out
 

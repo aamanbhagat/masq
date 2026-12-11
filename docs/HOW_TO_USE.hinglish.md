@@ -1126,7 +1126,8 @@ liye.
 
 ![Browser mein record](images/30-record-sheet.png)
 
-1. Kis **Profile** mein record karna hai. AliasMode Firefox record nahi kar sakta (woh flows haath se banao).
+1. Kis **Profile** mein record karna hai. Har engine record karta hai, AliasMode Firefox bhi (element ko click karke
+   pick karna abhi bhi sirf Chromium wale profile mein hota hai).
 2. **Adaptive** (recommended): jo aapka matlab tha woh rakhta hai, site ne is visit ke liye jo banaya woh nahi.
    Addresses se bot-check tokens aur session ids hat jaate hain, buttons apni row se pehchaane jaate hain,
    one-time code aapke liye Pause ban jaata hai, cookie banner ka Accept *Accept the cookie banner* ban jaata hai.
@@ -1149,6 +1150,9 @@ karte hain:
 - **Menu kholne ke liye hover.** Jab aap kisi cheez par pointer le jaate ho, menu khulta hai, aur phir us menu mein
   kuch click karte ho, to recorder click se pehle ek **Hover** step jod deta hai. Menu ke andar menu ho to har ek ka
   Hover step banta hai. Baaki idhar-udhar pointer ghumana record nahi hota.
+- **Drag and drop.** Card ko doosre column mein le jaana, list mein file ki jagah badalna, ya mouse se kuch bhi
+  drag karna ek **Drag** step ban jaata hai: jis element par chhoda us par, ya kuch pixels door agar kisi khaas
+  cheez par nahi chhoda.
 
 ![Recording](images/31-recording.png)
 
@@ -2094,6 +2098,8 @@ Pointer ko element par le jaata hai aur kuch der wahin rakhta hai (seconds ya ra
 #### Drag
 
 Element ko drag karke doosre element par drop karta hai, ya kuch pixels door (right aur down; negative = left/up).
+Yeh browser ke apne drag and drop wale pages (boards, reorder hone wali lists, `draggable` elements) par bhi chalta
+hai aur un pages par bhi jo khud mouse follow karte hain (sliders, canvas): mouse poore raste haath ki tarah chalta hai.
 
 **Example:** Drag; Drag this: CSS = `.card#42`; Drop it: On another element; Onto: Text = `Done`
 
@@ -3220,7 +3226,6 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 | Flow bot check / CAPTCHA par rukta hai | Jaan bujh kar: Masq rukta hai aur kabhi solve nahi karta. Browser mein khud solve karo, phir **Resume**. |
 | Scheduled run nahi hua | Us time Masq khula hona chahiye; schedule on hona chahiye; pichhla run shayad abhi chal raha tha. |
 | Masq kehta hai already open hai | Ek data folder ko ek time par ek hi Masq use kar sakta hai. Doosri window band karo. |
-| Kisi profile mein recording nahi hoti | AliasMode Firefox record nahi kar sakta; Chromium wala profile use karo. |
 | Sync ek profile chhod deta hai | AliasMode Firefox mirror nahi hota. |
 | Warm-up ka build khatam ho gaya par profile par *Warmed* tag nahi hai | Tag kamaya jaata hai, din poore hone se nahi milta: Warm-up tab ke *What it has built* mein dikhta hai ki kya kam hai (Part 4.3). Aage chalane ke liye **Upkeep** on karo. |
 | Warm-up kehta hai ki problem proxy ke IP mein hai | Sites us IP ko baar baar mana kar rahi hain ya bot check dikha rahi hain. Warm-up IP ki reputation theek nahi kar sakta: proxy badlo aur naya warm-up shuru karo. |

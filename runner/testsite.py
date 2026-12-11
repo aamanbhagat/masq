@@ -17,7 +17,10 @@ nav.menu:hover .sub{display:block}nav.menu .sub a{display:block;padding:8px 12px
 #box{width:120px;height:60px;background:#dde;display:grid;place-items:center;user-select:none;touch-action:none;position:relative}
 #bin{width:200px;height:110px;border:2px dashed #393;display:grid;place-items:center;margin-left:320px}</style>
 <script>window.seen = []; window.pageOnly = 42; const note = (k, e) => { window.seen.push(k + ':' + (e.isTrusted ? 'real' : 'fake')); const el = document.getElementById('seen'); if (el) el.textContent = window.seen.join(' '); };
-for (const t of ['click','input','change','keydown','wheel','pointermove']) addEventListener(t, (e) => { if (t !== 'pointermove' && t !== 'wheel' && t !== 'keydown') note(t, e); else if (!e.isTrusted) note(t, e); }, true);</script>"""
+for (const t of ['click','input','change','keydown','wheel','pointermove']) addEventListener(t, (e) => { if (t !== 'pointermove' && t !== 'wheel' && t !== 'keydown') note(t, e); else if (!e.isTrusted) note(t, e); }, true);
+// ?spy: the page looks for anything of Masq's in its own world (globals by name) and says what it found on <html>.
+if (location.search.includes('spy')) setInterval(() => { document.documentElement.dataset.spy = Object.getOwnPropertyNames(window).filter((n) => /masq/i.test(n)).join(',')
+  + '|' + [typeof window.__masqRec, typeof window.__masqSecrets, typeof window.__masqKeys, typeof window.masqRecord, typeof window.masqAdapt].join(','); }, 50);</script>"""
 
 LOGIN = STYLE + """<title>Sign in - Test Shop</title><h1>Sign in</h1>
 <form id="f"><label for="email">Email</label><input id="email" name="email" type="email" placeholder="you@example.com">
@@ -236,7 +239,7 @@ ROBOTS = "User-agent: *\nDisallow: /private\n"
 
 # Click and hold: a hold-to-confirm button (looks pressed at once, says Confirmed after 1.2 s held), a plain button
 # and a pad at a fixed place. #log lists each press with its click count and each release with how long it was held.
-HOLD = STYLE + """<title>Hold - Test Site</title><h1>Hold</h1><button id="confirm">Hold to confirm</button> <button id="plain">Hold me</button>
+HOLD = STYLE + """<title>Hold - Test Site</title><h1>Hold</h1><button id="confirm" style="width:170px">Hold to confirm</button> <button id="plain">Hold me</button>
 <div id="pad" style="position:fixed;left:400px;top:300px;width:160px;height:90px;background:#ddd">Pad</div><p id="log"></p>
 <script>const log = [], put = () => { document.querySelector('#log').textContent = log.join(' '); }; let downAt = 0, timer = null;
 for (const el of document.querySelectorAll('button, #pad')) {
@@ -371,7 +374,38 @@ def cross_page(cross: str) -> str:
 <script>document.getElementById('here').onclick = () => {{ const h = document.getElementById('hits'); h.textContent = +h.textContent + 1; }};</script>"""
 
 
-PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL}
+# The browser's own drag and drop (draggable="true"), as a board and a list use it: cards moved between lanes (onto a
+# lane, or onto a card to go before it) and files put in another order. `#log` lists the drag events the page got and
+# whether each was real; a drop also notes whether a mouseup or click came after it (a real drag gives neither).
+DND = STYLE + """<title>Board - Test Site</title><h1>Board</h1>
+<style>.lanes{display:flex;gap:36px}.lane{width:180px;min-height:170px;border:2px dashed #999;padding:6px}.lane h2{font-size:15px;margin:0 0 6px}
+.card{background:#dde;padding:10px;margin:6px 0;cursor:grab}#files li{background:#eef;width:220px;padding:8px;margin:4px 0;list-style:none;cursor:grab}</style>
+<div class="lanes"><section class="lane" id="todo"><h2>To do</h2><div class="card" draggable="true" id="c1">Write report</div><div class="card" draggable="true" id="c2">Call Ana</div></section>
+<section class="lane" id="doing"><h2>Doing</h2><div class="card" draggable="true" id="c3">Fix bug</div></section>
+<section class="lane" id="done"><h2>Done</h2></section></div>
+<h2>Files</h2><ul id="files"><li draggable="true">a.txt</li><li draggable="true">b.txt</li><li draggable="true">c.txt</li><li draggable="true">d.txt</li></ul>
+<p>Board: <b id="state"></b></p><p>Files: <b id="order"></b></p><p>Events: <span id="log"></span></p>
+<script>const log = [], say = (t) => { if (log[log.length - 1] !== t) log.push(t); document.getElementById('log').textContent = log.join(' '); };
+for (const t of ['dragstart', 'drop', 'dragend', 'mouseup', 'click']) addEventListener(t, (e) => say(t + ':' + (e.isTrusted ? 'real' : 'fake')), true);
+const show = () => { document.getElementById('state').textContent = [...document.querySelectorAll('.lane')].map((l) => l.id + '=' + [...l.querySelectorAll('.card')].map((c) => c.textContent).join('|')).join(' ');
+  document.getElementById('order').textContent = [...document.querySelectorAll('#files li')].map((li) => li.textContent).join(' '); };
+let moving = null;
+document.addEventListener('dragstart', (e) => { moving = e.target.closest('.card, #files li'); if (!moving) return;
+  e.dataTransfer.setData('text/plain', moving.textContent); e.dataTransfer.effectAllowed = 'move'; });
+document.addEventListener('dragend', () => { moving = null; });
+for (const lane of document.querySelectorAll('.lane')) {
+  lane.addEventListener('dragover', (e) => { if (moving && moving.classList.contains('card')) e.preventDefault(); });
+  lane.addEventListener('drop', (e) => { e.preventDefault(); if (!moving || !moving.classList.contains('card')) return;
+    const before = e.target.closest('.card'); if (before && before !== moving) lane.insertBefore(moving, before); else if (!before) lane.appendChild(moving); show(); });
+}
+const files = document.getElementById('files');
+files.addEventListener('dragover', (e) => { if (moving && moving.localName === 'li' && e.target.closest('li')) e.preventDefault(); });
+files.addEventListener('drop', (e) => { e.preventDefault(); const onto = e.target.closest('li'); if (!onto || !moving || onto === moving) return;
+  const all = [...files.children]; files.insertBefore(moving, all.indexOf(moving) < all.indexOf(onto) ? onto.nextSibling : onto); show(); });
+show();</script>"""
+
+
+PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL, "/dnd": DND}
 
 
 # A social site, signed in: a feed of posts with everything a warm-up must never set off (a like button, a double

@@ -690,9 +690,7 @@ impl Core {
     /// `adaptive`: the Adaptive Recorder (runner/adaptive.py), which keeps nothing a site made up for one visit.
     pub async fn record_start(self: &Arc<Self>, id: &str, taken: Vec<String>, adaptive: bool) -> Result<Value> {
         let p = self.get(id)?;
-        if p.fields.engine == crate::profiles::ENGINE_FIREFOX {
-            bail!("Recording works in CloakBrowser, Clearcote and AliasMode Chromium profiles. A flow recorded there also runs in Firefox profiles.");
-        }
+        // Every engine records: Firefox's capture runs in Playwright's sandbox there (runner/record.py).
         // Taken before anything is awaited, so a flow can't claim the profile while its browser opens.
         if let Some(what) = self.busy_with(id) {
             bail!("{} is busy with {what}.", p.fields.name);

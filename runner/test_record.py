@@ -653,3 +653,23 @@ def test_scrolling_the_page_and_a_panel_is_recorded_and_played_back(b, kind):
     assert values["picked"].split() == ["deep", "foot"]
     assert int(values["panel"]) > 1200, "the panel was scrolled to its end in the run too"
 
+
+
+@pytest.mark.parametrize("kind", ["standard", "adaptive"])
+def test_cards_and_files_moved_by_the_browsers_own_drag_are_drag_steps_that_play_back(b, kind):
+    # A board (a card onto an empty lane, a card onto another card) and a list put in another order: draggable="true".
+    import adaptive
+
+    steps, values = recorded_then_replayed(b, "/dnd", [
+        st("drag", target={"by": [{"text": "Write report", "exact": True}]}, to="element", dest="#done"),
+        st("drag", target={"by": [{"text": "Fix bug"}]}, to="element", dest={"by": [{"text": "Call Ana"}]}),
+        st("drag", target={"by": [{"text": "a.txt"}]}, to="element", dest={"by": [{"text": "c.txt"}]})],
+        [st("read_text", target="#state", into="state"), st("read_text", target="#order", into="order"), st("read_text", target="#log", into="log")],
+        adaptive.Recorder if kind == "adaptive" else None)
+    drags = [s["p"] for s in steps if s["type"] == "drag"]
+    assert [s["type"] for s in steps if s["type"] != "goto"] == ["drag", "drag", "drag"], steps
+    assert all(p["to"] == "element" for p in drags), drags
+    assert [p["target"]["name"] for p in drags] == ['"Write report"', '"Fix bug"', '"a.txt"'], drags
+    assert drags[0]["dest"]["by"][-1] == {"css": "#done"} and drags[1]["dest"]["name"] == '"Call Ana"' and drags[2]["dest"]["name"] == '"c.txt"'
+    assert values["state"] == "todo=Fix bug|Call Ana doing= done=Write report" and values["order"] == "b.txt c.txt a.txt d.txt"
+    assert values["log"].split().count("drop:real") == 3, values["log"]

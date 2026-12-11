@@ -58,6 +58,29 @@ def test_who_moved_the_tab_comes_from_what_the_browser_says():
     assert classify(set(), -1, None, None, False) == "goto", "with no history, an unasked navigation is the person's"
 
 
+def test_in_firefox_who_moved_the_tab_comes_from_the_pages_own_requests_and_the_document():
+    # Firefox has no CDP: the page's requests to move come from the Navigation API (none for an address typed or
+    # Reload), a document's timeOrigin tells a move within it, its navigation type tells Reload and Back/Forward.
+    t = adaptive.Tab(entries=["/a"], at=0, origin=1.0)
+    ask = lambda url, how, same=False: {"t": "asked", "url": url, "how": how, "same": same}
+    assert t.moved("/b", 2.0, "navigate", ask("/b", "push")) == "page" and t.entries == ["/a", "/b"]
+    assert t.moved("/a", 3.0, "back_forward", ask("/a", "traverse")) == "back" and t.at == 0
+    assert t.moved("/b", 4.0, "back_forward", ask("/b", "traverse")) == "forward" and t.at == 1
+    assert t.moved("/b", 5.0, "reload", None) == "reload" and t.entries == ["/a", "/b"]
+    assert t.moved("/b", 6.0, "reload", ask("/b", "reload")) == "page", "a reload the page asked for"
+    assert t.moved("/c", 7.0, "navigate", None) == "goto" and t.entries == ["/a", "/b", "/c"]
+    assert t.moved("/c?tab=2", 7.0, "navigate", ask("/c?tab=2", "push", True)) == "same" and t.entries[-1] == "/c?tab=2"
+    assert t.moved("/c", 7.0, "navigate", ask("/c", "traverse", True)) == "back", "Back within one page's own history"
+    assert t.moved("/c?x=1", 7.0, "navigate", None) == "same", "the same document: the page rewrote its address"
+    assert t.moved("/d", 8.0, "navigate", ask("/d", "replace")) == "page" and t.entries == ["/a", "/b", "/d", "/c?tab=2"]
+    assert t.moved("/z", 9.0, "back_forward", None) == "goto", "back to a page from before the recording"
+    # The page's request to move is matched to the move it caused: by its address, or the one redirected from.
+    w = adaptive.Tab()
+    w.asks = [(0.0, ask("/hop", "push")), (1.0, ask("/x", "push"))]
+    assert w.ask_for("/terms?sid=1", "/hop", 2.0)["url"] == "/hop" and w.ask_for("/y", "/y", 2.0) is None
+    assert w.ask_for("/x", "/x", 30.0) is None, "a request that led nowhere for a while is forgotten"
+
+
 # ---- reports -> steps --------------------------------------------------------------------------------
 
 def el(css, key=None, **kw):

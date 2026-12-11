@@ -1092,7 +1092,8 @@ deleting it.
 
 ![Record in a browser](images/30-record-sheet.png)
 
-1. **Profile** to record in. AliasMode Firefox can't record (build those flows by hand).
+1. **Profile** to record in. Every engine records, AliasMode Firefox too (picking an element by clicking it still
+   needs a Chromium-based profile).
 2. **Adaptive** (recommended): keeps what you meant, not what the site made up for this visit. Addresses lose
    bot-check tokens and session ids, buttons are found by the row they're in, a one-time code becomes a Pause for
    you, a cookie banner's Accept becomes *Accept the cookie banner*.
@@ -1115,6 +1116,9 @@ Passwords you type become **secret variables**, never shown in the steps. Both r
 - **Hovering to open a menu.** When you point at something, a menu opens, and you then click something in that menu,
   the recorder adds a **Hover** step before the click. A menu inside a menu gives a Hover step for each. Other
   pointing around isn't recorded.
+- **Drag and drop.** Moving a card to another column, a file to another place in a list, or anything else you drag
+  with the mouse becomes a **Drag** step: onto the element you dropped it on, or a distance away when you let go
+  over nothing in particular.
 
 ![Recording](images/31-recording.png)
 
@@ -2057,6 +2061,8 @@ Moves the pointer onto an element and stays there for a while (seconds or a rang
 #### Drag
 
 Drags an element and drops it on another element, or a distance away (pixels right and down; negative goes left/up).
+It works on pages that use the browser's own drag and drop (boards, lists you reorder, `draggable` elements) as
+well as on ones that follow the mouse themselves (sliders, canvases): the mouse moves as a hand does all the way.
 
 **Example:** Drag; Drag this: CSS = `.card#42`; Drop it: On another element; Onto: Text = `Done`
 
@@ -3182,7 +3188,6 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | A flow stops with a bot check / CAPTCHA | By design: Masq pauses and never solves it. Solve it in the browser, then **Resume**. |
 | A scheduled run didn't happen | Masq must be open at that time; the schedule must be on; the run before it may still have been going. |
 | Masq says it is already open | Only one Masq can use a data folder at a time. Close the other window. |
-| Recording doesn't work in a profile | AliasMode Firefox can't record; use a Chromium-based profile. |
 | Sync leaves a profile out | AliasMode Firefox can't be mirrored. |
 | A warm-up's build ended but the profile has no *Warmed* tag | The tag is earned, not timed: the Warm-up tab's *What it has built* shows what is short (Part 4.3). Turn on **Upkeep** to carry on. |
 | Warm-up warns that the proxy's IP is the problem | Sites keep refusing that IP or showing it bot checks. Warm-up can't mend an IP's reputation: change the proxy and start a new warm-up. |

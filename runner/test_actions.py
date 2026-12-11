@@ -179,6 +179,27 @@ def test_upload_hover_menu_drag_frame_and_shadow_dom(b, tmp_path):
     assert values["dropped"] == "dropped in the bin" and values["paid"] == "paid real 4111" and values["badge"] == "badge real"
 
 
+DND_STEPS = lambda b: [st("goto", url=b.base + "/dnd"), st("drag", target={"by": [{"text": "Write report", "exact": True}]}, to="element", dest="#done"),
+                       st("drag", target={"by": [{"text": "Fix bug"}]}, to="element", dest={"by": [{"text": "Call Ana"}]}),
+                       st("drag", target={"by": [{"text": "a.txt"}]}, to="element", dest={"by": [{"text": "c.txt"}]}),
+                       st("read_text", target="#state", into="state"), st("read_text", target="#order", into="order"), st("read_text", target="#log", into="log")]
+
+
+def test_the_browsers_own_drag_and_drop_by_a_human_hand(b, monkeypatch):
+    # Cards between lanes and onto a card, a file put after another: draggable="true", which a browser on the
+    # screen runs as the system's drag. Masq's hand still moves frame by frame; the browser hands the drag over.
+    handed = []
+    real = hands.Hands._handed
+    monkeypatch.setattr(hands.Hands, "_handed", lambda self, ev: (handed.append(ev), real(self, ev)))
+    result, values, _ = b.run(DND_STEPS(b))
+    ok(result)
+    assert values["state"] == "todo=Fix bug|Call Ana doing= done=Write report" and values["order"] == "b.txt c.txt a.txt d.txt"
+    log = values["log"].split()
+    assert log.count("dragstart:real") == 3 and log.count("drop:real") == 3 and log.count("dragend:real") == 3, log
+    assert not any(e.startswith(("mouseup", "click")) for e in log), "a drop ends a drag: no mouseup or click after it, as with a person's"
+    assert len(handed) == 3 and handed[0]["data"]["items"], "each drag went on as drag events, not over the system's drag"
+
+
 def test_close_the_browser_ends_the_flow_and_asks_for_the_browser_to_be_closed(b):
     result, values, _events = b.run([st("goto", url=b.base + "/terms"), st("set", name="a", value="1"), st("close_browser"), st("set", name="a", value="2")])
     assert result["status"] == "ok" and result.get("close") is True and values["a"] == "1", "the flow ends there, as done, and says the browser is to be closed"

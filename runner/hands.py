@@ -621,6 +621,15 @@ class Hands:
         self.grid = (self.rng.uniform(0, POINTER_STEP), self.rng.uniform(0, POINTER_STEP))   # where this mouse's counts fall
         self.settled = 0.0                 # when the pointer last came to rest on its target (ms, this computer's clock)
         self.raw_keys = self.chromium and cdp is not None
+        # The browser's own drag and drop (draggable="true", a link or picture dragged). A Chromium browser starts it
+        # with the system's drag, which follows the real mouse, not the one sent here: in a window on the screen the
+        # drag would hang or drop at once. So while the left button is down the browser is asked to hand any drag it
+        # starts to Masq, and the moves and the let go that follow go to it as drag events: the page sees what a
+        # person's drag gives it (dragstart, dragenter, dragover, drop, dragend). Firefox's own driver does this itself.
+        self.dragging: dict | None = None     # the drag the browser handed over, while it goes on
+        self.drag_entered = False
+        self.intercepting = False
+        self.drags_heard = False
 
     # ---- raw sends ----
     def _send(self, coro: Awaitable[Any]) -> None:
@@ -640,8 +649,39 @@ class Hands:
             raise NotDrawn("The browser stopped taking input. Its window is probably minimized or on another desktop; "
                            "bring it into view to continue.")
 
+    async def _quiet(self, coro: Awaitable[Any]) -> None:
+        try:
+            await coro
+        except Exception:
+            pass                                           # a browser without it: its drags stay its own
+
+    def _handed(self, ev: dict) -> None:
+        if self.intercepting and self.buttons & BUTTON_BITS["left"] and self.dragging is None:
+            self.dragging, self.drag_entered = ev.get("data") or {"items": [], "dragOperationsMask": 1}, False
+
+    def _intercept(self, on: bool) -> None:
+        """Asks the browser to hand over (`on`) or keep (off) the drags it starts. Sent in order with the presses."""
+        if not self.drags_heard:
+            self.drags_heard = True
+            try:
+                self.cdp.on("Input.dragIntercepted", self._handed)
+            except Exception:
+                pass
+        self.intercepting = on
+        self._send(self._quiet(self.cdp.send("Input.setInterceptDrags", {"enabled": on})))
+
     async def _mouse(self, kind: str, x: float, y: float, *, stamp_ms: float | None = None, button: str = "none", count: int = 0,
                      dx: float = 0.0, dy: float = 0.0) -> None:
+        if self.chromium and self.cdp is not None and self.dragging is not None and kind in ("mouseMoved", "mouseReleased"):
+            # A drag the browser handed over: the pointer's moves are drag moves, and letting go drops.
+            if kind == "mouseReleased" and not self.drag_entered:    # let go before any move after the drag began
+                self._send(self.cdp.send("Input.dispatchDragEvent", {"type": "dragEnter", "x": x, "y": y, "data": self.dragging, "modifiers": self.mods}))
+            kind_ = "drop" if kind == "mouseReleased" else "dragOver" if self.drag_entered else "dragEnter"
+            self.drag_entered = True
+            self._send(self.cdp.send("Input.dispatchDragEvent", {"type": kind_, "x": x, "y": y, "data": self.dragging, "modifiers": self.mods}))
+            if kind == "mouseReleased":
+                self.dragging = None
+            return
         if self.chromium and self.cdp is not None:
             if kind == "mouseMoved" and self.buttons:      # a move with a button down names that button, as a real drag does
                 button = next(b for b, bit in BUTTON_BITS.items() if self.buttons & bit)
@@ -759,13 +799,21 @@ class Hands:
 
     async def press(self, button: str = "left", count: int = 1) -> None:
         x, y = self.pos or (0.0, 0.0)
+        if button == "left" and self.chromium and self.cdp is not None:
+            self.dragging = None
+            self._intercept(True)
         self.buttons |= BUTTON_BITS[button]
         await self._mouse("mousePressed", x, y, button=button, count=count)
 
     async def release(self, button: str = "left", count: int = 1) -> None:
         x, y = self.pos or (0.0, 0.0)
         self.buttons &= ~BUTTON_BITS[button]
-        await self._mouse("mouseReleased", x, y, button=button, count=count)
+        try:
+            await self._mouse("mouseReleased", x, y, button=button, count=count)
+        finally:
+            if button == "left" and self.intercepting:
+                self.dragging = None
+                self._intercept(False)       # the person's own drags in this window are the browser's again
         await self.flush()
 
     async def rest(self, median_ms: float, sigma: float, lo: float, hi: float) -> None:
