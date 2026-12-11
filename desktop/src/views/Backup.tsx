@@ -137,13 +137,14 @@ export function BackupSheet({ profiles, whole = false }: { profiles: Profile[]; 
 }
 
 /** Chooses a backup file, takes its password and makes the profiles in it. */
-export function RestoreSheet() {
+export function RestoreSheet({ file }: { file?: string }) {
   useStore();
   const app = useApp();
   const dismiss = useDismiss();
-  const [path, setPath] = useState<string | undefined>(undefined);
+  const [path, setPath] = useState<string | undefined>(file);
   const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
+  // Kept on the app, not here: quitting has to know a restore is going on.
+  const busy = app.restoring;
   const [error, setError] = useState<string | undefined>(undefined);
   const [done, setDone] = useState<RestoreResult | undefined>(undefined);
 
@@ -156,10 +157,13 @@ export function RestoreSheet() {
       }
     })();
 
+  const [stopping, setStopping] = useState(false);
+
   const run = () => {
     if (!path) return;
-    setBusy(true);
+    setStopping(false);
     setError(undefined);
+    app.restoring = true;
     void (async () => {
       try {
         const got = await app.api.restoreBackup(path, password);
@@ -173,12 +177,14 @@ export function RestoreSheet() {
       } catch (e) {
         setError(errorText(e));
       }
-      setBusy(false);
+      app.restoreEnded(); // a quit that waited for it goes on now
     })();
   };
+  const quitting = busy && app.quitAfterRestore !== undefined;
 
   return (
-    <Sheet open={true} onCancel={dismiss}>
+    // Not closed while it runs: it has to be there to say what a quit is waiting for.
+    <Sheet open={true} onCancel={busy ? () => {} : dismiss}>
       <SheetLayout
         title="Restore from a backup"
         message="Makes the profiles in a Masq backup file, with their cookies and sign-ins, saved logins and warm-up. Profiles already here are left as they are. A backup of a whole Masq restores everything, into a Masq with nothing in it yet."
@@ -199,6 +205,23 @@ export function RestoreSheet() {
               <Spacer />
               <Button kind="primary" keyboardShortcut="defaultAction" onClick={dismiss}>
                 Done
+              </Button>
+            </>
+          ) : quitting ? (
+            <>
+              <Button
+                destructive
+                onClick={() => {
+                  setStopping(true);
+                  app.stopRestore();
+                }}
+                disabled={stopping}
+              >
+                Stop and Undo It
+              </Button>
+              <Spacer />
+              <Button keyboardShortcut="cancelAction" onClick={() => (app.quitAfterRestore = undefined)} disabled={stopping}>
+                Don't Quit
               </Button>
             </>
           ) : (
@@ -262,10 +285,22 @@ export function RestoreSheet() {
               </div>
             </StackedField>
             {path && <PasswordFields password={password} setPassword={setPassword} disabled={busy} />}
-            {busy && (
-              <div className="m-hstack">
-                <ProgressView size={13} label="Restoring" /> <span>Unlocking and unpacking the backup.</span>
-              </div>
+            {quitting ? (
+              <InlineNotice
+                tone="info"
+                title={stopping ? "Stopping the restore…" : "Finishing the restore…"}
+                text={
+                  stopping
+                    ? "Undoing what it did so far. Masq quits when that is done."
+                    : "Masq quits when it is done. Stop it now and what it did so far is undone; run it again later."
+                }
+              />
+            ) : (
+              busy && (
+                <div className="m-hstack">
+                  <ProgressView size={13} label="Restoring" /> <span>Unlocking and unpacking the backup.</span>
+                </div>
+              )
             )}
             {error !== undefined && <InlineNotice tone="error" text={error} title="Couldn't restore." />}
           </>

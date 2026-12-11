@@ -17,6 +17,7 @@
 //   alert-delete, alert-delete-several, alert-reseed, alert-unsaved, alert-settings, alert-core-stopped
 //   settings, settings-licenses, settings-browsers, settings-browsers-unsupported, settings-api, settings-backup, settings-unsaved
 //   backup-all, backup-all-running, backup-all-locked, restore-all   backing up everything, restoring a whole Masq
+//   restore-quitting, restore-undone   quitting during a restore; a restore undone at the start
 //   flows                     the list of flows
 //   flow-steps                a flow open on its steps
 //   flow-step                 a step with a problem chosen, the flow edited
@@ -566,6 +567,8 @@ export class MockBackend implements Backend {
     } else if (screen.startsWith("first-setup")) {
       this.profiles = [];
       this.statuses = {};
+    } else if (screen === "restore-undone") {
+      this.info.restore_undone = "A restore was stopped part-way and was undone. Run it again.";
     } else if (screen.startsWith("backup-all-")) {
       this.statuses = {}; // every profile closed, so it can be backed up
     } else if (screen === "profiles-sync") {
@@ -848,6 +851,8 @@ export class MockBackend implements Backend {
           }
           return { ids: ["p1"], missing_extensions: ["Order Helper"], paused_warmups: 1 };
         });
+      case "restore_stop":
+        return true;
       case "list_logins":
         return this.logins.filter((l) => l.profile_id === a.profile_id).map(({ password: _p, totp: _t, ...l }) => l);
       case "save_login": {
@@ -1388,10 +1393,15 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     app.sheet = { kind: "check", id: "p1" };
     return;
   }
-  if (name.startsWith("backup") || name.startsWith("restore")) {
+  if (name.startsWith("backup") || (name.startsWith("restore") && name !== "restore-undone")) {
     if (name.startsWith("backup-all")) app.sheet = { kind: "backupAll" };
     else if (name.startsWith("backup")) app.sheet = { kind: "backup", ids: name === "backup-several" ? ["p1", "p2", "p5"] : ["p5"] };
-    else app.sheet = { kind: "restore" };
+    else if (name === "restore-quitting") {
+      // A restore going on, and Quit asked meanwhile: the sheet says what the quit waits for.
+      app.sheet = { kind: "restore", file: "/Users/ana/Documents/Masq 2026-12-10.masqbackup" };
+      app.restoring = true;
+      app.quitAfterRestore = () => {};
+    } else app.sheet = { kind: "restore" };
     return;
   }
   if (name.startsWith("logins")) {

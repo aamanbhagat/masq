@@ -33,6 +33,8 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 const MAGIC: &[u8; 8] = b"MASQBK01";
 const PIECE: usize = 64 * 1024;
@@ -361,31 +363,39 @@ fn app_place(path: &Path) -> Option<PathBuf> {
     ok.then(|| path.to_path_buf())
 }
 
-/// Moves restored folders from the staging folder into the data folder. Something already there is kept (an
-/// extension this Masq has too). Answers each move, to undo them; undoes its own if one fails.
-fn move_into_place(staging: &Path, paths: &Paths) -> Result<Vec<(PathBuf, PathBuf)>> {
-    let mut moved = Vec::new();
-    let result = (|| -> Result<()> {
-        for (part, home) in [("profiles", paths.profiles.clone()), ("state", paths.state.clone()), ("extensions", paths.extensions())] {
-            let Ok(list) = std::fs::read_dir(staging.join(part)) else { continue };
-            std::fs::create_dir_all(&home)?;
-            for item in list {
-                let from = item?.path();
-                let to = home.join(from.file_name().expect("listed"));
-                if to.exists() {
-                    continue;
-                }
-                rename_patiently(&from, &to).with_context(|| format!("{} couldn't be put in place", to.display()))?;
-                moved.push((from, to));
+/// The folders a whole-app restore moves from the staging folder into the data folder. Something already there is
+/// kept (an extension this Masq has too), so it is never in the list.
+fn plan_moves(staging: &Path, paths: &Paths) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let mut plan = Vec::new();
+    for (part, home) in [("profiles", paths.profiles.clone()), ("state", paths.state.clone()), ("extensions", paths.extensions())] {
+        let Ok(list) = std::fs::read_dir(staging.join(part)) else { continue };
+        for item in list {
+            let from = item?.path();
+            let to = home.join(from.file_name().expect("listed"));
+            if !to.exists() {
+                plan.push((from, to));
             }
         }
-        Ok(())
-    })();
-    if let Err(e) = result {
-        undo_moves(&moved);
-        return Err(e);
     }
-    Ok(moved)
+    Ok(plan)
+}
+
+/// Makes the planned moves. One that finds its place taken after all is left in the staging folder, as the plan
+/// would have; the undo (`undo_moves`) tells a move that happened by where the folder is now.
+fn make_moves(plan: &[(PathBuf, PathBuf)]) -> Result<()> {
+    for (i, (from, to)) in plan.iter().enumerate() {
+        if i == 1 {
+            point("moving")?;
+        }
+        if to.exists() {
+            continue;
+        }
+        if let Some(home) = to.parent() {
+            std::fs::create_dir_all(home)?;
+        }
+        rename_patiently(from, to).with_context(|| format!("{} couldn't be put in place", to.display()))?;
+    }
+    Ok(())
 }
 
 /// A rename that is tried again for a few seconds when it is refused: on Windows a virus scanner or the indexer may
@@ -403,10 +413,22 @@ fn rename_patiently(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-fn undo_moves(moved: &[(PathBuf, PathBuf)]) {
-    for (from, to) in moved.iter().rev() {
-        let _ = std::fs::rename(to, from);
+/// Puts back in the staging folder what a whole-app restore moved out of it. A move happened when its folder is no
+/// longer in the staging folder and is in its place; anything else in the data folder is never touched.
+fn undo_moves(plan: &[(PathBuf, PathBuf)], staging: &Path, paths: &Paths) -> Result<()> {
+    let homes = [paths.profiles.clone(), paths.state.clone(), paths.extensions()];
+    for (from, to) in plan.iter().rev() {
+        // Only paths a restore makes: a damaged journal mustn't move anything else.
+        let ours = from.starts_with(staging) && homes.iter().any(|h| to.parent() == Some(h.as_path())) && to.file_name().is_some();
+        if !ours || from.exists() || !to.exists() {
+            continue;
+        }
+        if let Some(back) = from.parent() {
+            std::fs::create_dir_all(back)?;
+        }
+        rename_patiently(to, from).with_context(|| format!("{} couldn't be taken back out", to.display()))?;
     }
+    Ok(())
 }
 
 pub(crate) fn check_password(password: &str) -> Result<()> {
@@ -414,6 +436,258 @@ pub(crate) fn check_password(password: &str) -> Result<()> {
         bail!("Use a password of at least {MIN_PASSWORD} characters: the backup holds the profiles' sign-ins.");
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// A restore that is stopped part-way
+// ---------------------------------------------------------------------------
+
+/// What a restore is about to change, written to disk before it changes anything and removed once it is whole. If
+/// Masq ends part-way (a force quit, a crash, the power going), the next start finds it and undoes what was done.
+const JOURNAL: &str = "restore-journal.json";
+/// Written in the same transaction that finishes a whole-app restore, with the journal's token: a journal still there
+/// beside it is of a restore that finished, not one to undo.
+const DONE_KEY: &str = "restore_done";
+/// Told once, at the next start, after a restore was undone.
+pub(crate) const UNDONE: &str = "A restore was stopped part-way and was undone. Run it again.";
+const STOPPED: &str = "Masq is closing, so the restore was stopped and what it had done was undone. Run it again.";
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct Journal {
+    /// "profiles" (a profile backup) or "app" (a whole Masq).
+    kind: String,
+    token: String,
+    /// The profiles a profile restore makes, by the ids chosen for them before any was made.
+    #[serde(default)]
+    profiles: Vec<String>,
+    /// The groups it makes (those in the backup that this Masq has no group of that name for).
+    #[serde(default)]
+    groups: Vec<String>,
+    /// The folders a whole-app restore moves out of its staging folder, written down before the first one moves.
+    #[serde(default)]
+    moves: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Journal {
+    fn new(kind: &str) -> Self {
+        Journal { kind: kind.into(), token: uuid::Uuid::new_v4().to_string(), ..Default::default() }
+    }
+
+    /// Written whole beside the old one and renamed over it, then flushed to the disk: whatever happens next, the
+    /// next start reads either this or the one before it, never half of one.
+    fn write(&self, root: &Path) -> Result<()> {
+        let part = root.join(format!("{JOURNAL}.part"));
+        let mut f = File::create(&part)?;
+        f.write_all(&serde_json::to_vec(self)?)?;
+        f.sync_all()?;
+        std::fs::rename(&part, root.join(JOURNAL))?;
+        sync_dir(root);
+        Ok(())
+    }
+
+    fn read(root: &Path) -> Result<Option<Journal>> {
+        match std::fs::read(root.join(JOURNAL)) {
+            Ok(raw) => Ok(Some(serde_json::from_slice(&raw).context("A restore's notes about what it changed can't be read")?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn remove(root: &Path) -> Result<()> {
+        match std::fs::remove_file(root.join(JOURNAL)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        sync_dir(root);
+        Ok(())
+    }
+}
+
+/// Makes a rename or removal in the folder stick before the next change is made.
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(f) = File::open(dir) {
+        let _ = f.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// An id Masq makes (a UUID): only such a name is ever made into a folder path to remove.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn remove_tree(dir: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e).with_context(|| format!("{} couldn't be removed", dir.display())),
+        _ => Ok(()),
+    }
+}
+
+/// Takes out of the database what a profile restore put in: its profiles (with their logins and warm-ups) and the
+/// groups it made, those no profile is in. Nothing it didn't make is named in the journal.
+fn undo_profile_rows(c: &Connection, j: &Journal) -> Result<()> {
+    let tx = c.unchecked_transaction()?;
+    for id in j.profiles.iter().filter(|id| plain_id(id)) {
+        profiles::delete(&tx, id)?;
+        warmup::delete(&tx, id)?;
+        crate::logins::delete_profile(&tx, id)?;
+    }
+    let all = profiles::list(&tx)?;
+    for g in &j.groups {
+        if !all.iter().any(|p| p.fields.group_id.as_deref() == Some(g.as_str())) {
+            tx.execute("DELETE FROM groups WHERE id = ?1", [g])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Removes the folders of the profiles a profile restore made: they are named by ids chosen for this restore.
+fn undo_profile_files(paths: &Paths, j: &Journal) -> Result<()> {
+    for id in j.profiles.iter().filter(|id| plain_id(id)) {
+        remove_tree(&paths.profile_dir(id))?;
+        remove_tree(&paths.state_dir(id))?;
+    }
+    Ok(())
+}
+
+/// Puts the folders a whole-app restore moved back and removes its staging folder. Its database changes were all in
+/// one transaction, which either finished (then this isn't called) or left nothing.
+fn undo_app_files(paths: &Paths, j: &Journal) -> Result<()> {
+    let staging = paths.root.join(".restoring");
+    undo_moves(&j.moves, &staging, paths)?;
+    remove_tree(&staging)
+}
+
+fn done_mark(c: &Connection) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    Ok(c.query_row("SELECT value FROM settings WHERE key = ?1", [DONE_KEY], |r| r.get(0)).optional()?)
+}
+
+/// At start, before anything else uses the data: finishes with a restore an earlier Masq left part-way. One that had
+/// finished is only tidied up; anything else it did is undone. Answers what to tell the person, once.
+pub(crate) fn recover(c: &Connection, paths: &Paths) -> Result<Option<String>> {
+    let Some(j) = Journal::read(&paths.root)? else {
+        c.execute("DELETE FROM settings WHERE key = ?1", [DONE_KEY])?; // a finished restore's mark, left by a crash
+        return Ok(None);
+    };
+    let finished = j.kind == "app" && done_mark(c)?.as_deref() == Some(j.token.as_str());
+    let told = if finished {
+        remove_tree(&paths.root.join(".restoring"))?;
+        None
+    } else {
+        match j.kind.as_str() {
+            "profiles" => {
+                undo_profile_rows(c, &j)?;
+                undo_profile_files(paths, &j)?;
+            }
+            "app" => undo_app_files(paths, &j)?,
+            _ => {} // a kind a later Masq wrote: nothing this one knows how to undo
+        }
+        Some(UNDONE.to_string())
+    };
+    Journal::remove(&paths.root)?;
+    c.execute("DELETE FROM settings WHERE key = ?1", [DONE_KEY])?;
+    Ok(told)
+}
+
+/// One restore at a time, and a way to stop it when Masq quits.
+#[derive(Default)]
+pub(crate) struct RestoreGate {
+    running: AtomicBool,
+    stop: AtomicBool,
+    /// What the start told about a restore it undid, for the window to say once.
+    pub(crate) undone: Mutex<Option<String>>,
+}
+
+/// Held while a restore runs.
+struct Running<'a>(&'a RestoreGate);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.running.store(false, Ordering::SeqCst);
+    }
+}
+
+impl RestoreGate {
+    fn begin(&self, quitting: impl Fn() -> bool) -> Result<Running<'_>> {
+        if self.running.swap(true, Ordering::SeqCst) {
+            bail!("A restore is already going on. Wait for it to finish.");
+        }
+        let held = Running(self);
+        self.stop.store(false, Ordering::SeqCst);
+        // Asked after the stop was cleared: a quit that began meanwhile has set it again by now, or is seen here.
+        if quitting() {
+            bail!("Masq is closing.");
+        }
+        Ok(held)
+    }
+
+    /// Asks the restore going on to stop and undo itself, if it hasn't gone too far to (a whole-app restore's last
+    /// part takes seconds and finishes). Answers whether one is going on.
+    pub(crate) fn stop(&self) -> bool {
+        self.stop.store(true, Ordering::SeqCst);
+        self.running.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
+    fn check(&self) -> Result<()> {
+        #[cfg(test)]
+        if QUIT.with(|q| q.replace(false)) {
+            self.stop();
+        }
+        if self.stop.load(Ordering::SeqCst) {
+            bail!(STOPPED);
+        }
+        Ok(())
+    }
+}
+
+/// In tests, a restore can be made to end at a named point as if the process had died there: nothing after it runs,
+/// no undo and no clean-up, so the next start meets what a real death leaves.
+#[derive(Debug)]
+struct Died;
+
+impl std::fmt::Display for Died {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("died (test)")
+    }
+}
+
+impl std::error::Error for Died {}
+
+#[cfg(test)]
+thread_local! {
+    static DIE_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Where a test has Masq quit: from there on the restore's own checks see the stop.
+    static QUIT_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    static QUIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn point(_name: &'static str) -> Result<()> {
+    #[cfg(test)]
+    {
+        if DIE_AT.with(|d| d.get()) == Some(_name) {
+            return Err(Died.into());
+        }
+        if QUIT_AT.with(|d| d.get()) == Some(_name) {
+            QUIT.with(|q| q.set(true));
+        }
+    }
+    Ok(())
+}
+
+fn died(e: &anyhow::Error) -> bool {
+    e.is::<Died>()
 }
 
 impl Core {
@@ -538,8 +812,14 @@ impl Core {
     }
 
     /// Makes new profiles from a profile backup, or everything in a whole-app backup. Answers what was made, and the
-    /// extensions that aren't on this computer.
+    /// extensions that aren't on this computer. Stopped part-way (Masq quitting, a damaged file), it undoes itself;
+    /// ended part-way (a crash), the next start undoes it (`recover`).
     pub fn restore(&self, path: &str, password: &str) -> Result<Value> {
+        let _one = self.restore.begin(|| self.quitting())?;
+        // A restore an earlier start couldn't undo (a folder it couldn't remove) is undone before another begins.
+        if Journal::read(&self.paths.root)?.is_some() {
+            self.with_db(|c| recover(c, &self.paths)).context("An earlier restore that was stopped part-way couldn't be undone")?;
+        }
         let file = File::open(path).with_context(|| format!("{path} couldn't be opened"))?;
         let opener = Opener::new(file, password)?;
         let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(opener));
@@ -560,21 +840,41 @@ impl Core {
             return self.restore_app(app, items);
         }
 
-        let mut made: Vec<String> = Vec::new();
+        // Every id this restore makes is chosen, and written down, before the first is made.
+        let mut journal = Journal::new("profiles");
+        let groups = self.groups()?;
+        let mut new_groups: Vec<(String, String, String)> = Vec::new(); // id, name, colour
+        let mut group_ids: Vec<Option<String>> = Vec::new();
+        for entry in &manifest.profiles {
+            group_ids.push(entry.group.as_ref().map(|(name, color)| {
+                if let Some(g) = groups.iter().find(|g| g.name.eq_ignore_ascii_case(name)) {
+                    return g.id.clone();
+                }
+                if let Some((id, _, _)) = new_groups.iter().find(|(_, n, _)| n.eq_ignore_ascii_case(name)) {
+                    return id.clone();
+                }
+                let id = uuid::Uuid::new_v4().to_string();
+                new_groups.push((id.clone(), name.clone(), color.clone()));
+                id
+            }));
+            journal.profiles.push(uuid::Uuid::new_v4().to_string());
+        }
+        journal.groups = new_groups.iter().map(|(id, _, _)| id.clone()).collect();
+        journal.write(&self.paths.root)?;
+
         let result = (|| -> Result<Value> {
+            point("journal")?;
             let mut missing: Vec<String> = Vec::new();
             let mut paused = 0;
             let mut without_args = 0;
             let names: Vec<String> = self.list()?.into_iter().map(|p| p.fields.name).collect();
-            for entry in &manifest.profiles {
+            for (id, name, color) in &new_groups {
+                self.save_group(Some(id.clone()), name, color)?;
+            }
+            for ((entry, id), group_id) in manifest.profiles.iter().zip(&journal.profiles).zip(group_ids) {
+                self.restore.check()?;
                 let mut fields = entry.fields.clone();
-                fields.group_id = match &entry.group {
-                    Some((name, color)) => Some(match self.groups()?.into_iter().find(|g| g.name.eq_ignore_ascii_case(name)) {
-                        Some(g) => g.id,
-                        None => self.save_group(None, name, color)?.id,
-                    }),
-                    None => None,
-                };
+                fields.group_id = group_id;
                 fields.extension_paths = entry.extensions.iter().filter_map(|e| {
                     let here = match &e.store_id {
                         Some(id) => self.paths.extensions().join(id),
@@ -600,9 +900,8 @@ impl Core {
                 // A proxy written a way that is refused today (an older Masq took it) comes back as it was, as
                 // `profiles::store` keeps one: it mustn't stop the whole backup from being restored.
                 let old_proxy = profiles::check_proxy(fields.proxy.trim()).is_err().then(|| std::mem::take(&mut fields.proxy));
-                let mut p = self.with_db(|c| profiles::create(c, &self.paths, fields.clone()))
+                let mut p = self.with_db(|c| profiles::create_as(c, &self.paths, id, fields.clone()))
                     .with_context(|| format!("{} couldn't be restored", entry.fields.name))?;
-                made.push(p.id.clone());
                 if let Some(proxy) = old_proxy {
                     p = self.with_db(|c| profiles::store(c, &p.id, &ProfileFields { proxy, ..p.fields.clone() }))?;
                 }
@@ -617,10 +916,14 @@ impl Core {
                     }
                     self.with_db(|c| warmup::save(c, &w))?;
                 }
+                point("profile")?;
             }
+            let made = &journal.profiles;
             // Nothing may open one of them until its files are all there.
             let _held = made.iter().map(|id| self.begin_launch(id, "A profile being restored is starting.")).collect::<Result<Vec<_>>>()?;
+            let mut files = 0;
             for item in items {
+                self.restore.check()?;
                 let mut item = item.map_err(damaged)?;
                 let kind = item.header().entry_type();
                 let Some((index, udd, rest)) = place(&item.path().map_err(damaged)?) else { continue };
@@ -634,26 +937,29 @@ impl Core {
                         std::fs::create_dir_all(parent)?;
                     }
                     item.unpack(&dest).map_err(damaged)?;
+                    files += 1;
+                    if files == 1 {
+                        point("files")?;
+                    }
                 } // links and anything else are never made
             }
+            point("unpacked")?;
             Ok(json!({ "ids": made, "missing_extensions": missing, "paused_warmups": paused, "without_launch_args": without_args }))
         })();
         match result {
             Ok(v) => {
+                Journal::remove(&self.paths.root)?;
                 (self.notify)("profiles-changed", Value::Null);
                 Ok(v)
             }
+            Err(e) if died(&e) => Err(e),
             Err(e) => {
-                // Nothing half-restored is left behind.
-                for id in &made {
-                    let _ = self.with_db(|c| {
-                        profiles::delete(c, id)?;
-                        warmup::delete(c, id)?;
-                        crate::logins::delete_profile(c, id)
-                    });
-                    let _ = std::fs::remove_dir_all(self.paths.profile_dir(id));
-                    let _ = std::fs::remove_dir_all(self.paths.state_dir(id));
+                // Nothing half-restored is left behind. What can't be undone now is undone at the next start.
+                let undone = self.with_db(|c| undo_profile_rows(c, &journal)).and_then(|_| undo_profile_files(&self.paths, &journal));
+                if undone.is_ok() {
+                    let _ = Journal::remove(&self.paths.root);
                 }
+                (self.notify)("profiles-changed", Value::Null);
                 Err(e)
             }
         }
@@ -677,10 +983,38 @@ impl Core {
             bail!("This is a backup of a whole Masq. It can only be restored into a Masq with nothing in it yet, such as a new install on the new computer: this one already has profiles, groups, flows, schedules or proxies.");
         }
         let staging = self.paths.root.join(".restoring");
-        let _ = std::fs::remove_dir_all(&staging);
-        std::fs::create_dir_all(&staging)?;
-        let _staging_gone = Cleanup(staging.clone());
+        let mut journal = Journal::new("app");
+        journal.write(&self.paths.root)?;
+        let result = self.unpack_and_adopt(app, items, &staging, &mut journal);
+        match result {
+            Ok(v) => {
+                Journal::remove(&self.paths.root)?;
+                let _ = self.with_db(|c| Ok(c.execute("DELETE FROM settings WHERE key = ?1", [DONE_KEY])?));
+                let _ = remove_tree(&staging); // what wasn't moved (an extension this Masq has too)
+                for event in ["profiles-changed", "flows-changed", "schedules-changed", "runs-changed", "proxies-changed", "extensions-changed", "warmup-changed"] {
+                    (self.notify)(event, Value::Null);
+                }
+                Ok(v)
+            }
+            Err(e) if died(&e) => Err(e),
+            Err(e) => {
+                if undo_app_files(&self.paths, &journal).is_ok() {
+                    let _ = Journal::remove(&self.paths.root);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// The work of a whole-app restore: unpacks into the staging folder, moves the folders in, and copies the
+    /// database's rows in one transaction. The journal is written down before the folders move.
+    fn unpack_and_adopt<R: Read>(&self, app: AppPart, items: tar::Entries<'_, R>, staging: &Path, journal: &mut Journal) -> Result<Value> {
+        point("journal")?;
+        remove_tree(staging)?; // Masq's own scratch folder: what is in it is from no restore going on now
+        std::fs::create_dir_all(staging)?;
+        let mut files = 0;
         for item in items {
+            self.restore.check()?;
             let mut item = item.map_err(damaged)?;
             let kind = item.header().entry_type();
             let Some(rel) = app_place(&item.path().map_err(damaged)?) else { continue };
@@ -692,6 +1026,10 @@ impl Core {
                     std::fs::create_dir_all(parent)?;
                 }
                 item.unpack(&dest).map_err(damaged)?;
+                files += 1;
+                if files == 1 {
+                    point("files")?;
+                }
             } // links and anything else are never made
         }
 
@@ -710,30 +1048,27 @@ impl Core {
         };
         // Made (in the keychain) before the database is changed: the keychain may ask the person first.
         let key = if app.logins.is_empty() { None } else { self.logins_key(true)? };
-        let moved = move_into_place(&staging, &self.paths)?;
-        let result = self.with_db(|c| {
+        // The last moment to stop: from here it is renames and one transaction, seconds even for many profiles.
+        self.restore.check()?;
+        journal.moves = plan_moves(staging, &self.paths)?;
+        journal.write(&self.paths.root)?;
+        point("planned")?;
+        make_moves(&journal.moves)?;
+        point("moved")?;
+        let token = journal.token.clone();
+        self.with_db(|c| {
             c.execute("ATTACH DATABASE ?1 AS backup", [db.to_string_lossy()])?;
-            let r = self.adopt(c, theirs, &app, key.as_ref());
+            let r = self.adopt(c, theirs, &app, key.as_ref(), &token);
             let _ = c.execute("DETACH DATABASE backup", []);
             r
-        });
-        match result {
-            Ok(v) => {
-                for event in ["profiles-changed", "flows-changed", "schedules-changed", "runs-changed", "proxies-changed", "extensions-changed", "warmup-changed"] {
-                    (self.notify)(event, Value::Null);
-                }
-                Ok(v)
-            }
-            Err(e) => {
-                undo_moves(&moved);
-                Err(e)
-            }
-        }
+        })
+        .and_then(|v| point("committed").map(|_| v))
     }
 
     /// Copies everything from the attached `backup` database into this one, in one transaction, and fits it to this
     /// computer: folders, extension paths, settings that belong to this computer, paused warm-ups and schedules.
-    fn adopt(&self, c: &Connection, theirs: profiles::Settings, app: &AppPart, key: Option<&crate::logins::Key>) -> Result<Value> {
+    /// The transaction also marks the restore (`token`) as finished, for `recover`.
+    fn adopt(&self, c: &Connection, theirs: profiles::Settings, app: &AppPart, key: Option<&crate::logins::Key>, token: &str) -> Result<Value> {
         let tx = c.unchecked_transaction()?;
         let tables: Vec<String> = tx
             .prepare("SELECT name FROM backup.sqlite_master WHERE type = 'table' AND name NOT IN ('settings', 'logins') AND name NOT LIKE 'sqlite_%'")?
@@ -821,6 +1156,8 @@ impl Core {
         }
         let profiles: i64 = tx.query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))?;
         let flows: i64 = tx.query_row("SELECT COUNT(*) FROM flows", [], |r| r.get(0))?;
+        tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", [DONE_KEY, token])?;
+        point("adopting")?; // the transaction is dropped unfinished, as a death leaves it
         tx.commit()?;
         Ok(json!({ "app": true, "profiles": profiles, "flows": flows, "missing_extensions": missing, "paused_warmups": paused_warmups,
             "paused_schedules": paused_schedules }))
@@ -1044,6 +1381,175 @@ mod tests {
         assert!(third.list().unwrap().is_empty() && third.with_db(automation::list_schedules).unwrap().is_empty());
         assert_eq!(std::fs::read_dir(&third.paths.profiles).unwrap().count(), 0);
         assert!(!third.paths.root.join(".restoring").exists());
+    }
+
+    fn names(dir: &Path) -> std::collections::BTreeSet<String> {
+        std::fs::read_dir(dir).map(|l| l.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
+    }
+
+    /// A Masq with two profiles (in a group, with logins, a warm-up, browser files) backed up both ways: (profiles, whole).
+    fn two_profiles_backed_up(dir: &Path) -> (PathBuf, PathBuf) {
+        let here = open(dir);
+        let g = here.save_group(None, "Shops", "blue").unwrap();
+        let ext_id = "b".repeat(32);
+        std::fs::create_dir_all(here.paths.extensions().join(&ext_id)).unwrap();
+        std::fs::write(here.paths.extensions().join(&ext_id).join("manifest.json"), b"{\"theirs\": true}").unwrap();
+        for name in ["Shop A", "Shop B"] {
+            let p = here.create(ProfileFields { name: name.into(), group_id: Some(g.id.clone()), ..Default::default() }).unwrap();
+            let udd = PathBuf::from(&p.user_data_dir);
+            std::fs::create_dir_all(udd.join("Default")).unwrap();
+            for f in ["History", "Preferences", "Web Data"] {
+                std::fs::write(udd.join("Default").join(f), format!("{name} {f}")).unwrap();
+            }
+            std::fs::create_dir_all(here.paths.state_dir(&p.id)).unwrap();
+            std::fs::write(here.paths.state_dir(&p.id).join("tabs.json"), b"[]").unwrap();
+            here.login_save(LoginInput { profile_id: p.id.clone(), site: "example.com".into(), username: "ann".into(), password: Some("pa55word".into()), ..Default::default() }).unwrap();
+            let plan = json!({"timezone": "Europe/Athens", "locale": "el-GR", "lang": "el", "country": "GR", "persona": {}, "sessions": [{"at": "2026-12-06T10:00:00Z", "minutes": 10}]});
+            here.with_db(|c| warmup::save(c, &warmup::Warmup::from_plan(&p.id, 14, true, vec![], &[], &plan).unwrap())).unwrap();
+        }
+        let ids: Vec<String> = here.list().unwrap().into_iter().map(|p| p.id).collect();
+        let (one, all) = (dir.join("two.masqbackup"), dir.join("all.masqbackup"));
+        here.backup(&ids, one.to_str().unwrap(), "correct horse", &Carried::default()).unwrap();
+        here.backup_app(all.to_str().unwrap(), "correct horse", &Carried::default()).unwrap();
+        (one, all)
+    }
+
+    /// What a Masq has, to compare before a restore and after one was undone.
+    fn looks(c: &Core) -> (Vec<String>, Vec<String>, std::collections::BTreeSet<String>, std::collections::BTreeSet<String>, usize, usize) {
+        let mut groups: Vec<String> = c.groups().unwrap().into_iter().map(|g| g.name).collect();
+        groups.sort();
+        let logins: i64 = c.with_db(|d| Ok(d.query_row("SELECT COUNT(*) FROM logins", [], |r| r.get(0))?)).unwrap();
+        (c.list().unwrap().into_iter().map(|p| p.fields.name).collect(), groups, names(&c.paths.profiles), names(&c.paths.state),
+            logins as usize, c.with_db(warmup::list).unwrap().len())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_profile_restore_that_died_part_way_is_undone_at_the_next_start() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (file, _) = two_profiles_backed_up(a.path());
+        let file = file.to_str().unwrap();
+        {
+            // Something of the person's own, which no undo may touch: a profile with its files, in a group of its own.
+            let there = open(b.path());
+            let g = there.save_group(None, "Home", "green").unwrap();
+            let mine = there.create(ProfileFields { name: "Mine".into(), group_id: Some(g.id), ..Default::default() }).unwrap();
+            std::fs::create_dir_all(PathBuf::from(&mine.user_data_dir).join("Default")).unwrap();
+            std::fs::write(PathBuf::from(&mine.user_data_dir).join("Default/History"), b"mine").unwrap();
+            std::fs::create_dir_all(there.paths.state_dir(&mine.id)).unwrap();
+            std::fs::write(there.paths.state_dir(&mine.id).join("tabs.json"), b"[1]").unwrap();
+            there.login_save(LoginInput { profile_id: mine.id.clone(), site: "mine.example".into(), username: "me".into(), password: Some("m1ne-pass".into()), ..Default::default() }).unwrap();
+        }
+        for at in ["journal", "profile", "files", "unpacked"] {
+            let there = open(b.path());
+            let before = looks(&there);
+            DIE_AT.with(|d| d.set(Some(at)));
+            let err = there.restore(file, "correct horse").unwrap_err();
+            DIE_AT.with(|d| d.set(None));
+            assert!(died(&err), "{at}: {err:#}");
+            assert!(there.paths.root.join(JOURNAL).exists(), "{at}");
+            if at != "journal" {
+                assert_ne!(looks(&there), before, "{at}: the restore had changed something before it died");
+            }
+            drop(there);
+
+            let there = open(b.path());
+            assert_eq!(looks(&there), before, "{at}: back where it was");
+            assert_eq!(there.restore.undone.lock().unwrap().as_deref(), Some(UNDONE), "{at}");
+            assert!(!there.paths.root.join(JOURNAL).exists(), "{at}");
+            let mine = there.list().unwrap().into_iter().find(|p| p.fields.name == "Mine").unwrap();
+            assert_eq!(std::fs::read(PathBuf::from(&mine.user_data_dir).join("Default/History")).unwrap(), b"mine");
+            assert_eq!(std::fs::read(there.paths.state_dir(&mine.id).join("tabs.json")).unwrap(), b"[1]");
+            assert_eq!(there.login_reveal(&there.logins(&mine.id).unwrap()[0].id).unwrap()["password"], "m1ne-pass");
+            drop(there);
+            // Told once: the start after that has nothing to say.
+            assert!(open(b.path()).restore.undone.lock().unwrap().is_none());
+        }
+        // And it can be run again, whole.
+        let there = open(b.path());
+        let got = there.restore(file, "correct horse").unwrap();
+        assert_eq!(got["ids"].as_array().unwrap().len(), 2);
+        assert_eq!(there.list().unwrap().len(), 3);
+        assert!(!there.paths.root.join(JOURNAL).exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_whole_app_restore_that_died_part_way_is_undone_or_kept_at_the_next_start() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (_, file) = two_profiles_backed_up(a.path());
+        let file = file.to_str().unwrap();
+        let ext_id = "b".repeat(32);
+        let (keys_before, ext_before) = {
+            // A new install: its own key, run history, and the same extension already in its library (kept as it is).
+            let there = open(b.path());
+            let mut s = there.settings().unwrap();
+            s.license_keys = vec!["cloak-new".into()];
+            there.with_db(|c| profiles::save_settings(c, &s)).unwrap();
+            there.with_db(|c| Ok(c.execute("INSERT INTO runs (id, flow_id, started_at, data) VALUES ('mine', 'f', '2026-12-01T00:00:00Z', '{}')", [])?)).unwrap();
+            std::fs::create_dir_all(there.paths.extensions().join(&ext_id)).unwrap();
+            std::fs::write(there.paths.extensions().join(&ext_id).join("manifest.json"), b"{\"mine\": true}").unwrap();
+            (there.settings().unwrap().license_keys, names(&there.paths.extensions()))
+        };
+        for at in ["journal", "files", "planned", "moving", "moved", "adopting", "committed"] {
+            let there = open(b.path());
+            let before = looks(&there);
+            DIE_AT.with(|d| d.set(Some(at)));
+            let err = there.restore(file, "correct horse").unwrap_err();
+            DIE_AT.with(|d| d.set(None));
+            assert!(died(&err), "{at}: {err:#}");
+            if matches!(at, "moving" | "moved") {
+                assert!(!names(&there.paths.profiles).is_empty(), "{at}: folders had moved in before it died");
+            }
+            drop(there);
+
+            let there = open(b.path());
+            assert!(!there.paths.root.join(".restoring").exists() && !there.paths.root.join(JOURNAL).exists(), "{at}");
+            assert!(there.with_db(done_mark).unwrap().is_none(), "{at}");
+            if at == "committed" {
+                // It had finished: kept, and nothing to tell.
+                assert_eq!(there.list().unwrap().len(), 2, "{at}");
+                assert!(there.restore.undone.lock().unwrap().is_none());
+                assert_eq!(names(&there.paths.profiles).len(), 2);
+                break;
+            }
+            assert_eq!(looks(&there), before, "{at}: back where it was");
+            assert_eq!(there.restore.undone.lock().unwrap().as_deref(), Some(UNDONE), "{at}");
+            assert_eq!(there.settings().unwrap().license_keys, keys_before, "{at}");
+            assert_eq!(names(&there.paths.extensions()), ext_before, "{at}");
+            assert_eq!(std::fs::read(there.paths.extensions().join(&ext_id).join("manifest.json")).unwrap(), b"{\"mine\": true}");
+            let runs: i64 = there.with_db(|c| Ok(c.query_row("SELECT COUNT(*) FROM runs WHERE id = 'mine'", [], |r| r.get(0))?)).unwrap();
+            assert_eq!(runs, 1, "{at}");
+            drop(there);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn quitting_stops_a_restore_that_is_unpacking_and_lets_one_putting_things_in_place_finish() {
+        let (a, b, c) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (one, all) = two_profiles_backed_up(a.path());
+        let there = open(b.path());
+        let mine = there.create(ProfileFields { name: "Mine".into(), ..Default::default() }).unwrap();
+        for (file, at) in [(&one, "profile"), (&one, "files"), (&all, "files")] {
+            if file == &all {
+                there.with_db(|c| { profiles::delete(c, &mine.id)?; Ok(()) }).unwrap();
+            }
+            let before = looks(&there);
+            QUIT_AT.with(|q| q.set(Some(at)));
+            let err = there.restore(file.to_str().unwrap(), "correct horse").unwrap_err();
+            QUIT_AT.with(|q| q.set(None));
+            assert!(format!("{err:#}").contains("Masq is closing"), "{at}: {err:#}");
+            assert_eq!(looks(&there), before, "{at}: undone at once");
+            assert!(!there.paths.root.join(JOURNAL).exists() && !there.paths.root.join(".restoring").exists() && !there.restore.running());
+        }
+        // Past the last check, a whole-app restore finishes: it is only renames and one transaction from there.
+        let other = open(c.path());
+        QUIT_AT.with(|q| q.set(Some("planned")));
+        let got = other.restore(all.to_str().unwrap(), "correct horse");
+        QUIT_AT.with(|q| q.set(None));
+        QUIT.with(|q| q.set(false));
+        assert_eq!(got.unwrap()["profiles"], 2);
+        // Once Masq is closing, no restore begins.
+        other.begin_quit();
+        assert!(other.restore(one.to_str().unwrap(), "correct horse").unwrap_err().to_string().contains("closing"));
     }
 
     #[test]

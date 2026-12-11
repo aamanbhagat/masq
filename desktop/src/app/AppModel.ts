@@ -80,7 +80,7 @@ export type Sheet =
   | { kind: "login"; profileId: string; login?: Login }
   | { kind: "backup"; ids: string[] }
   | { kind: "backupAll" }
-  | { kind: "restore" }
+  | { kind: "restore"; file?: string }
   | { kind: "addProxies" }
   | { kind: "check"; id: string }
   | { kind: "proxyLink"; id: string }
@@ -250,6 +250,11 @@ export class AppModel {
   pending: (() => void) | undefined = undefined;
   /** Set to put the cursor in the name field of a profile, flow or scraper just made; its page clears it once it has. */
   focusName = false;
+  /** A restore from a backup is going on (the Restore sheet sets it). Quitting then waits for it to end. */
+  restoring = false;
+  /** Quitting was asked while a restore ran: what to do once it has ended. The Restore sheet says "Finishing the
+   *  restore…" meanwhile. */
+  quitAfterRestore: (() => void) | undefined = undefined;
 
   // The Settings page's edits, kept here so Save, Revert and the questions about unsaved changes reach them.
   settingsDraft: AppSettings | undefined = undefined;
@@ -532,6 +537,23 @@ export class AppModel {
   }
 
   private apiErrorTold = false;
+  private restoreUndoneTold = false;
+
+  /** The Restore sheet's restore has ended, finished or not: a quit that waited for it goes on now. */
+  restoreEnded(): void {
+    this.restoring = false;
+    const go = this.quitAfterRestore;
+    this.quitAfterRestore = undefined;
+    go?.();
+  }
+
+  /** Quitting while a restore runs, and the person won't wait: it stops and undoes what it did (or, in the last
+   *  seconds of a whole-Masq restore, finishes), then the quit goes on. */
+  stopRestore(): void {
+    void this.attempt(async () => {
+      await this.api.stopRestore();
+    });
+  }
 
   async loadInfo(): Promise<void> {
     try {
@@ -540,6 +562,11 @@ export class AppModel {
       // Said once, when it is first seen (at start, as a rule): Settings goes on showing it.
       if (this.info?.api_error && !this.apiErrorTold) this.notify(`The Automation API isn't running: ${this.info.api_error}. Choose another port in Settings.`, true);
       this.apiErrorTold = Boolean(this.info?.api_error);
+      // Said once: the core undid, as it started, a restore that a force quit or a crash had stopped part-way.
+      if (this.info?.restore_undone && !this.restoreUndoneTold) {
+        this.restoreUndoneTold = true;
+        this.notify(this.info.restore_undone, true);
+      }
     } catch (e) {
       this.info = undefined;
       this.infoError = errorText(e);
@@ -751,6 +778,14 @@ export class AppModel {
    *  For native.ts `guardClose` (Swift's CloseGuard and applicationShouldTerminate). */
   shouldClose(closeAnyway: () => void): boolean {
     if (this.coreStopped) return true;
+    // A restore stopped halfway would have to be undone: the window stays until it has ended, then asks again
+    // (about unsaved changes too) and closes.
+    if (this.restoring) {
+      this.quitAfterRestore = () => {
+        if (this.shouldClose(closeAnyway)) closeAnyway();
+      };
+      return false;
+    }
     commitEditing();
     if (this.settingsDirty) {
       if (!this.settingsInFront) this.sidebar = { kind: "settings" };
