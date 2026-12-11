@@ -70,8 +70,12 @@ pub struct Planned {
     pub upkeep: bool,
 }
 
-/// The social sites warm-up can visit (runner/social.py `SITES`), each the person signs in to in the profile themselves.
-pub const SOCIALS: [&str; 9] = ["facebook", "instagram", "x", "tiktok", "youtube", "linkedin", "reddit", "pinterest", "threads"];
+/// The social sites warm-up can visit (runner/social.py `SITES`, and Gmail: runner/gmail.py), each the person signs in
+/// to in the profile themselves.
+pub const SOCIALS: [&str; 10] = ["gmail", "facebook", "instagram", "x", "tiktok", "youtube", "linkedin", "reddit", "pinterest", "threads"];
+/// At most this many profiles warming up a Gmail account are in a session at once: Google sees accounts that are
+/// always used together, and a household doesn't read nine inboxes at the same moment.
+pub const GMAIL_AT_ONCE: usize = 2;
 
 /// The social accounts a warm-up visits, as asked: known ones only, each once, in the order given.
 pub fn socials_of(asked: &[String]) -> Result<Vec<String>> {
@@ -96,7 +100,8 @@ pub struct SocialSeen {
     pub minutes: f64,
     pub last: Option<DateTime<Utc>>,
     /// How the latest visit found it: "ok", "signed_out" (sign in to it in the profile) or "check" (it wants the
-    /// person to confirm the account).
+    /// person to confirm the account); for Gmail also "disabled" (Google shows the account disabled) and "retry"
+    /// (held after a check or a disabled account, and asked by the person to try again).
     pub state: String,
 }
 
@@ -184,7 +189,7 @@ impl Report {
         }
         for v in result["social"].as_array().into_iter().flatten() {
             let (Some(site), Some(state)) = (v["site"].as_str(), v["state"].as_str()) else { continue };
-            if !SOCIALS.contains(&site) || !matches!(state, "ok" | "signed_out" | "check") {
+            if !SOCIALS.contains(&site) || !matches!(state, "ok" | "signed_out" | "check" | "disabled") {
                 continue; // skipped for want of time, or left at a bot check: nothing learnt about the account
             }
             let seen = self.socials.entry(site.to_string()).or_default();
@@ -344,6 +349,33 @@ impl Warmup {
         matches!(self.state, State::Active | State::Paused)
     }
 
+    /// Whether it warms up a Gmail account.
+    pub fn has_gmail(&self) -> bool {
+        self.socials.iter().any(|s| s == "gmail")
+    }
+
+    /// Whether its Gmail is held: the last visit found a check that wants the person, or the account disabled.
+    /// Visiting again would only show Google the same page from a script; the person clears it, then asks to try
+    /// again (`retry_held`).
+    pub fn gmail_held(&self) -> bool {
+        self.report.socials.get("gmail").is_some_and(|g| matches!(g.state.as_str(), "check" | "disabled"))
+    }
+
+    /// Whether its Gmail is used in sessions now.
+    pub fn uses_gmail(&self) -> bool {
+        self.has_gmail() && !self.gmail_held()
+    }
+
+    /// Lets a held Gmail be visited again from the next session.
+    pub fn retry_held(&mut self) {
+        if self.has_gmail() && self.gmail_held() {
+            if let Some(g) = self.report.socials.get_mut("gmail") {
+                g.state = "retry".into();
+            }
+            self.note("plan", "Gmail: trying again at the next session");
+        }
+    }
+
     /// Marks sessions that are too late to run as missed. Returns whether anything changed.
     pub fn mark_missed(&mut self, now: DateTime<Utc>) -> bool {
         let mut changed = false;
@@ -419,10 +451,12 @@ impl Warmup {
                 self.new_ip = (seen != "unknown").then(|| seen.to_string());
                 let why = match there {
                     None => format!(" Couldn't tell which country {seen} is in, so it's paused."),
+                    Some(_) if self.has_gmail() => " This profile warms up a Gmail account, so any new network pauses it: Google would see the account jump from one network to another (switching Wi-Fi does this). If this is now the profile's usual network,".into(),
                     Some(_) if !self.follow_ip => " It's paused because Keep going on a new IP is off.".into(),
                     Some(_) => " It's paused.".into(),
                 };
-                format!("The proxy's exit IP changed from {old} to {seen}.{why} Resume to carry on with the new IP, or fix the proxy first.")
+                let what = if self.has_gmail() { " resume to carry on with it; if not, go back to the usual network first." } else { " Resume to carry on with the new IP, or fix the proxy first." };
+                format!("The exit IP changed from {old} to {seen}.{why}{what}")
             }
         });
         for e in result["log"].as_array().into_iter().flatten() {
@@ -526,13 +560,14 @@ impl Warmup {
             "country": self.country,
             "persona": self.persona,
             "expected_ip": self.ip,
-            "follow_ip": self.follow_ip,
+            // With Gmail, any new network pauses it, whatever the setting.
+            "follow_ip": self.follow_ip && !self.has_gmail(),
             "homes": self.homes,
             "revisit": revisit,
             // Sites the user wants visited (logged out), from day 3, once the profile has some history.
             "targets": if s.day >= 3 { self.targets.clone() } else { Vec::new() },
             // Signed in to by the person, so visited from the first day: a new account is used from its first day.
-            "socials": self.socials,
+            "socials": self.socials.iter().filter(|s| *s != "gmail" || !self.gmail_held()).collect::<Vec<_>>(),
         })
     }
 
@@ -741,6 +776,33 @@ mod tests {
         assert_eq!(w.report.socials["reddit"].state, "signed_out", "a skipped visit doesn't hide that it was signed out");
         assert_eq!(w.report.socials["reddit"].visits, 0);
         assert!(!w.report.socials.contains_key("tiktok"), "a bot check says nothing about the account");
+    }
+
+    #[test]
+    fn gmail_pauses_on_any_new_network_and_is_held_after_a_check_until_asked_again() {
+        let times = ["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z", "2026-11-29T08:00:00Z", "2026-11-30T08:00:00Z"];
+        let mut w = Warmup::from_plan("p1", 4, false, vec![], &["gmail".into(), "youtube".into()], &plan(&times)).unwrap();
+        assert!(w.follow_ip && w.uses_gmail());
+        assert_eq!(w.plan_for(0)["follow_ip"], false, "with Gmail, a new IP in the same country pauses it too");
+        assert_eq!(w.plan_for(0)["socials"], json!(["gmail", "youtube"]));
+
+        w.pause_for_ip(0, &json!({"aborted": "ip_changed", "ip": "5.6.7.8", "country": "DE", "log": []}));
+        assert!(w.reason.as_deref().unwrap().contains("Gmail"), "{:?}", w.reason);
+        assert_eq!(w.new_ip.as_deref(), Some("5.6.7.8"), "Resume takes the new network on");
+        w.resume(Utc::now());
+
+        let session = |state: &str| json!({ "visited": ["https://news.example/a"], "stats": { "pages": 1, "sites": ["news.example"] },
+                                            "social": [{ "site": "gmail", "state": state, "seconds": 150 }] });
+        w.record(0, &session("ok"), Utc::now());
+        assert_eq!(w.report.socials["gmail"].visits, 1);
+        for held in ["check", "disabled"] {
+            w.record(1, &session(held), Utc::now());
+            assert!(w.gmail_held() && !w.uses_gmail(), "{held}");
+            assert_eq!(w.plan_for(2)["socials"], json!(["youtube"]), "a held Gmail isn't opened again: {held}");
+            w.retry_held();
+            assert_eq!(w.report.socials["gmail"].state, "retry");
+            assert_eq!(w.plan_for(2)["socials"], json!(["gmail", "youtube"]));
+        }
     }
 
     #[test]

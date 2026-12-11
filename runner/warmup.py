@@ -448,6 +448,10 @@ class Session:
         self.socials = [k for k in plan.get("socials") or [] if k in sociallib.SITES]
         self.social_cap = self.rng.randint(1, min(3, len(self.socials))) if self.socials else 0
         self.social_done: list[dict] = []
+        # A Gmail account the person signed in to in this profile (gmail.py): opened once in most sessions.
+        self.gmail = "gmail" in (plan.get("socials") or [])
+        self.gmail_done: dict | None = None
+        self.ip: str | None = None
         self.day = int(plan.get("day") or 1)
         self.asked: set[str] = set()   # what was searched for in this session: nothing twice
         self.blank: dict[str, int] = {}  # searches an engine answered with nothing this session could open
@@ -1229,6 +1233,45 @@ class Session:
         else:
             self.note("social", self.page.url, title=s["name"], detail=f"{got['seconds'] / 60:.0f} min: {sociallib.summary(got)}")
 
+    async def gmail_visit(self) -> None:
+        """A few minutes in the profile's Gmail inbox, as its owner checks their mail (gmail.py): a look down the list,
+        a mail or two read. Never when the network has changed since the session began: Google would see the account
+        jump from one network to another, so Gmail isn't opened and the session ends (the next one pauses on the new
+        IP). A sign-in page, a check that wants the person, or a disabled account is left at once, and reported."""
+        import gmail as gmaillib
+        from flow import FlowError
+
+        done = {"site": "gmail", "state": "skipped", "seconds": 0}
+        self.gmail_done = done
+        self.social_done.append(done)      # reported with the social accounts
+        lo, hi = gmaillib.minutes(self.day, bool(self.plan.get("upkeep")))
+        seconds = min(self.left() - 20, self.rng.uniform(lo, hi) * 60)
+        if seconds < 45:
+            return
+        ip = await self.exit_ip()
+        if ip and self.ip and ip != self.ip:
+            self.note("ip", detail=f"exit IP changed from {self.ip} to {ip} during the session: Gmail not opened, and the session ended")
+            self.deadline = time.monotonic()
+            return
+        world, flow = await self.kit()
+        try:
+            got = await gmaillib.visit(flow, world, seconds=seconds, day=self.day, upkeep=bool(self.plan.get("upkeep")))
+        except FlowError as e:
+            kind = "challenge" if e.kind == "challenge" else "error"
+            self.note(kind, self.page.url, title="Gmail", detail=f"{e.message}; left Gmail")
+            done["state"] = kind
+            return
+        done.update(state=got["state"], seconds=round(got["seconds"]))
+        if got["state"] == "signed_out":
+            self.note("social_out", self.page.url, title="Gmail", detail=f"{got['detail']}: sign in to it in this profile")
+        elif got["state"] == "check":
+            self.note("social_check", self.page.url, title="Gmail", detail=f"{got['detail']}. Confirm it in this profile yourself, then press Try Again")
+        elif got["state"] == "disabled":
+            self.note("gmail_disabled", self.page.url, title="Gmail",
+                      detail=f"{got['detail']}. Masq won't open it again. Appeal from this profile only, and don't sign in to it anywhere else")
+        else:
+            self.note("social", self.page.url, title="Gmail", detail=f"{got['seconds'] / 60:.0f} min: {gmaillib.summary(got)}")
+
     def can(self, act: str) -> bool:
         """Whether there is anything of this kind left to do in this session."""
         if act == "home":
@@ -1244,7 +1287,9 @@ class Session:
         if act == "revisit":
             return self.day >= 2 and bool(self.revisit)
         if act == "social":
-            return len(self.social_done) < self.social_cap and self.left() > 90
+            return len([d for d in self.social_done if d["site"] != "gmail"]) < self.social_cap and self.left() > 90
+        if act == "gmail":
+            return self.gmail and self.gmail_done is None and self.left() > 90
         return True
 
     async def run(self) -> dict:
@@ -1271,6 +1316,7 @@ class Session:
         moved = await self.new_ip(ip)
         if moved is not None:
             return moved
+        self.ip = ip
         try:
             local = datetime.now(ZoneInfo(self.plan["timezone"])) if ZoneInfo and self.plan.get("timezone") else datetime.now()
         except Exception:
@@ -1279,11 +1325,13 @@ class Session:
         name, mix = sitting(local, self.pack["weekend"], self.p)
         if self.socials:
             mix["social"] = 0.45 * (1.3 if local.hour >= 19 or local.weekday() in self.pack["weekend"] else 1.0)
+        if self.gmail:
+            mix["gmail"] = 0.8      # most sessions look at the mail; some end before they get to it
         self.note("start", detail=f"{'upkeep, ' if self.plan.get('upkeep') else ''}day {self.day}, {name}, about {self.plan.get('minutes')} min, "
                                   f"exit IP {ip or 'unknown'}, {self.country}, reads {' and '.join(self.langs)}")
         await self.settle_homes()
         acts = {"home": self.home, "search": self.search, "video": self.video, "wiki": self.wiki, "shop": self.shop, "revisit": self.again, "target": self.target,
-                "social": self.social}
+                "social": self.social, "gmail": self.gmail_visit}
         errors, first = 0, True
         try:
             while self.left() > 25 and errors < 4:

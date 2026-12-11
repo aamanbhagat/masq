@@ -35,12 +35,12 @@
 import type { AppModel } from "./app/AppModel";
 import type { Backend, CoreEvent } from "./backend";
 import { Catalog } from "./kit/catalog";
-import { isoString } from "./kit/format";
+import { isoString, proxyLabel } from "./kit/format";
 import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
-  sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
-  type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type MobilerunProxy,
+  countryFlag, sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
+  type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
@@ -516,6 +516,13 @@ export class MockBackend implements Backend {
   pool: MockPoolProxy[] = proxyPool();
   mobilerunProxies: MobilerunProxy[] = mobilerunProxies();
   phones: Phone[] = phones();
+  /** What each demo phone goes online through ("" = Mobilerun's own connection): Shop A a Connect proxy, the rest none. */
+  phoneNets = new Map<string, string>([["7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", mobilerunProxies()[0].name]]);
+  phoneWarmups: PhoneWarmup[] = [{
+    phone_id: "7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", started_at: ago(86400 * 2 + 3600), days: 14, upkeep: true, state: "active",
+    next_at: at(5 * 3600), forced: false, offset: 330, held: null, note: null, failures: 0, sessions: 2, mails: 3, seconds: 410, running: false,
+    visits: [{ at: ago(86400 + 7200), state: "ok", detail: "", mails: 1, seconds: 160 }, { at: ago(7200), state: "ok", detail: "", mails: 2, seconds: 250 }],
+  }];
   cloudSessions: CloudSession[] = cloudSessions();
   cloudLogins: CloudLogin[] = cloudLogins();
   cloudRuns: CloudRun[] = cloudRuns();
@@ -1020,9 +1027,11 @@ export class MockBackend implements Backend {
       }
       case "phone_stream_token":
         throw new Error("The live screen needs Mobilerun; this preview has none.");
-      case "phone_details":
-        return { brand: "samsung", model: "SM-S918B", android: "14", screen: "1080 × 2340", carrier: "T-Mobile", sim_country: "us",
-          proxy_connected: true, proxy_name: "gate.example.net:1080" } satisfies PhoneDetails;
+      case "phone_details": {
+        const net = this.phoneNets.get(a.id as string) ?? "";
+        return { brand: "samsung", model: "SM-S918B", android: "14", screen: "1080 × 2340", carrier: net ? "T-Mobile" : "", sim_country: net ? "us" : "",
+          proxy_connected: net !== "", proxy_name: net } satisfies PhoneDetails;
+      }
       case "mobilerun_proxies":
         if (this.settings.mobilerun_key === "") throw new Error("Add your Mobilerun API key in Settings → Licenses to use Mobilerun proxies.");
         return this.mobilerunProxies.map((m) => ({ ...m, pool_id: this.pool.find((x) => x.mobilerun_id === m.id)?.id ?? null }));
@@ -1046,6 +1055,68 @@ export class MockBackend implements Backend {
         }
         const taken = cloneJSON(kept);
         return sleep(900).then(() => taken);
+      }
+      case "phone_link": {
+        const name = this.phoneNets.get(a.id as string) ?? "";
+        const m = this.mobilerunProxies.find((x) => x.name === name);
+        const pool = m ? undefined : this.pool.find((x) => x.name === name || (proxyLabel(x.address)?.host ?? "") === name);
+        return { name, connected: name !== "", proxy: m ? { ...m, pool_id: this.pool.find((x) => x.mobilerun_id === m.id)?.id ?? null } : null,
+          pool_id: pool?.id ?? null, choices: name !== "" && !m && !pool ? cloneJSON(this.mobilerunProxies) : [] } satisfies PhoneLink;
+      }
+      case "phone_set_network": {
+        const p = this.phones.find((x) => x.id === a.id);
+        if (!p || p.state !== "ready") throw new Error("Start the phone first: Mobilerun changes a phone's network only while it runs.");
+        const kept = a.proxy_id ? this.pool.find((x) => x.id === a.proxy_id) : undefined;
+        const name = kept ? (kept.name || (proxyLabel(kept.address)?.host ?? "")) : `${countryFlag(a.country as string)} ${(a.country as string).toUpperCase()} · Residential · auto`;
+        if (!kept) this.mobilerunProxies.push({ ...this.mobilerunProxies[0], id: `mrauto-${++this.made}`, name, country: a.country as string });
+        this.phoneNets.set(p.id, name);
+        return sleep(900).then(() => null);
+      }
+      case "phone_warmups":
+        return cloneJSON(this.phoneWarmups);
+      case "phone_warmup_start": {
+        const w: PhoneWarmup = { phone_id: a.id as string, started_at: isoString(new Date()), days: 14, upkeep: a.upkeep !== false, state: "active",
+          next_at: at(3 * 60), forced: false, offset: null, held: null, note: null, failures: 0, visits: [], sessions: 0, mails: 0, seconds: 0, running: false };
+        this.phoneWarmups = [...this.phoneWarmups.filter((x) => x.phone_id !== a.id), w];
+        this.emit("phone-warmup-changed", { id: a.id });
+        return cloneJSON(w);
+      }
+      case "phone_warmup_op": {
+        const w = this.phoneWarmups.find((x) => x.phone_id === a.id);
+        if (!w) throw new Error("This phone has no Gmail warm-up");
+        switch (a.op) {
+          case "delete": this.phoneWarmups = this.phoneWarmups.filter((x) => x !== w); return null;
+          case "pause": w.state = "paused"; w.note = "Paused by you."; break;
+          case "resume": w.state = "active"; w.held = null; w.note = null; w.next_at = at(2 * 60); break;
+          case "stop": w.state = "stopped"; w.next_at = null; break;
+          case "upkeep_on": case "upkeep_off": w.upkeep = a.op === "upkeep_on"; break;
+          case "run_now": {
+            w.running = true;
+            setTimeout(() => {
+              w.running = false;
+              w.sessions += 1;
+              w.mails += 2;
+              w.visits.push({ at: isoString(new Date()), state: "ok", detail: "", mails: 2, seconds: 190 });
+              w.next_at = at(86400);
+              this.emit("phone-warmup-changed", { id: a.id });
+            }, 3000);
+            break;
+          }
+        }
+        this.emit("phone-warmup-changed", { id: a.id });
+        return cloneJSON(w);
+      }
+      case "phone_link_take": {
+        const m = this.mobilerunProxies.find((x) => x.id === a.proxy_id);
+        let kept = a.pool_id ? this.pool.find((x) => x.id === a.pool_id) : this.pool.find((x) => x.mobilerun_id === m?.id);
+        if (!kept && m) {
+          kept = { id: `x${++this.made + 100}`, address: `socks5://${m.username}:demo@${m.host}:${m.port}`, change_url: "", created_at: isoString(new Date()), check: null, name: m.name, mobilerun_id: m.id };
+          this.pool.push(kept);
+        }
+        if (!kept) throw new Error("Choose the proxy this phone goes online through");
+        kept.phone_id = a.id as string;
+        const taken = cloneJSON(kept);
+        return sleep(600).then(() => taken);
       }
       case "phone_countries":
         return [{ code: "de", name: "Germany" }, { code: "in", name: "India" }, { code: "gb", name: "United Kingdom" }, { code: "us", name: "United States" }];
@@ -1476,6 +1547,17 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       await app.phones.load();
       app.phones.open = "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19";
       return;
+    case "phone-own":
+    case "sheet-phonenetwork": {
+      // Contoso, on and going online through Mobilerun's own connection, with no warm-up yet.
+      const contoso = backend.phones.find((p) => p.id === "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19");
+      if (contoso) contoso.state = "ready";
+      app.show({ kind: "phones" });
+      await app.phones.load();
+      app.phones.open = "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19";
+      if (name === "sheet-phonenetwork") app.phones.networkFor = "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19";
+      return;
+    }
     case "phone-iphone":
       app.show({ kind: "phones" });
       await app.phones.load();

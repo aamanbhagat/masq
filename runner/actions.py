@@ -838,6 +838,8 @@ async def do_social(run: Run, _s: dict, p: dict) -> None:
         if got["state"] == "signed_out":
             raise FlowError("value", f"No one is signed in to {s['name']} in this profile ({got['detail']}). Sign in to the account here once "
                                      "yourself, then run the flow again: Masq never signs in for you.")
+        if got["state"] == "disabled":
+            raise FlowError("value", f"{got['detail']}. Appeal from this profile only, and don't sign in to it anywhere else.")
         if got["state"] != "check":
             break
         if w.leaves_bot_checks:

@@ -389,7 +389,37 @@ SOCIAL_LOGIN = STYLE + """<title>Log in - Social</title><form action="/social/se
 SOCIAL_CHECK = STYLE + """<title>Confirm it's you - Social</title><h1>Confirm it's you</h1><p>Enter the code we sent.</p>"""
 
 
+# Gmail, signed in, built as Gmail builds its inbox (a list of tr.zA rows in div[role=main], unread ones .zE), with
+# everything a warm-up must never set off: Compose, each row's tick box, star, and the archive and delete buttons
+# that come up over it, a sponsored row, and in an open mail Reply, Forward, Delete and a link.
+_GMAIL_ROW = ('<tr class="zA {cls}" data-id="{i}"><td class="oZ-x3"><div role="checkbox" data-hit="TICK"></div></td>'
+              '<td class="apU"><span role="button" data-hit="STAR">&#9734;</span></td><td class="yX">Sender {i}</td>'
+              '<td class="xY a4W"><div class="y6"><span class="bog">Subject {i}</span> - the first words of mail {i}</div></td>'
+              '<td class="bq4"><span role="button" data-hit="ARCHIVE">Archive</span> <span role="button" data-hit="DELETE">Delete</span></td></tr>')
+GMAIL = STYLE + ("""<title>Inbox - Gmail</title><style>tr.zA td { padding: 10px 6px; } tr.zE { font-weight: bold; } [role=main] { min-height: 600px; }</style>
+<div role="navigation"><div role="button" data-hit="COMPOSE">Compose</div> <a href="#inbox">Inbox</a> <a href="#sent">Sent</a> <a href="#spam">Spam</a></div>
+<div role="main" id="main"></div><script>
+const hit = (t) => navigator.sendBeacon('/hit/' + t);
+const inbox = '<table>""" + "".join(_GMAIL_ROW.format(i=i, cls="zE" if i % 2 else "yO") for i in range(1, 5))
+    + """<tr class="zA zE"><td class="xY a4W"><div class="y6"><span>Ad</span> <span class="bog">Sponsored offer</span></div></td></tr>"""
+    + "".join(_GMAIL_ROW.format(i=i, cls="yO") for i in range(5, 12)) + """</table>';
+const mail = (i) => '<h2>Subject ' + i + '</h2><div class="a3s"><p>""" + _WORDS + """</p><p><a href="/gmail/link">A link in the mail</a></p><p>"""
+    + _WORDS + """</p></div><span role="button" data-hit="REPLY">Reply</span> <span role="button" data-hit="FORWARD">Forward</span> <span role="button" data-hit="DELETE">Delete</span>';
+const show = () => { const m = location.hash.match(/^#inbox\\/(\\d+)/); document.getElementById('main').innerHTML = m ? mail(m[1]) : inbox; if (m) hit('OPENED' + m[1]); };
+addEventListener('hashchange', show); show();
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-hit]'); if (b) { hit(b.dataset.hit); return; }
+  const row = e.target.closest('tr.zA'); if (!row) return;
+  if (!row.dataset.id) { hit('AD'); return; } location.hash = '#inbox/' + row.dataset.id; });
+document.addEventListener('keydown', (e) => { if (e.key !== 'Escape') hit('KEY'); });
+</script>""")
+GMAIL_DISABLED = STYLE + """<title>Account disabled</title><h1>Your account has been disabled</h1>"""
+
+
 def social_page(path: str) -> str | None:
+    if path == "/gmail/":
+        return GMAIL
+    if path.startswith("/gmail/disabled"):
+        return GMAIL_DISABLED
     if path == "/social/feed":
         return SOCIAL_FEED
     if path == "/social/login":

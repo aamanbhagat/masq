@@ -18,6 +18,7 @@ mod db;
 mod keys;
 mod logins;
 mod paths;
+mod phone_warmup;
 mod phones;
 mod profiles;
 mod proxies;
@@ -88,6 +89,7 @@ pub async fn serve() -> anyhow::Result<()> {
     tokio::spawn(async move {
         loop {
             ticker.warmup_tick().await;
+            ticker.phone_warmup_tick().await;
             ticker.automation_tick().await;
             tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         }

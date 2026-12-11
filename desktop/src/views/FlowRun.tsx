@@ -382,7 +382,7 @@ export function RecordSheet() {
         </Row>
       </Panel>
       <div className="fr-callout" style={{ color: Paint.text2 }}>
-        Passwords you type are kept as secret variables, never shown in the steps. Scrolling isn't recorded: when the flow runs it scrolls to each element by itself. Hovering to open a menu isn't recorded either; add a Hover step where a menu needs one.
+        Passwords you type are kept as secret variables, never shown in the steps. Scrolling you do becomes a Scroll step. Pointing at something to open a menu, then clicking in that menu, adds a Hover step before the click.
       </div>
       {error !== undefined && <InlineNotice tone="error" text={error} />}
     </SheetLayout>

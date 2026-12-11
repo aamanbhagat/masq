@@ -1222,6 +1222,9 @@ def main() -> int:
             elif cmd == "profile_check":
                 import check
                 data = asyncio.run(check.run(cfg))
+            elif cmd == "phone_gmail":
+                import phone_gmail
+                data = asyncio.run(phone_gmail.session(cfg))
             elif cmd == "warmup_plan":
                 data = oneshot_warmup_plan(cfg)
             elif cmd == "warmup_upkeep":

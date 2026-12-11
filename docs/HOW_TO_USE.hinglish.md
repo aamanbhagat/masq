@@ -22,11 +22,14 @@ wahi dikhte hain.
 | Mazboot, reusable, scheduled automations banani hain | Part 8 aur 9, Lesson 5 se 8 (Level 3) |
 | Lagbhag har action ek hi complex automation mein saath kaam karte dekhna hai | Lesson 9 (Level 4) |
 | Ek action aur uski har setting dekhni hai | Part 10, action reference |
+| Cloud phones, cloud browsers ya AI agent runs use karne hain | 2.7 aur Part 14 |
+| Apna Android phone mobile proxy ki tarah use karna hai (ADB) | [ANDROID_ADB.hinglish.md](ANDROID_ADB.hinglish.md) |
+| Gmail accounts healthy rakhne hain | [GMAIL_ACCOUNTS.hinglish.md](GMAIL_ACCOUNTS.hinglish.md) |
 
 ## Contents
 
 - [Part 1. Shuruaat (Level 0)](#part-1-shuruaat-level-0)
-- [Part 2. Profiles](#part-2-profiles)
+- [Part 2. Profiles](#part-2-profiles) (2.4.1 [Mobilerun se proxies](#241-aapke-mobilerun-account-se-proxies), 2.7.1 [Phone ki IP par profile](#271-phone-ki-ip-par-browser-profile), 2.7.2 [Phone par Gmail warm-up](#272-phone-par-gmail-warm-up))
 - [Part 3. Profile settings, har tab](#part-3-profile-settings-har-tab)
 - [Part 4. Warm-up](#part-4-warm-up)
 - [Part 5. Synchronizer (ek browser ko doosron mein mirror karna)](#part-5-synchronizer)
@@ -34,10 +37,13 @@ wahi dikhte hain.
 - [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation)
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, beginner se advanced tak](#part-9-lessons-beginner-se-advanced-tak)
-- [Part 10. Action reference: saare 99 actions aur har setting](#part-10-action-reference)
+- [Part 10. Action reference: saare 100 actions aur har setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions aur built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
+- [Part 14. Cloud Browsers: hosted browsers, take control, agent runs](#part-14-cloud-browsers)
+
+**Aur guides:** [Gmail accounts: inhe healthy rakhna](GMAIL_ACCOUNTS.hinglish.md) · [Android aur ADB, A se Z (apna phone mobile proxy ki tarah)](ANDROID_ADB.hinglish.md)
 
 ---
 
@@ -93,7 +99,8 @@ verify karta hai, aur pichhla build bhi rakhta hai.
 11. **Settings.** Licenses, browsers aur automation API (Part 6).
 12. **Appearance.** Click karke light, dark, ya system ke hisaab se badlo.
 
-**Network** (Proxies) ke neeche sidebar mein **Mobile → Phones** hai: Android cloud phones (2.7).
+**Network** (Proxies) ke neeche sidebar mein **Cloud** hai: **Cloud Browsers** (hosted browsers, Part 14) aur
+**Phones** (Android cloud phones, 2.7).
 
 Column title (**Name**, **Last launched**, **Last run**) par click karo to us hisaab se sort hota hai; dobara click = ulta.
 **Last run** batata hai profile mein aakhri baar flow ya warm-up kab shuru hua, neeche uska naam. Iss par (ya **Last
@@ -105,6 +112,12 @@ sajaata hai jis par Masq hai: **Grid**, **Side by Side** ya **Cascade**. Sync me
 uske profile ki screen se bada nahi banta. Yeh windows jahan hain wahin rehte hain: AliasMode Firefox (bahar se hil
 nahi sakta), aur jo profile flow, recording ya warm-up mein busy hai (hilaane se uska agla click galat jagah ja sakta
 hai). Linux par Wayland ho to system shayad kisi app ko windows rakhne na de.
+
+**Keyboard se menus aur lists.** Kisi bhi khule menu ya drop-down list mein (country, time zone, group), naam ke
+pehle letters type karo to wahin pahunch jaate ho. Naam type karte waqt space bhi naam ka hissa ginta hai. Ek pal ruko
+to agla letter nayi search shuru karta hai; wahi letter dobara type karo to us letter se shuru hone wale agle naam par
+jaate ho. Naam ke aage ke flags aur symbols skip hote hain. **Return** ya **Space** chunta hai, arrow keys hilate hain,
+**Home** aur **End** pehle aur aakhri item par le jaate hain, aur **Esc** menu band karta hai.
 
 ---
 
@@ -124,14 +137,22 @@ dabao.
 2. **Create Several…**: ek saath kai profiles (neeche).
 3. **New Group…**: naam aur colour wala ek folder.
 
+Isi menu mein **Back Up Everything…** aur **Restore from Backup…** bhi hain (2.6, 6.4).
+
 ![Kai profiles ek saath banana](images/06-create-several.png)
 
 1. **Name.** Har naam ki shuruaat: *Profile* se *Profile 1*, *Profile 2* waghera bante hain.
 2. **How many.** Kitne profiles banane hain.
 3. **Group.** Kahan jayenge.
-4. **Proxies (optional).** Ek line mein ek proxy. List paste karoge to **How many** lines ki ginti ke barabar ho
-   jaata hai: pehle profile ko pehla proxy, doosre ko doosra, aise hi.
-5. **Create N Profiles.** Har naye profile ko apna random fingerprint seed milta hai, isliye koi do ek jaise
+4. **Proxies (optional).** **One per profile** chuno aur ek line mein ek proxy paste karo: **How many** lines ki
+   ginti ke barabar ho jaata hai, pehle profile ko pehla proxy, doosre ko doosra, aise hi. Ya **Same for all** chuno
+   aur ek **Proxy for every profile** likho (har profile yahi ek proxy use karta hai).
+5. **Browser.** Sab ke liye ek engine (**Every profile runs on this browser**), ya **Mix of browsers**: har browser
+   ko kitne profiles milenge woh set karo; ginti jud kar **How many** banti hai, aur profiles usi order mein number
+   hote hain (jaise *Profile 1–6 CloakBrowser par, 7–10 Clearcote par*).
+   Ek profile khula ya ticked ho to **Copy settings from "…"** naye profiles ko uska hardware, behavior,
+   compatibility, extensions aur start pages deta hai (seeds hamesha naye hote hain).
+6. **Create N Profiles.** Har naye profile ko apna random fingerprint seed milta hai, isliye koi do ek jaise
    nahi dikhte.
 
 ### 2.2 Ek profile ka menu
@@ -208,6 +229,49 @@ Proxies ek jagah rakho, har profile mein alag paste karne ki jagah: sidebar mein
 Har launch se pehle Masq dekhta hai ki profile ka proxy jawab deta hai. Na de to browser nahi khulta, taaki galti
 se bhi profile aapki apni IP se browse na kare.
 
+### 2.4.1 Aapke Mobilerun account se proxies
+
+Agar **Settings → Licenses** (6.1) mein aapki [Mobilerun](https://cloud.mobilerun.ai) key hai, to uske residential
+proxies sirf phones ke liye nahi, profiles ke liye bhi chalte hain. Masq unhe unke login ke saath SOCKS5 proxies ki
+tarah pool mein daalta hai.
+
+**Jo aapke paas hain unhe add karo**
+
+1. **Proxies** page par **Add from Mobilerun** dabao. Sheet aapke Mobilerun account ke proxies dikhati hai: country,
+   kind (**Residential**, **Dedicated home IP** ya **Mobile**), login aur address, aur status (**Active**, **Ends
+   soon**, **Being set up**, **Waiting for payment**, **Ended**, **Failed**, ya **In the pool**).
+2. Jo use ho sakte hain aur abhi pool mein nahi hain, woh ticked hote hain. Row par click karke tick lagao ya hatao.
+3. **Add Proxy** dabao (ya **Add 3 Proxies**, waghera). Har ek pool mein jaata hai aur turant check hota hai. Pool
+   mein uski row par *Mobilerun* aur woh naam dikhta hai jo Mobilerun ne use diya.
+
+**Naya banao**
+
+1. Usi sheet mein **New Proxy…** dabao.
+2. **Country** aur **Kind** chuno:
+   - **Residential**: ek home IP, jiska bill aapke Mobilerun plan se traffic ke hisaab se lagta hai (sheet price
+     dikhati hai). **Make Proxy** dabao. Mobilerun ek-do minute mein use set up karta hai, aur Masq use pool mein
+     daal deta hai.
+   - **Dedicated home IP**: ek fixed home IP jo sirf aap use karte ho, har 4 hafte ka payment. **Buy Proxy** dabao:
+     aapke web browser mein Mobilerun ka payment page khulta hai. Payment wahin poora karo. Button par **Waiting for
+     Payment…** likha aata hai, aur jaise hi Mobilerun use ready kar deta hai, Masq proxy add kar deta hai.
+3. Intezaar ke dauran sheet band kar sakte ho. Ready hone par proxy phir bhi pool mein jaata hai (dedicated wala tab,
+   jab 30 minute ke andar payment ho jaye). Usse baad payment kiya? **Add from Mobilerun** use karo.
+4. Agar Mobilerun time par kaam poora na kare, to sheet yahi batati hai aur button **Add It Now** ban jaata hai. Dobara
+   try karne ke liye use dabao: woh wahi proxy leta hai, doosra nahi banata (na uska charge lagta hai).
+
+**Sirf ek profile ke liye banao.** Profile ke **Network** tab par proxy address ke neeche **New Mobilerun Proxy…**
+dabao. Yeh wahi sheet hai. Naya proxy pool mein jaata hai aur is profile ke **Proxy address** mein bhi. Rakhne ke liye
+**Save Changes** dabao. (Proxy ready hone se pehle sheet band kar di to woh sirf pool mein jaata hai, aur profile
+jaisa tha waisa rehta hai.)
+
+Kaam ki baatein:
+
+- Mobilerun proxies sirf SOCKS5 par jawab dete hain. Address ko `http://` mein mat badlo.
+- Pool se proxy hatane (**Remove from Pool**) se woh Mobilerun par cancel nahi hota. Use cloud.mobilerun.ai par
+  **Proxies** mein cancel karo.
+- *"Mobilerun has no free proxies of that kind in that country right now"*: doosri country try karo, ya thodi der
+  baad dobara.
+
 ### 2.5 Profile check karna
 
 Profile ke menu mein, ya uske Network tab par (pehle save karo), **Check Profile…** profile ki ek chhupi, throwaway
@@ -250,6 +314,23 @@ Proxy na ho to check yahi batata hai aur baaki aapke apne connection se jaanchta
 4. Restore ke baad Masq batata hai kya saath nahi aaya: jo extensions is computer par nahi hain (Extensions tab se
    dobara add karo), aur chalta hua warm-up (pause ho jaata hai: wahan proxy chalne par resume karo).
 
+**Poora Masq naye computer par le jaana**
+
+1. Har profile band karo.
+2. **Back Up Everything…** chuno (**New Profile** ke bagal wale arrow mein, ya **Settings → Backup**).
+3. Password chuno, do baar type karo, phir **Choose Where to Save…**. Download kiye browsers file mein nahi hote (naye
+   computer par Masq unhe dobara download karta hai). Aapke apne folders ke unpacked extensions bhi nahi hote.
+4. Naye computer par Masq install karo aur wahan kuch bhi banane se *pehle* **Restore from Backup…** chuno. Poore Masq
+   ka backup sirf aise Masq mein jaata hai jisme abhi koi profiles, groups, flows, schedules ya proxies na hon.
+5. Sab kuch waisa hi wapas aata hai. Naye computer par pehle se type ki hui keys rehti hain, aur backup ki keys unke
+   saath jud jaati hain.
+6. Schedules off hokar aur warm-ups paused aate hain, taaki same accounts do computers se ek saath na chalein. Jab
+   wahan proxies chalne lagein aur purana computer unhe na chalaye, tab dobara on karo.
+
+Har profile ka browser naye computer par pehli baar khulne par download hota hai, aur tabhi uski cookies wapas jaati
+hain. Agar backup kahe *Sign-ins of some profiles stay on this computer*, to un profiles ko ek baar kholo, phir
+dobara backup lo.
+
 macOS aur Windows par Chromium-based browsers cookies ko usi computer se lock karte hain jahan woh save hui. Same
 computer par restore karo to sign-in pehle jaisa; doosre computer par sirf woh cookies sign-in le jaati hain jo
 **Portable cookies** (Compatibility tab) on hote hue save hui. Backup batata hai kin profiles mein ye off hai. Jin
@@ -257,7 +338,7 @@ sites ko le jaana hai unme sign in karne se *pehle* ise on karo.
 
 ### 2.7 Phones: Android cloud phones
 
-Sidebar mein **Phones** (*Mobile* ke neeche) cloud mein Android phones aur iPhones banata aur chalata hai, aapke apne
+Sidebar mein **Phones** (*Cloud* ke neeche) cloud mein Android phones aur iPhones banata aur chalata hai, aapke apne
 [Mobilerun](https://cloud.mobilerun.ai) account par. Har phone ek asli Android system hai, apne phone model, carrier
 aur SIM country ke saath; uski screen Masq mein dikhti hai aur aap use mouse aur keyboard se chalate ho jaise haath
 wala phone. Phones Mobilerun ke paas rehte hain, isliye jis computer par bhi aapki key hai wahan same phones dikhte
@@ -302,9 +383,103 @@ dikhta hai (jaise *After 30 min unused · 22 min left*), aur is tarah stop hue p
 unused*. Aapke Mobilerun plan ke bache minutes Mobilerun apps ko nahi deta: upar **Minutes Left** aapka Mobilerun
 account kholta hai, jahan **Usage** mein woh dikhte hain.
 
+### 2.7.1 Phone ki IP par browser profile
+
+Phone ke page par ek **Network** block hai. Uski **Proxy** line batati hai ki phone internet par kaise jaata hai: uske
+proxy ka naam, ya *Mobilerun's own connection* (bina country ya proxy ke bana phone). Yahan se ek browser profile
+bilkul usi proxy se online ja sakta hai, taaki sites ko aapke computer par phone ki IP dikhe. Yeh kyun chahiye, phone
+par bane Gmail accounts ke liye, woh [GMAIL_ACCOUNTS.hinglish.md](GMAIL_ACCOUNTS.hinglish.md) mein hai.
+
+**New Profile on This IP**
+
+1. Phone ka page kholo aur phone ko **Start** karo. Mobilerun sirf chalte phone ka proxy batata hai, isliye band phone
+   ka page button ki jagah use start karne ko kehta hai.
+2. **Network** ke neeche **New Profile on This IP** dabao.
+3. Masq phone ka proxy pool (2.4) mein daalta hai, phir *(phone ka naam) · PC* naam ka profile banata hai jo use use
+   karta hai, **Match the exit IP** on ke saath, aur use khol deta hai. Chaho to naam badal lo.
+
+Agar Masq na bata sake ki phone aapke kaunse Mobilerun proxy ko use karta hai, to button par **New Profile on This
+IP…** likha hota hai aur woh aapke proxies ki list kholta hai. Woh chuno jiska naam phone ki **Proxy** line se match
+kare. Masq is phone ke liye aapki choice yaad rakhta hai.
+
+Phone aur profile ek hi IP share karte hain: agar Mobilerun proxy ko nayi IP par le jaaye, to dono saath mein badalte
+hain. Profile ka traffic aapke Mobilerun proxy data mein ginta hai. Kaam ho jaaye to phone Stop karo, delete mat karo:
+phone delete karne se woh proxy khatam ho sakta hai jo Mobilerun ne uske liye banaya tha.
+
+Jab button nahi hota, block wajah batata hai:
+
+- *Masq couldn't read which proxy this phone uses*: **Try Again** dabao (aur baar baar fail ho to Settings mein
+  Mobilerun key check karo).
+- *Masq couldn't find the Mobilerun proxy this phone uses*: phone ka proxy aapke account ke use hone wale proxies
+  mein se nahi hai.
+- *This phone uses Mobilerun's own data-centre connection*: pehle use proxy par daalo (neeche).
+
+**Put This Phone on a Proxy**
+
+Sirf us phone ke liye jo Mobilerun ke apne connection par hai. Yeh phone ko ek home-internet IP deta hai jo profile
+share kar sake.
+
+1. Phone **Start** karo (Mobilerun phone ka network sirf chalte waqt badalta hai).
+2. **Network** ke neeche **Put This Phone on a Proxy…** dabao.
+3. Ek chuno:
+   - **Proxy**: pool se login wala SOCKS5 proxy, jo koi doosra phone use na kar raha ho. Yeh behtar choice hai: har
+     phone ka apna ek proxy. **Proxies → Add from Mobilerun** ek bana deta hai (2.4.1).
+   - **Or a country**: Mobilerun wahan ek home-internet IP chunta hai aur phone jitna data use kare uska bill leta
+     hai. Woh same country ke phones ko same proxy de sakta hai, isliye baad mein check karo ki har phone ki **Proxy**
+     line par alag naam ho.
+4. **Put on Proxy** dabao. Phone ka time zone aur language nayi IP ke hisaab se ho jaate hain, aur **New Profile on
+   This IP** dikhne lagta hai.
+
+Phone par jo accounts hain unhe uski IP badalti dikhti hai. Yeh ek hi baar karo, account ki apni country mein, aur
+dobara mat badlo.
+
+### 2.7.2 Phone par Gmail warm-up
+
+Android phones ke page par ek **Gmail warm-up** block hota hai. Din mein ek baar, phone ki apni ghadi par 9:00 se
+21:30 ke beech kisi time, Masq phone start karta hai, Gmail app kholta hai, inbox neeche tak dekhta hai, ek-do mail
+padhta hai (pehle unread), aur phone phir se stop kar deta hai. Yeh un hafton ke liye hai jab naya account usi phone
+par rehta hai jahan bana tha. Yeh kya karta hai aur kyun, woh [GMAIL_ACCOUNTS.hinglish.md](GMAIL_ACCOUNTS.hinglish.md)
+mein hai.
+
+**Shuru karna**
+
+1. Phone par Gmail app mein khud sign in karo. Masq kabhi sign in nahi karta.
+2. Phone ke page par, **Gmail warm-up** ke neeche, **Keep it up every few days after 14 days** ticked rehne do agar
+   chahte ho ki 14 din ke baad bhi chalta rahe.
+3. **Start Gmail Warm-up** dabao. Pehla session kuch minute baad hota hai, ya phone ki agli subah.
+
+Masq phone ka time zone uske pehle session mein seekhta hai; tab tak is computer ki ghadi se chalta hai.
+
+**Dekhte raho**
+
+- **Status**: *Day 3 of 14*, *Upkeep*, *Paused*, *In a session now*, ya *Held* wajah ke saath.
+- **Next session**, **So far** (sessions aur padhe gaye mails) aur **Last session**.
+- **Run Now** session turant chalata hai. Band phone start hota hai aur baad mein phir stop hota hai; jo phone pehle
+  se on hai woh on hi rehta hai.
+- **Pause** sessions rok deta hai jab tak aap **Resume** na dabao.
+- **…** mein **Turn Off Upkeep After 14 Days** (ya **Keep It Up After 14 Days**) aur **Stop Warm-up** hain.
+
+14 din ke baad, upkeep on ho to har 2 se 4 din mein ek session hota hai. Upkeep off ho to warm-up wahin khatam (*Done:
+14 days*).
+
+**Jab yeh rukta hai, hold hota hai ya pause hota hai**
+
+- Session ke time **phone on hai**: Masq use nahi chhedta (shayad aap use kar rahe ho) aur 30 minute baad phir
+  poochta hai. **Run Now** intezaar nahi karta.
+- **2 phones pehle se session mein hain**, ya is phone par flow chal raha hai: session 20 minute rukta hai.
+- **Held** (*Gmail is signed out*, *Google wants a check*, *the account is disabled*, *no Gmail app*): jab tak aap kuch
+  na karo, aur sessions nahi. Phone jo maange woh uski live screen mein khud karo, phir **Try Again** dabao.
+- **Session nahi chal paaya** (minutes khatam, Mobilerun busy): ek-do ghante baad dobara try hota hai. Lagataar 3 ke
+  baad warm-up pause ho jaata hai, aur block aakhri wajah dikhata hai.
+- Session ke time **Masq band tha**: session agle sahi time par chala jaata hai, raat mein nahi chalta.
+
+Har session kuch Mobilerun minutes aur thoda proxy data use karta hai. Sessions chalne ke liye Masq khula hona
+chahiye. Phone delete karne se uska warm-up bhi delete hota hai. iPhones ka Gmail warm-up nahi hai: Mobilerun sessions
+ke beech iPhone ko stop nahi kar sakta.
+
 Masq key is computer par rakhta hai aur Mobilerun se khud baat karta hai; phone screen ko sirf ek connection ke
-liye thodi der ka pass milta hai. Flows phones par chal sakte hain (Part 7.15); warm-up aur sync abhi inhe nahi
-chalate.
+liye thodi der ka pass milta hai. Flows phones par chal sakte hain (Part 7.15), aur Android phones ka apna Gmail
+warm-up hai (2.7.2). Sync abhi inhe nahi chalata.
 
 ---
 
@@ -352,6 +527,9 @@ poochhta hai. Khula profile saved changes agli launch par use karta hai.
 Is tab par ye bhi hai: **Change IP** jab profile ka proxy change-IP link wala pool proxy ho (2.4), aur **Check**
 panel mein **Check Profile…** (2.5).
 
+**New Mobilerun Proxy…** (proxy address ke neeche) aapke Mobilerun account se aapki chuni country mein naya proxy
+maangta hai aur use yahan daal deta hai (2.4.1). Rakhne ke liye **Save Changes** dabao.
+
 ### 3.3 Hardware
 
 ![Hardware tab](images/09-profile-hardware.png)
@@ -392,10 +570,17 @@ panel mein **Check Profile…** (2.5).
 1. **Chrome Web Store.** Store se extension ka address (ya uska 32-letter ID) paste karo aur **Add** dabao. Masq
    use ek baar apni library me download karta hai aur is profile ke liye on kar deta hai.
 2. **Library.** Store se add kiye saare extensions, har profile ke liye. Switch on = is profile me load, off =
-   band. Jo link pehle se library me hai, use dobara download nahi kiya jata. Extension ke paas **⋯** menu me
-   **Update** (store ka naya version usi folder me, to har profile me wo aur uski settings bani rehti hain) aur
-   **Remove from Library…** (delete, aur har profile se nikal deta hai). Update ya remove se pehle wo profiles
-   band karo jinke browser ye extension use kar rahe hain.
+   band. Jo link pehle se library me hai, use dobara download nahi kiya jata.
+   Extension ke paas **⋯** menu me **Update** (store ka naya version usi folder me, to har profile me wo aur uski
+   settings bani rehti hain) aur **Remove from Library…** (delete, aur har profile se nikal deta hai). Update ya
+   remove se pehle wo profiles band karo jinke browser ye extension use kar rahe hain.
+
+   **Updates.** Masq start hone par aur har chhe ghante store mein naye versions dekhta hai. Sirf dekhta hai: khud
+   kabhi update nahi karta, kyunki naya version nayi permissions maang sakta hai. Jis extension ka naya version hai
+   uske version ke paas *1.2.3 available* dikhta hai, aur uske **⋯** menu mein **Update to 1.2.3** likha hota hai.
+   List ke neeche **Check for Updates** abhi dobara dekhta hai, aur **Update All** (ya ek ho to **Update**) har us
+   extension ko ek ke baad ek update karta hai jiska naya version hai. Jo khula browser use kar raha ho woh skip hota
+   hai aur uska naam bataya jaata hai; baaki phir bhi update hote hain.
 3. **Unpacked folders.** Apne unpacked Chrome extension folders, har launch par load. Path likho aur
    **Add Path**, ya
 4. **Choose Folder…**.
@@ -466,6 +651,13 @@ kisi doosre desh ki list se kuch nahi leta.
    jis par aap profile use karoge. Address likho aur **Add Site**.
 4. **Start Warm-ups.** Har profile ko apna insaan aur apna schedule milta hai.
 
+**Upkeep** aur **Sites to visit** ke beech sheet mein **Social accounts** (optional) bhi hai: Gmail, Facebook,
+Instagram, X, TikTok, YouTube, LinkedIn, Reddit, Pinterest aur Threads. Account on karne ke liye us par click karo.
+Sirf woh accounts on karo jinme aap us profile mein pehle se sign in kar chuke ho (4.4). *Sites to visit* se alag,
+yeh pehle din se use hote hain.
+
+Yahi options profile ke **Warm-up** tab par bhi hain, us ek profile ke liye shuru karne ko **Start Warm-up** ke saath.
+
 ### 4.1 Profile kaun ban jaata hai
 
 Masq proxy ke exit IP ka desh dekhta hai aur profile ko wahan rehne wala ek insaan deta hai. Ye insaan profile ke
@@ -503,11 +695,20 @@ Wikipedia list use karta hai, browser ki bhasha mein.
 - **Kisi shop mein ghoomta hai:** front page aur uske kuch pages. Basket kabhi nahi.
 - **Wikipedia padhta hai:** jo us din desh padh raha hai.
 - Din 3 se **aapki sites** par jaata hai, logged out.
+- **Aapke social accounts use karta hai**, agar aapne koi on kiya ho (4.4).
 
 Subah zyada tar regular sites; shaam ko ya chhutti ke din zyada video aur zyada shops.
 
+**Pop-ups.** Jab koi pop-up page ko dhak de (newsletter sign-up, koi offer, "before you go" box), warm-up use waise
+band karta hai jaise insaan karta hai: ek pal use dekhta hai, phir uska close button dabata hai, warna Escape dabata
+hai. Ek page par zyada se zyada kuch hi baar try karta hai. Cookie banners, bot checks aur ads ko is tarah kabhi
+nahi chhoota. Flows mein **Browse like a person** aur **Warm up a social account** bhi pop-ups isi tarah band karte
+hain.
+
 **Ye kabhi nahi karta:** CAPTCHA ya bot check solve karna (woh site chhod deta hai), ads ya sponsored results
 click karna, log in, sign up, form bharna, kharidna, post ya download karna, ya adult aur gambling pages kholna.
+Jo social accounts aap on karte ho woh sirf waise hi use hote hain jaise aapne unhe signed in chhoda, aur sirf
+dekhne ke liye (4.4).
 
 ### 4.3 Dekhte raho
 
@@ -541,8 +742,17 @@ Profile ke Warm-up tab par:
 8. **Schedule.** Pichhle kuch sessions aur agle: din, profile ke zone mein time, length, aur Done, Planned ya
    Skipped (wajah ke saath). **Show all** se saare sessions dikhte hain.
 
+Is tab par do aur rows:
+
+- **Keeps going on a new IP** (ya **Pauses on a new IP**), **Upkeep** ke neeche, **Turn Off** / **Turn On** ke saath.
+  Yeh kya karta hai woh 4.5 mein hai.
+- **Social accounts**, *What it has built* ke neeche: warm-up jo bhi account use karta hai uska haal (4.4).
+
 Schedule ke neeche **Activity** mein dikhta hai ki kya kiya, sabse naya pehle: searches, visits, kholi gayi
-links, videos, aur har bot check jise chhod kar chala gaya.
+links, videos, band kiye pop-ups, use kiye social accounts, IP badlav, aur har bot check jise chhod kar chala gaya.
+Har din uski date ke heading se shuru hota hai; rows mein sirf time dikhta hai (din bhi dekhna ho to time par mouse le
+jao). Problems orange mein dikhti hain: *Refused by site*, *Skipped a bot check*, *IP changed*, *Signed out*,
+*Identity check*, *Account disabled*, *Problem*.
 
 Kaam ki baatein:
 
@@ -552,13 +762,86 @@ Kaam ki baatein:
 - **Agar problem IP mein hai to Masq bata deta hai.** Jab sites proxy ke IP ko baar baar mana karein ya uske aage
   bot check lagayein, ya koi search engine use na maane, to *What it has built* mein warning aati hai. Warm-up
   kharab IP ko theek nahi kar sakta: doosra proxy try karo.
-- Proxy ka exit IP badal jaye to warm-up pause hokar bata deta hai. Lagataar teen sessions na chal payein (jaise
-  proxy expire ho gaya) to bhi wajah ke saath pause ho jaata hai.
+- Proxy ka exit IP usi country ki kisi doosri IP par badle to warm-up uske saath chalta rehta hai (rotating aur
+  mobile proxies aisa karte hain). Doosri country mein, ya aisi IP par jiski country pata na chale, jaane par woh
+  pause hota hai aur wajah batata hai (4.5). Jo profile Gmail account warm up karta hai woh kisi bhi nayi IP par
+  pause hota hai. Lagataar teen sessions na chal payein (jaise proxy expire ho gaya) to bhi wajah ke saath pause ho
+  jaata hai.
 - Build khatam ho jaye aur profile warmed na ho to dikhta hai ki kya kam hai. Wahin se aage chalane ke liye
   **Upkeep** on karo.
 - Warm-up SOCKS4 proxy ke saath nahi chalta; SOCKS5 ya HTTP use karo.
 
 Sidebar ki **Warming up** list mein plan wale saare profiles dikhte hain.
+
+### 4.4 Social accounts aur Gmail
+
+Warm-up profile ke apne social accounts bhi use kar sakta hai, taaki naya account roz thoda use ho, jaise naya member
+use karta hai. Yeh sirf dekhta hai. Aapke liye kabhi sign in nahi karta.
+
+**Set up karna**
+
+1. Profile launch karo aur har account mein khud sign in karo. Profile band karo.
+2. **Social accounts** mein woh accounts on karke warm-up shuru karo.
+
+   Warm-up pehle se chal raha hai? Profile ke **Warm-up** tab par, **Social accounts** ke neeche, **Add Social
+   Accounts** (ya **Change**) dabao, accounts on ya off karo, aur **Save** dabao. Badlav agle session se ginta hai.
+
+**Ek visit kya karti hai:** har session ek se teen accounts par kuch minute bitaata hai, din badhne ke saath zyada. Site
+ka home feed kholta hai, scroll karke padhta hai, jo videos chalte hain woh dekhta hai, kabhi kabhi koi post kholkar
+wapas aata hai, aur kabhi site ki apni search se search karta hai.
+
+**Ek visit kabhi nahi karti:** like, react, follow, subscribe, join, comment, reply, share, repost, save, vote, post,
+ya message ya friend ya connection request bhejna. Messages, settings, stories ya ads kabhi nahi kholta, aur kabhi
+type nahi karta. Sign-in page ya identity check ("confirm it's you") par visit khatam hoti hai, aur tab yahi batata
+hai. Bot check ko chhod deta hai, jaise warm-up mein har jagah.
+
+**Gmail.** Visit inbox kholti hai, use neeche tak dekhti hai, ek-do mail kholti hai (pehle unread), padhti hai aur
+inbox par wapas jaati hai. Kabhi mail send, reply, forward, delete, archive, star ya label nahi karti, aur mail ke
+andar ka link, attachment ya picture kabhi nahi kholti. Gmail ke rules baaki accounts se sakht hain:
+
+- **Koi bhi nayi IP warm-up pause karti hai**, chahe usi country ki ho (Wi-Fi badalne se aisa hota hai). Row par
+  **Pauses on a new IP** likha hota hai aur woh off nahi hota. Gmail kholne se theek pehle bhi IP check hoti hai: agar
+  session ke dauran badli ho, to Gmail nahi khulta aur session khatam ho jaata hai.
+- **Ek saath zyada se zyada 2.** Gmail warm up karne wale 2 se zyada profiles ek hi time session mein nahi hote. Baaki
+  aage khisak jaate hain (schedule wajah batata hai) aur thodi der baad dobara try hote hain.
+- **Check ke baad Held.** Jab Google account confirm karne ko kahe, ya use disabled dikhaye, to Masq us profile mein
+  Gmail kholna band kar deta hai. Baaki warm-up chalta rehta hai.
+
+Naye Gmail accounts ke liye din-ba-din kitna aur salah [GMAIL_ACCOUNTS.hinglish.md](GMAIL_ACCOUNTS.hinglish.md) mein
+hai.
+
+**Dekhte raho:** Warm-up tab ka **Social accounts** panel har account dikhata hai:
+
+| Yeh likha ho | Kya karein |
+|---|---|
+| *Not visited yet* | Kuch nahi. |
+| *3 visits, 12 min* (jaise) | Kuch nahi: sab theek hai. |
+| *Signed out: sign in to it in this profile* | Profile launch karo aur sign in karo. Agla session dobara try karta hai. |
+| *Wants you to confirm the account* | Profile launch karo aur khud confirm karo. Agla session dobara try karta hai. |
+| *Google wants you to confirm it. Do that in this profile, then Try Again* | Gmail held hai. Profile launch karo, Google jo maange woh karo, profile band karo, phir **Try Again** dabao. |
+| *Google shows it disabled. Appeal from this profile only, then Try Again* | Gmail held hai. Appeal sirf isi profile se karo. Google account wapas de de uske baad **Try Again** dabao. |
+| *Trying again at the next session* | Aapne **Try Again** dabaya: agle session se Gmail phir khulta hai. |
+
+### 4.5 Jab exit IP badle
+
+Rotating aur mobile proxies thodi thodi der mein nayi IP dete hain. Warm-up tab ki row **Keeps going on a new IP** tay
+karti hai ki kya hoga. Har naye warm-up mein yeh on hoti hai.
+
+- **On** (**Keeps going on a new IP**): profile ki apni country ki nayi IP le li jaati hai, aur session chalta hai.
+  Activity mein *New IP* dikhta hai.
+- **Off** (**Pauses on a new IP**): koi bhi nayi IP warm-up pause karti hai.
+- **Gmail:** Gmail on ho to koi bhi nayi IP use pause karti hai, setting jo bhi ho (4.4).
+
+Setting jo bhi ho, nayi IP doosri country mein ho, ya aisi country mein jo pata na chale, to warm-up pause hota hai.
+Profile ki sites, language aur ghadi uski apni country ki hain. Activity mein *IP changed* dikhta hai, aur tab batata
+hai ki kya hua aur kya karna hai:
+
+- **Same country, ya country pata nahi:** nayi IP ke saath aage chalne ke liye **Resume** dabao. Agar IP badalni
+  nahi chahiye thi, to pehle proxy theek karo.
+- **Doosri country:** profile ko uski apni country ka proxy do, phir **Resume** dabao. Ya warm-up **Stop** karo aur
+  **New Warm-up** se naya shuru karo: tab profile nayi country ka rehne wala ban jaata hai.
+- **Gmail:** agar naya network ab profile ka usual network hai, to **Resume** dabao. Nahi to pehle usual network par
+  wapas jao.
 
 ---
 
@@ -600,11 +883,12 @@ Settings main window ka ek page hai (sidebar, neeche). Baaki sab ki tarah ye bhi
 
 ![Settings, Licenses](images/20-settings-licenses.png)
 
-1. **Tabs:** Licenses, Browsers, Automation API.
+1. **Tabs:** Licenses, Browsers, Automation API, Backup.
 2. **Ek CloakBrowser key.** Har khula CloakBrowser profile ek key leta hai, to 3 keys = ek saath 3 tak.
 3. **Uska plan**, ya *Invalid* jab server use mana kar de (tab woh key skip hoti hai).
 4. **Kya kar rahi hai**: *In use by Shop A*, *Available* ya *Skipped*. **⊖** key hatata hai.
-5. **Paste another key** yahan (aankh wala button likha hua dikhata/chhupata hai), phir
+5. **Paste another key** yahan, ya ek saath kai (ek line mein ek, ya spaces ya commas se alag). Aankh wala button
+   likha hua dikhata/chhupata hai. Phir dabao
 6. **Add**.
 7. **Clearcote keys.** Free key = ek seat, Pro mein plan ka number. Key doosre computer par busy ho to agli use
    hoti hai.
@@ -614,6 +898,10 @@ AliasMode profiles ko koi key nahi chahiye.
 
 **Mobilerun key** (browser keys ke neeche) Phones (2.7) ke liye hai: cloud.mobilerun.ai se ek key, **Show**
 dabane tak chhupi rehti hai. **⊖** use hatata hai.
+
+**Clearcote API key** (Mobilerun key ke neeche) Cloud Browsers ke liye hai: clearcotelabs.com par **Dashboard → API
+keys** se ek key. Yeh `cc_live_` se shuru hoti hai. Yeh upar wali Clearcote license keys mein se nahi hai (woh
+`cc_lic_` se shuru hoti hain). **Show** dabane tak chhupi rehti hai; **⊖** use hatata hai.
 
 ### 6.2 Browsers
 
@@ -669,6 +957,15 @@ with sync_playwright() as p:
     page = browser.contexts[0].pages[0]
     page.goto("https://example.com")
 ```
+
+### 6.4 Backup
+
+**Backup** tab poore Masq ko doosre computer par le jaane ke liye hai.
+
+- **Back Up Everything…** ek password-locked file likhta hai jisme is Masq ka sab kuch hota hai: profiles unki
+  cookies, sign-ins aur history ke saath, groups, flows aur schedules, run history, proxies, warm-ups, saved logins,
+  extensions aur settings. Yeh **New Profile** ke bagal wale arrow mein bhi hai.
+- **Restore from Backup…** kuch profiles ka backup (2.6) ya poore Masq ka backup restore karta hai.
 
 ---
 
@@ -825,9 +1122,22 @@ liye.
 3. **Standard**: jo hua bilkul wahi record karta hai.
 4. **Start Recording**. Browser mein kaam ek baar karo; har cheez ek step ban kar selected step ke baad judti hai.
 
-Type kiye passwords **secret variables** ban jaate hain, steps mein kabhi nahi dikhte. Scrolling record nahi hoti
-(run khud har element tak scroll karta hai), aur menu kholne wala hover bhi nahi: jahan menu ko chahiye wahan
-Hover step jodo.
+Jo flows aap kai baar ya kai profiles mein chalaoge unke liye **Adaptive** chuno. Jab har page address bilkul waisa
+chahiye jaisa browser ne dekha, tab **Standard** chuno. Masq agli recording ke liye aapki choice yaad rakhta hai.
+
+Type kiye passwords **secret variables** ban jaate hain, steps mein kabhi nahi dikhte. Dono recorders ye bhi record
+karte hain:
+
+- **Scrolling.** Wheel ya trackpad se scroll karna, ya scroll bar drag karna, ek **Scroll** step ban jaata hai. Ek
+  jagah ki saari scrolling ek step hoti hai, poori doori ke liye. Agar aap bilkul bottom ya top tak scroll kiye, to
+  step *To the bottom* ya *To the top* hota hai, taaki agli baar page lamba ya chhota ho to bhi wahin pahunche. Jis
+  panel ka apna scroll bar ho uske andar scroll karne par woh panel step ke **Over** field mein record hota hai. Neeche
+  jaakar wapas wahin aa jaana koi step nahi banta. Scroll karne wali keys (Page Down, Space, arrows) key press ki tarah
+  record hoti hain. Jo scrolling page khud karta hai (page ke doosre hisse ka link, kisi field mein cursor aana) woh
+  record nahi hoti.
+- **Menu kholne ke liye hover.** Jab aap kisi cheez par pointer le jaate ho, menu khulta hai, aur phir us menu mein
+  kuch click karte ho, to recorder click se pehle ek **Hover** step jod deta hai. Menu ke andar menu ho to har ek ka
+  Hover step banta hai. Baaki idhar-udhar pointer ghumana record nahi hota.
 
 ![Recording](images/31-recording.png)
 
@@ -1538,7 +1848,7 @@ mode Part 8 aur Lesson 8 mein. 12 phone actions Part 7.15 mein hain.
 
 ## Part 10. Action reference
 
-Saare 99 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
+Saare 100 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
 setting tabhi aati hai jab koi doosri setting woh value rakhe. *Seconds or a range* wali settings `2` ya `2-5`
 leti hain (range mein random time). Har text setting mein `{{ }}` expressions chal sakte hain (Part 11). Har step
 mein **Timing, errors and notes** bhi hota hai (Part 7.4). Field ke naam aur options app jaise English mein hi
@@ -1773,8 +2083,11 @@ Insaan ki tarah mouse wheel se scroll karta hai. Modes: jab tak element dikhne n
 | Pixels (negative scrolls up) | Number | haan |  | Scroll = By a distance |
 | Scroll for | Seconds ya range (2-5) | haan | e.g. `10 or 8-15` | Scroll = For a set time |
 | Stop after | Seconds ya range (2-5) |  | e.g. `60` | Scroll = To the bottom, and on while more loads |
+| Over | Element |  |  | Scroll = By a distance / To the bottom / To the bottom, and on while more loads / For a set time / To the top |
 
-### Like a person (insaan jaisa) (3)
+**Over** khaali chhodo to poora page scroll hota hai; apne scroll bar wala panel scroll karna ho to woh panel chuno.
+
+### Like a person (insaan jaisa) (4)
 
 #### Browse like a person
 
@@ -1813,6 +2126,23 @@ Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
 | Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
 |---|---|---|---|---|
 | Wait for it up to | Seconds ya range (2-5) |  | e.g. `3` |  |
+
+#### Warm up a social account
+
+Site ka home feed kholta hai aur use waise use karta hai jaise naya member karta hai: scroll karke padhta hai, videos dekhta hai, kabhi kabhi koi post kholkar wapas aata hai. Pehle profile mein account mein ek baar khud sign in karo: Masq kabhi sign in nahi karta. Pakke rules (option nahi): kabhi like, follow, comment, share, save, post ya message nahi. Koi signed in na ho to step fail hota hai. Identity check par run pause hota hai taaki aap browser mein account confirm karo, phir resume. Gmail inbox padhta hai (4.4).
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Warm up a social account; Site: Reddit; For: `180-300`; Only do: Scroll the feed, Open posts
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Site | Ek option |  | Facebook, **Instagram**, X (Twitter), TikTok, YouTube, LinkedIn, Reddit, Pinterest, Threads, Gmail (reads the inbox) |  |
+| For | Seconds ya range (2-5) |  | e.g. `180-300` |  |
+| Only do | Kai options |  | Scroll the feed, Watch videos, Open posts, Hover, Move the mouse, Search |  |
+| Search for | Text |  | e.g. `running shoes, or {{ topic }}` |  |
+
+**Only do** mein sab off chhodo to site ke hisaab se jo theek ho woh karta hai.
 
 ### Keyboard (6)
 
@@ -2863,3 +3193,294 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 **Masq ye kabhi nahi karta**, jaan bujh kar: CAPTCHA ya bot check solve karna, ads click karna, aur (warm-up aur
 Browse like a person mein) sign in, form bharna, kharidna, post ya download karna. Sirf woh accounts aur sites
 automate karo jinki aapko ijazat hai.
+
+---
+
+## Part 14. Cloud Browsers
+
+### 14.1 Cloud browser kya hai
+
+Cloud browser ek Chrome browser hai jo aapke computer par nahi, Clearcote ke servers par chalta hai. Use aapki chuni
+country mein apni home-internet (residential) IP milti hai, aur apna device. Aap use Masq mein dekhte ho, ya control
+lekar apne mouse aur keyboard se waise chalate ho jaise is computer ka browser. Flows bhi us par chal sakte hain.
+
+Yeh **Clearcote profile** (Part 3) jaisa nahi hai. Clearcote profile aapke computer par chalta hai aur use `cc_lic_`
+license key chahiye. Cloud browser Clearcote par chalta hai aur uska bill aapke apne Clearcote account par aata hai.
+
+| | Clearcote profile | Cloud browser |
+|---|---|---|
+| Kahan chalta hai | Yeh computer | Clearcote ke servers (ek Windows computer) |
+| Key | Clearcote license key, `cc_lic_…` | Clearcote API key, `cc_live_…` |
+| Paisa kahan se | Aapka Clearcote plan | Aapka Clearcote balance: €1 per GB data, time free |
+| Kab tak rehta hai | Jab tak profile delete na karo | Khatam hone tak; dobara start nahi ho sakta (sign-ins cloud login mein rakh sakte ho, 14.7) |
+
+Yeh sidebar mein **Cloud → Cloud Browsers** mein milta hai. Page par teen tabs hain: **Browsers**, **Agent Runs**
+(ek AI agent aapke liye kaam karta hai, 14.8) aur **Cloud Logins** (saved sign-ins, 14.7).
+
+### 14.2 Aapki Clearcote API key
+
+1. clearcotelabs.com par **Dashboard → API keys** mein key banao. Yeh `cc_live_` se shuru hoti hai. (Key na ho to
+   Cloud Browsers page par **Make a Key** dikhta hai, jo woh page kholta hai, aur **Open Settings**.)
+2. Masq mein **Settings → Licenses** kholo. Key **Clearcote API key** panel mein paste karo (field par *Paste a
+   cc_live_ key* likha hai). Yeh uske upar wale **Clearcote keys** panel ki keys mein se nahi hai.
+3. **Save Changes** dabao.
+
+**Show** / **Hide** key dikhate/chhupate hain; minus button use hatata hai. Masq key is computer par rakhta hai aur
+sirf uska core Clearcote se baat karta hai: jo screen aap dekhte ho woh Masq aage bhejta hai, isliye key kabhi page tak
+nahi pahunchti.
+
+Agar yahan `cc_lic_` license key paste karo, to Save use mana kar deta hai: *That's a Clearcote license key. Cloud
+browsers need an API key…*. Spaces wali key bhi mana hoti hai. Agar baad mein Clearcote key ko mana kare, to page
+kehta hai *Clearcote didn't accept the API key. Check it in Settings → Licenses*.
+
+Key ko doosri key se badalne par Masq purani key se start kiye browsers chhod deta hai, jaise quit karne par (14.10):
+doosri key shayad doosra account ho.
+
+### 14.3 Browsers tab
+
+Upar: **€… left** aapka Clearcote balance hai (€0.50 se neeche warning colour ho jaata hai, jo ek browser start karne
+ke liye kam se kam chahiye). **Add Funds** Clearcote ki site kholta hai: paise wahin jaate hain, Masq payment nahi le
+sakta. Main button tab ke saath badalta hai: **New Cloud Browser**, **New Agent Run** ya **New Cloud Login**.
+
+List aapke account ka har cloud browser dikhati hai, Masq ke bahar start kiye hue bhi. Khatam hue chhupane ke liye
+**Only running** tick karo.
+
+| Column | Kya dikhata hai |
+|---|---|
+| **Name** | Aapka diya naam, ya *Cloud browser* aur uski id ka aakhri hissa. Neeche: uski IP kahan hai (flag, shehar, region, country), ya *Clearcote IP*, aur *Held by Masq* jab Masq usse connected ho. |
+| **Status** | *Starting*, *Running*, *Needs you* (koi agent aapka intezaar kar raha hai), *Ended* ya *Failed*. |
+| **Data** | Usne kitna bheja aur liya. Clearcote isi ka bill leta hai. |
+| **Cost** | Ab tak kitna kharch hua. |
+| **Started** | Kitni der pehle start hua. |
+
+Har chalti row par **Stop** hai; **…** menu mein **Open** aur **Stop…**. Browser ka page kholne ke liye row par click
+karo. Rows tick karo (upar wala box sab tick karta hai, box par Shift-click ek line tick karta hai, row par ⌘-click /
+Ctrl-click use tick karta hai): ek bar aata hai jisme **Stop** hai, jo ek baar pooch kar chalte hue browsers stop karta
+hai.
+
+**Stop** pehle poochta hai: *It ends for good: its tabs close and its IP is let go.* **Stop Browser** use khatam
+karta hai, **Keep Running** chalne deta hai. Cloud browser dobara start nahi ho sakta: naya start karo.
+
+### 14.4 Cloud browser start karna
+
+**New Cloud Browser** click karo. Har field optional hai: kuch bhare bina **Start Browser** dabao to kisi bhi country
+mein ek Chrome milta hai. Sheet ka footer price yaad dilata hai: *€1 per GB used · needs €0.50 to start*.
+
+**Browser**
+
+- **Name**: list mein kya naam dikhe. Kai hon to Masq har ek ke aage number lagata hai (*Shop A 1*, *Shop A 2*).
+- **Opens**: pehla page, jaise `https://example.com`. Akela `example.com` ho to `https://` jud jaata hai.
+- **How many**: ek saath 1 se 20, har ek apni IP aur device ke saath. Button **Start 3 Browsers** ban jaata hai.
+
+**Kahan hai.** In do mein se ek chuno:
+
+- **Clearcote home IP**: Clearcote se ek home-internet IP.
+  - **Country**: *Any country*, ya list mein se ek.
+  - **State, city**: aur chhota karo. State ke liye pehle country chahiye, aur city ke liye state: Clearcote state ke
+    andar city dhoondhta hai. Jagah jitni chhoti, utni kam IPs.
+  - **Same IP**: `shop-a` jaisa label. Baad mein same label se browser start karo to wahi IP phir milti hai, 24 ghante
+    tak, jab tak woh ghar online ho. Kai browsers hon to har ek ko apna label milta hai (`shop-a-1`, `shop-a-2`).
+- **My proxy**: Masq ke proxy pool (2.4) ka ek proxy, **Proxy** mein chuna hua. Sirf HTTP aur SOCKS5 proxies list mein
+  aate hain. Proxy internet se reachable hona chahiye (Clearcote ke servers usse connect karte hain, aapka computer
+  nahi). Browser ka time zone aur language proxy ki IP ke hisaab se hote hain. Data ka bill phir bhi Clearcote leta hai.
+
+**Device**
+
+- **Device name**: same naam se har baar same device milta hai (*Same name, same device*). Khaali: naya device.
+- **Browser**: *Chrome (Clearcote's choice)*, **Chrome**, **Edge**, **Opera** ya **Vivaldi**.
+- **Time zone, language**: khaali ka matlab *From the IP*. Inhe `Europe/Berlin` aur `de-DE` ki tarah likho. Jo time
+  zone IP se match na kare woh browser start hone nahi deta, bina charge ke.
+
+Device hamesha ek Windows computer hota hai.
+
+**Sign-ins**
+
+- **Cloud login**: *None: a fresh browser*, aapka koi cloud login (browser signed in start hota hai, 14.7), ya **A new
+  cloud login…**, jo **Its name** poochta hai.
+- **Save the sign-ins when it ends**: uski cookies aur site storage agle browser ke liye cloud login mein wapas jaati
+  hain. Ek login mein ek time par ek hi browser save kar sakta hai, isliye **How many** 1 se zyada ho to yeh on nahi
+  ho sakta.
+
+**Chalte waqt**
+
+| Switch | Default | Kya karta hai |
+|---|---|---|
+| **Solve are-you-human checks** | On | Clearcote sliders, tick boxes aur press-and-hold checks solve karta hai, free. |
+| **Block ads** | Off | Kam data, to kam kharch. |
+| **Record a video** | Off | Session ka video, 14 din rakha jaata hai; browser ke page se save ya share karo (14.6). |
+| **Keep running when Masq closes** | Off | Warna Masq band hone par yeh khatam ho jaata hai (14.10). |
+
+**Limits**
+
+| Field | Range | Kya hota hai |
+|---|---|---|
+| **Ends after** | 1 se 240 minute | Time poora hone par khatam. |
+| **Ends unused** | 1 se 30 minute | Itni der bina kuch kiye pada rahe to khatam. |
+| **Data limit** | 0.001 se 1000 GB | Itne data par ruk jaata hai. €1 per GB par, euros mein sabse zyada kharch bhi yahi hai. |
+
+Khaali fields Clearcote ki apni setting rakhte hain. **Start Browser** dabao. Ek browser ho to uska page turant khulta
+hai; kuch second mein ready hota hai. Kai mein se koi start na ho sake to Masq kehta hai *Started 2 of 5: …* aur baaki
+chalte hain.
+
+Kabhi kabhi Clearcote ka apna browser launch fail hota hai. Tab Masq wahi browser khud dobara start karta hai (do baar
+aur tak) aur kehta hai *Clearcote couldn't launch "…", so Masq started it again*. Page naye wale par chala jaata hai.
+
+### 14.5 Browser ka page: dekho ya control lo
+
+Page browser ki live screen dikhata hai, aur jab Clearcote allow kare to control on hota hai.
+
+- **Take Control**: aapka mouse, wheel aur keyboard browser mein jaate hain. Type karne ke liye screen mein click karo.
+  ⌘V / Ctrl+V is computer ke clipboard se paste karta hai (ek baar mein 5,000 characters tak). Browser Windows par
+  chalta hai, isliye Mac par aapke ⌘ shortcuts Ctrl ban kar jaate hain (wahan ⌘C Ctrl+C hai). ⌘R / Ctrl+R cloud page
+  reload karta hai, Masq nahi.
+- **Just Watch**: sirf dekho; aapka mouse aur keys browser mein jaana band.
+- **Back**, **Forward**, **Reload** aur address field control ke saath chalte hain. Address likho aur Enter dabao.
+- **Tabs**: jab Masq browser hold karta hai, screen ke upar ek strip uske tabs dikhati hai. Tab ko aage laane ke liye
+  click karo, **×** use band karta hai, **+** naya tab kholta hai.
+- **Hide Details** / **Show Details** side panel chhupata hai taaki screen badi ho. Har cloud browser ka apna screen
+  size hota hai, isliye pages chhote dikh sakte hain.
+
+Screen band ho jaaye to woh wajah batati hai aur **Show It Again** deti hai. Agar Clearcote sirf dekhne de, to Masq
+kehta hai *Clearcote let Masq watch this browser, but not drive it*.
+
+**Side panel**
+
+- **Browser**: **Status**, **Location**, **Data used**, **Cost**, **Started**, **When Masq closes** (*Keeps running*
+  ya *Ends*), **Masq** (*Holds it (keeps it awake)*, *Connecting* ya *Not connected*) aur copy button ke saath
+  **Clearcote id**. Khatam hua browser **Ended** aur **Why** dikhata hai.
+- **Data by site**: jin sites par sabse zyada data gaya. Isse dekho ki paisa kahan lag raha hai.
+- **Video**: jab record karta hai: *Recording*, *Being made* ya *Ready*, uski length, aur **Save…** / **Share…**.
+- **Activity**: Clearcote ne kya log kiya, sabse naya pehle: khule pages, solve hue puzzles, pahunchi limits, agent
+  steps. Arrow ise dobara padhta hai.
+
+**Browser kyun khatam hua** (uske page par dikhta hai)
+
+| Kyun | Matlab |
+|---|---|
+| *Its time ran out* | **Ends after** tak pahuncha. |
+| *It sat unused* | **Ends unused** tak pahuncha. |
+| *It reached its data limit* | **Data limit** tak pahuncha. |
+| *The balance ran out* | Aapka Clearcote balance €0 ho gaya. |
+| *Its files passed 1 GB* | Uski files par Clearcote ki limit. |
+| *Its connection closed* | Use chalane wale program ne chhod diya (jaise Masq band hua). |
+| *Stopped* | Aapne, ya kisi flow ne, use stop kiya. |
+
+### 14.6 Browser ke page par … menu
+
+- **Rename…**: woh naam jo Clearcote browser ke saath rakhta hai.
+- **Share a Link…**: ek link jise koi bhi, bina account ke, kholkar browser live dekh sakta hai. **Let them use it**
+  se woh usme click aur type bhi kar sakte hain. **Works for**: 15 minute se 4 ghante. **Make Link** copy button aur
+  **Open** ke saath link dikhata hai. Sirf chalte browser ke liye.
+- **Copy Cookies to a Profile…**: Masq ka **Profile** chuno aur **Copy Cookies** dabao. Cloud browser ki cookies
+  profile ki maujooda cookies ke saath jud jaati hain, taaki uske sign-ins is computer par aa jaayein. Sirf us browser ke
+  liye jise Masq hold karta hai.
+- **Save the Video…**: video is computer par `.mp4` ki tarah save karta hai. **Share the Video…**: use dekhne ka link
+  (15 minute se 4 ghante). Dono tab, jab video *Ready* ho.
+- **Connect Again**: **Keep running** se start hue us browser ke liye jisse Masq connected nahi hai. Uska page kholne
+  par yeh ek baar khud ho jaata hai; woh fail ho to ise use karo.
+- **Stop…**: use hamesha ke liye khatam karta hai (14.3).
+
+### 14.7 Cloud logins
+
+Cloud login browser ki cookies aur site storage Clearcote par rakhta hai, taaki use use karne wala agla browser signed
+in start ho. Clearcote unhe encrypted rakhta hai, ek login mein 5,000 cookies ya 3.5 MB tak. Masq unhe wapas padh nahi
+sakta.
+
+**Banao** **Cloud Logins** tab par **New Cloud Login** se:
+
+1. **Name**: 64 tak letters, numbers, dashes, dots ya underscores (baaki characters dash ban jaate hain).
+2. **From a Masq profile** (**Profile** chuno) ya **From a cookie file** (**Choose File…**: Playwright ya
+   EditThisCookie ka JSON, ya `cookies.txt`) se copy karo.
+3. **Only these sites**: jaise `example.com, accounts.example.com`. `example.com` uske subdomains ko bhi cover karta
+   hai. Khaali ho to har cookie copy hoti hai.
+4. **Copy Cookies** dabao.
+
+Browser start karte waqt bhi bana sakte ho: **Cloud login → A new cloud login…**, **Save the sign-ins when it ends** on
+ke saath. Live screen par haath se sign in karo, phir browser stop karo: sign-ins agli baar ke liye save ho jaate hain.
+
+List har login ka **Name**, **Sites**, **Cookies** aur kab **Saved** hua dikhati hai. **Start Browser** New Cloud
+Browser ko us login ke saath chuna hua kholta hai. **…** menu mein **Copy Cookies In…** (aur cookies jodo; **Replace
+what it has** unhe badal deta hai) aur **Delete…** (Clearcote uski cookies aur site storage mita deta hai) hain.
+
+Cloud login ke sign-ins Masq profile mein laane ke liye: us login se browser start karo, phir uske page par **Copy
+Cookies to a Profile…**.
+
+### 14.8 Agent runs
+
+Agent run ek AI agent ko aapke apne shabdon mein batata hai ki cloud browser mein kya karna hai. Woh kaam karta hai aur
+jawab laata hai. **Agent Runs** tab par **New Agent Run** click karo.
+
+1. **What to do**: kaam, 4,000 characters tak. Jaise *Sign in as {{user}} with {{password}}, open Billing and read
+   the plan name and the next invoice date.*
+2. **Starts at**: pehla page (optional).
+3. **What to bring back**: jo bhi chahiye uske liye **Add a Field**, naam aur kind ke saath: **Text**, **Number**,
+   **Yes or no** ya **List of text**. Har item ki ek row ke liye **A list of these (one per item found)** tick karo,
+   jaise page ka har product. Koi field nahi: agent apne shabdon mein jawab deta hai. **Write JSON Schema** se shape
+   khud likh sakte ho (object ya list, 16 KB tak); **Use Fields Instead** wapas le jaata hai.
+4. **Secrets**: har password ya code ke liye **Add a Secret** (20 tak). Use ek **name** do, kaam mein jahan woh jaana
+   hai wahan `{{name}}` likho, aur uski value. AI ko value kabhi nahi dikhti. Kind **Value** (1,024 characters tak) ya
+   **2FA key** (base32 key: Clearcote usse six-digit codes banata hai) hota hai. **Only on (sites)** tay karta hai ki
+   woh kahan type ho sakta hai (10 sites tak); khaali ka matlab start page ki site. Jo secret kaam mein use na ho woh
+   mana hota hai.
+5. **Kaise chalta hai**:
+   - **Ask me when it's stuck** (default on): woh rukta hai aur aapke control lene ka intezaar karta hai, sign-in ya
+     code ke liye, phir aage chalta hai.
+   - **Record a video**.
+   - **Country** aur **Cloud login**, browser jaisa.
+   - **Most steps**: 1 se 100. Wahan ruk jaata hai.
+6. **Start Run** dabao. Run ka page khulta hai.
+
+**Run ka page** agent ke kaam karte waqt live screen dikhata hai. Uska status *Queued*, *Working*, *Needs you*,
+*Done*, *Failed*, *Cancelled* ya *Not started* hota hai.
+
+- **Needs you**: *The agent needs you* wajah batata hai. Jo woh nahi kar sakta (sign-in, code) woh screen se karo, phir
+  **I'm Done** dabao: agent aage chalta hai. Masq screen na dikha sake to **Take Control in Your Browser** uske liye
+  Clearcote ka page kholta hai.
+- **Cancel Run** agent ko wahin rok deta hai. Woh baad mein aage nahi chal sakta; jo kar chuka woh kiya hua rehta hai.
+- Khatam hone par: copy button ke saath **Answer** (list ke liye table, ek item ke liye rows), **In words** jab usne
+  text bhi likha, aur usne jo steps liye unki list. Poora na hone par note batata hai: site ne block kiya, use kuch
+  chahiye tha jo diya nahi gaya, ya steps khatam ho gaye.
+- Side panel mein **Status**, **Started**, **Cost**, **Steps**, **Run id**, aur **Open Its Browser** hain.
+
+**Kharch.** Run ka bill uske browser ke data (€1 per GB) aur AI ke kaam ka lagta hai, un prices par jo Clearcote aapke
+dashboard mein dikhata hai. Kharch end mein gina jaata hai. Jo run Clearcote 5 minute mein start na kar paaye (*Not
+started*) uska bill nahi lagta.
+
+### 14.9 Cloud browsers par flows
+
+Flow (Part 7) profiles aur phones ke saath chalte hue cloud browser par bhi chal sakta hai.
+
+1. Pehle cloud browser start karo (14.4). Run ke liye Masq khud start nahi karta.
+2. Flow **Run** karo. Jab koi cloud browser chal raha ho, Run sheet **Profiles** (aur **Phones**) ke neeche **Cloud
+   Browsers** dikhati hai, har ek ki IP kahan hai uske saath. Unhe tick karo. Button par likha hota hai, jaise, **Run on
+   2 Cloud Browsers**.
+3. Flow cloud browser ke front tab mein chalta hai, Masq ke usse connection ke through. Ise **Cloud Browsers** mein
+   browser ki live screen par dekho. Masq ka apna insaan jaisa mouse aur typing use hota hai.
+4. Baad mein browser chalta rehta hai. Sirf **Close the browser** step use khatam karta hai, aur woh use hamesha ke liye
+   khatam karta hai.
+
+Kaunse cloud browsers flow chala sakte hain: chalte hue jo Masq ne start kiye, ya kahin bhi **Keep running** ke saath
+start hue (Masq unse dobara connect karta hai). Baaki list mein grey hote hain, wajah ke saath: unka status, ya *Started
+outside Masq*.
+
+Cloud browsers kya nahi kar sakte: flow **record** karna, page par element ya jagah **pick** karna, aur **schedules**
+(schedule sirf profiles mein chalta hai; cloud browser temporary hai). Yeh kaam profile mein karo, phir flow cloud
+browsers par chalao. Saved logins profiles ke hote hain, isliye cloud browser ke paas koi nahi. **Stop All** cloud
+browser par chalta flow nahi rokta.
+
+### 14.10 Kharch, limits aur Masq band karna
+
+- **Price**: cloud browser jitna data use kare uska €1 per GB, uski home-internet IP samet. Time free hai. Agent runs
+  mein AI ka kaam judta hai.
+- **Balance**: browser start hone ke liye account par €0.50 chahiye, aur balance €0 hone par har chalta browser stop
+  ho jaata hai. **Add Funds** se paise daalo.
+- **Paise bachao**: **Block ads**, **Data limit**, aur data kahan ja raha hai dekhne ke liye **Data by site** panel.
+- **Kitne**: ek New Cloud Browser mein 20 tak. Clearcote ek account par ek saath 75 chalne deta hai; wahan pahunchne
+  par Masq batata hai.
+- **Fail hue launches** Masq dobara start karta hai (14.4). Jo browser Masq ne start kiya par usse connect nahi ho
+  paaya, woh stop kar diya jaata hai, taaki bekaar pada bill na banaye.
+
+**Masq band hone par**, usne jo bhi cloud browser start kiya woh uske saath khatam hota hai, jab tak woh **Keep running
+when Masq closes** ke saath start na hua ho. Woh time khatam hone tak ya aapke stop karne tak chalta rehta hai, aur
+jitna data use kare uska kharch hota rehta hai. Masq mein uska page phir kholo to Masq khud usse dobara connect ho
+jaata hai. Masq ke bahar start hua browser chhua nahi jaata.

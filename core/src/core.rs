@@ -99,7 +99,7 @@ pub struct Core {
     /// can't start the same profile twice (and take two keys).
     launching: Mutex<HashSet<String>>,
     /// Profiles a warm-up session is running in right now.
-    warming: Mutex<HashSet<String>>,
+    pub(crate) warming: Mutex<HashSet<String>>,
     /// Tells the UI a profile's warm-up changed.
     on_warmup: Arc<dyn Fn(&str) + Send + Sync>,
     api: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -219,7 +219,8 @@ impl Core {
     /// Takes a profile for a flow or a recording, or says what already has it.
     pub(crate) fn claim(self: &Arc<Self>, id: &str, role: Role) -> Result<Claim> {
         if let Some(what) = self.busy_with(id) {
-            bail!("{} is busy with {what}.", self.get(id).map(|p| p.fields.name).unwrap_or_else(|_| "That profile".into()));
+            let fallback = if crate::runner::is_phone(id) { "That phone" } else { "That profile" };
+            bail!("{} is busy with {what}.", self.get(id).map(|p| p.fields.name).unwrap_or_else(|_| fallback.into()));
         }
         let mut claims = self.claims.lock().unwrap();
         if claims.contains_key(id) {
@@ -1034,7 +1035,8 @@ impl Core {
         })
     }
 
-    /// Changes the social accounts a warm-up visits, from its next session (the person may sign in to one later).
+    /// Changes the social accounts a warm-up visits, from its next session (the person may sign in to one later). Saving
+    /// it also lets a held Gmail (a check, or a disabled account) be tried again.
     pub fn warmup_set_socials(&self, id: &str, socials: Vec<String>) -> Result<Warmup> {
         let socials = warmup::socials_of(&socials)?;
         self.update_warmup(id, |w| {
@@ -1046,6 +1048,8 @@ impl Core {
                 w.note("plan", &format!("Social accounts: {}", names(&socials)));
             }
             w.socials = socials;
+            // Saving the list again is how the person says they have dealt with what held Gmail.
+            w.retry_held();
             Ok(())
         })
     }
@@ -1096,6 +1100,11 @@ impl Core {
             return;
         }
         let Ok(all) = self.warmups() else { return };
+        // Profiles warming up a Gmail account that are in a session now: at most GMAIL_AT_ONCE of them at a time.
+        let mut gmail_now = {
+            let warming = self.warming.lock().unwrap();
+            all.iter().filter(|w| w.uses_gmail() && warming.contains(&w.profile_id)).count()
+        };
         let mut upkeep = Vec::new();
         for id in all.into_iter().filter(|w| w.state == warmup::State::Active).map(|w| w.profile_id) {
             // Who is in a session is asked before its warm-up is read: a session that ends in between has already
@@ -1105,6 +1114,7 @@ impl Core {
             }
             let open = self.sup.is_active(&id) || self.launching.lock().unwrap().contains(&id);
             let busy = open || self.busy_with(&id).is_some();
+            let gmail_full = gmail_now >= warmup::GMAIL_AT_ONCE;
             // Read and saved in one step, each warm-up on its own: the person may pause, stop or replace one at any
             // moment, and a copy read earlier in this pass would be saved over what they did.
             let step = self.with_db(|c| {
@@ -1127,6 +1137,10 @@ impl Core {
                         w.sessions[i].retry_at = Some(now + chrono::Duration::minutes(20));
                         w.sessions[i].note = Some(if open { "postponed: the profile was open" } else { "postponed: the profile was in use" }.into());
                         changed = true;
+                    } else if gmail_full && w.uses_gmail() {
+                        w.sessions[i].retry_at = Some(now + chrono::Duration::minutes(20));
+                        w.sessions[i].note = Some(format!("postponed: {} other Gmail accounts were warming up", warmup::GMAIL_AT_ONCE));
+                        changed = true;
                     } else {
                         start = Some(i);
                     }
@@ -1135,9 +1149,9 @@ impl Core {
                 if changed {
                     warmup::save(c, &w)?;
                 }
-                Ok(Some((changed, start, w.wants_upkeep())))
+                Ok(Some((changed, start, w.wants_upkeep(), w.uses_gmail())))
             });
-            let Ok(Some((changed, start, wants_upkeep))) = step else { continue };
+            let Ok(Some((changed, start, wants_upkeep, gmail))) = step else { continue };
             if changed {
                 self.warmup_changed(&id);
             }
@@ -1145,6 +1159,7 @@ impl Core {
                 upkeep.push(id.clone());
             }
             if let Some(i) = start {
+                gmail_now += usize::from(gmail);
                 self.warming.lock().unwrap().insert(id.clone());
                 // Dropped when the session ends, however it ends: a profile left "in a session" could never be
                 // warmed, opened by a flow or given a new warm-up until Masq was started again.

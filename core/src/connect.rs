@@ -5,7 +5,7 @@
 //! Mobilerun keeps the proxies; the pool keeps their address (with the password Mobilerun gives for one proxy at a
 //! time) and which Mobilerun proxy each is. Taking one out of the pool doesn't cancel it at Mobilerun.
 use crate::core::Core;
-use crate::phones::{api_base, failure, null_default, Client, MAX_PAGES};
+use crate::phones::{api_base, failure, label, null_default, path_id, Client, MAX_PAGES};
 use crate::proxies::{self, PoolProxy};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,52 @@ impl From<Info> for ConnectProxy {
     }
 }
 
+/// Which proxy a Mobilerun phone goes online through, so a profile can go online through the same one and have the
+/// phone's IP. A Connect proxy keeps one sticky session for everyone using its login: the phone and a profile on it
+/// come out at the same IP, and if Mobilerun moves the proxy to a new session they move to the new IP together.
+#[derive(Serialize, Debug, Default, PartialEq)]
+pub struct PhoneLink {
+    /// What Mobilerun calls the phone's proxy; empty when it has none (Mobilerun's own data-centre connection, an IP
+    /// no profile can have).
+    pub name: String,
+    pub connected: bool,
+    /// The Mobilerun Connect proxy it is, when Masq can tell.
+    pub proxy: Option<ConnectProxy>,
+    /// The pool proxy it is, when the phone was made through one of the pool's own proxies.
+    pub pool_id: Option<String>,
+    /// When Masq can't tell: the account's usable proxies, for the person to say which one the phone uses.
+    pub choices: Vec<ConnectProxy>,
+}
+
+/// Works out which proxy phone `phone_id` uses from what Mobilerun calls it (`name`). In order: a pool proxy the
+/// phone was made through (Masq names those by host and port), the one Connect proxy whose name or id it is, then
+/// the one the person said before (the pool proxy marked as this phone's).
+fn link_of(phone_id: &str, name: &str, connected: bool, all: Vec<ConnectProxy>, pool: &[PoolProxy]) -> PhoneLink {
+    let name = name.trim();
+    let mut link = PhoneLink { name: name.to_string(), connected, ..Default::default() };
+    if name.is_empty() {
+        return link;
+    }
+    if let Some(p) = pool.iter().find(|p| p.mobilerun_id.is_empty() && label(&p.address) == name) {
+        link.pool_id = Some(p.id.clone());
+        return link;
+    }
+    let mut all: Vec<ConnectProxy> = all.into_iter().filter(|p| usable(&p.status)).collect();
+    for p in &mut all {
+        p.pool_id = pool.iter().find(|x| x.mobilerun_id == p.id).map(|x| x.id.clone());
+    }
+    let named: Vec<&ConnectProxy> = all.iter().filter(|p| p.name.trim() == name || p.id == name || (p.id.len() >= 6 && name.contains(&p.id))).collect();
+    let before = pool.iter().find(|p| p.phone_id == phone_id && !p.mobilerun_id.is_empty()).map(|p| p.mobilerun_id.as_str());
+    link.proxy = match named.as_slice() {
+        [one] => Some((*one).clone()),
+        _ => all.iter().find(|p| Some(p.id.as_str()) == before).cloned(),
+    };
+    if link.proxy.is_none() {
+        link.choices = all;
+    }
+    link
+}
+
 /// Still on its way: Mobilerun is setting it up, or waiting to be paid.
 fn waiting(status: &str) -> bool {
     matches!(status, "checking" | "provisioning" | "pending_payment")
@@ -156,6 +202,12 @@ impl Client<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// What Mobilerun says about the proxy phone `id` goes online through: its name, and whether it is connected.
+    async fn device_proxy(&self, id: &str) -> Result<(String, bool)> {
+        let v: Value = self.json(self.http.get(self.url(&format!("/devices/{}/proxy", path_id(id)?)))).await?;
+        Ok((v["name"].as_str().unwrap_or("").to_string(), v["connected"].as_bool().unwrap_or(false)))
     }
 
     /// One proxy, with its password. The inner error is Mobilerun's refusal (its status and what it said); the outer
@@ -256,6 +308,30 @@ impl Core {
         (self.notify)("proxies-changed", Value::Null);
         Ok(p)
     }
+
+    /// Which proxy phone `id` goes online through, as far as Masq can tell (`PhoneLink`).
+    pub async fn phone_link(&self, id: &str) -> Result<PhoneLink> {
+        let key = self.mobilerun()?;
+        let client = Client { http: &self.http, base: api_base(), key: &key };
+        let (name, connected) = client.device_proxy(id).await?;
+        let all = if name.trim().is_empty() { Vec::new() } else { client.connect_proxies().await? };
+        let pool = self.with_db(proxies::list)?;
+        Ok(link_of(id, &name, connected, all, &pool))
+    }
+
+    /// Puts the proxy phone `phone_id` goes online through into the pool, marked as that phone's, for a profile to
+    /// share its IP: a Mobilerun Connect proxy (`proxy_id`), or a proxy already in the pool (`pool_id`).
+    pub async fn phone_link_take(&self, phone_id: &str, proxy_id: Option<&str>, pool_id: Option<&str>) -> Result<PoolProxy> {
+        path_id(phone_id)?;
+        let p = match (proxy_id.filter(|s| !s.is_empty()), pool_id.filter(|s| !s.is_empty())) {
+            (Some(id), _) => self.mobilerun_proxy_take(id, 0).await?,
+            (None, Some(id)) => self.with_db(|c| proxies::get(c, id))?,
+            (None, None) => bail!("Choose the proxy this phone goes online through"),
+        };
+        let p = self.with_db(|c| proxies::link_phone(c, &p.id, phone_id))?;
+        (self.notify)("proxies-changed", Value::Null);
+        Ok(p)
+    }
 }
 
 #[cfg(test)]
@@ -321,6 +397,13 @@ mod tests {
                     (StatusCode::OK, Json(p))
                 }
             }))
+            // Phone "ph1" goes online through Connect proxy p1, "ph0" through Mobilerun's own connection.
+            .route("/v1/devices/{id}/proxy", get(|Path(id): Path<String>| async move {
+                Json(match id.as_str() {
+                    "ph1" => json!({ "connected": true, "protocol": "socks5", "name": "🇮🇳 India · Residential · p1" }),
+                    _ => json!({ "connected": false, "protocol": null, "name": null }),
+                })
+            }))
             .with_state(made.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -364,6 +447,42 @@ mod tests {
         assert!(client.connect_ready("p2", fast, Duration::from_secs(5)).await.unwrap_err().to_string().contains("has ended"));
         assert!(client.connect_ready("missing", fast, Duration::from_secs(5)).await.unwrap_err().to_string().contains("doesn't have that proxy"));
         assert!(client.connect_ready("../devices", fast, Duration::from_secs(5)).await.unwrap_err().to_string().contains("isn't a Mobilerun proxy"), "no other path");
+    }
+
+    #[tokio::test]
+    async fn a_phone_s_proxy_is_found_by_what_mobilerun_calls_it() {
+        let (base, _) = fake().await;
+        let http = reqwest::Client::new();
+        let client = Client { http: &http, base: &base, key: KEY };
+        let (name, connected) = client.device_proxy("ph1").await.unwrap();
+        let link = link_of("ph1", &name, connected, client.connect_proxies().await.unwrap(), &[]);
+        assert_eq!((link.proxy.as_ref().map(|p| p.id.as_str()), link.connected, link.choices.len()), (Some("p1"), true, 0));
+        let (name, connected) = client.device_proxy("ph0").await.unwrap();
+        assert_eq!(link_of("ph0", &name, connected, client.connect_proxies().await.unwrap(), &[]), PhoneLink::default(),
+                   "Mobilerun's own connection: no IP a profile can share");
+        assert!(client.device_proxy("../connect/proxies").await.is_err(), "no other path");
+    }
+
+    #[test]
+    fn a_phone_s_proxy_is_the_pool_one_it_was_made_through_or_the_one_the_person_chose() {
+        let cp = |id: &str, name: &str, status: &str| ConnectProxy { id: id.into(), name: name.into(), status: status.into(), ..Default::default() };
+        let pool = |id: &str, address: &str, mobilerun_id: &str, phone_id: &str| PoolProxy {
+            id: id.into(), address: address.into(), mobilerun_id: mobilerun_id.into(), phone_id: phone_id.into(), ..Default::default() };
+        let all = vec![cp("aaaaaaaa", "India · Residential", "active"), cp("bbbbbbbb", "India · Residential", "active"), cp("cccccccc", "Old", "ended")];
+
+        let own = link_of("ph", "gate.example.net:1080", true, all.clone(), &[pool("q1", "socks5://u:p@gate.example.net:1080", "", "")]);
+        assert_eq!((own.pool_id.as_deref(), own.proxy.is_none()), (Some("q1"), true), "made through a pool proxy: that one");
+
+        let unsure = link_of("ph", "India · Residential", true, all.clone(), &[]);
+        assert!(unsure.proxy.is_none(), "two proxies by that name: not guessed");
+        assert_eq!(unsure.choices.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["aaaaaaaa", "bbbbbbbb"], "the usable ones, to choose from");
+
+        let chosen = link_of("ph", "India · Residential", true, all.clone(), &[pool("q2", "socks5://x", "bbbbbbbb", "ph")]);
+        assert_eq!(chosen.proxy.map(|p| (p.id, p.pool_id)), Some(("bbbbbbbb".into(), Some("q2".into()))), "what the person said before");
+
+        let by_id = link_of("ph", "Residential · aaaaaaaa", true, all.clone(), &[pool("q2", "socks5://x", "bbbbbbbb", "ph")]);
+        assert_eq!(by_id.proxy.map(|p| p.id), Some("aaaaaaaa".into()), "what Mobilerun says now beats an old choice");
+        assert!(link_of("ph", "Old", true, all, &[]).proxy.is_none(), "an ended proxy is no use");
     }
 
     #[test]

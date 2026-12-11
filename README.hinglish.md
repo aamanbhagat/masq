@@ -92,7 +92,7 @@ mein wahi dikhte hain.
 
 ![Flow editor](docs/images/24-flow-editor.png)
 
-- **87 actions**, 13 groups mein: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, Variables and
+- **100 actions**, 14 groups mein: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, Phone, Variables and
   data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
   Stop flow), Errors and retries (Retry, Try, Fail), aur Custom and debug (sub-flows, JavaScript, Pause for me,
   stop points). Har ek ki saari settings [guide ke Part 10](docs/HOW_TO_USE.hinglish.md#part-10-action-reference)
@@ -198,10 +198,12 @@ kya hota hai.
 | Document | Usme kya hai |
 |---|---|
 | [docs/HOW_TO_USE.hinglish.md](docs/HOW_TO_USE.hinglish.md) | Poori guide Hinglish mein |
+| [docs/GMAIL_ACCOUNTS.hinglish.md](docs/GMAIL_ACCOUNTS.hinglish.md) | Gmail accounts ko healthy kaise rakhein, aur Masq ke Gmail tools |
+| [docs/ANDROID_ADB.hinglish.md](docs/ANDROID_ADB.hinglish.md) | ADB A se Z tak: apna Android phone mobile proxy ki tarah |
 | [docs/HOW_TO_USE.md](docs/HOW_TO_USE.md) | Wahi guide English mein |
 | [INSTALL.md](INSTALL.md) | Har system par install aur build karna |
 
-Guide ke 13 parts:
+Guide ke 14 parts:
 
 | Part | Topic |
 |---|---|
@@ -211,10 +213,11 @@ Guide ke 13 parts:
 | 7 | Flows: editor, steps, timing aur errors, conditions, chalana aur debug, stop points, recording, variables, har profile ka data, schedules, run history, pictures, blocks, Scraper action |
 | 8 | Scrapers |
 | 9 | Beginner se expert tak nau lessons |
-| 10 | Action reference: saare 87 actions, har setting, uske options aur default, aur ek example |
+| 10 | Action reference: saare 100 actions, har setting, uske options aur default, aur ek example |
 | 11 | Expressions: values, operators aur har function |
 | 12 | Keyboard shortcuts |
 | 13 | Problems aur FAQ |
+| 14 | Cloud Browsers: hosted browsers, take control, cloud logins, agent runs, unpar flows |
 
 Lessons chaar levels mein:
 

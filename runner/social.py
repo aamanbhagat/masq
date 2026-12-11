@@ -128,6 +128,9 @@ OUT_JS = r"""(sel) => {
 def site_of(key: str | dict) -> dict:
     if isinstance(key, dict):
         return key
+    if str(key) == "gmail":
+        import gmail
+        return gmail.SITE
     s = SITES.get(str(key))
     if s is None:
         raise FlowError("value", f"Masq has no social site called {key!r}.")
@@ -236,8 +239,12 @@ async def go(run: Run, w: Any, url: str) -> None:
 
 async def visit(run: Run, w: Any, site: str | dict, *, seconds: float, do: list[str] | None = None, query: str = "") -> dict:
     """One visit to a social site the profile is signed in to. Returns `{site, state, detail, seconds, done, searched}`;
-    `state` is "ok", "signed_out" or "check" (the visit stopped at once on the last two)."""
+    `state` is "ok", "signed_out" or "check" (the visit stopped at once on the last two). Gmail is visited as its
+    own kind of site (gmail.py), and may also be "disabled"."""
     s = site_of(site)
+    if s.get("kind") == "mail":
+        import gmail
+        return await gmail.visit(run, w, s, seconds=seconds)
     key = s.get("key") or next((k for k, v in SITES.items() if v is s), s["name"])
     started = time.monotonic()
     await go(run, w, s["home"])
@@ -274,5 +281,8 @@ NAMES = {"read": "scrolled", "watch": "watched", "links": "opened a post", "hove
 
 
 def summary(result: dict) -> str:
+    if result.get("site") == "gmail":
+        import gmail
+        return gmail.summary(result)
     did = ", ".join(f"{NAMES.get(a, a)} {n}×" for a, n in (result.get("done") or {}).items())
     return (did or "looked at the feed") + (", searched" if result.get("searched") else "")

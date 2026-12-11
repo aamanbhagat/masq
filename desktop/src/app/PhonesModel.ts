@@ -3,7 +3,7 @@
 // never changed in place (store.ts).
 import type { API } from "../kit/api";
 import { errorText } from "../kit/format";
-import { phoneCanStop, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails } from "../kit/models";
+import { phoneCanStop, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup } from "../kit/models";
 import type { AppModel } from "./AppModel";
 
 export class PhonesModel {
@@ -29,6 +29,20 @@ export class PhonesModel {
   private gone: Set<string> = new Set();
   /** What apps on each phone see, once read (by id). */
   details: Record<string, PhoneDetails> = {};
+  /** Which proxy each phone goes online through, once read (by id). */
+  links: Record<string, PhoneLink> = {};
+  /** Why a phone's proxy couldn't be read (by id), shown on its page with a way to try again. */
+  linkErrors: Record<string, string> = {};
+  /** The phones a profile on their IP is being made for. */
+  linking: Set<string> = new Set();
+  /** The phones being put on a proxy now. */
+  networking: Set<string> = new Set();
+  /** The phone whose "Put This Phone on a Proxy" sheet is open. */
+  networkFor: string | undefined = undefined;
+  /** Gmail warm-ups, by phone id. */
+  warmups: Record<string, PhoneWarmup> = {};
+  /** Phones a warm-up action is on its way for. */
+  warmupBusy: Set<string> = new Set();
   /** The phones being asked about deleting. */
   deleting: string[] | undefined = undefined;
   /** Where Mobilerun has residential IPs, for the New Phone sheet; undefined until read. */
@@ -89,6 +103,65 @@ export class PhonesModel {
     } finally {
       this.loaded = true;
     }
+    await this.loadWarmups();
+  }
+
+  /** The Gmail warm-ups Masq keeps for phones. A failure leaves the last ones read. */
+  async loadWarmups(): Promise<void> {
+    try {
+      const all = await this.api.phoneWarmups();
+      this.warmups = Object.fromEntries(all.map((w) => [w.phone_id, w]));
+    } catch {
+      // Read again with the list, or when one changes.
+    }
+  }
+
+  async startWarmup(id: string, upkeep: boolean): Promise<void> {
+    await this.warmupDo(id, async () => {
+      await this.api.startPhoneWarmup(id, upkeep);
+      this.notify(`Gmail warm-up started on “${this.name(id)}”. Its first session is in a few minutes, or in the phone's next morning.`);
+    });
+  }
+
+  /** pause, resume (also Try Again), run_now, stop, upkeep_on, upkeep_off, delete. */
+  async warmupOp(id: string, op: string): Promise<void> {
+    await this.warmupDo(id, async () => {
+      await this.api.phoneWarmupOp(id, op);
+      if (op === "run_now") this.notify(`A Gmail session on “${this.name(id)}” starts in a moment.`);
+    });
+  }
+
+  private async warmupDo(id: string, work: () => Promise<void>): Promise<void> {
+    if (this.warmupBusy.has(id)) return;
+    this.warmupBusy = new Set([...this.warmupBusy, id]);
+    try {
+      await work();
+    } catch (e) {
+      this.notify(errorText(e), true);
+    } finally {
+      const still = new Set(this.warmupBusy);
+      still.delete(id);
+      this.warmupBusy = still;
+      await this.loadWarmups();
+    }
+  }
+
+  /** Puts a running phone that uses Mobilerun's own connection on a proxy. Throws for the sheet to show. */
+  async setNetwork(id: string, choice: { country?: string; proxyId?: string }): Promise<void> {
+    this.networking = new Set([...this.networking, id]);
+    try {
+      await this.api.setPhoneNetwork(id, choice);
+      // What it goes online through now: read again.
+      const links = { ...this.links };
+      delete links[id];
+      this.links = links;
+      this.notify(`“${this.name(id)}” now goes online through the new proxy. Its time zone and language follow the new IP.`);
+      await Promise.all([this.loadDetails(id), this.loadLink(id)]);
+    } finally {
+      const still = new Set(this.networking);
+      still.delete(id);
+      this.networking = still;
+    }
   }
 
   /** Back to the list: what the key opens may be another account now. */
@@ -100,6 +173,10 @@ export class PhonesModel {
     this.selection = new Set();
     this.gone = new Set();
     this.details = {};
+    this.links = {};
+    this.linkErrors = {};
+    this.warmups = {};
+    this.networkFor = undefined;
     this.countries = undefined;
   }
 
@@ -194,6 +271,40 @@ export class PhonesModel {
       this.details = { ...this.details, [id]: got };
     } catch {
       // Shown as "not known yet"; read again when the page next opens.
+    }
+  }
+
+  async loadLink(id: string): Promise<void> {
+    try {
+      const got = await this.api.phoneLink(id);
+      this.links = { ...this.links, [id]: got };
+      if (id in this.linkErrors) {
+        const rest = { ...this.linkErrors };
+        delete rest[id];
+        this.linkErrors = rest;
+      }
+    } catch (e) {
+      this.linkErrors = { ...this.linkErrors, [id]: errorText(e) };
+    }
+  }
+
+  /** A new browser profile that goes online through the same proxy as phone `id`, so it has the phone's IP; its time
+   *  zone and language follow that IP. */
+  async profileOnIp(id: string, choice: { proxyId?: string; poolId?: string }): Promise<void> {
+    const app = this.appRef?.();
+    if (!app || this.linking.has(id)) return;
+    this.linking = new Set([...this.linking, id]);
+    try {
+      const proxy = await this.api.takePhoneLink(id, choice);
+      const name = this.phones.find((p) => p.id === id)?.name.trim() || "Phone";
+      app.createProfile({ name: `${name} · PC`, proxy: proxy.address, geoip: true });
+      void this.loadLink(id);
+    } catch (e) {
+      this.notify(errorText(e), true);
+    } finally {
+      const still = new Set(this.linking);
+      still.delete(id);
+      this.linking = still;
     }
   }
 

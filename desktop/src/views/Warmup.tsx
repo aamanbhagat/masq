@@ -7,7 +7,7 @@ import { useDismiss } from "./Sheets";
 import { CoreError } from "../backend";
 import { errorText, parseDate, plural } from "../kit/format";
 import {
-  SOCIAL_SITES, socialName, warmupInUpkeep, warmupIsOpen, warmupNext, warmupSessionStateLabel, warmupStateLabel,
+  SOCIAL_SITES, socialName, warmupGmailHeld, warmupInUpkeep, warmupIsOpen, warmupNext, warmupSessionStateLabel, warmupStateLabel,
   type Profile, type Warmup, type WarmupGoal, type WarmupSessionState, type WarmupSocial,
 } from "../kit/models";
 import {
@@ -20,7 +20,7 @@ const warmupRules =
   "Warm-up browses as someone living where the profile's proxy exits does: it reads that country's news sites and keeps going back to its favourites, looks things up in the local language, watches music from the local chart, looks round local shops and reads Wikipedia, all at a natural pace. It never solves CAPTCHAs or bot checks (it leaves those sites), never clicks ads, never logs in, signs up, fills in forms or buys anything, and stays away from adult and gambling pages.";
 
 const socialRules =
-  "Sign in to each account in this profile yourself first: Masq never signs in. Each session spends a few minutes on one to three of them, more as the days go on: it scrolls the feed, watches videos, opens a post now and then and comes back, and sometimes searches. It never likes, follows, comments, shares, saves, posts or sends messages or requests, and stops at a sign-in page or an identity check.";
+  "Sign in to each account in this profile yourself first: Masq never signs in. Each session spends a few minutes on one to three of them, more as the days go on: it scrolls the feed, watches videos, opens a post now and then and comes back, and sometimes searches. It never likes, follows, comments, shares, saves, posts or sends messages or requests, and stops at a sign-in page or an identity check. Gmail: it opens the inbox, reads a mail or two (unread first) and goes back; it never sends, replies, deletes, archives or opens a link in a mail. With Gmail, any new network pauses the warm-up, and at most 2 Gmail accounts warm up at the same time.";
 
 const logLabels: Record<string, string> = {
   plan: "Planned",
@@ -41,6 +41,7 @@ const logLabels: Record<string, string> = {
   social: "Used a social account",
   social_out: "Signed out",
   social_check: "Identity check",
+  gmail_disabled: "Account disabled",
   homes: "Chose regular sites",
   thin: "No local list",
   warmed: "Warmed",
@@ -217,10 +218,13 @@ function SocialPicker({ chosen, onChange, disabled }: { chosen: string[]; onChan
 }
 
 /** How the latest visit found a social account, in a few words, and whether that needs the person. */
-function socialState(seen: WarmupSocial | undefined): { text: string; bad: boolean } {
+function socialState(key: string, seen: WarmupSocial | undefined): { text: string; bad: boolean } {
   if (seen === undefined) return { text: "Not visited yet", bad: false };
   if (seen.state === "signed_out") return { text: "Signed out: sign in to it in this profile", bad: true };
+  if (seen.state === "check" && key === "gmail") return { text: "Google wants you to confirm it. Do that in this profile, then Try Again", bad: true };
   if (seen.state === "check") return { text: "Wants you to confirm the account", bad: true };
+  if (seen.state === "disabled") return { text: "Google shows it disabled. Appeal from this profile only, then Try Again", bad: true };
+  if (seen.state === "retry") return { text: "Trying again at the next session", bad: false };
   return { text: `${plural(seen.visits, "visit")}, ${Math.round(seen.minutes)} min`, bad: false };
 }
 
@@ -255,12 +259,17 @@ function Socials({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean; a
         <>
           {chosen.map((key) => {
             const seen = w.report.socials?.[key];
-            const state = socialState(seen);
+            const state = socialState(key, seen);
             return (
               <Row key={key} label={socialName(key)}>
                 <span className="warmup-callout" style={{ color: state.bad ? Paint.warn : Paint.text2 }}>
                   {state.text}
                 </span>
+                {key === "gmail" && open && warmupGmailHeld(w) && (
+                  <Button disabled={busy} onClick={() => save(chosen)}>
+                    Try Again
+                  </Button>
+                )}
               </Row>
             );
           })}
@@ -535,6 +544,7 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
   const next = warmupNext(w);
   const running = next?.state === "running";
   const open = warmupIsOpen(w);
+  const gmail = (w.socials ?? []).includes("gmail");
   const dayNow = next?.day ?? (w.sessions.length > 0 ? Math.max(...w.sessions.map((s) => s.day)) : w.days);
   const perWeek = w.persona.upkeep_per_week ?? 2;
 
@@ -626,18 +636,22 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
           <Row
             label={
               <Explained
-                title={w.follow_ip ? "Keeps going on a new IP" : "Pauses on a new IP"}
+                title={w.follow_ip && !gmail ? "Keeps going on a new IP" : "Pauses on a new IP"}
                 hint={
-                  w.follow_ip
+                  gmail
+                    ? "This profile warms up a Gmail account, so any change of its exit IP (switching Wi-Fi does this) pauses the warm-up until you resume it: Google would see the account jump from one network to another."
+                    : w.follow_ip
                     ? `When the proxy's exit IP changes to another one in ${named("region", w.country)}, as rotating and mobile proxies do, the warm-up carries on with it. A move to another country, or to an IP whose country can't be told, still pauses it.`
                     : "Any change of the proxy's exit IP pauses the warm-up until you resume it."
                 }
               />
             }
           >
-            <Button disabled={busy} onClick={() => act(undefined, () => app.api.warmupSetFollowIp(id, !w.follow_ip))}>
-              {w.follow_ip ? "Turn Off" : "Turn On"}
-            </Button>
+            {!gmail && (
+              <Button disabled={busy} onClick={() => act(undefined, () => app.api.warmupSetFollowIp(id, !w.follow_ip))}>
+                {w.follow_ip ? "Turn Off" : "Turn On"}
+              </Button>
+            )}
           </Row>
         )}
         {!open && (
@@ -661,7 +675,7 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
           const day = dayText(e.t);
           const newDay = day !== "" && (i === 0 || dayText(all[i - 1].value.t) !== day);
           const what = [e.title, e.detail].find((t): t is string => t != null && t !== "") ?? host(e.url);
-          const bad = ["refused", "challenge", "error", "ip", "social_out", "social_check"].includes(e.kind);
+          const bad = ["refused", "challenge", "error", "ip", "social_out", "social_check", "gmail_disabled"].includes(e.kind);
           const more = e.title != null && e.title !== "" && (e.url != null || (e.detail != null && e.detail !== ""));
           return (
             <Fragment key={rowId}>
