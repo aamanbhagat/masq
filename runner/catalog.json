@@ -3620,6 +3620,10 @@
       [
        "point",
        "A place on the screen"
+      ],
+      [
+       "either",
+       "A text, or else a place (recorded taps)"
       ]
      ]
     },
@@ -3632,7 +3636,8 @@
      "when": {
       "key": "on",
       "in": [
-       "text"
+       "text",
+       "either"
       ]
      },
      "hint": "A button's or a link's words, its description, or its id. Whole matches come first, case aside. The step waits for it to show, up to its time limit."
@@ -3645,7 +3650,8 @@
      "when": {
       "key": "on",
       "in": [
-       "text"
+       "text",
+       "either"
       ]
      }
     },
@@ -3657,7 +3663,8 @@
      "when": {
       "key": "on",
       "in": [
-       "point"
+       "point",
+       "either"
       ]
      },
      "hint": "In the phone's own screen units: pixels on Android, points on an iPhone."
@@ -3670,7 +3677,8 @@
      "when": {
       "key": "on",
       "in": [
-       "point"
+       "point",
+       "either"
       ]
      }
     },
@@ -3692,7 +3700,7 @@
      }
     }
    ],
-   "hint": "A finger tap, as a person makes it. Works when the flow runs on a phone."
+   "hint": "A finger tap, as a person makes it. A recorded tap looks for its text for a few seconds, then taps the place it was. Works when the flow runs on a phone."
   },
   {
    "type": "phone_swipe",

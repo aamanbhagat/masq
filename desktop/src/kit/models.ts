@@ -129,6 +129,34 @@ export interface Phone {
   last_activity_at?: string | null;
   /** Why it stopped, as Mobilerun says: "IDLE_TIMEOUT" when it sat unused. */
   stop_reason?: string | null;
+  /** Whose auto-stop applies: "device" (the phone's own, which may be off), "workspace" (the account's) or
+   *  "default" (Mobilerun's); null when none can apply. */
+  idle_timeout_source?: string | null;
+  /** The auto-stop the phone would have without its own setting. */
+  idle_timeout_default_minutes?: number | null;
+}
+
+/** A phone's auto-stop as the person chooses it: never, Mobilerun's default (or the account's), or after some
+ *  minutes unused (5 to 240). */
+export type AutoStop = { kind: "off" } | { kind: "default" } | { kind: "minutes"; minutes: number };
+
+/** The auto-stop phone `p` has now, and what Mobilerun's default would be (null: none). */
+export function phoneAutoStop(p: Phone): { choice: AutoStop; defaultMinutes: number | null } {
+  const own = p.idle_timeout_source === "device";
+  const defaultMinutes = (own ? p.idle_timeout_default_minutes : p.idle_timeout_minutes) ?? null;
+  if (!own) return { choice: { kind: "default" }, defaultMinutes };
+  return { choice: p.idle_timeout_minutes ? { kind: "minutes", minutes: p.idle_timeout_minutes } : { kind: "off" }, defaultMinutes };
+}
+
+/** What Mobilerun is sent for a choice: minutes, 0 for off, null for the default. */
+export function autoStopMinutes(c: AutoStop): number | null {
+  return c.kind === "off" ? 0 : c.kind === "default" ? null : c.minutes;
+}
+
+/** Why Mobilerun won't take these minutes, or null when it will. */
+export function autoStopProblem(c: AutoStop): string | null {
+  if (c.kind !== "minutes") return null;
+  return Number.isInteger(c.minutes) && c.minutes >= 5 && c.minutes <= 240 ? null : "Choose 5 to 240 minutes.";
 }
 
 /** What the New Phone sheet sends. */
@@ -140,6 +168,8 @@ export interface NewPhone {
   country: string;
   /** A SOCKS5 proxy from the pool, or null for none. It decides the country, so `country` is then "". */
   proxy_id: string | null;
+  /** Its auto-stop, set once it is made: minutes unused, 0 for off; null leaves Mobilerun's default. */
+  idle_timeout?: number | null;
 }
 
 /** What apps on a phone see, and its proxy. Empty strings are what Mobilerun didn't say. */
@@ -978,6 +1008,8 @@ export interface Schedule {
   id: string;
   flow_id: string;
   profile_ids: string[];
+  /** Mobilerun phones it runs on too, by their Mobilerun ids. */
+  phone_ids: string[];
   rule: Rule;
   enabled: boolean;
   concurrency: number;
@@ -988,12 +1020,19 @@ export interface Schedule {
 
 /** Swift `Schedule(flowId:)`. */
 export function newSchedule(flowId: string): Schedule {
-  return { id: "", flow_id: flowId, profile_ids: [], rule: { kind: "daily", time: "09:00", days: [] }, enabled: true, concurrency: 3 };
+  return { id: "", flow_id: flowId, profile_ids: [], phone_ids: [], rule: { kind: "daily", time: "09:00", days: [] }, enabled: true, concurrency: 3 };
 }
 
 export function decodeSchedule(raw: unknown): Schedule {
   const s = raw as Schedule;
-  return { ...s, rule: decodeRule(s.rule) };
+  return { ...s, profile_ids: s.profile_ids ?? [], phone_ids: s.phone_ids ?? [], rule: decodeRule(s.rule) };
+}
+
+/** What a schedule runs in: "2 profiles", "1 phone", "2 profiles and 1 phone". */
+export function scheduleTargets(s: Schedule): string {
+  const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
+  const parts = [s.profile_ids.length > 0 ? n(s.profile_ids.length, "profile", "profiles") : "", s.phone_ids.length > 0 ? n(s.phone_ids.length, "phone", "phones") : ""];
+  return parts.filter((x) => x !== "").join(" and ") || "nothing";
 }
 
 /** Swift `FlowEvent.Body`. */

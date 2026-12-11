@@ -173,7 +173,7 @@ pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
     conn.execute("DELETE FROM flow_data WHERE profile_id = ?1", [profile_id])?;
     for mut s in list_schedules(conn)?.into_iter().filter(|s| s.profile_ids.iter().any(|p| p == profile_id)) {
         s.profile_ids.retain(|p| p != profile_id);
-        if s.profile_ids.is_empty() {
+        if s.profile_ids.is_empty() && s.phone_ids.is_empty() {
             s.enabled = false;
             s.next = None;
             s.note = Some("Turned off: its profiles were deleted.".into());
@@ -181,6 +181,23 @@ pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
         conn.execute("UPDATE schedules SET data = ?2 WHERE id = ?1", params![s.id, serde_json::to_string(&s)?])?;
     }
     Ok(())
+}
+
+/// A phone deleted from Masq leaves every schedule; one left with nothing to run on is turned off, like one whose
+/// profiles were deleted. (A phone deleted at Mobilerun itself stays: its part of each run fails and says why.)
+pub fn forget_phone(conn: &Connection, phone_id: &str) -> Result<bool> {
+    let mut changed = false;
+    for mut s in list_schedules(conn)?.into_iter().filter(|s| s.phone_ids.iter().any(|p| p == phone_id)) {
+        s.phone_ids.retain(|p| p != phone_id);
+        if s.profile_ids.is_empty() && s.phone_ids.is_empty() {
+            s.enabled = false;
+            s.next = None;
+            s.note = Some("Turned off: its phones were deleted.".into());
+        }
+        conn.execute("UPDATE schedules SET data = ?2 WHERE id = ?1", params![s.id, serde_json::to_string(&s)?])?;
+        changed = true;
+    }
+    Ok(changed)
 }
 
 // ---------------------------------------------------------------------------
@@ -217,6 +234,9 @@ pub struct Schedule {
     pub flow_id: String,
     #[serde(default)]
     pub profile_ids: Vec<String>,
+    /// Mobilerun phones it runs on too, by their Mobilerun id: each runs as a manual run's phone does.
+    #[serde(default)]
+    pub phone_ids: Vec<String>,
     pub rule: Rule,
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -279,8 +299,8 @@ pub fn save_schedule(conn: &Connection, mut s: Schedule) -> Result<Schedule> {
     if s.id.is_empty() {
         s.id = uuid::Uuid::new_v4().to_string();
     }
-    if s.profile_ids.is_empty() {
-        bail!("Choose at least one profile for the schedule.");
+    if s.profile_ids.is_empty() && s.phone_ids.is_empty() {
+        bail!("Choose at least one profile or phone for the schedule.");
     }
     check_rule(&s.rule)?;
     s.concurrency = s.concurrency.clamp(1, 20);
@@ -570,7 +590,7 @@ mod tests {
     fn a_deleted_profile_leaves_its_schedules_and_one_left_empty_turns_off() {
         let conn = crate::db::memory();
         let id = save_flow(&conn, flow("Search")).unwrap()["id"].as_str().unwrap().to_string();
-        let mk = |ids: &[&str]| Schedule { id: String::new(), flow_id: id.clone(), profile_ids: ids.iter().map(|s| s.to_string()).collect(),
+        let mk = |ids: &[&str]| Schedule { id: String::new(), flow_id: id.clone(), profile_ids: ids.iter().map(|s| s.to_string()).collect(), phone_ids: vec![],
                                            rule: Rule::Every { minutes: 30 }, enabled: true, concurrency: 3, last_run: None, next: Some(Utc::now()), note: None };
         let both = save_schedule(&conn, mk(&["p1", "p2"])).unwrap();
         let alone = save_schedule(&conn, mk(&["p2"])).unwrap();
@@ -583,6 +603,30 @@ mod tests {
         let bad_day = Rule::Daily { time: "09:30".into(), days: vec![7] };
         assert!(check_rule(&bad_day).unwrap_err().to_string().contains("Weekdays"), "a bad weekday isn't called a bad time");
         assert!(check_rule(&Rule::Daily { time: "9am".into(), days: vec![] }).unwrap_err().to_string().contains("HH:MM"));
+    }
+
+    #[test]
+    fn a_schedule_can_run_on_phones_and_a_phone_deleted_here_leaves_it() {
+        let conn = crate::db::memory();
+        let id = save_flow(&conn, flow("Search")).unwrap()["id"].as_str().unwrap().to_string();
+        let mk = |profiles: &[&str], phones: &[&str]| Schedule { id: String::new(), flow_id: id.clone(),
+            profile_ids: profiles.iter().map(|s| s.to_string()).collect(), phone_ids: phones.iter().map(|s| s.to_string()).collect(),
+            rule: Rule::Every { minutes: 30 }, enabled: true, concurrency: 3, last_run: None, next: Some(Utc::now()), note: None };
+        assert!(save_schedule(&conn, mk(&[], &[])).unwrap_err().to_string().contains("profile or phone"));
+        let phones = save_schedule(&conn, mk(&[], &["ph1"])).unwrap();
+        let mixed = save_schedule(&conn, mk(&["p1"], &["ph1", "ph2"])).unwrap();
+        // One saved before phones could be chosen reads with none.
+        let old: Schedule = serde_json::from_value(json!({ "flow_id": id, "profile_ids": ["p1"], "rule": { "kind": "every", "minutes": 5 } })).unwrap();
+        assert!(old.phone_ids.is_empty());
+        assert!(forget_phone(&conn, "ph1").unwrap());
+        assert!(!forget_phone(&conn, "nowhere").unwrap());
+        let after: HashMap<String, Schedule> = list_schedules(&conn).unwrap().into_iter().map(|s| (s.id.clone(), s)).collect();
+        assert_eq!((after[&mixed.id].profile_ids.clone(), after[&mixed.id].phone_ids.clone(), after[&mixed.id].enabled), (vec!["p1".to_string()], vec!["ph2".to_string()], true));
+        let left = &after[&phones.id];
+        assert!(left.phone_ids.is_empty() && !left.enabled && left.next.is_none() && left.note.as_deref().unwrap_or("").contains("phones were deleted"));
+        // A profile deleted from a schedule that still has a phone keeps it on.
+        forget_profile(&conn, "p1").unwrap();
+        assert!(list_schedules(&conn).unwrap().into_iter().find(|s| s.id == mixed.id).unwrap().enabled);
     }
 
     #[test]
@@ -600,7 +644,7 @@ mod tests {
         assert!(save_flow(&conn, json!({ "name": "  " })).unwrap_err().to_string().contains("name"));
 
         save_inputs(&conn, &id, &HashMap::from([("p1".to_string(), json!({ "q": "shoes" }).as_object().unwrap().clone())])).unwrap();
-        save_schedule(&conn, Schedule { id: String::new(), flow_id: id.clone(), profile_ids: vec!["p1".into()], rule: Rule::Every { minutes: 30 },
+        save_schedule(&conn, Schedule { id: String::new(), flow_id: id.clone(), profile_ids: vec!["p1".into()], phone_ids: vec![], rule: Rule::Every { minutes: 30 },
                                         enabled: true, concurrency: 3, last_run: None, next: None, note: None }).unwrap();
         delete_flow(&conn, &id).unwrap();
         assert!(get_flow(&conn, &id).is_err() && flow_data(&conn, &id).unwrap().is_empty() && list_schedules(&conn).unwrap().is_empty());
@@ -671,7 +715,7 @@ mod tests {
     fn schedules_are_checked_and_listed_by_what_runs_next() {
         let conn = crate::db::memory();
         let mk = |minutes, next: Option<&str>| Schedule {
-            id: String::new(), flow_id: "f".into(), profile_ids: vec!["p".into()], rule: Rule::Every { minutes }, enabled: true, concurrency: 99,
+            id: String::new(), flow_id: "f".into(), profile_ids: vec!["p".into()], phone_ids: vec![], rule: Rule::Every { minutes }, enabled: true, concurrency: 99,
             last_run: None, next: next.map(|s| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)), note: None,
         };
         let later = save_schedule(&conn, mk(60, Some("2026-12-02T00:00:00Z"))).unwrap();

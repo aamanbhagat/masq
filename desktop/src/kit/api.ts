@@ -421,6 +421,15 @@ export class API {
   setPhoneNetwork(id: string, choice: { country?: string; proxyId?: string }): Promise<void> {
     return this.run("phone_set_network", { id, country: choice.country ?? null, proxy_id: choice.proxyId ?? null });
   }
+  /** Sets how long phone `id` may sit unused before Mobilerun stops it: minutes (5 to 240), 0 for never, null for
+   *  Mobilerun's default. Answers the phone as Mobilerun has it then. */
+  setPhoneIdleTimeout(id: string, minutes: number | null): Promise<Phone> {
+    return this.get("phone_set_idle_timeout", { id, minutes });
+  }
+  /** What phone `id` shows now, as its accessibility tree (Mobilerun's ui-state), for the phone recorder. */
+  phoneScreen(id: string): Promise<JSONValue> {
+    return this.get("phone_screen", { id });
+  }
   phoneWarmups(): Promise<PhoneWarmup[]> {
     return this.get("phone_warmups");
   }

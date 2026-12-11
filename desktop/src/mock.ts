@@ -32,6 +32,10 @@
 //   flow-picture-1 … flow-picture-3                                  pictures
 //   flow-blocks-1 … flow-blocks-4                                    named blocks
 //   scrapers, scraper, scraper-runs, scrapers-none, scraper-pages
+//   sheet-autostop, sheet-autostop-off   a phone's Auto-Stop sheet (Mobilerun's default; off, with its warning)
+//   phone-recording, sheet-saverecording   recording on the phone page, and saving what was recorded
+//   flow-record-phone, flow-recording-phone   the Record sheet with a phone, and the builder recording on one
+//   flow-schedule-phones      the Schedule sheet with phones chosen
 import type { AppModel } from "./app/AppModel";
 import type { Backend, CoreEvent } from "./backend";
 import { Catalog } from "./kit/catalog";
@@ -40,7 +44,7 @@ import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
   countryFlag, sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
-  type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy,
+  type RecordedEditBody, type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
@@ -140,8 +144,8 @@ function phones(): Phone[] {
   // Time left: Shop A stops after 30 unused minutes (used 8 minutes ago); Contoso stopped that way; the iPhone is
   // deleted in 4 minutes (as a phone on a time-limited plan is).
   return [
-    { ...phone("7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "Shop A phone", "ready", 3600 * 5), idle_timeout_minutes: 30, last_activity_at: ago(8 * 60) },
-    { ...phone("2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19", "Client Contoso", "stopped", 86400 * 4), idle_timeout_minutes: 30, stop_reason: "IDLE_TIMEOUT" },
+    { ...phone("7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "Shop A phone", "ready", 3600 * 5), idle_timeout_minutes: 30, last_activity_at: ago(8 * 60), idle_timeout_source: "default" },
+    { ...phone("2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19", "Client Contoso", "stopped", 86400 * 4), idle_timeout_minutes: 30, stop_reason: "IDLE_TIMEOUT", idle_timeout_source: "default" },
     phone("9f8e7d6c-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "", "creating", 40),
     { ...phone("4d3c2b1a-9e8f-4a7b-8c6d-5e4f3a2b1c0d", "App review iPhone", "ready", 1800, "ios"), terminates_at: at(4 * 60 - 10) },
   ];
@@ -497,9 +501,39 @@ function scraperRuns(): MockRun[] {
 
 function schedules(): Schedule[] {
   return [
-    { id: "s1", flow_id: "f1", profile_ids: ["p1", "p2", "p5"], rule: { kind: "daily", time: "09:00", days: [0, 1, 2, 3, 4] }, enabled: true, concurrency: 2, last_run: ago(86400), next: at(40000), note: null },
-    { id: "s2", flow_id: "f1", profile_ids: ["p1"], rule: { kind: "every", minutes: 180 }, enabled: false, concurrency: 3, last_run: null, next: null, note: null },
+    { id: "s1", flow_id: "f1", profile_ids: ["p1", "p2", "p5"], phone_ids: [], rule: { kind: "daily", time: "09:00", days: [0, 1, 2, 3, 4] }, enabled: true, concurrency: 2, last_run: ago(86400), next: at(40000), note: null },
+    { id: "s2", flow_id: "f1", profile_ids: ["p1"], phone_ids: [], rule: { kind: "every", minutes: 180 }, enabled: false, concurrency: 3, last_run: null, next: null, note: null },
+    { id: "s3", flow_id: "f1", profile_ids: ["p2"], phone_ids: ["7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19"], rule: { kind: "daily", time: "20:30", days: [] }, enabled: true, concurrency: 3, last_run: ago(3600 * 15), next: at(3600 * 9), note: null },
   ];
+}
+
+/** Steps as the phone recorder sends them for a short sign-in: open the app, tap the email field, type, sign in. */
+function recordedPhoneSteps(): RecordedEditBody[] {
+  return [
+    { op: "add", step: { id: "rp1", type: "phone_app", p: { do: "open", app: "com.example.shop" } } },
+    { op: "add", step: { id: "rp2", type: "phone_tap", p: { on: "either", text: "Email", x: 540, y: 670 } } },
+    { op: "add", step: { id: "rp3", type: "phone_type", p: { text: "ana@example.com" } } },
+    { op: "add", step: { id: "rp4", type: "phone_tap", p: { on: "either", text: "Sign in", x: 540, y: 1110 } } },
+    { op: "add", step: { id: "rp5", type: "phone_swipe", p: { dir: "up", distance: 36 } } },
+  ];
+}
+
+/** What Mobilerun's ui-state answers for the demo phone: a shop app's sign-in screen, in the phone's own pixels. */
+export function phoneScreen(): JSONObject {
+  const box = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });
+  const n = (text: string, b: JSONObject, extra: JSONObject = {}, children: JSONObject[] = []): JSONObject =>
+    ({ text, contentDescription: "", hint: "", resourceId: "", className: "android.widget.TextView", boundsInScreen: b, isVisibleToUser: true, children, ...extra });
+  return {
+    a11y_tree: n("", box(0, 0, 1080, 2400), { className: "android.widget.FrameLayout" }, [
+      n("Welcome back", box(80, 300, 1000, 420)),
+      n("", box(80, 600, 1000, 740), { hint: "Email", resourceId: "com.example.shop:id/email", className: "android.widget.EditText", isEditable: true }),
+      n("", box(80, 800, 1000, 940), { hint: "Password", resourceId: "com.example.shop:id/password", className: "android.widget.EditText", isEditable: true, isPassword: true }),
+      n("Sign in", box(80, 1040, 1000, 1180), { resourceId: "com.example.shop:id/sign_in", className: "android.widget.Button", isClickable: true }),
+      n("", box(940, 120, 1040, 220), { contentDescription: "Close", className: "android.widget.ImageButton", isClickable: true }),
+    ]),
+    device_context: { screen_bounds: { width: 1080, height: 2400 } },
+    phone_state: { packageName: "com.example.shop", currentApp: "Shop" },
+  };
 }
 
 // MARK: The stand-in
@@ -1031,9 +1065,30 @@ export class MockBackend implements Backend {
           device_type: spec.platform === "ios" ? "ios_phone" : "android_cloud_phone",
           stream_url: `wss://api.mobilerun.ai/v1/devices/${id}/stream`, created_at: isoString(new Date()), terminates_at: null };
         this.phones.unshift(p);
+        // As the core does: the auto-stop is set once the phone is made (Mobilerun's create doesn't take one).
+        if (spec.platform !== "ios" && spec.idle_timeout != null) {
+          p.idle_timeout_source = "device";
+          p.idle_timeout_minutes = spec.idle_timeout || null;
+          p.idle_timeout_default_minutes = 30;
+        } else if (spec.platform !== "ios") {
+          p.idle_timeout_source = "default";
+          p.idle_timeout_minutes = 30;
+        }
         setTimeout(() => (p.state = "ready"), 4000);
         return p;
       }
+      case "phone_set_idle_timeout": {
+        const p = this.phones.find((x) => x.id === a.id);
+        if (!p) throw new Error("Mobilerun doesn't have that phone any more. It may have been deleted.");
+        const m = a.minutes as number | null;
+        if (m !== null && m !== 0 && (m < 5 || m > 240)) throw new Error("Mobilerun stops a phone after 5 to 240 minutes unused, or never (Off).");
+        if (p.platform === "ios" && m) throw new Error("Mobilerun can't stop this phone, so it can't stop it after a time unused either.");
+        if (m === null) Object.assign(p, { idle_timeout_source: "default", idle_timeout_minutes: 30, idle_timeout_default_minutes: null });
+        else Object.assign(p, { idle_timeout_source: "device", idle_timeout_minutes: m || null, idle_timeout_default_minutes: 30 });
+        return cloneJSON(p);
+      }
+      case "phone_screen":
+        return phoneScreen();
       case "start_phone":
       case "stop_phone": {
         const p = this.phones.find((x) => x.id === a.id);
@@ -1596,6 +1651,30 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.show({ kind: "phones" });
       app.sheet = { kind: "newPhone" };
       return;
+    case "phone-recording":
+    case "sheet-saverecording": {
+      const id = "7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61";
+      app.show({ kind: "phones" });
+      await app.phones.load();
+      app.phones.open = id;
+      app.phones.startRecording(id);
+      for (const e of recordedPhoneSteps()) app.phones.recorded(e);
+      app.phones.noteSkipped("keys");
+      if (name === "sheet-saverecording") app.phones.stopRecording();
+      return;
+    }
+    case "sheet-autostop":
+    case "sheet-autostop-off":
+      app.show({ kind: "phones" });
+      await app.phones.load();
+      app.phones.open = "7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61";
+      if (name === "sheet-autostop-off") {
+        const shop = backend.phones.find((p) => p.id === "7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61");
+        if (shop) Object.assign(shop, { idle_timeout_source: "device", idle_timeout_minutes: null, idle_timeout_default_minutes: 30 });
+        await app.phones.load();
+      }
+      app.phones.autoStopFor = "7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61";
+      return;
     case "profiles-sync":
       app.notify("Launched 2 of 3.\nShop B: All 2 license keys are in use. Stop a profile to launch another.", true);
       return;
@@ -1712,6 +1791,14 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       await open("f1");
       flows.tab = name.slice("flow-".length) as "variables" | "data" | "schedule" | "runs";
       return;
+    case "flow-schedule-phones":
+      app.show({ kind: "flows" });
+      await open("f1");
+      // One of its phones was deleted at Mobilerun since it was chosen.
+      backend.schedules = backend.schedules.map((x) => (x.id === "s3" ? { ...x, phone_ids: [...x.phone_ids, "0d0d0d0d-dead-4bee-8f00-000000000000"] } : x));
+      flows.tab = "schedule";
+      flows.scheduleToEdit = "s3";
+      return;
     case "flow-run":
       app.show({ kind: "flows" });
       await open("f1");
@@ -1738,6 +1825,21 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.show({ kind: "flows" });
       await open("f9");
       return;
+    case "flow-record-phone":
+      localStorage.setItem("masq.recorder.on", "phone");
+      app.show({ kind: "flows" });
+      await open("f1");
+      await app.phones.load();
+      flows.sheet = { kind: "record" };
+      return;
+    case "flow-recording-phone": {
+      app.show({ kind: "flows" });
+      await open("f1");
+      await app.phones.load();
+      await flows.startPhoneRecording("7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61");
+      for (const e of recordedPhoneSteps()) flows.phoneRecorded("7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", e);
+      return;
+    }
     case "flow-recording":
     case "flow-recording-paused":
       app.show({ kind: "flows" });

@@ -350,6 +350,14 @@ export class AppModel {
       case "phone-warmup-changed":
         void this.phones.loadWarmups();
         break;
+      case "phones-changed":
+        void this.phones.load(); // a new phone's auto-stop took, after it came up
+        break;
+      case "phone-notice": {
+        const text = member(payload, "text");
+        if (typeof text === "string" && text !== "") this.notify(text, member(payload, "error") === true);
+        break;
+      }
       case "sync-changed":
         this.sync = payload === null || payload === undefined ? undefined : (payload as unknown as SyncState);
         break;

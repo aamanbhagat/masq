@@ -17,6 +17,7 @@ import {
 } from "../ui";
 import { FlowInspector } from "./FlowInspector";
 import { FlowDataTab, RecordSheet, RunLog, RunSheet, RunStrip, RunsTab, ScheduleTab, VariablesTab } from "./FlowRun";
+import { PhoneRecordPanel } from "./PhoneLive";
 import { ScraperEditor, ScrapersPage, ScraperStepSheet } from "./ScraperEditor";
 import { pictureImage } from "./FlowPicture";
 import "./FlowEditor.css";
@@ -322,7 +323,7 @@ export function FlowEditor() {
                 </Button>
               </>
             ) : (
-              <Button icon="record.circle" disabled={busy} onClick={() => (flows.sheet = { kind: "record" })} title="Record what you do in a browser as steps">
+              <Button icon="record.circle" disabled={busy} onClick={() => (flows.sheet = { kind: "record" })} title="Record what you do in a browser or on a phone as steps">
                 Record
               </Button>
             )}
@@ -362,13 +363,23 @@ export function FlowEditor() {
             {flows.tab === "schedule" && <ScheduleTab key={draft.id} flow={draft} />}
             {flows.tab === "runs" && <RunsTab />}
           </div>
-          {flows.inspectorShown && flows.tab === "steps" && (
+          {flows.recordingPhone !== undefined && flows.tab === "steps" ? (
             <>
               <div className="fe-vline" />
               <div className="fe-inspector">
-                <FlowInspector />
+                <PhoneRecordPanel />
               </div>
             </>
+          ) : (
+            flows.inspectorShown &&
+            flows.tab === "steps" && (
+              <>
+                <div className="fe-vline" />
+                <div className="fe-inspector">
+                  <FlowInspector />
+                </div>
+              </>
+            )
           )}
         </div>
       )}
@@ -844,8 +855,8 @@ export function StepList() {
           <Icon name={flows.recording.paused ? "pause.circle.fill" : "record.circle.fill"} />
           <span>
             {flows.recording.paused
-              ? "Recording paused: what you do in the browser now isn't recorded. Resume to carry on after the last step recorded."
-              : "Recording: new steps appear here as you work in the browser."}
+              ? `Recording paused: what you do ${flows.recordingPhone !== undefined ? "on the phone" : "in the browser"} now isn't recorded. Resume to carry on after the last step recorded.`
+              : `Recording: new steps appear here as you work ${flows.recordingPhone !== undefined ? "on the phone" : "in the browser"}.`}
           </span>
         </div>
       )}
