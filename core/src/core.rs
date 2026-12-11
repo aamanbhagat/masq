@@ -124,6 +124,8 @@ pub struct Core {
     pub(crate) http: reqwest::Client,
     /// Cloud browsers Masq is connected to, and their live screens.
     pub(crate) cloud: crate::cloud::CloudState,
+    /// The restore going on, if any: one at a time, stopped and undone when Masq quits early enough.
+    pub(crate) restore: crate::backup::RestoreGate,
 }
 
 impl Core {
@@ -143,6 +145,17 @@ impl Core {
             bail!("Masq is already open. Use the window that is open, or quit it first.");
         } // any other answer is a disk that can't lock files, which is no reason not to start
         let db = crate::db::open(&paths.db())?;
+        // A restore that an earlier Masq began and didn't finish (force quit, crash, power cut) is undone before
+        // anything else reads the profiles. If it can't be, Masq still starts: the next restore or start tries again.
+        let restore = crate::backup::RestoreGate::default();
+        match crate::backup::recover(&db, &paths) {
+            Ok(told) => *restore.undone.lock().unwrap() = told,
+            Err(e) => {
+                eprintln!("Undoing a restore that was stopped part-way: {e:#}");
+                *restore.undone.lock().unwrap() =
+                    Some(format!("A restore was stopped part-way, and Masq couldn't undo all of it yet ({e:#}). It tries again at the next start."));
+            }
+        }
         profiles::rehome(&db, &paths)?;
         automation::interrupt_stale(&db)?;
         let engines = paths.engines();
@@ -190,6 +203,7 @@ impl Core {
                 .timeout(std::time::Duration::from_secs(60))
                 .build()?,
             cloud: Default::default(),
+            restore,
         });
         let listener = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -404,12 +418,21 @@ impl Core {
     /// started after this would be left behind, running, when the core ends.
     pub fn begin_quit(&self) {
         self.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
+        // A restore still unpacking stops and undoes itself; one that is putting things in place finishes (seconds).
+        self.restore.stop();
         let going: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
         self.stopping.lock().unwrap().extend(going);
     }
 
     pub(crate) fn quitting(&self) -> bool {
         self.quitting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Resolves once no restore is going on: at quit, one that was stopped has undone itself by then.
+    pub async fn restore_ended(&self) {
+        while self.restore.running() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     /// Resolves once no run is in progress: at quit, a run winds down after its browsers close (it stops a phone it
@@ -625,6 +648,9 @@ impl Core {
         }
         if let Some(e) = self.api_error.lock().unwrap().clone() {
             info["api_error"] = json!(e);
+        }
+        if let Some(told) = self.restore.undone.lock().unwrap().clone() {
+            info["restore_undone"] = json!(told);
         }
         Ok(info)
     }
@@ -1607,7 +1633,7 @@ mod e2e {
         assert!(run.items.iter().all(|i| i.status == ItemStatus::Stopped), "{}", run.summary());
 
         // A schedule that has come due starts a run and moves on to its next time.
-        let sched = core.save_schedule(Schedule { id: String::new(), flow_id: fid.clone(), profile_ids: vec![ids[1].clone()], rule: Rule::Every { minutes: 30 },
+        let sched = core.save_schedule(Schedule { id: String::new(), flow_id: fid.clone(), profile_ids: vec![ids[1].clone()], phone_ids: vec![], rule: Rule::Every { minutes: 30 },
                                                   enabled: true, concurrency: 1, last_run: None, next: None, note: None }).unwrap();
         let mut due = sched.clone();
         due.next = Some(chrono::Utc::now() - chrono::Duration::seconds(5));

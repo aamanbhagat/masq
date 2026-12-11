@@ -1,13 +1,15 @@
 // The proxy pool: the proxies kept apart from any profile, each checked for whether it answers, its exit IP and
-// country and how fast it is; a mobile proxy's change-IP link; and the sheets that add proxies and set that link.
-// Profiles take proxies from here in the Change Proxy sheet ("Fill From Pool"). Proxies on the person's Mobilerun
-// account come in through Add from Mobilerun, or are made for one profile from its Network tab.
+// country and how fast it is; how a mobile proxy gets a new IP (its provider's link, or the Android phone it runs on);
+// and the sheets that add proxies and set that. Profiles take proxies from here in the Change Proxy sheet ("Fill From
+// Pool"). Proxies on the person's Mobilerun account come in through Add from Mobilerun, or are made for one profile
+// from its Network tab.
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { useDismiss } from "./Sheets";
 import { errorText, plural, proxyLabel, timeAgo } from "../kit/format";
 import {
+  canChangeIp,
   countryFlag,
   freePoolProxies,
   mobilerunKindLabel,
@@ -15,6 +17,8 @@ import {
   mobilerunStatusLabel,
   type MobilerunProxy,
   type MobilerunProxyKind,
+  type AdbPhone,
+  type PhoneWay,
   type PoolProxy,
 } from "../kit/models";
 import { copyText, openUrl } from "../native";
@@ -32,7 +36,9 @@ import {
   Panel,
   Pill,
   ProgressView,
+  RadioRow,
   Row,
+  Segmented,
   Sheet,
   SheetLayout,
   Spacer,
@@ -150,10 +156,16 @@ function ProxyRow({ proxy, last }: { proxy: PoolProxy; last: boolean }) {
         <div className="px-lines">
           <span className="px-address mono" title={label ? `${label.scheme} ${label.host}` : undefined}>
             <span className="px-scheme">{label?.scheme}</span> {label?.host}
-            {proxy.change_url !== "" && (
-              <span className="px-mobile" title="Has a change-IP link">
-                <Icon name="arrow.triangle.2.circlepath" size={10} />
+            {proxy.phone ? (
+              <span className="px-mobile" title={`Runs on ${proxy.phone.model || proxy.phone.serial}: Change IP switches its ${proxy.phone.way === "airplane" ? "airplane mode" : "mobile data"}`}>
+                <Icon name="iphone" size={10} />
               </span>
+            ) : (
+              proxy.change_url !== "" && (
+                <span className="px-mobile" title="Has a change-IP link">
+                  <Icon name="arrow.triangle.2.circlepath" size={10} />
+                </span>
+              )
             )}
           </span>
           <span className="px-users" title={[source, ...users].filter(Boolean).join("\n")}>
@@ -203,8 +215,8 @@ function ProxyRow({ proxy, last }: { proxy: PoolProxy; last: boolean }) {
           align="end"
           items={[
             { label: "Check", icon: "checkmark.shield", action: () => app.checkPoolProxies([proxy.id]), disabled: busy },
-            proxy.change_url !== "" && { label: "Change IP", icon: "arrow.triangle.2.circlepath", action: () => app.changeProxyIp(proxy.id), disabled: busy },
-            { label: proxy.change_url === "" ? "Add Change-IP Link…" : "Edit Change-IP Link…", icon: "link", action: () => (app.sheet = { kind: "proxyLink", id: proxy.id }) },
+            canChangeIp(proxy) && { label: "Change IP", icon: "arrow.triangle.2.circlepath", action: () => app.changeProxyIp(proxy.id), disabled: busy },
+            { label: canChangeIp(proxy) ? "How It Changes IP…" : "Set Up Change IP…", icon: proxy.phone ? "iphone" : "link", action: () => (app.sheet = { kind: "changeIp", id: proxy.id }) },
             { label: "Copy Address", icon: "doc.on.doc", action: () => void copyText(proxy.address).then(() => app.notify("Proxy address copied"), () => app.notify("Couldn't copy the proxy address.", true)) },
             { divider: true },
             { label: "Remove from Pool", icon: "trash", destructive: true, action: () => setRemoving(true) },
@@ -283,55 +295,135 @@ export function AddProxiesSheet() {
   );
 }
 
-/** Sets or clears a mobile proxy's change-IP link. */
-export function ProxyLinkSheet({ proxy }: { proxy: PoolProxy | undefined }) {
+type ChangeBy = "link" | "phone";
+
+/** How a mobile proxy gets a new IP: the provider's change-IP link, or the Android phone it runs on. */
+export function ChangeIpSheet({ proxy }: { proxy: PoolProxy | undefined }) {
   useStore();
   const app = useApp();
   const dismiss = useDismiss();
+  const [by, setBy] = useState<ChangeBy>(proxy?.phone ? "phone" : "link");
   const [url, setUrl] = useState(proxy?.change_url ?? "");
+  const [serial, setSerial] = useState(proxy?.phone?.serial ?? "");
+  const [way, setWay] = useState<PhoneWay>(proxy?.phone?.way ?? "airplane");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  const phones = useAdbPhones(by === "phone");
   if (!proxy) return null;
   const label = proxyLabel(proxy.address);
-  const changed = url.trim() !== proxy.change_url;
+  const had = canChangeIp(proxy);
+  // The saved phone stays choosable while it is unplugged.
+  const saved = proxy.phone;
+  const list: AdbPhone[] = [...(phones.list ?? [])];
+  if (saved && !list.some((p) => p.serial === saved.serial)) list.unshift({ serial: saved.serial, model: saved.model, state: "missing", wifi: false });
+  const chosen = list.find((p) => p.serial === serial);
+  const airplaneBlocked = chosen?.wifi === true;
+  const wayNow: PhoneWay = airplaneBlocked ? "data" : way;
+  const unchanged = saved !== undefined && saved !== null && saved.serial === chosen?.serial && saved.way === wayNow;
+  const ready = by === "link" ? url.trim() !== "" && url.trim() !== proxy.change_url : chosen !== undefined && !unchanged;
 
-  const save = () => {
+  const act = (job: () => Promise<void>, done: string) => {
     setBusy(true);
     setError(undefined);
     void (async () => {
       try {
-        await app.api.setProxyChangeUrl(proxy.id, url);
+        await job();
         await app.loadProxyPool();
         dismiss();
-        app.notify(url.trim() === "" ? "Change-IP link removed" : "Change-IP link saved");
+        app.notify(done);
       } catch (e) {
         setError(errorText(e));
         setBusy(false);
       }
     })();
   };
+  const save = () =>
+    by === "link"
+      ? act(() => app.api.setProxyChangeUrl(proxy.id, url), "Change-IP link saved")
+      : act(() => app.api.setProxyPhone(proxy.id, { serial: chosen!.serial, model: chosen!.model || saved?.model || "", way: wayNow }), `Change IP will switch ${chosen!.model || "the phone"}'s ${wayNow === "airplane" ? "airplane mode" : "mobile data"}`);
+  const remove = () =>
+    act(async () => {
+      if (proxy.change_url !== "") await app.api.setProxyChangeUrl(proxy.id, "");
+      if (proxy.phone) await app.api.setProxyPhone(proxy.id, null);
+    }, proxy.phone ? "Phone removed" : "Change-IP link removed");
 
   return (
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
-        title={`Change-IP link for ${label?.host ?? "this proxy"}`}
-        message="Mobile proxy providers give a link that moves the proxy to a new IP when it is opened. Masq opens it from this computer, waits for the proxy to come back, and checks it again."
-        width={540}
+        title={`Change IP for ${label?.host ?? "this proxy"}`}
+        message="A mobile proxy gets a new IP when its provider's link is opened, or when the phone it runs on goes off the network for a moment. Masq does that, waits for the proxy to come back, and checks it again."
+        width={560}
         actions={
           <>
+            {had && (
+              <Button kind="secondary" onClick={remove} disabled={busy}>
+                {proxy.phone ? "Remove Phone" : "Remove Link"}
+              </Button>
+            )}
             <Spacer />
             <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
-            <Button kind="primary" keyboardShortcut="defaultAction" onClick={save} disabled={busy || !changed}>
-              {busy ? "Saving…" : url.trim() === "" && proxy.change_url !== "" ? "Remove Link" : "Save Link"}
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={save} disabled={busy || !ready}>
+              {busy ? "Saving…" : by === "link" ? "Save Link" : "Use This Phone"}
             </Button>
           </>
         }
       >
-        <StackedField title="Link" hint="It usually carries your provider's key: keep it to yourself.">
-          <Input value={url} onChange={setUrl} mono prompt="https://…" aria-label="Change-IP link" data-autofocus />
-        </StackedField>
+        <Segmented
+          value={by}
+          onChange={setBy}
+          aria-label="How it changes IP"
+          options={[
+            { value: "link", label: "Provider's link" },
+            { value: "phone", label: "My Android phone" },
+          ]}
+        />
+        {by === "link" ? (
+          <StackedField title="Link" hint="It usually carries your provider's key: keep it to yourself.">
+            <Input value={url} onChange={setUrl} mono prompt="https://…" aria-label="Change-IP link" data-autofocus />
+          </StackedField>
+        ) : (
+          <>
+            <Panel
+              title="Phone"
+              note={
+                <Button kind="textLink" onClick={phones.reload} disabled={phones.loading}>
+                  Look Again
+                </Button>
+              }
+              footer="The phone the proxy app runs on, connected to this computer with adb."
+            >
+              {phones.loading && list.length === 0 ? (
+                <div className="px-phones-wait">
+                  <ProgressView size={12} label="Looking for phones" /> Looking for phones… The first time, Masq downloads Android's adb tool (about 15 MB).
+                </div>
+              ) : list.length === 0 ? (
+                <div className="px-phones-wait">{phones.error ? "Masq can't look for phones." : "No phone found."} {phones.steps}</div>
+              ) : (
+                <div className="px-choices" role="radiogroup" aria-label="Phone">
+                  {list.map((p) => (
+                    <RadioRow key={p.serial} on={p.serial === serial} title={p.model || p.serial} detail={phoneDetail(p)} onClick={() => setSerial(p.serial)} />
+                  ))}
+                </div>
+              )}
+            </Panel>
+            {phones.error !== undefined && <InlineNotice tone="error" text={phones.error} />}
+            {chosen?.state === "unauthorized" && <InlineNotice tone="caution" text="Tap Allow on the phone's “Allow USB debugging?” question, then Look Again." />}
+            <Panel title="Way">
+              <div className="px-choices" role="radiogroup" aria-label="Way">
+                <RadioRow
+                  on={wayNow === "airplane"}
+                  title="Airplane mode off and on"
+                  detail={airplaneBlocked ? "Not over Wi-Fi: airplane mode would cut adb's connection. Connect the phone with a cable." : "The surest new IP. Its hotspot and Wi-Fi also go off; connect it with a cable."}
+                  onClick={() => setWay("airplane")}
+                  disabled={airplaneBlocked}
+                />
+                <RadioRow on={wayNow === "data"} title="Mobile data off and on" detail="Keeps its hotspot on, for when this computer reaches the proxy through it. Some carriers give the same IP back." onClick={() => setWay("data")} />
+              </div>
+            </Panel>
+          </>
+        )}
         {error !== undefined && <InlineNotice tone="error" text={error} />}
       </SheetLayout>
     </Sheet>
@@ -600,4 +692,42 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
       </SheetLayout>
     </Sheet>
   );
+}
+
+function phoneDetail(p: AdbPhone): string {
+  const how = p.wifi ? "over Wi-Fi" : "by cable";
+  if (p.state === "device") return `${p.serial} · ${how}`;
+  if (p.state === "unauthorized") return `${p.serial} · waiting for Allow on the phone`;
+  if (p.state === "missing") return `${p.serial} · not connected now`;
+  return `${p.serial} · ${p.state}`;
+}
+
+/** The phones adb sees, looked for when `on` and again on `reload`. */
+function useAdbPhones(on: boolean) {
+  const app = useApp();
+  const [list, setList] = useState<AdbPhone[] | undefined>(undefined);
+  const [steps, setSteps] = useState("");
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [loading, setLoading] = useState(false);
+  const [round, setRound] = useState(0);
+  const live = useRef(false);
+  useEffect(() => {
+    live.current = true;
+    return () => void (live.current = false);
+  }, []);
+  useEffect(() => {
+    if (!on) return;
+    setLoading(true);
+    setError(undefined);
+    void app.api
+      .listAndroidPhones()
+      .then((got) => {
+        if (!live.current) return;
+        setList(got.phones);
+        setSteps(got.steps);
+      })
+      .catch((e) => live.current && setError(errorText(e)))
+      .finally(() => live.current && setLoading(false));
+  }, [on, round, app]);
+  return { list, steps, error, loading, reload: () => setRound((r) => r + 1) };
 }

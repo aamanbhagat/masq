@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from engines import Download, folder_size
+from engines import NO_CODE_SIGN_CLONE, NO_RESTORE_BUBBLE, Download, folder_size
 
 ENGINE = "clearcote"
 NO_KEY = "Add your Clearcote license key in Settings to launch Clearcote profiles."
@@ -75,7 +75,8 @@ def launch_options(profile: dict, key: str, *, headless: bool, cdp: bool, offlin
             opts["gpu_vendor"] = profile["gpu_vendor"]
         if profile.get("gpu_renderer"):
             opts["gpu_renderer"] = profile["gpu_renderer"]
-    args = [a for a in profile.get("launch_args") or [] if a.strip()]
+    # The SDK folds every --disable-features (Playwright's, its own and these) into one switch.
+    args = [a for a in profile.get("launch_args") or [] if a.strip()] + [f"--disable-features={NO_CODE_SIGN_CLONE}", NO_RESTORE_BUBBLE]
     ignore = list(DEFAULT_IGNORED_ARGS)
     exts = [os.path.abspath(e) for e in profile.get("extension_paths") or [] if e.strip()]
     if exts:

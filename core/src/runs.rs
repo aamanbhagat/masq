@@ -166,7 +166,7 @@ impl Core {
                 (false, Some("Skipped a run: the one before it was still going.".to_string()))
             } else {
                 let req = RunRequest {
-                    flow_id: Some(s.flow_id.clone()), profile_ids: s.profile_ids.clone(), concurrency: Some(s.concurrency),
+                    flow_id: Some(s.flow_id.clone()), profile_ids: s.profile_ids.clone(), phone_ids: s.phone_ids.clone(), concurrency: Some(s.concurrency),
                     trigger: Some("schedule".into()), schedule_id: Some(s.id.clone()), ..Default::default()
                 };
                 match self.run_start(req).await {
@@ -262,10 +262,18 @@ impl Core {
         // A phone stands in the run as "phone:<its Mobilerun id>", where a profile's id would.
         let mut items: Vec<RunItem> = profiles.iter().map(|p| RunItem::new(&p.id, &p.fields.name)).collect();
         if !phone_ids.is_empty() {
-            let have = self.phones().await?;
+            // A phone that can't be found now (deleted at Mobilerun since a schedule chose it, or Mobilerun out of
+            // reach) still gets its part: that part fails with the reason when it starts (phone_ready), and the
+            // profiles and other phones of the run go on.
+            let have = self.phones().await.unwrap_or_default();
             for id in &phone_ids {
-                let p = have.iter().find(|p| &p.id == id).ok_or_else(|| anyhow!("One of the phones isn't on your Mobilerun account any more."))?;
-                items.push(RunItem::new(&format!("phone:{id}"), if p.name.trim().is_empty() { "Unnamed phone" } else { &p.name }));
+                crate::phones::path_id(id)?;
+                let name = match have.iter().find(|p| &p.id == id) {
+                    Some(p) if !p.name.trim().is_empty() => p.name.clone(),
+                    Some(_) => "Unnamed phone".into(),
+                    None => format!("Phone {}", id.chars().take(8).collect::<String>()),
+                };
+                items.push(RunItem::new(&format!("phone:{id}"), &name));
                 ids.push(format!("phone:{id}"));
             }
         }
@@ -682,9 +690,7 @@ impl Core {
     /// `adaptive`: the Adaptive Recorder (runner/adaptive.py), which keeps nothing a site made up for one visit.
     pub async fn record_start(self: &Arc<Self>, id: &str, taken: Vec<String>, adaptive: bool) -> Result<Value> {
         let p = self.get(id)?;
-        if p.fields.engine == crate::profiles::ENGINE_FIREFOX {
-            bail!("Recording works in CloakBrowser, Clearcote and AliasMode Chromium profiles. A flow recorded there also runs in Firefox profiles.");
-        }
+        // Every engine records: Firefox's capture runs in Playwright's sandbox there (runner/record.py).
         // Taken before anything is awaited, so a flow can't claim the profile while its browser opens.
         if let Some(what) = self.busy_with(id) {
             bail!("{} is busy with {what}.", p.fields.name);

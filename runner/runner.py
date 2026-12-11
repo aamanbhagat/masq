@@ -121,10 +121,10 @@ def redact_errors(d: dict) -> dict:
 
 def build_launch(profile: dict, settings: dict, *, headless: bool = False, cdp: bool = False) -> tuple[dict, list[str]]:
     """Map a stored profile to (kwargs, args) for launch_persistent_context."""
+    import engines
+
     args = [f"--fingerprint={int(profile['fingerprint_seed'])}"]
     if profile.get("screen_w") and profile.get("screen_h"):
-        import engines
-
         sw, sh = int(profile["screen_w"]), int(profile["screen_h"])
         # The wrapper maximizes the window unless it is given one, and maximized it fills the real display, not
         # the claimed screen (a 4K Mac made a 3840-wide page on a 1920 screen).
@@ -143,6 +143,12 @@ def build_launch(profile: dict, settings: dict, *, headless: bool = False, cdp: 
     if profile.get("search_engine"):
         args.append(f"--fingerprint-search-engine={profile['search_engine']}")
     args += [a for a in profile.get("launch_args") or [] if a.strip()]
+    pw_features = engines.playwright_disabled_features()
+    if pw_features is not None:
+        # This engine runs with Playwright's own list, so the one switch keeps all of it. If the list can't be
+        # read the launch stays as it was: Chromium then copies itself at start (see NO_CODE_SIGN_CLONE).
+        args = engines.merge_disable_features(args, *pw_features, engines.NO_CODE_SIGN_CLONE)
+    args.append(engines.NO_RESTORE_BUBBLE)
     if cdp:
         args.append("--remote-debugging-port=0")
 
@@ -799,6 +805,9 @@ async def open_context(profile: dict, settings: dict, cfg: dict, state_dir: Path
     if offline:
         profile = {**profile, "proxy": OFFLINE_PROXY, "geoip": False, "transparent_proxy": False, "extension_paths": [],
                    "start_urls": [], "restore_tabs": False}
+    import engines
+    if engine_of(profile) != engines.FIREFOX:  # Firefox's own restore page is already off (Playwright's prefs)
+        engines.mark_clean_exit(profile["user_data_dir"])
     if engine_of(profile) == "clearcote":
         import clearcote_engine
         return await clearcote_engine.launch(profile, settings, cfg.get("engines_dir") or os.environ.get("MASQ_ENGINES_DIR") or "",
@@ -1174,7 +1183,11 @@ def oneshot_update_browsers(payload: dict) -> dict:
             jobs[e] = pool.submit(safe, engines.update, engines_dir, e)
         out = {name: job.result() for name, job in jobs.items()}
     c, cc = out.pop("cloak"), out.pop("clearcote")
-    return {"cloak": c["browser"], "cloak_wrapper": c["wrapper"], "clearcote": cc["browser"], "clearcote_sdk": cc["wrapper"], **out}
+    # After the updates, so a build just replaced goes at once unless a profile is still running from it.
+    import oldbuilds
+    old = safe(oldbuilds.prune, engines_dir, payload.get("settings") or {})
+    return {"cloak": c["browser"], "cloak_wrapper": c["wrapper"], "clearcote": cc["browser"], "clearcote_sdk": cc["wrapper"],
+            **out, "old_builds": old}
 
 
 async def oneshot_cookies(cmd: str, payload: dict) -> Any:
@@ -1219,6 +1232,12 @@ def main() -> int:
                 data = oneshot_test_proxy(cfg)
             elif cmd == "proxy_change_ip":
                 data = oneshot_proxy_change_ip(cfg)
+            elif cmd == "android_phones":
+                import android
+                data = android.phones(os.environ.get("MASQ_ENGINES_DIR") or "")
+            elif cmd == "android_new_ip":
+                import android
+                data = android.new_ip(os.environ.get("MASQ_ENGINES_DIR") or "", cfg.get("serial") or "", cfg.get("way") or "")
             elif cmd == "profile_check":
                 import check
                 data = asyncio.run(check.run(cfg))

@@ -18,7 +18,7 @@ import { deepEqual, errorText, parseDate, plural } from "../kit/format";
 import { asArray, cloneJSON, jsonText, parseJSON, textOf, type JSONValue } from "../kit/json";
 import {
   decodeFlowEvent, decodeRecordedEdit, engineHasCDP, runRequest, RunWatch, type ElementTest, type FlowEvent, type FlowProblem, type Profile,
-  type ProfileFlowData, type RecordedEdit, type RunNews, type RunSummary,
+  type ProfileFlowData, type RecordedEdit, type RecordedEditBody, type RunNews, type RunSummary,
 } from "../kit/models";
 import {
   flowIsScraper, flowScraper, newScraperFlow, setFlowScraper, setStepScraperSpec, stepScraperSpec, type ScrapeCandidate, type ScrapePicked,
@@ -139,6 +139,8 @@ export class FlowModel {
   deleting: string | undefined = undefined;
   /** Bumped when the core says schedules changed, so the Schedule tab loads them again. */
   scheduleTick = 0;
+  /** A schedule for the Schedule tab to open in its sheet once it has read the list. */
+  scheduleToEdit: string | undefined = undefined;
 
   runs: RunSummary[] = [];
   watching: { run: string; profile: string } | undefined = undefined;
@@ -1244,7 +1246,40 @@ export class FlowModel {
     const rec = this.recording;
     if (!rec) return;
     this.recording = undefined;
+    // A phone's recording is the live view's, here in the window: nothing in the core to stop.
+    if (rec.profileId.startsWith("phone:")) return;
     this.api.recordStop(rec.profileId).catch(() => {});
+  }
+
+  /** The phone being recorded on, if a phone recording is going (its Mobilerun id). */
+  get recordingPhone(): string | undefined {
+    const id = this.recording?.profileId;
+    return id?.startsWith("phone:") ? id.slice("phone:".length) : undefined;
+  }
+
+  /** Records on phone `id` in its live view, which the builder shows while the recording lasts (PhoneRecordPanel).
+   *  A stopped Android phone is started first. Throws what went wrong. */
+  async startPhoneRecording(id: string): Promise<void> {
+    const app = this.app;
+    const phone = app?.phones.phones.find((p) => p.id === id);
+    if (!app || !phone) throw new Error("That phone isn't on your Mobilerun account any more.");
+    if (phone.state === "stopped") {
+      if (phone.platform === "ios") throw new Error("Mobilerun can't start this iPhone again.");
+      await this.api.startPhone(id);
+      await app.phones.load();
+    }
+    this.recording = { profileId: `phone:${id}`, at: this.placeAfterSelection(), paused: false, after: this.primary, trail: [] };
+    this.notify("Recording. Use the phone on the right, then press Stop Recording.");
+  }
+
+  /** An edit the phone recorder made (kit/phoneRecord.ts), for the phone being recorded on. */
+  phoneRecorded(id: string, event: RecordedEditBody): void {
+    this.recorded({ profile: `phone:${id}`, event });
+  }
+
+  /** The variable names the open flow has, so a recorded password gets one of its own. */
+  get varNames(): string[] {
+    return this.draft?.vars.map((v) => v.name) ?? [];
   }
 
   private recorded(e: RecordedEdit): void {
@@ -1294,6 +1329,11 @@ export class FlowModel {
   async pauseRecording(on: boolean): Promise<void> {
     const rec = this.recording;
     if (!rec || rec.paused === on) return;
+    if (rec.profileId.startsWith("phone:")) {
+      this.recording = { ...rec, paused: on };
+      this.notify(on ? "Recording paused: what you do on the phone now doesn't become steps." : "Recording again: new steps go after the last one recorded.");
+      return;
+    }
     try {
       await this.api.recordPause(rec.profileId, on);
       const now = this.recording;

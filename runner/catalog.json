@@ -838,6 +838,35 @@
        "offset"
       ]
      }
+    },
+    {
+     "key": "seek",
+     "label": "If it's not in view",
+     "kind": "choice",
+     "options": [
+      [
+       "scroll",
+       "Scroll to look for it"
+      ],
+      [
+       "view",
+       "Only look at what's showing"
+      ]
+     ],
+     "default": "scroll",
+     "hint": "Scrolling looks a screen at a time, down to the bottom and then up from where it started to the top, until the step's time limit."
+    },
+    {
+     "key": "within",
+     "label": "Scroll over",
+     "kind": "target",
+     "when": {
+      "key": "seek",
+      "in": [
+       "scroll"
+      ]
+     },
+     "hint": "Leave empty to scroll the page. To look through a panel that has its own scroll bar, choose the panel: the mouse goes over it first."
     }
    ],
    "hint": "Any element can also keep a picture as a backup way of finding it: Add a picture under its other ways."
@@ -1510,7 +1539,7 @@
      "label": "Picture",
      "kind": "image",
      "required": true,
-     "hint": "Looked for in what the window shows. The step's time limit ends the wait."
+     "hint": "Looked for in what the window shows, or anywhere on the page when it scrolls to look. The step's time limit ends the wait."
     },
     {
      "key": "state",
@@ -1527,6 +1556,41 @@
       ]
      ],
      "default": "visible"
+    },
+    {
+     "key": "seek",
+     "label": "If it's not in view",
+     "kind": "choice",
+     "options": [
+      [
+       "scroll",
+       "Scroll to look for it"
+      ],
+      [
+       "view",
+       "Only look at what's showing"
+      ]
+     ],
+     "default": "view",
+     "when": {
+      "key": "state",
+      "in": [
+       "visible"
+      ]
+     },
+     "hint": "Scrolling moves the page, so the next steps start where the picture was found. Waiting for a picture to go away only looks at what is showing."
+    },
+    {
+     "key": "within",
+     "label": "Scroll over",
+     "kind": "target",
+     "when": {
+      "key": "seek",
+      "in": [
+       "scroll"
+      ]
+     },
+     "hint": "Leave empty to scroll the page. To look through a panel that has its own scroll bar, choose the panel: the mouse goes over it first."
     }
    ]
   },
@@ -2955,7 +3019,7 @@
      "label": "Picture",
      "kind": "image",
      "required": true,
-     "hint": "Looked for once, in what the window shows when the step is reached."
+     "hint": "Looked for once, in what the window shows when the step is reached; it doesn't scroll. If it may be further down the page, put a Wait for picture that scrolls to look before it."
     },
     {
      "key": "state",
@@ -3620,6 +3684,10 @@
       [
        "point",
        "A place on the screen"
+      ],
+      [
+       "either",
+       "A text, or else a place (recorded taps)"
       ]
      ]
     },
@@ -3632,7 +3700,8 @@
      "when": {
       "key": "on",
       "in": [
-       "text"
+       "text",
+       "either"
       ]
      },
      "hint": "A button's or a link's words, its description, or its id. Whole matches come first, case aside. The step waits for it to show, up to its time limit."
@@ -3645,7 +3714,8 @@
      "when": {
       "key": "on",
       "in": [
-       "text"
+       "text",
+       "either"
       ]
      }
     },
@@ -3657,7 +3727,8 @@
      "when": {
       "key": "on",
       "in": [
-       "point"
+       "point",
+       "either"
       ]
      },
      "hint": "In the phone's own screen units: pixels on Android, points on an iPhone."
@@ -3670,7 +3741,8 @@
      "when": {
       "key": "on",
       "in": [
-       "point"
+       "point",
+       "either"
       ]
      }
     },
@@ -3692,7 +3764,7 @@
      }
     }
    ],
-   "hint": "A finger tap, as a person makes it. Works when the flow runs on a phone."
+   "hint": "A finger tap, as a person makes it. A recorded tap looks for its text for a few seconds, then taps the place it was. Works when the flow runs on a phone."
   },
   {
    "type": "phone_swipe",

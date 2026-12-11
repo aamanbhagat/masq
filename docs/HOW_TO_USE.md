@@ -300,6 +300,11 @@ Without a proxy, the check says so and judges the rest against your own connecti
    (a name already used gets *(restored)* after it); their group is matched by name or made.
 4. After a restore Masq tells you what didn't come along: extensions that aren't on this computer (add them again
    on the Extensions tab), and a warm-up that was running (it is paused: resume it once the proxy works there).
+5. If you quit Masq while a restore runs, it says *Finishing the restore…* and quits once it is done. **Stop and
+   Undo It** stops it and takes out what it did so far; **Don't Quit** keeps Masq open. If Masq is closed in the
+   middle anyway (Force Quit, a crash, the power going), the next start takes out what the restore had done and
+   tells you *A restore was stopped part-way and was undone. Run it again.* Nothing you had before the restore is
+   touched.
 
 **Move all of Masq to a new computer**
 
@@ -366,6 +371,12 @@ it has one. It turns orange in the last 5 minutes. A phone's page shows its **Au
 *After 30 min unused · 22 min left*) and, for a phone that stopped this way, *Stopped: It sat unused*. The minutes
 left on your Mobilerun plan aren't something Mobilerun shares with apps: **Minutes Left** at the top opens your
 Mobilerun account, where **Usage** shows them.
+
+**Auto-stop.** **Change…** beside a phone's **Auto-stop** opens a sheet where you choose when Mobilerun stops the
+phone after it sits unused: *Mobilerun default*, *After some minutes unused* (5 to 240), or *Off*. Press **Save**
+to change it. *Off* means Mobilerun never stops the phone on its own, so it uses minutes until you stop it. The
+**New Phone** sheet has the same choice for an Android phone; Masq sets it as soon as the phone is made. An iPhone
+can't be stopped, so it can only use the default or Off.
 
 ### 2.7.1 A browser profile on a phone's IP
 
@@ -1081,7 +1092,8 @@ deleting it.
 
 ![Record in a browser](images/30-record-sheet.png)
 
-1. **Profile** to record in. AliasMode Firefox can't record (build those flows by hand).
+1. **Profile** to record in. Every engine records, AliasMode Firefox too (picking an element by clicking it still
+   needs a Chromium-based profile).
 2. **Adaptive** (recommended): keeps what you meant, not what the site made up for this visit. Addresses lose
    bot-check tokens and session ids, buttons are found by the row they're in, a one-time code becomes a Pause for
    you, a cookie banner's Accept becomes *Accept the cookie banner*.
@@ -1104,6 +1116,9 @@ Passwords you type become **secret variables**, never shown in the steps. Both r
 - **Hovering to open a menu.** When you point at something, a menu opens, and you then click something in that menu,
   the recorder adds a **Hover** step before the click. A menu inside a menu gives a Hover step for each. Other
   pointing around isn't recorded.
+- **Drag and drop.** Moving a card to another column, a file to another place in a list, or anything else you drag
+  with the mouse becomes a **Drag** step: onto the element you dropped it on, or a distance away when you let go
+  over nothing in particular.
 
 ![Recording](images/31-recording.png)
 
@@ -1187,9 +1202,15 @@ how they **look**.
 4. **How closely** it must match: *Closely*, *Normal* or *Loosely*.
 5. **If several look alike, use number**: which match to take, in reading order.
 6. Click the picture itself to choose **where on it to press**.
+7. **If it's not in view**: *Scroll to look for it* (the usual choice) or *Only look at what's showing*.
 
 Actions built on pictures: **Mouse on a picture** (click, double click, right click, hover, move, hold, double
-hold, drag), **Wait for picture**, **If picture shows**. Only what the window shows is searched.
+hold, drag), **Wait for picture**, **If picture shows**. When a picture isn't in the window, a step that presses or
+points at it scrolls to look for it, with the wheel as a person does: about a screen at a time, down to the bottom,
+then up from where it started to the top, until the step's time limit (only the looking counts against the limit,
+not the scrolling). **Wait for picture** scrolls only if you choose *Scroll to look for it*; waiting for a picture
+to go away, **If picture shows** and conditions only look at what is showing, and the picture to drop a drag onto is
+never scrolled to (the drag starts where the first picture was found).
 
 ### 7.13 Blocks: your own reusable steps
 
@@ -1253,8 +1274,23 @@ with dots: `{{ answer.price }}`. The AI is slower and less exact than steps. Mob
 top of the phone's minutes. **Give it up to** (seconds) and **At most this many steps** cap how long it runs and
 what it costs. Stopping the run stops the AI too.
 
-What a phone doesn't have: a row in the Data tab and saved logins (they belong to profiles), and schedules (a
-schedule runs in profiles only). When a step fails on a phone, the run keeps a screenshot of the phone's screen.
+**Schedules.** A flow's **Schedule** tab can run it on phones too: the Schedule sheet has a **Phones** list below
+**Profiles**. Each phone runs as it would from Run, so a stopped Android phone is started and stopped again. A
+phone deleted at Mobilerun fails its part of the run with a note saying so, and the rest still runs. Delete a phone
+in Masq and it leaves every schedule; a schedule left with nothing to run on is turned off.
+
+**Recording on a phone.** Press **Record** on a phone's page, or choose **A Phone** in a flow's **Record** sheet.
+Use the phone in its live screen: taps, long presses, drags, mouse-wheel or trackpad scrolls, typing with your
+computer's keyboard, and the Back, Home and Recent apps buttons under the screen become phone steps. A recorded
+tap remembers the text of what you tapped and also where it was, so when the flow runs it taps that text, or that
+place if the text isn't there. Typing into a password field is saved into a secret variable. What can't become a
+step is listed beside the screen: taps on the phone's own on-screen keyboard (they stay taps on places, so type
+with your computer's keyboard instead), arrows, Esc and shortcuts, pasting, and two-finger gestures. On a phone's
+page, **Stop Recording** then **Save Recorded Steps…** puts the steps into a new flow or one you have; in the flow
+editor they go straight into the flow, after the selected step. Check them before you run the flow.
+
+What a phone doesn't have: a row in the Data tab and saved logins (they belong to profiles). When a step fails on a
+phone, the run keeps a screenshot of the phone's screen.
 
 ---
 
@@ -1992,7 +2028,7 @@ A click, then a second press that stays down (like a double click whose second p
 
 #### Mouse on a picture
 
-Does a mouse action on a picture: Masq looks for the picture in what the window shows, wherever the page puts it, and acts on it. Actions: click, double click, right click, hover, move there, click and hold, double click and hold, or drag (onto another picture, or a distance away). Click the picture in the editor to choose where on it to press.
+Does a mouse action on a picture: Masq looks for the picture in the window, wherever the page puts it (scrolling to look for it unless you choose not to), and acts on it. Actions: click, double click, right click, hover, move there, click and hold, double click and hold, or drag (onto another picture, or a distance away). Click the picture in the editor to choose where on it to press.
 
 **Example:** Mouse on a picture; Picture: (taken from the page); Do: Drag; Drop it: On another picture; Onto: (second picture)
 
@@ -2008,6 +2044,8 @@ Does a mouse action on a picture: Masq looks for the picture in what the window 
 | Onto | Picture | yes |  | Drop it is On another picture |  |
 | Right by (pixels) | Number |  |  | Drop it is A distance away |  |
 | Down by (pixels) | Number |  |  | Drop it is A distance away |  |
+| If it's not in view | One choice |  | **Scroll to look for it**, Only look at what's showing |  | Scrolling looks a screen at a time, down to the bottom and then up from where it started to the top, until the step's time limit. |
+| Scroll over | Element |  |  | If it's not in view is Scroll to look for it | Leave empty to scroll the page. To look through a panel that has its own scroll bar, choose the panel: the mouse goes over it first. |
 
 #### Hover
 
@@ -2023,6 +2061,8 @@ Moves the pointer onto an element and stays there for a while (seconds or a rang
 #### Drag
 
 Drags an element and drops it on another element, or a distance away (pixels right and down; negative goes left/up).
+It works on pages that use the browser's own drag and drop (boards, lists you reorder, `draggable` elements) as
+well as on ones that follow the mouse themselves (sliders, canvases): the mouse moves as a hand does all the way.
 
 **Example:** Drag; Drag this: CSS = `.card#42`; Drop it: On another element; Onto: Text = `Done`
 
@@ -2212,8 +2252,10 @@ Waits until a picture shows in the window, or is gone. The step's time limit end
 
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
-| Picture | Picture | yes |  |  | Looked for in what the window shows. The step's time limit ends the wait. |
+| Picture | Picture | yes |  |  | Looked for in what the window shows, or anywhere on the page when it scrolls to look. The step's time limit ends the wait. |
 | Until it | One choice |  | **Shows**, Is gone |  |  |
+| If it's not in view | One choice |  | Scroll to look for it, **Only look at what's showing** | Until it is Shows | Scrolling moves the page, so the next steps start where the picture was found. Waiting for a picture to go away only looks at what is showing. |
+| Scroll over | Element |  |  | If it's not in view is Scroll to look for it | Leave empty to scroll the page. To look through a panel that has its own scroll bar, choose the panel: the mouse goes over it first. |
 
 #### Wait for text
 
@@ -2798,7 +2840,7 @@ This action has no settings.
 
 #### If picture shows
 
-Runs Then when a picture shows in the window (or isn't showing), Else otherwise. The picture is looked for once, when the step is reached.
+Runs Then when a picture shows in the window (or isn't showing), Else otherwise. The picture is looked for once, when the step is reached; it doesn't scroll. If it may be further down the page, put a Wait for picture that scrolls to look before it.
 
 Block with branches: Then, Else.
 
@@ -3146,7 +3188,6 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | A flow stops with a bot check / CAPTCHA | By design: Masq pauses and never solves it. Solve it in the browser, then **Resume**. |
 | A scheduled run didn't happen | Masq must be open at that time; the schedule must be on; the run before it may still have been going. |
 | Masq says it is already open | Only one Masq can use a data folder at a time. Close the other window. |
-| Recording doesn't work in a profile | AliasMode Firefox can't record; use a Chromium-based profile. |
 | Sync leaves a profile out | AliasMode Firefox can't be mirrored. |
 | A warm-up's build ended but the profile has no *Warmed* tag | The tag is earned, not timed: the Warm-up tab's *What it has built* shows what is short (Part 4.3). Turn on **Upkeep** to carry on. |
 | Warm-up warns that the proxy's IP is the problem | Sites keep refusing that IP or showing it bot checks. Warm-up can't mend an IP's reputation: change the proxy and start a new warm-up. |

@@ -17,7 +17,7 @@ import { ProfilesPage } from "./ProfileList";
 import { BackupSheet, RestoreSheet } from "./Backup";
 import { CheckSheet } from "./Check";
 import { LoginSheet } from "./Logins";
-import { AddProxiesSheet, MobilerunProxiesSheet, NewMobilerunProxySheet, ProxiesPage, ProxyLinkSheet } from "./Proxies";
+import { AddProxiesSheet, ChangeIpSheet, MobilerunProxiesSheet, NewMobilerunProxySheet, ProxiesPage } from "./Proxies";
 import { NewPhoneSheet, PhonesArea } from "./Phones";
 import { CloudArea, CloudCookiesSheet, CloudLoginSheet, CloudRenameSheet, CloudShareSheet, NewCloudBrowserSheet, NewCloudRunSheet } from "./Cloud";
 import { SettingsView } from "./SettingsView";
@@ -212,8 +212,8 @@ function SheetRouter() {
       return <CloudCookiesSheet key={key} id={sheet.id} />;
     case "check":
       return <CheckSheet key={key} profile={model.profiles.find((p) => p.id === sheet.id)} />;
-    case "proxyLink":
-      return <ProxyLinkSheet key={key} proxy={model.proxyPool.find((p) => p.id === sheet.id)} />;
+    case "changeIp":
+      return <ChangeIpSheet key={key} proxy={model.proxyPool.find((p) => p.id === sheet.id)} />;
     case "mobilerunProxies":
       return <MobilerunProxiesSheet key={key} />;
     case "newMobilerunProxy":
@@ -225,7 +225,7 @@ function SheetRouter() {
     case "backupAll":
       return <BackupSheet key={key} profiles={model.profiles} whole />;
     case "restore":
-      return <RestoreSheet key={key} />;
+      return <RestoreSheet key={key} file={sheet.file} />;
   }
 }
 

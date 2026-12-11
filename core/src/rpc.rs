@@ -21,10 +21,10 @@ pub const METHODS: &[&str] = &[
     "delete_flow", "check_flow", "flow_inputs", "save_flow_inputs", "run_flow", "control_run", "stop_run", "list_runs", "get_run",
     "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
     "test_element", "scrape_pick", "scrape_preview", "scrape_detect",
-    "check_profile", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "check_pool_proxies", "change_proxy_ip",
-    "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "backup_app", "restore_backup",
+    "check_profile", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "set_proxy_phone", "list_android_phones", "check_pool_proxies", "change_proxy_ip",
+    "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "backup_app", "restore_backup", "restore_stop",
     "list_phones", "create_phone", "start_phone", "stop_phone", "delete_phone", "phone_stream_token", "phone_details", "phone_countries",
-    "mobilerun_proxies", "mobilerun_proxy_create", "mobilerun_proxy_take", "phone_link", "phone_link_take", "phone_set_network", "phone_warmups", "phone_warmup_start", "phone_warmup_op",
+    "mobilerun_proxies", "mobilerun_proxy_create", "mobilerun_proxy_take", "phone_link", "phone_link_take", "phone_set_network", "phone_set_idle_timeout", "phone_screen", "phone_warmups", "phone_warmup_start", "phone_warmup_op",
     "cloud_list", "cloud_get", "cloud_create", "cloud_stop", "cloud_label", "cloud_attach", "cloud_live_start", "cloud_live_send", "cloud_live_stop",
     "cloud_tabs", "cloud_tab", "cloud_share", "cloud_events", "cloud_save_recording", "cloud_profiles", "cloud_profile_delete",
     "cloud_import_cookies", "cloud_cookies_to_profile", "cloud_runs", "cloud_run_create", "cloud_run_get", "cloud_run_cancel", "cloud_handoff_done",
@@ -52,6 +52,8 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "add_pool_proxies" => json!(core.proxies_add(&arg::<Vec<String>>(&p, "lines")?)?),
         "delete_pool_proxies" => json!(core.proxies_delete(&arg::<Vec<String>>(&p, "ids")?)?),
         "set_proxy_change_url" => json!(core.proxy_set_change_url(&arg::<String>(&p, "id")?, &arg::<String>(&p, "url")?)?),
+        "set_proxy_phone" => json!(core.proxy_set_phone(&arg::<String>(&p, "id")?, arg(&p, "phone")?)?),
+        "list_android_phones" => core.android_phones().await?,
         "check_pool_proxies" => json!(core.proxies_check(arg(&p, "ids")?).await?),
         "change_proxy_ip" => core.proxy_change_ip(&arg::<String>(&p, "id")?).await?,
         // ----- saved logins (the keychain may ask the person first: off the async threads) -----
@@ -86,6 +88,8 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
             }
             got
         }
+        // Quitting from the window while a restore runs: the window waits for it, or asks it to stop and undo itself.
+        "restore_stop" => json!(core.restore.stop()),
         "delete_login" => json!(core.login_delete(&arg::<String>(&p, "id")?)?),
         "reveal_login" => {
             let (core, id) = (core.clone(), arg::<String>(&p, "id")?);
@@ -182,6 +186,14 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "phone_link" => json!(core.phone_link(&arg::<String>(&p, "id")?).await?),
         "phone_link_take" => json!(core.phone_link_take(&arg::<String>(&p, "id")?, arg::<Option<String>>(&p, "proxy_id")?.as_deref(), arg::<Option<String>>(&p, "pool_id")?.as_deref()).await?),
         "phone_set_network" => json!(core.phone_set_network(&arg::<String>(&p, "id")?, &arg::<Option<String>>(&p, "country")?.unwrap_or_default(), arg::<Option<String>>(&p, "proxy_id")?.as_deref()).await?),
+        "phone_set_idle_timeout" => {
+            // Asked for in so many words: a missing `minutes` mustn't quietly put the phone back on the default.
+            if p.get("minutes").is_none() {
+                bail!("Say how many minutes, 0 for off, or null for Mobilerun's default");
+            }
+            json!(core.phone_set_idle_timeout(&arg::<String>(&p, "id")?, arg::<Option<u32>>(&p, "minutes")?).await?)
+        }
+        "phone_screen" => core.phone_screen(&arg::<String>(&p, "id")?).await?,
         "phone_warmups" => json!(core.phone_warmups()?),
         "phone_warmup_start" => json!(core.phone_warmup_start(&arg::<String>(&p, "id")?, arg::<Option<bool>>(&p, "upkeep")?.unwrap_or(true)).await?),
         "phone_warmup_op" => json!(core.phone_warmup_op(&arg::<String>(&p, "id")?, &arg::<String>(&p, "op")?)?),

@@ -725,6 +725,88 @@ def window_limit(sw: int, sh: int) -> tuple[int, int]:
     return sw, sh - SCREEN_HEADROOM
 
 
+# On a Mac, Chromium copies its whole app (~800 MB, an APFS clone) to a temp folder at every start and deletes the
+# copy only when it shuts down normally. A browser that was killed or crashed left its copy behind: 193 had piled up
+# in $TMPDIR/../X/org.chromium.Chromium.code_sign_clone. The copy only guards against the app being updated in place
+# while it runs, and Masq never does that (a new engine build goes into a new folder), so every Chromium engine
+# starts with the copying turned off. Other systems don't have the feature and ignore the name.
+NO_CODE_SIGN_CLONE = "MacAppCodeSignClone"
+
+
+# A browser closed from its own window (macOS keeps Chromium running with no window until Masq stops it) or stopped
+# by Masq is recorded as not shut down cleanly, and the next start shows "Restore pages? Chromium didn't shut down
+# correctly". Masq restores tabs itself (the profile's Restore tabs setting), so that bubble is only noise: the switch
+# hides it and mark_clean_exit stops the profile remembering a crash at all.
+NO_RESTORE_BUBBLE = "--hide-crash-restore-bubble"
+
+
+def mark_clean_exit(user_data_dir: str | Path) -> None:
+    """Records the profile's last exit as a normal one, as Chromium itself does when it quits by its own menu."""
+    prefs = Path(user_data_dir) / "Default" / "Preferences"
+    try:
+        data = json.loads(prefs.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # a new profile has none yet; a damaged file is Chromium's to repair
+        return
+    profile = data.get("profile") if isinstance(data, dict) else None
+    if not isinstance(profile, dict) or (profile.get("exit_type") in (None, "Normal") and profile.get("exited_cleanly") is not False):
+        return
+    profile["exit_type"] = "Normal"
+    profile["exited_cleanly"] = True
+    fd, tmp = tempfile.mkstemp(dir=prefs.parent, prefix=".Preferences-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"))
+        os.replace(tmp, prefs)
+    except OSError:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def merge_disable_features(args: list[str], *base: str) -> list[str]:
+    """`args` with `base` and every --disable-features in them folded into one switch at the end: Chromium keeps
+    only the last --disable-features on its command line, so a second one would switch the first list back on."""
+    features: list[str] = list(base)
+    rest = []
+    for a in args:
+        if a.startswith("--disable-features="):
+            features += [f for f in a.split("=", 1)[1].split(",") if f.strip()]
+        else:
+            rest.append(a)
+    return [*rest, "--disable-features=" + ",".join(dict.fromkeys(features))]
+
+
+_PW_FEATURES: list[tuple[str, ...] | None] = []
+
+
+def playwright_disabled_features() -> tuple[str, ...] | None:
+    """The --disable-features list Playwright puts on every Chromium launch, before the caller's args, read from
+    the installed driver (it changes between Playwright releases); None when it can't be found. A caller that adds
+    its own --disable-features must repeat this list in it, or Chromium drops it."""
+    if not _PW_FEATURES:
+        _PW_FEATURES.append(_read_playwright_disabled_features())
+    return _PW_FEATURES[0]
+
+
+def _read_playwright_disabled_features() -> tuple[str, ...] | None:
+    try:
+        import playwright
+
+        lib = Path(playwright.__file__).parent / "driver" / "package" / "lib"
+        src = next(f.read_text(encoding="utf-8", errors="replace")
+                   for f in (lib / "server" / "chromium" / "chromiumSwitches.js", lib / "coreBundle.js") if f.is_file())
+    except (ImportError, OSError, StopIteration):
+        return None
+    at = re.search(r"\bdisabledFeatures\s*=\s*\[", src)
+    if not at:
+        return None
+    # Comments go first: a "]" or a quoted word in one must not count. An entry under a condition
+    # (`mode ? "Name" : ""`) is not part of the default list.
+    body = re.sub(r"//[^\n]*", "", src[at.end():at.end() + 6000]).split("]", 1)[0]
+    body = re.sub(r"[\w.]+\s*\?\s*[\"'][^\"']*[\"']\s*:\s*[\"'][^\"']*[\"']", "", body)
+    names = tuple(re.findall(r"[\"']([A-Za-z0-9_]+)[\"']", body))
+    # A reshaped source would give a short or empty list; trust it only if it holds names Playwright always had.
+    return names if {"MediaRouter", "Translate"} <= set(names) else None
+
+
 def chromium_options(profile: dict, exe: Path, geo: Geo, *, headless: bool, cdp: bool) -> dict:
     """kwargs for playwright's chromium.launch_persistent_context."""
     from cloakbrowser.config import IGNORE_DEFAULT_ARGS
@@ -761,18 +843,19 @@ def chromium_options(profile: dict, exe: Path, geo: Geo, *, headless: bool, cdp:
         # On Linux builds would share the desktop keyring item the same way, and a locked or missing keyring
         # stops the browser with a password dialog.
         args.append("--password-store=basic")
-    args += [
-        # A Google login would otherwise be bound to this computer's secure hardware and sign itself in
-        # to the browser, which then signs the web session out on the next launch.
-        "--disable-features=DeviceBoundSessions,EnableBoundSessionCredentials",
-        "--allow-browser-signin=false",
-    ]
+    # A Google login would otherwise be bound to this computer's secure hardware (DeviceBoundSessions, below) and
+    # sign itself in to the browser, which then signs the web session out on the next launch.
+    args.append("--allow-browser-signin=false")
     ignore = [*IGNORE_DEFAULT_ARGS, "--disable-component-update"]
     exts = [os.path.abspath(e) for e in profile.get("extension_paths") or [] if e.strip()]
     if exts:
         args += [f"--load-extension={','.join(exts)}", f"--disable-extensions-except={','.join(exts)}"]
         ignore.append("--disable-extensions")
     args += [a for a in profile.get("launch_args") or [] if a.strip()]
+    # This list replaces Playwright's, as it always has for this engine. A --disable-features among the profile's
+    # own launch args joins it instead of replacing it.
+    args = merge_disable_features(args, "DeviceBoundSessions", "EnableBoundSessionCredentials", NO_CODE_SIGN_CLONE)
+    args.append(NO_RESTORE_BUBBLE)
     if cdp:
         args.append("--remote-debugging-port=0")
     # Playwright adds --no-sandbox unless told otherwise; that turns off Chromium's process sandbox and

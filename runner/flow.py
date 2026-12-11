@@ -1641,6 +1641,8 @@ def check(flow: dict, flows: dict | None = None, known: set[str] | None = None) 
                 import scrape
                 for message in scrape.problems(p):
                     note(s, message)
+            for message in _picture_problems(spec, p):
+                note(s, message)
             if kind in ("break", "continue") and not in_loop:
                 note(s, f"{spec['label']} is only for inside a loop.")
             if kind == "define" and blocks.get(to_text(p.get("name")).strip(), 0) > 1:
@@ -1660,6 +1662,31 @@ def check(flow: dict, flows: dict | None = None, known: set[str] | None = None) 
 
     walk(flow.get("steps") or [], False)
     return problems
+
+
+SEEKS = ("scroll", "view")
+
+
+def _picture_problems(spec: dict, p: dict) -> list[str]:
+    """What would stop a picture search: an "If it's not in view" that is neither choice (a flow written by hand or
+    by something else), and a scrolling area found only by its picture, which can't be pointed at until it is
+    found, while the search needs the mouse over it first."""
+    out = []
+    for f in spec.get("fields") or []:
+        if not applies(spec, f, p):
+            continue
+        v = p.get(f["key"])
+        if f["key"] == "seek" and v not in (None, "") and v not in SEEKS:
+            out.append(f"{spec['label']}: {f['label']} must be Scroll to look for it or Only look at what's showing.")
+        ways = (v.get("by") or []) if f.get("kind") == "target" and isinstance(v, dict) else []
+        # (A Scroll step's panel may be a picture: it is pointed at where it shows, with no search for it.)
+        if f["key"] == "within" and spec.get("type") in ("image", "wait_picture") and ways and all(isinstance(w, dict) and "image" in w for w in ways):
+            out.append(f"{spec['label']}: {f['label']} needs a way of finding the panel other than its picture.")
+        for w in ways:
+            seek = w.get("image", {}).get("seek") if isinstance(w, dict) and isinstance(w.get("image"), dict) else None
+            if seek not in (None, "") and seek not in SEEKS:
+                out.append(f"{spec['label']}: a picture of {f['label'].lower()} has an unknown choice for when it's not in view.")
+    return out
 
 
 def _blank_cond(c: Any) -> bool:

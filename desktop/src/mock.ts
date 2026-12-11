@@ -17,6 +17,7 @@
 //   alert-delete, alert-delete-several, alert-reseed, alert-unsaved, alert-settings, alert-core-stopped
 //   settings, settings-licenses, settings-browsers, settings-browsers-unsupported, settings-api, settings-backup, settings-unsaved
 //   backup-all, backup-all-running, backup-all-locked, restore-all   backing up everything, restoring a whole Masq
+//   restore-quitting, restore-undone   quitting during a restore; a restore undone at the start
 //   flows                     the list of flows
 //   flow-steps                a flow open on its steps
 //   flow-step                 a step with a problem chosen, the flow edited
@@ -29,9 +30,13 @@
 //   flow-scraper-1 … flow-scraper-3, flow-scraper-sheet              the Scraper action in a flow
 //   flow-hold-1 … flow-hold-4                                        click and hold, a click on a place, a stop point
 //   flow-recording, flow-recording-paused, flow-picture-big          recording (paused), a step's picture shown large
-//   flow-picture-1 … flow-picture-3                                  pictures
+//   flow-picture-1 … flow-picture-5                                  pictures (4, 5: scrolling to look for one)
 //   flow-blocks-1 … flow-blocks-4                                    named blocks
 //   scrapers, scraper, scraper-runs, scrapers-none, scraper-pages
+//   sheet-autostop, sheet-autostop-off   a phone's Auto-Stop sheet (Mobilerun's default; off, with its warning)
+//   phone-recording, sheet-saverecording   recording on the phone page, and saving what was recorded
+//   flow-record-phone, flow-recording-phone   the Record sheet with a phone, and the builder recording on one
+//   flow-schedule-phones      the Schedule sheet with phones chosen
 import type { AppModel } from "./app/AppModel";
 import type { Backend, CoreEvent } from "./backend";
 import { Catalog } from "./kit/catalog";
@@ -40,7 +45,7 @@ import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
   countryFlag, sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
-  type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy,
+  type RecordedEditBody, type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
@@ -106,6 +111,7 @@ function proxyPool(): MockPoolProxy[] {
     { id: "x2", address: "socks5://user:pass@gate.example.net:1081", change_url: "", created_at: ago(86400 * 20), check: ok("203.0.113.77", "US", "America/New_York", 388) },
     { id: "x3", address: "http://user:pass@pr.example.com:7777", change_url: "", created_at: ago(86400 * 12), check: ok("198.51.100.14", "GR", "Europe/Athens", 640) },
     { id: "x4", address: "http://user:pass@mobile.example.io:9000", change_url: "https://mobile.example.io/api/rotate?key=demo", created_at: ago(86400 * 6), check: ok("192.0.2.140", "DE", "Europe/Berlin", 1350, 600) },
+    { id: "x8", address: "socks5://user:pass@192.168.43.1:1080", change_url: "", phone: { serial: "R58M12345XY", model: "SM G973F", way: "airplane" }, created_at: ago(86400 * 2), check: ok("100.64.12.9", "GR", "Europe/Athens", 820) },
     { id: "x5", address: "socks5://user:pass@gr-res.example.org:1080", change_url: "", created_at: ago(86400 * 6), check: ok("198.51.100.92", "GR", "Europe/Athens", 702) },
     { id: "x6", address: "socks5://user:pass@gr-res.example.org:1081", change_url: "", created_at: ago(86400 * 6), check: { at: ago(900), ok: false, error: "The proxy at gr-res.example.org:1081 didn't answer within 5 s." } },
     { id: "x7", address: "http://user:pass@uk.example.net:3128", change_url: "", created_at: ago(300), check: null },
@@ -139,8 +145,8 @@ function phones(): Phone[] {
   // Time left: Shop A stops after 30 unused minutes (used 8 minutes ago); Contoso stopped that way; the iPhone is
   // deleted in 4 minutes (as a phone on a time-limited plan is).
   return [
-    { ...phone("7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "Shop A phone", "ready", 3600 * 5), idle_timeout_minutes: 30, last_activity_at: ago(8 * 60) },
-    { ...phone("2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19", "Client Contoso", "stopped", 86400 * 4), idle_timeout_minutes: 30, stop_reason: "IDLE_TIMEOUT" },
+    { ...phone("7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "Shop A phone", "ready", 3600 * 5), idle_timeout_minutes: 30, last_activity_at: ago(8 * 60), idle_timeout_source: "default" },
+    { ...phone("2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19", "Client Contoso", "stopped", 86400 * 4), idle_timeout_minutes: 30, stop_reason: "IDLE_TIMEOUT", idle_timeout_source: "default" },
     phone("9f8e7d6c-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "", "creating", 40),
     { ...phone("4d3c2b1a-9e8f-4a7b-8c6d-5e4f3a2b1c0d", "App review iPhone", "ready", 1800, "ios"), terminates_at: at(4 * 60 - 10) },
   ];
@@ -496,9 +502,39 @@ function scraperRuns(): MockRun[] {
 
 function schedules(): Schedule[] {
   return [
-    { id: "s1", flow_id: "f1", profile_ids: ["p1", "p2", "p5"], rule: { kind: "daily", time: "09:00", days: [0, 1, 2, 3, 4] }, enabled: true, concurrency: 2, last_run: ago(86400), next: at(40000), note: null },
-    { id: "s2", flow_id: "f1", profile_ids: ["p1"], rule: { kind: "every", minutes: 180 }, enabled: false, concurrency: 3, last_run: null, next: null, note: null },
+    { id: "s1", flow_id: "f1", profile_ids: ["p1", "p2", "p5"], phone_ids: [], rule: { kind: "daily", time: "09:00", days: [0, 1, 2, 3, 4] }, enabled: true, concurrency: 2, last_run: ago(86400), next: at(40000), note: null },
+    { id: "s2", flow_id: "f1", profile_ids: ["p1"], phone_ids: [], rule: { kind: "every", minutes: 180 }, enabled: false, concurrency: 3, last_run: null, next: null, note: null },
+    { id: "s3", flow_id: "f1", profile_ids: ["p2"], phone_ids: ["7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19"], rule: { kind: "daily", time: "20:30", days: [] }, enabled: true, concurrency: 3, last_run: ago(3600 * 15), next: at(3600 * 9), note: null },
   ];
+}
+
+/** Steps as the phone recorder sends them for a short sign-in: open the app, tap the email field, type, sign in. */
+function recordedPhoneSteps(): RecordedEditBody[] {
+  return [
+    { op: "add", step: { id: "rp1", type: "phone_app", p: { do: "open", app: "com.example.shop" } } },
+    { op: "add", step: { id: "rp2", type: "phone_tap", p: { on: "either", text: "Email", x: 540, y: 670 } } },
+    { op: "add", step: { id: "rp3", type: "phone_type", p: { text: "ana@example.com" } } },
+    { op: "add", step: { id: "rp4", type: "phone_tap", p: { on: "either", text: "Sign in", x: 540, y: 1110 } } },
+    { op: "add", step: { id: "rp5", type: "phone_swipe", p: { dir: "up", distance: 36 } } },
+  ];
+}
+
+/** What Mobilerun's ui-state answers for the demo phone: a shop app's sign-in screen, in the phone's own pixels. */
+export function phoneScreen(): JSONObject {
+  const box = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });
+  const n = (text: string, b: JSONObject, extra: JSONObject = {}, children: JSONObject[] = []): JSONObject =>
+    ({ text, contentDescription: "", hint: "", resourceId: "", className: "android.widget.TextView", boundsInScreen: b, isVisibleToUser: true, children, ...extra });
+  return {
+    a11y_tree: n("", box(0, 0, 1080, 2400), { className: "android.widget.FrameLayout" }, [
+      n("Welcome back", box(80, 300, 1000, 420)),
+      n("", box(80, 600, 1000, 740), { hint: "Email", resourceId: "com.example.shop:id/email", className: "android.widget.EditText", isEditable: true }),
+      n("", box(80, 800, 1000, 940), { hint: "Password", resourceId: "com.example.shop:id/password", className: "android.widget.EditText", isEditable: true, isPassword: true }),
+      n("Sign in", box(80, 1040, 1000, 1180), { resourceId: "com.example.shop:id/sign_in", className: "android.widget.Button", isClickable: true }),
+      n("", box(940, 120, 1040, 220), { contentDescription: "Close", className: "android.widget.ImageButton", isClickable: true }),
+    ]),
+    device_context: { screen_bounds: { width: 1080, height: 2400 } },
+    phone_state: { packageName: "com.example.shop", currentApp: "Shop" },
+  };
 }
 
 // MARK: The stand-in
@@ -566,6 +602,8 @@ export class MockBackend implements Backend {
     } else if (screen.startsWith("first-setup")) {
       this.profiles = [];
       this.statuses = {};
+    } else if (screen === "restore-undone") {
+      this.info.restore_undone = "A restore was stopped part-way and was undone. Run it again.";
     } else if (screen.startsWith("backup-all-")) {
       this.statuses = {}; // every profile closed, so it can be backed up
     } else if (screen === "profiles-sync") {
@@ -619,6 +657,8 @@ export class MockBackend implements Backend {
         step("image", { image: pic.json, do: "click" }),
         step("click", { target: { by: [{ role: "button", name: "Go" }, { image: green }], name: "Go button" } }),
         step("image", { image: blue, do: "drag", dest: green }),
+        step("image", { image: green, do: "click", within: { by: [{ css: "#results" }], name: "Results list" } }),
+        step("wait_picture", { image: blue, seek: "scroll" }),
       ];
       this.flows = [flowOf("f12", "Pictures", steps)];
       this.marks.steps = steps.map((s) => s.id);
@@ -811,9 +851,32 @@ export class MockBackend implements Backend {
         return null;
       case "set_proxy_change_url": {
         const x = this.pool.find((y) => y.id === a.id);
-        if (x) x.change_url = String(a.url).trim();
+        if (x) {
+          x.change_url = String(a.url).trim();
+          if (x.change_url !== "") x.phone = null;
+        }
         return null;
       }
+      case "set_proxy_phone": {
+        const x = this.pool.find((y) => y.id === a.id);
+        if (x) {
+          x.phone = (a.phone as PoolProxy["phone"]) ?? null;
+          if (x.phone) x.change_url = "";
+        }
+        return null;
+      }
+      case "list_android_phones":
+        return sleep(this.screen === "proxies-phone-looking" ? 600000 : 700).then(() => ({
+          phones:
+            this.screen === "proxies-phone-none"
+              ? []
+              : [
+                  { serial: "R58M12345XY", state: "device", model: "SM G973F", wifi: false },
+                  { serial: "192.168.1.5:5555", state: "device", model: "Pixel 7", wifi: true },
+                  { serial: "0123ABCD", state: "unauthorized", model: "", wifi: false },
+                ],
+          steps: "On the phone: Settings → About phone → tap Build number 7 times; then Settings → Developer options → turn on USB debugging. Connect it to this computer with a cable and tap Allow on the phone.",
+        }));
       case "check_pool_proxies":
         return sleep(900).then(() => {
           let answered = 0;
@@ -829,7 +892,7 @@ export class MockBackend implements Backend {
           const x = this.pool.find((y) => y.id === a.id);
           const before = x?.check?.ip ?? null;
           if (x) x.check = { at: isoString(new Date()), ok: true, ip: "192.0.2.201", country: x.check?.country ?? "DE", timezone: x.check?.timezone ?? "Europe/Berlin", latency_ms: 1210 };
-          return { before, check: x?.check };
+          return { before, check: x?.check, way: x?.phone ? x.phone.way : "link" };
         });
       case "backup_profiles":
         return sleep(this.screen === "backup-running" ? 600000 : 1200).then(() => ({
@@ -848,6 +911,8 @@ export class MockBackend implements Backend {
           }
           return { ids: ["p1"], missing_extensions: ["Order Helper"], paused_warmups: 1 };
         });
+      case "restore_stop":
+        return true;
       case "list_logins":
         return this.logins.filter((l) => l.profile_id === a.profile_id).map(({ password: _p, totp: _t, ...l }) => l);
       case "save_login": {
@@ -1007,9 +1072,30 @@ export class MockBackend implements Backend {
           device_type: spec.platform === "ios" ? "ios_phone" : "android_cloud_phone",
           stream_url: `wss://api.mobilerun.ai/v1/devices/${id}/stream`, created_at: isoString(new Date()), terminates_at: null };
         this.phones.unshift(p);
+        // As the core does: the auto-stop is set once the phone is made (Mobilerun's create doesn't take one).
+        if (spec.platform !== "ios" && spec.idle_timeout != null) {
+          p.idle_timeout_source = "device";
+          p.idle_timeout_minutes = spec.idle_timeout || null;
+          p.idle_timeout_default_minutes = 30;
+        } else if (spec.platform !== "ios") {
+          p.idle_timeout_source = "default";
+          p.idle_timeout_minutes = 30;
+        }
         setTimeout(() => (p.state = "ready"), 4000);
         return p;
       }
+      case "phone_set_idle_timeout": {
+        const p = this.phones.find((x) => x.id === a.id);
+        if (!p) throw new Error("Mobilerun doesn't have that phone any more. It may have been deleted.");
+        const m = a.minutes as number | null;
+        if (m !== null && m !== 0 && (m < 5 || m > 240)) throw new Error("Mobilerun stops a phone after 5 to 240 minutes unused, or never (Off).");
+        if (p.platform === "ios" && m) throw new Error("Mobilerun can't stop this phone, so it can't stop it after a time unused either.");
+        if (m === null) Object.assign(p, { idle_timeout_source: "default", idle_timeout_minutes: 30, idle_timeout_default_minutes: null });
+        else Object.assign(p, { idle_timeout_source: "device", idle_timeout_minutes: m || null, idle_timeout_default_minutes: 30 });
+        return cloneJSON(p);
+      }
+      case "phone_screen":
+        return phoneScreen();
       case "start_phone":
       case "stop_phone": {
         const p = this.phones.find((x) => x.id === a.id);
@@ -1367,7 +1453,8 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     await app.loadProxyPool();
     app.show({ kind: "proxies" });
     if (name === "proxies-add") app.sheet = { kind: "addProxies" };
-    if (name === "proxies-link") app.sheet = { kind: "proxyLink", id: "x4" };
+    if (name === "proxies-link") app.sheet = { kind: "changeIp", id: "x4" };
+    if (name.startsWith("proxies-phone")) app.sheet = { kind: "changeIp", id: name === "proxies-phone" ? "x8" : "x7" };
     if (name === "proxies-mobilerun") app.sheet = { kind: "mobilerunProxies" };
     if (name === "proxies-mobilerun-nokey") {
       backend.settings.mobilerun_key = "";
@@ -1388,10 +1475,15 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     app.sheet = { kind: "check", id: "p1" };
     return;
   }
-  if (name.startsWith("backup") || name.startsWith("restore")) {
+  if (name.startsWith("backup") || (name.startsWith("restore") && name !== "restore-undone")) {
     if (name.startsWith("backup-all")) app.sheet = { kind: "backupAll" };
     else if (name.startsWith("backup")) app.sheet = { kind: "backup", ids: name === "backup-several" ? ["p1", "p2", "p5"] : ["p5"] };
-    else app.sheet = { kind: "restore" };
+    else if (name === "restore-quitting") {
+      // A restore going on, and Quit asked meanwhile: the sheet says what the quit waits for.
+      app.sheet = { kind: "restore", file: "/Users/ana/Documents/Masq 2026-12-10.masqbackup" };
+      app.restoring = true;
+      app.quitAfterRestore = () => {};
+    } else app.sheet = { kind: "restore" };
     return;
   }
   if (name.startsWith("logins")) {
@@ -1571,6 +1663,30 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.show({ kind: "phones" });
       app.sheet = { kind: "newPhone" };
       return;
+    case "phone-recording":
+    case "sheet-saverecording": {
+      const id = "7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61";
+      app.show({ kind: "phones" });
+      await app.phones.load();
+      app.phones.open = id;
+      app.phones.startRecording(id);
+      for (const e of recordedPhoneSteps()) app.phones.recorded(e);
+      app.phones.noteSkipped("keys");
+      if (name === "sheet-saverecording") app.phones.stopRecording();
+      return;
+    }
+    case "sheet-autostop":
+    case "sheet-autostop-off":
+      app.show({ kind: "phones" });
+      await app.phones.load();
+      app.phones.open = "7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61";
+      if (name === "sheet-autostop-off") {
+        const shop = backend.phones.find((p) => p.id === "7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61");
+        if (shop) Object.assign(shop, { idle_timeout_source: "device", idle_timeout_minutes: null, idle_timeout_default_minutes: 30 });
+        await app.phones.load();
+      }
+      app.phones.autoStopFor = "7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61";
+      return;
     case "profiles-sync":
       app.notify("Launched 2 of 3.\nShop B: All 2 license keys are in use. Stop a profile to launch another.", true);
       return;
@@ -1687,6 +1803,14 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       await open("f1");
       flows.tab = name.slice("flow-".length) as "variables" | "data" | "schedule" | "runs";
       return;
+    case "flow-schedule-phones":
+      app.show({ kind: "flows" });
+      await open("f1");
+      // One of its phones was deleted at Mobilerun since it was chosen.
+      backend.schedules = backend.schedules.map((x) => (x.id === "s3" ? { ...x, phone_ids: [...x.phone_ids, "0d0d0d0d-dead-4bee-8f00-000000000000"] } : x));
+      flows.tab = "schedule";
+      flows.scheduleToEdit = "s3";
+      return;
     case "flow-run":
       app.show({ kind: "flows" });
       await open("f1");
@@ -1713,6 +1837,21 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.show({ kind: "flows" });
       await open("f9");
       return;
+    case "flow-record-phone":
+      localStorage.setItem("masq.recorder.on", "phone");
+      app.show({ kind: "flows" });
+      await open("f1");
+      await app.phones.load();
+      flows.sheet = { kind: "record" };
+      return;
+    case "flow-recording-phone": {
+      app.show({ kind: "flows" });
+      await open("f1");
+      await app.phones.load();
+      await flows.startPhoneRecording("7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61");
+      for (const e of recordedPhoneSteps()) flows.phoneRecorded("7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", e);
+      return;
+    }
     case "flow-recording":
     case "flow-recording-paused":
       app.show({ kind: "flows" });

@@ -80,10 +80,10 @@ export type Sheet =
   | { kind: "login"; profileId: string; login?: Login }
   | { kind: "backup"; ids: string[] }
   | { kind: "backupAll" }
-  | { kind: "restore" }
+  | { kind: "restore"; file?: string }
   | { kind: "addProxies" }
   | { kind: "check"; id: string }
-  | { kind: "proxyLink"; id: string }
+  | { kind: "changeIp"; id: string }
   | { kind: "mobilerunProxies" }
   | { kind: "newMobilerunProxy"; profileId?: string }
   | { kind: "newPhone" }
@@ -112,7 +112,7 @@ export function sheetId(s: Sheet): string {
     case "cloudShare": return `cloudShare-${s.id}-${s.video ? "video" : "live"}`;
     case "cloudCookies": return `cloudCookies-${s.id}`;
     case "check": return `check-${s.id}`;
-    case "proxyLink": return `proxyLink-${s.id}`;
+    case "changeIp": return `changeIp-${s.id}`;
     case "mobilerunProxies": return "mobilerunProxies";
     case "newMobilerunProxy": return `newMobilerunProxy-${s.profileId ?? "pool"}`;
     case "login": return `login-${s.login?.id ?? "new"}`;
@@ -250,6 +250,11 @@ export class AppModel {
   pending: (() => void) | undefined = undefined;
   /** Set to put the cursor in the name field of a profile, flow or scraper just made; its page clears it once it has. */
   focusName = false;
+  /** A restore from a backup is going on (the Restore sheet sets it). Quitting then waits for it to end. */
+  restoring = false;
+  /** Quitting was asked while a restore ran: what to do once it has ended. The Restore sheet says "Finishing the
+   *  restore…" meanwhile. */
+  quitAfterRestore: (() => void) | undefined = undefined;
 
   // The Settings page's edits, kept here so Save, Revert and the questions about unsaved changes reach them.
   settingsDraft: AppSettings | undefined = undefined;
@@ -350,6 +355,14 @@ export class AppModel {
       case "phone-warmup-changed":
         void this.phones.loadWarmups();
         break;
+      case "phones-changed":
+        void this.phones.load(); // a new phone's auto-stop took, after it came up
+        break;
+      case "phone-notice": {
+        const text = member(payload, "text");
+        if (typeof text === "string" && text !== "") this.notify(text, member(payload, "error") === true);
+        break;
+      }
       case "sync-changed":
         this.sync = payload === null || payload === undefined ? undefined : (payload as unknown as SyncState);
         break;
@@ -503,14 +516,17 @@ export class AppModel {
     })();
   }
 
-  /** Opens a pool proxy's change-IP link and checks it again. */
+  /** Opens a pool proxy's change-IP link, or switches the phone it runs on, and checks it again. */
   changeProxyIp(id: string): void {
     if (this.proxiesBusy.has(id)) return;
+    const phone = this.proxyPool.find((p) => p.id === id)?.phone;
     this.proxiesWorking([id], true);
     void (async () => {
       try {
-        const { before, check } = await this.api.changeProxyIp(id);
-        if (!check.ok) this.notify(`The link was opened, but the proxy didn't answer afterwards: ${check.error ?? "no exit IP"}`, true);
+        const { before, check, way } = await this.api.changeProxyIp(id);
+        const done = way === "link" ? "The link was opened" : way === "airplane" ? "Airplane mode went on and off" : "Mobile data went off and on";
+        if (way === "data" && phone?.way === "airplane") this.notify("This Android can't switch airplane mode from a computer, so Masq switched its mobile data instead.");
+        if (!check.ok) this.notify(`${done}, but the proxy didn't answer afterwards: ${check.error ?? "no exit IP"}`, true);
         else if (before && check.ip === before) this.notify(`The proxy is still on ${before}. Some providers take longer: check it again in a minute.`, true);
         else this.notify(`New IP: ${check.ip}${check.country ? ` (${check.country})` : ""}`);
       } catch (e) {
@@ -532,6 +548,23 @@ export class AppModel {
   }
 
   private apiErrorTold = false;
+  private restoreUndoneTold = false;
+
+  /** The Restore sheet's restore has ended, finished or not: a quit that waited for it goes on now. */
+  restoreEnded(): void {
+    this.restoring = false;
+    const go = this.quitAfterRestore;
+    this.quitAfterRestore = undefined;
+    go?.();
+  }
+
+  /** Quitting while a restore runs, and the person won't wait: it stops and undoes what it did (or, in the last
+   *  seconds of a whole-Masq restore, finishes), then the quit goes on. */
+  stopRestore(): void {
+    void this.attempt(async () => {
+      await this.api.stopRestore();
+    });
+  }
 
   async loadInfo(): Promise<void> {
     try {
@@ -540,6 +573,11 @@ export class AppModel {
       // Said once, when it is first seen (at start, as a rule): Settings goes on showing it.
       if (this.info?.api_error && !this.apiErrorTold) this.notify(`The Automation API isn't running: ${this.info.api_error}. Choose another port in Settings.`, true);
       this.apiErrorTold = Boolean(this.info?.api_error);
+      // Said once: the core undid, as it started, a restore that a force quit or a crash had stopped part-way.
+      if (this.info?.restore_undone && !this.restoreUndoneTold) {
+        this.restoreUndoneTold = true;
+        this.notify(this.info.restore_undone, true);
+      }
     } catch (e) {
       this.info = undefined;
       this.infoError = errorText(e);
@@ -751,6 +789,14 @@ export class AppModel {
    *  For native.ts `guardClose` (Swift's CloseGuard and applicationShouldTerminate). */
   shouldClose(closeAnyway: () => void): boolean {
     if (this.coreStopped) return true;
+    // A restore stopped halfway would have to be undone: the window stays until it has ended, then asks again
+    // (about unsaved changes too) and closes.
+    if (this.restoring) {
+      this.quitAfterRestore = () => {
+        if (this.shouldClose(closeAnyway)) closeAnyway();
+      };
+      return false;
+    }
     commitEditing();
     if (this.settingsDirty) {
       if (!this.settingsInFront) this.sidebar = { kind: "settings" };

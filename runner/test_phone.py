@@ -111,6 +111,17 @@ def test_tap_waits_for_the_text_then_taps_its_middle_like_a_person():
                      ("POST", "/devices/d1/swipe", {"startX": 540, "startY": 150, "endX": 540, "endY": 150, "duration": 10, "holdMs": 2000})]
 
 
+def test_a_recorded_tap_finds_its_text_or_else_taps_the_place_it_was(monkeypatch):
+    monkeypatch.setattr(phone, "TEXT_OR_PLACE_WAIT", 0.2)
+    monkeypatch.setattr(phone, "LOOK_EVERY", 0.05)
+    result, _, asked, events = go([st("phone_tap", on="either", text="Login", nth=2, x=1, y=2),
+                                   st("phone_tap", on="either", text="Pay now", x=33, y="44")], Fake([LOGIN]))
+    assert result["status"] == "ok", result
+    assert asked == [("POST", "/devices/d1/tap", {"x": 800, "y": 1050, "humanize": True}),   # moved since: found by its text
+                     ("POST", "/devices/d1/tap", {"x": 33, "y": 44, "humanize": True})]      # not there: the place
+    assert any("Pay now" in to and "place" in to for to in (e.get("message", "") for e in events))
+
+
 def test_a_tap_on_text_that_never_shows_ends_at_the_step_limit():
     step = st("phone_tap", text="Pay now")
     step["timeout"] = 0.3

@@ -235,6 +235,7 @@ export class Catalog {
       const out = [part(`${verb[doing] ?? "Click"} `), part(pic.isEmpty ? "…" : "the picture", true)];
       const n = pic.nth;
       if (n !== undefined) out.push(part(` (number ${n})`));
+      out.push(...this.seekParts(p, "scroll"));
       if (doing === "hold" || doing === "dblhold") {
         out.push(...(asString(p.until) === "change"
           ? [part(" until it changes")]
@@ -245,6 +246,11 @@ export class Catalog {
           : [part(" onto "), part(new StepPicture(p.dest).isEmpty ? "…" : "another picture", true)]));
       }
       return out;
+    }
+    if (step.type === "wait_picture") {
+      const gone = asString(p.state) === "hidden";
+      return [part("Wait until "), part(new StepPicture(p.image).isEmpty ? "…" : "the picture", true), part(gone ? " is gone" : " shows"),
+        ...(gone ? [] : this.seekParts(p, "view"))];
     }
     if ((step.type === "click" || step.type === "dblclick" || step.type === "rclick") && asString(p.on) === "point") {
       const x = t("x") === "" ? "…" : t("x"), y = t("y") === "" ? "…" : t("y");
@@ -346,6 +352,16 @@ export class Catalog {
       out[out.length - 1] = part(end.text.trimEnd(), end.value); // the space left for an element it doesn't take
     }
     return [...out, ...overParts];
+  }
+
+  /** How a picture step looks for a picture not in view, when it isn't the step's usual way (`usual`): "(no
+   *  scrolling)", ", scrolling to look", or the panel it scrolls through. */
+  private seekParts(p: Step["p"], usual: "scroll" | "view"): SummaryPart[] {
+    const seek = asString(p.seek) ?? usual;
+    if (seek === "view") return usual === "view" ? [] : [part(" (no scrolling)")];
+    const panel = p.within !== undefined ? targetName(p.within) : "";
+    if (panel !== "") return [part(", scrolling "), part(panel, true)];
+    return usual === "scroll" ? [] : [part(", scrolling to look")];
   }
 
   private scrapeSummary(step: Step): SummaryPart[] {

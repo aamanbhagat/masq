@@ -5,6 +5,9 @@ import type { API } from "../kit/api";
 import { errorText } from "../kit/format";
 import { phoneCanStop, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup } from "../kit/models";
 import type { AppModel } from "./AppModel";
+import { applyRecorded, newFlow, type Flow, type FlowVar, type Loc, type Step } from "../kit/flowTree";
+import type { RecordedEditBody } from "../kit/models";
+import type { Skipped } from "../kit/phoneRecord";
 
 export class PhonesModel {
   private readonly api: API;
@@ -39,6 +42,15 @@ export class PhonesModel {
   networking: Set<string> = new Set();
   /** The phone whose "Put This Phone on a Proxy" sheet is open. */
   networkFor: string | undefined = undefined;
+  /** A recording on the phone page: the steps so far (kept here until saved into a flow), where the next goes, and
+   *  whether it is paused. `stopped`: recording ended, the steps wait to be saved or thrown away. */
+  recording: { id: string; steps: Step[]; vars: FlowVar[]; at: Loc; paused: boolean; stopped: boolean } | undefined = undefined;
+  /** What the recorder couldn't turn into steps in this recording, to say so. */
+  skipped: Skipped[] = [];
+  /** The Save Recorded Steps sheet is open. */
+  recordSave = false;
+  /** The phone whose Auto-Stop sheet is open. */
+  autoStopFor: string | undefined = undefined;
   /** Gmail warm-ups, by phone id. */
   warmups: Record<string, PhoneWarmup> = {};
   /** Phones a warm-up action is on its way for. */
@@ -164,6 +176,100 @@ export class PhonesModel {
     }
   }
 
+  /** Sets phone `id`'s auto-stop: minutes unused, 0 for off, null for Mobilerun's default. Throws for the page to
+   *  show; the phone's row shows what Mobilerun answered. */
+  async setIdleTimeout(id: string, minutes: number | null): Promise<void> {
+    const got = await this.api.setPhoneIdleTimeout(id, minutes);
+    // Mobilerun's answer to the change; its state may be older than the list's, so only the auto-stop is taken.
+    this.phones = this.phones.map((p) =>
+      p.id === id
+        ? {
+            ...p,
+            idle_timeout_minutes: got.idle_timeout_minutes ?? null,
+            idle_timeout_source: got.idle_timeout_source ?? null,
+            idle_timeout_default_minutes: got.idle_timeout_default_minutes ?? null,
+            last_activity_at: got.last_activity_at ?? p.last_activity_at,
+          }
+        : p,
+    );
+    this.notify(minutes === 0 ? `“${this.name(id)}” no longer stops by itself. Stop it when you're done.` : "Auto-stop saved");
+  }
+
+  // MARK: Recording on the phone page
+
+  /** Starts recording what the person does on phone `id`'s live screen. */
+  startRecording(id: string): void {
+    if (this.recording && !this.recording.stopped) return;
+    this.recording = { id, steps: [], vars: [], at: { branch: 0, index: 0 }, paused: false, stopped: false };
+    this.skipped = [];
+    this.notify("Recording. Use the phone, then press Stop Recording to save the steps into a flow.");
+  }
+
+  /** An edit from the phone recorder (kit/phoneRecord.ts). */
+  recorded(e: RecordedEditBody): void {
+    const rec = this.recording;
+    if (!rec || rec.stopped) return;
+    if (e.op === "var" && e.var) {
+      const v = e.var;
+      this.recording = { ...rec, vars: [...rec.vars.filter((x) => x.name !== v.name), v] };
+      return;
+    }
+    const [steps, at] = applyRecorded(rec.steps, { op: e.op, step: e.step, id: e.id, p: e.p, at: rec.at });
+    this.recording = { ...rec, steps, at };
+  }
+
+  noteSkipped(what: Skipped): void {
+    if (!this.skipped.includes(what)) this.skipped = [...this.skipped, what];
+  }
+
+  pauseRecording(on: boolean): void {
+    if (this.recording && !this.recording.stopped) this.recording = { ...this.recording, paused: on };
+  }
+
+  /** Ends the recording; its steps wait in the Save Recorded Steps sheet. */
+  stopRecording(): void {
+    const rec = this.recording;
+    if (!rec) return;
+    if (rec.steps.length === 0) {
+      this.recording = undefined;
+      this.notify("Nothing was recorded.");
+      return;
+    }
+    this.recording = { ...rec, stopped: true, paused: false };
+    this.recordSave = true;
+  }
+
+  discardRecording(): void {
+    this.recording = undefined;
+    this.recordSave = false;
+    this.skipped = [];
+  }
+
+  /** Saves the recorded steps as a new flow (`name`) or at the end of flow `flowId`. Throws for the sheet to show. */
+  async saveRecording(to: { name: string } | { flowId: string }): Promise<void> {
+    const app = this.appRef?.();
+    const rec = this.recording;
+    if (!app || !rec) return;
+    const flows = app.flows;
+    let flow: Flow;
+    if ("name" in to) {
+      const name = to.name.trim();
+      if (name === "") throw new Error("Give the flow a name.");
+      flow = { ...newFlow(name), steps: rec.steps, vars: rec.vars };
+    } else {
+      const was = flows.flows.find((f) => f.id === to.flowId);
+      if (!was) throw new Error("That flow isn't there any more.");
+      // Its unsaved edits in the builder would be lost, or would lose these steps, whichever is saved last.
+      if (flows.draft?.id === was.id && flows.dirty) throw new Error(`“${was.name}” has unsaved changes in Automations. Save or revert them first.`);
+      const names = new Set(was.vars.map((v) => v.name));
+      flow = { ...was, steps: [...was.steps, ...rec.steps], vars: [...was.vars, ...rec.vars.filter((v) => !names.has(v.name))] };
+    }
+    const saved = await this.api.saveFlow(flow);
+    await flows.load();
+    this.discardRecording();
+    this.notify(`Saved ${rec.steps.length === 1 ? "1 step" : `${rec.steps.length} steps`} in “${saved.name}”. It is under Automations → Flows.`);
+  }
+
   /** Back to the list: what the key opens may be another account now. */
   reset(): void {
     this.phones = [];
@@ -177,7 +283,10 @@ export class PhonesModel {
     this.linkErrors = {};
     this.warmups = {};
     this.networkFor = undefined;
+    this.autoStopFor = undefined;
     this.countries = undefined;
+    this.recording = undefined;
+    this.recordSave = false;
   }
 
   /** Makes a phone. Throws for the sheet to show; the new phone's page opens. */

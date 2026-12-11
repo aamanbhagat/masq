@@ -313,6 +313,11 @@ Proxy na ho to check yahi batata hai aur baaki aapke apne connection se jaanchta
    naam pehle se hai uske peeche *(restored)* lagta hai); group naam se match hota hai ya ban jaata hai.
 4. Restore ke baad Masq batata hai kya saath nahi aaya: jo extensions is computer par nahi hain (Extensions tab se
    dobara add karo), aur chalta hua warm-up (pause ho jaata hai: wahan proxy chalne par resume karo).
+5. Restore chalte waqt Masq quit karo to woh *Finishing the restore…* dikhata hai aur restore poora hone par quit
+   hota hai. **Stop and Undo It** use rok kar ab tak ka kaam hata deta hai; **Don't Quit** Masq khula rakhta hai. Agar
+   Masq beech mein hi band ho jaye (Force Quit, crash, bijli jaana), to agli baar start par restore ka kiya hua hat
+   jaata hai aur Masq batata hai *A restore was stopped part-way and was undone. Run it again.* Restore se pehle jo
+   aapke paas tha use haath nahi lagaya jaata.
 
 **Poora Masq naye computer par le jaana**
 
@@ -382,6 +387,12 @@ ginta hai, agar uska end ho. Aakhri 5 minute mein yeh orange ho jaata hai. Phone
 dikhta hai (jaise *After 30 min unused · 22 min left*), aur is tarah stop hue phone ke liye *Stopped: It sat
 unused*. Aapke Mobilerun plan ke bache minutes Mobilerun apps ko nahi deta: upar **Minutes Left** aapka Mobilerun
 account kholta hai, jahan **Usage** mein woh dikhte hain.
+
+**Auto-stop.** Phone ke **Auto-stop** ke saath **Change…** ek sheet kholta hai jahan aap chunte ho ki bina use ke
+pade phone ko Mobilerun kab stop kare: *Mobilerun default*, *After some minutes unused* (5 se 240), ya *Off*.
+Badalne ke liye **Save** dabao. *Off* ka matlab Mobilerun phone ko khud kabhi stop nahi karta, isliye woh aapke
+stop karne tak minutes khata hai. **New Phone** sheet mein Android phone ke liye yahi choice hai; phone bante hi Masq
+use set karta hai. iPhone stop nahi ho sakta, isliye uske liye sirf default ya Off hai.
 
 ### 2.7.1 Phone ki IP par browser profile
 
@@ -1115,7 +1126,8 @@ liye.
 
 ![Browser mein record](images/30-record-sheet.png)
 
-1. Kis **Profile** mein record karna hai. AliasMode Firefox record nahi kar sakta (woh flows haath se banao).
+1. Kis **Profile** mein record karna hai. Har engine record karta hai, AliasMode Firefox bhi (element ko click karke
+   pick karna abhi bhi sirf Chromium wale profile mein hota hai).
 2. **Adaptive** (recommended): jo aapka matlab tha woh rakhta hai, site ne is visit ke liye jo banaya woh nahi.
    Addresses se bot-check tokens aur session ids hat jaate hain, buttons apni row se pehchaane jaate hain,
    one-time code aapke liye Pause ban jaata hai, cookie banner ka Accept *Accept the cookie banner* ban jaata hai.
@@ -1138,6 +1150,9 @@ karte hain:
 - **Menu kholne ke liye hover.** Jab aap kisi cheez par pointer le jaate ho, menu khulta hai, aur phir us menu mein
   kuch click karte ho, to recorder click se pehle ek **Hover** step jod deta hai. Menu ke andar menu ho to har ek ka
   Hover step banta hai. Baaki idhar-udhar pointer ghumana record nahi hota.
+- **Drag and drop.** Card ko doosre column mein le jaana, list mein file ki jagah badalna, ya mouse se kuch bhi
+  drag karna ek **Drag** step ban jaata hai: jis element par chhoda us par, ya kuch pixels door agar kisi khaas
+  cheez par nahi chhoda.
 
 ![Recording](images/31-recording.png)
 
@@ -1223,9 +1238,15 @@ Kuch cheezon ka koi kaam ka element nahi hota (canvas, game, remote desktop, ima
 4. **Kitna milna chahiye**: *Closely*, *Normal* ya *Loosely*.
 5. **If several look alike, use number**: padhne ke order mein kaunsa match lena hai.
 6. Picture par click karke chuno ki **press kahan ho**.
+7. **If it's not in view**: *Scroll to look for it* (aam choice) ya *Only look at what's showing*.
 
 Pictures wale actions: **Mouse on a picture** (click, double click, right click, hover, move, hold, double hold,
-drag), **Wait for picture**, **If picture shows**. Sirf window mein jo dikh raha hai wahi search hota hai.
+drag), **Wait for picture**, **If picture shows**. Picture window mein na ho to press ya point karne wala step use
+scroll karke dhoondhta hai, insaan ki tarah wheel se: lagbhag ek screen ek baar mein, neeche bottom tak, phir jahan se
+shuru kiya wahan se upar top tak, step ke time limit tak (limit mein sirf dekhne ka time gina jaata hai, scroll ka
+nahi). **Wait for picture** tabhi scroll karta hai jab aap *Scroll to look for it* chuno; picture ke jaane ka wait,
+**If picture shows** aur conditions sirf dikh rahi cheez dekhte hain, aur drag jis picture par chhodna hai use kabhi
+scroll karke nahi dhoondha jaata (drag wahan se shuru hota hai jahan pehli picture mili).
 
 ### 7.13 Blocks: apne reusable steps
 
@@ -1289,8 +1310,24 @@ ho: `{{ answer.price }}`. AI steps se dheema aur kam exact hai. Mobilerun iske A
 minutes ke upar. **Give it up to** (seconds) aur **At most this many steps** time aur kharcha limit karte hain. Run
 Stop karne par AI bhi ruk jaata hai.
 
-Phone ke paas kya nahi hai: Data tab ki row aur saved logins (yeh profiles ke hain), aur schedules (schedule sirf
-profiles mein chalta hai). Phone par step fail ho to run phone ki screen ka screenshot rakhta hai.
+**Schedules.** Flow ka **Schedule** tab use phones par bhi chala sakta hai: Schedule sheet mein **Profiles** ke
+neeche **Phones** ki list hai. Har phone waise hi chalta hai jaise Run se, yaani stopped Android phone start hota hai
+aur baad mein phir stop hota hai. Mobilerun par delete hua phone run ka apna hissa ek note ke saath fail karta hai,
+baaki run chalta rehta hai. Masq mein phone delete karo to woh har schedule se hat jaata hai; jis schedule mein
+chalane ko kuch na bache woh band ho jaata hai.
+
+**Phone par recording.** Phone ke page par **Record** dabao, ya flow ki **Record** sheet mein **A Phone** chuno. Live
+screen mein phone use karo: taps, long press, drag, mouse-wheel ya trackpad scroll, computer ke keyboard se typing,
+aur screen ke neeche Back, Home aur Recent apps buttons phone steps ban jaate hain. Record hua tap jis cheez par tap
+kiya uska text aur uski jagah dono yaad rakhta hai, isliye flow chalne par woh us text par tap karta hai, ya text na
+ho to us jagah par. Password field mein typing ek secret variable mein save hoti hai. Jo step nahi ban sakta woh
+screen ke saath likha aata hai: phone ke apne on-screen keyboard ke taps (woh jagah par taps hi rehte hain, isliye
+computer ke keyboard se type karo), arrows, Esc aur shortcuts, paste, aur do ungli wale gestures. Phone ke page par
+**Stop Recording** phir **Save Recorded Steps…** steps ko naye flow ya pehle wale flow mein daalta hai; flow editor
+mein woh seedhe flow mein, chune hue step ke baad, jaate hain. Flow chalane se pehle unhe check karo.
+
+Phone ke paas kya nahi hai: Data tab ki row aur saved logins (yeh profiles ke hain). Phone par step fail ho to run
+phone ki screen ka screenshot rakhta hai.
 
 ---
 
@@ -2028,7 +2065,7 @@ Ek click, phir doosra press jo daba hi rehta hai (double click jaisa, par doosra
 
 #### Mouse on a picture
 
-Picture par mouse action karta hai: Masq window mein dikh rahe hisse mein woh picture dhoondhta hai (page use kahin bhi rakhe) aur us par action karta hai. Actions: click, double click, right click, hover, wahan mouse le jaana, click and hold, double click and hold, ya drag (doosri picture par, ya kuch pixels door). Editor mein picture par click karke choose karo ki press kahan ho.
+Picture par mouse action karta hai: Masq window mein woh picture dhoondhta hai (page use kahin bhi rakhe; jab tak aap mana na karo, na dikhe to scroll karke dhoondhta hai) aur us par action karta hai. Actions: click, double click, right click, hover, wahan mouse le jaana, click and hold, double click and hold, ya drag (doosri picture par, ya kuch pixels door). Editor mein picture par click karke choose karo ki press kahan ho.
 
 **Example:** Mouse on a picture; Picture: (taken from the page); Do: Drag; Drop it: On another picture; Onto: (second picture)
 
@@ -2044,6 +2081,8 @@ Picture par mouse action karta hai: Masq window mein dikh rahe hisse mein woh pi
 | Onto | Picture | haan |  | Drop it = On another picture |
 | Right by (pixels) | Number |  |  | Drop it = A distance away |
 | Down by (pixels) | Number |  |  | Drop it = A distance away |
+| If it's not in view | Ek option |  | **Scroll to look for it**, Only look at what's showing |  |
+| Scroll over | Element |  |  | If it's not in view = Scroll to look for it |
 
 #### Hover
 
@@ -2059,6 +2098,8 @@ Pointer ko element par le jaata hai aur kuch der wahin rakhta hai (seconds ya ra
 #### Drag
 
 Element ko drag karke doosre element par drop karta hai, ya kuch pixels door (right aur down; negative = left/up).
+Yeh browser ke apne drag and drop wale pages (boards, reorder hone wali lists, `draggable` elements) par bhi chalta
+hai aur un pages par bhi jo khud mouse follow karte hain (sliders, canvas): mouse poore raste haath ki tarah chalta hai.
 
 **Example:** Drag; Drag this: CSS = `.card#42`; Drop it: On another element; Onto: Text = `Done`
 
@@ -2242,7 +2283,7 @@ Tab tak rukta hai jab tak element dikhne lage, page par aa jaye, chhup jaye/gaya
 
 #### Wait for picture
 
-Tab tak rukta hai jab tak window mein picture dikh na jaye, ya chali na jaye. Step ka time limit wait khatam karta hai.
+Tab tak rukta hai jab tak window mein picture dikh na jaye, ya chali na jaye. *Scroll to look for it* chuno to poore page par scroll karke dhoondhta hai (sirf "Shows" ke liye). Step ka time limit wait khatam karta hai.
 
 **Example:** Wait for picture; Picture: (logo); Until it: Shows
 
@@ -2250,6 +2291,8 @@ Tab tak rukta hai jab tak window mein picture dikh na jaye, ya chali na jaye. St
 |---|---|---|---|---|
 | Picture | Picture | haan |  |  |
 | Until it | Ek option |  | **Shows**, Is gone |  |
+| If it's not in view | Ek option |  | Scroll to look for it, **Only look at what's showing** | Until it = Shows |
+| Scroll over | Element |  |  | If it's not in view = Scroll to look for it |
 
 #### Wait for text
 
@@ -2835,7 +2878,7 @@ Is action mein koi setting nahi hai.
 
 #### If picture shows
 
-Window mein picture dikh rahi ho (ya na dikh rahi ho) to Then, warna Else. Picture ek hi baar dekhi jaati hai, jab step aata hai.
+Window mein picture dikh rahi ho (ya na dikh rahi ho) to Then, warna Else. Picture ek hi baar dekhi jaati hai, jab step aata hai; scroll nahi hota. Picture page mein neeche ho sakti hai to pehle scroll karne wala Wait for picture lagao.
 
 Branches wala block: Then, Else.
 
@@ -3183,7 +3226,6 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 | Flow bot check / CAPTCHA par rukta hai | Jaan bujh kar: Masq rukta hai aur kabhi solve nahi karta. Browser mein khud solve karo, phir **Resume**. |
 | Scheduled run nahi hua | Us time Masq khula hona chahiye; schedule on hona chahiye; pichhla run shayad abhi chal raha tha. |
 | Masq kehta hai already open hai | Ek data folder ko ek time par ek hi Masq use kar sakta hai. Doosri window band karo. |
-| Kisi profile mein recording nahi hoti | AliasMode Firefox record nahi kar sakta; Chromium wala profile use karo. |
 | Sync ek profile chhod deta hai | AliasMode Firefox mirror nahi hota. |
 | Warm-up ka build khatam ho gaya par profile par *Warmed* tag nahi hai | Tag kamaya jaata hai, din poore hone se nahi milta: Warm-up tab ke *What it has built* mein dikhta hai ki kya kam hai (Part 4.3). Aage chalane ke liye **Upkeep** on karo. |
 | Warm-up kehta hai ki problem proxy ke IP mein hai | Sites us IP ko baar baar mana kar rahi hain ya bot check dikha rahi hain. Warm-up IP ki reputation theek nahi kar sakta: proxy badlo aur naya warm-up shuru karo. |

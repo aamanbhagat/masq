@@ -6,7 +6,7 @@ import { decodeFlow, type Flow } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, member, asInt, type JSONValue } from "./json.ts";
 import {
   decodeSchedule, profileFields, type AppSettings, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
-  type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
+  type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
   type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup,
 } from "./models.ts";
@@ -153,12 +153,21 @@ export class API {
   setProxyChangeUrl(id: string, url: string): Promise<void> {
     return this.run("set_proxy_change_url", { id, url });
   }
+  /** Sets or clears the Android phone a pool proxy runs on. */
+  setProxyPhone(id: string, phone: AndroidPhone | null): Promise<void> {
+    return this.run("set_proxy_phone", { id, phone });
+  }
+  /** The phones this computer reaches over adb, and what to do on the phone to let it. Fetches adb the first time. */
+  listAndroidPhones(): Promise<{ phones: AdbPhone[]; steps: string }> {
+    return this.get("list_android_phones");
+  }
   /** Checks them, a few at a time ("proxies-changed" comes as each is done). Answers how many answered. */
   checkPoolProxies(ids: string[]): Promise<number> {
     return this.get("check_pool_proxies", { ids: wire(ids) });
   }
   /** Opens its change-IP link and checks it again: the IP it had, and what the check found. */
-  changeProxyIp(id: string): Promise<{ before?: string | null; check: ProxyCheck }> {
+  /** `way` is how it was changed: "link", "airplane", or "data" (also an older Android asked for airplane mode). */
+  changeProxyIp(id: string): Promise<{ before?: string | null; check: ProxyCheck; way: "link" | "airplane" | "data" }> {
     return this.get("change_proxy_ip", { id });
   }
   // Backups
@@ -172,6 +181,10 @@ export class API {
   }
   restoreBackup(path: string, password: string): Promise<RestoreResult> {
     return this.get("restore_backup", { path, password });
+  }
+  /** Asks the restore going on to stop and undo itself. Answers whether one was going on. */
+  stopRestore(): Promise<boolean> {
+    return this.get("restore_stop", {});
   }
 
   // Saved logins
@@ -411,6 +424,15 @@ export class API {
   /** Puts a running phone on Mobilerun's own connection onto a proxy: a Mobilerun IP in a country, or a pool proxy. */
   setPhoneNetwork(id: string, choice: { country?: string; proxyId?: string }): Promise<void> {
     return this.run("phone_set_network", { id, country: choice.country ?? null, proxy_id: choice.proxyId ?? null });
+  }
+  /** Sets how long phone `id` may sit unused before Mobilerun stops it: minutes (5 to 240), 0 for never, null for
+   *  Mobilerun's default. Answers the phone as Mobilerun has it then. */
+  setPhoneIdleTimeout(id: string, minutes: number | null): Promise<Phone> {
+    return this.get("phone_set_idle_timeout", { id, minutes });
+  }
+  /** What phone `id` shows now, as its accessibility tree (Mobilerun's ui-state), for the phone recorder. */
+  phoneScreen(id: string): Promise<JSONValue> {
+    return this.get("phone_screen", { id });
   }
   phoneWarmups(): Promise<PhoneWarmup[]> {
     return this.get("phone_warmups");

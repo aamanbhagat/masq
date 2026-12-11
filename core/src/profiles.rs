@@ -221,17 +221,21 @@ pub fn get(conn: &Connection, id: &str) -> Result<Profile> {
         .ok_or_else(|| Missing("Profile not found").into())
 }
 
-pub fn create(conn: &Connection, paths: &Paths, mut fields: ProfileFields) -> Result<Profile> {
+pub fn create(conn: &Connection, paths: &Paths, fields: ProfileFields) -> Result<Profile> {
+    create_as(conn, paths, &uuid::Uuid::new_v4().to_string(), fields)
+}
+
+/// `create` with the id chosen beforehand: a restore writes down the ids it is about to make before it makes them.
+pub fn create_as(conn: &Connection, paths: &Paths, id: &str, mut fields: ProfileFields) -> Result<Profile> {
     fields.validate()?;
     check_group(conn, fields.group_id.as_deref())?;
-    let id = uuid::Uuid::new_v4().to_string();
-    let udd = paths.profile_dir(&id).to_string_lossy().into_owned();
+    let udd = paths.profile_dir(id).to_string_lossy().into_owned();
     let ts = now();
     conn.execute(
         "INSERT INTO profiles (id, data, user_data_dir, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
         params![id, serde_json::to_string(&fields)?, udd, ts],
     )?;
-    get(conn, &id)
+    get(conn, id)
 }
 
 /// The tag a finished warm-up gives its profile.

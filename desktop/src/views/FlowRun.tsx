@@ -10,7 +10,7 @@ import {
 import { errorText, isoString, parseDate, parseTable, plural, ruleText, timeAgo, weekdayNames, whenText } from "../kit/format";
 import { textOf, type JSONValue } from "../kit/json";
 import {
-  engineHasCDP, engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, type ItemStatus,
+  engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, scheduleTargets, type ItemStatus,
   type Phone, type Profile, type Run, type RunSummary, type Schedule,
 } from "../kit/models";
 import { flowIsScraper, scrapeSummary } from "../kit/scraper";
@@ -19,6 +19,7 @@ import type { Flow, FlowVar } from "../kit/flowTree";
 import type { FlowModel } from "../app/FlowModel";
 import type { AppModel } from "../app/AppModel";
 import { ScrapeFiles } from "./ScraperEditor";
+import { PHONE_RECORD_ABOUT } from "./PhoneLive";
 import { FlowLayout } from "./ProfileEditor";
 import "./FlowRun.css";
 import { ProgressView } from "../ui";
@@ -303,22 +304,88 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
   );
 }
 
-/** Chooses the open browser to record in, and which recorder. */
+/** Why phone `p` can't be recorded on now, or null (a stopped Android phone is started first). */
+const phoneCantRecord = (p: Phone) =>
+  p.state === "ready" || (p.state === "stopped" && phoneCanStop(p)) ? null : phoneStateLabel(p.state);
+
+/** Chooses the open browser to record in, and which recorder; or a phone to record on. */
 export function RecordSheet() {
   useStore();
   const app = useApp();
   const flows = app.flows;
+  const phones = app.phones;
   const [recorder, setRecorderState] = useState(() => localStorage.getItem("masq.recorder") ?? "adaptive");
   const setRecorder = (v: string) => {
     localStorage.setItem("masq.recorder", v);
     setRecorderState(v);
   };
   const [ids, setIds] = useState<string[]>(() => (flows.pickers[0] ? [flows.pickers[0].id] : []));
+  const [on, setOnState] = useState<"browser" | "phone">(() => (localStorage.getItem("masq.recorder.on") === "phone" ? "phone" : "browser"));
+  const setOn = (v: "browser" | "phone") => {
+    localStorage.setItem("masq.recorder.on", v);
+    setOnState(v);
+  };
+  const [phoneIds, setPhoneIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const dismiss = () => {
     flows.sheet = undefined;
   };
+  useEffect(() => {
+    if (!phones.loaded) void phones.load();
+  }, [phones]);
+  const phoneList = phones.phones;
+  const onPhone = on === "phone" && phoneList.length > 0;
+  const chosenPhone = phoneList.find((p) => p.id === phoneIds[0] && phoneCantRecord(p) === null);
+  const startOnPhone = () => {
+    if (!chosenPhone) return;
+    setBusy(true);
+    setError(undefined);
+    void (async () => {
+      try {
+        await flows.startPhoneRecording(chosenPhone.id);
+        dismiss();
+      } catch (e) {
+        setError(errorText(e));
+        setBusy(false);
+      }
+    })();
+  };
+  if (onPhone) {
+    return (
+      <SheetLayout
+        title="Record on a phone"
+        message="Use the phone in its live screen beside the steps. Each thing you do becomes a step, added after the selected step."
+        width={500}
+        actions={
+          <>
+            <Spacer />
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
+              Cancel
+            </Button>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={startOnPhone} disabled={busy || !chosenPhone}>
+              {busy ? (chosenPhone?.state === "stopped" ? "Starting Phone…" : "Starting…") : "Start Recording"}
+            </Button>
+          </>
+        }
+      >
+        <Segmented aria-label="Record on" value={on} onChange={setOn} options={[{ value: "browser", label: "A Browser" }, { value: "phone", label: "A Phone" }]} width={220} />
+        <ProfilePicker
+          profiles={phoneList.map((p) => ({ ...p, name: p.name || "Unnamed phone", tags: [] }))}
+          chosen={phoneIds}
+          onChange={setPhoneIds}
+          single
+          noun={["Phone", "Phones"]}
+          unavailable={phoneCantRecord}
+          engineShort={phoneDetail}
+        />
+        <div className="fr-callout" style={{ color: Paint.text2 }}>
+          {PHONE_RECORD_ABOUT} A stopped phone is started first, and uses minutes from your Mobilerun plan while it runs.
+        </div>
+        {error !== undefined && <InlineNotice tone="error" text={error} />}
+      </SheetLayout>
+    );
+  }
 
   const about =
     recorder === "adaptive"
@@ -358,12 +425,14 @@ export function RecordSheet() {
         </>
       }
     >
+      {phoneList.length > 0 && (
+        <Segmented aria-label="Record on" value={on} onChange={setOn} options={[{ value: "browser", label: "A Browser" }, { value: "phone", label: "A Phone" }]} width={220} />
+      )}
       <ProfilePicker
         profiles={app.profiles}
         chosen={ids}
         onChange={setIds}
         single
-        unavailable={(p) => (engineHasCDP(p.engine) ? null : "Firefox can't record")}
         isRunning={isRunningIn(app)}
         engineShort={shortOf}
       />
@@ -1020,6 +1089,15 @@ export function ScheduleTab({ flow }: { flow: Flow }) {
     if (flow.id !== "") void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flow.id, tick]);
+  // A schedule asked to be opened from elsewhere (the demo screens): opened once the list has it.
+  const toEdit = app.flows.scheduleToEdit;
+  useEffect(() => {
+    const s = toEdit !== undefined ? all.find((x) => x.id === toEdit) : undefined;
+    if (s) {
+      app.flows.scheduleToEdit = undefined;
+      setEditing(s);
+    }
+  }, [app, all, toEdit]);
 
   if (flow.id === "") return <EmptyState symbol="calendar.badge.clock" title="Save the flow first" text="Then it can run on a schedule." />;
 
@@ -1046,7 +1124,7 @@ export function ScheduleTab({ flow }: { flow: Flow }) {
                 />
                 <div className="fr-vstack" style={{ gap: 1 }}>
                   <span>
-                    {ruleText(s.rule)} <span style={{ color: Paint.text2 }}>{`in ${plural(s.profile_ids.length, "profile")}`}</span>
+                    {ruleText(s.rule)} <span style={{ color: Paint.text2 }}>{`in ${scheduleTargets(s)}`}</span>
                   </span>
                   <span className="fr-callout" style={{ color: Paint.text2 }}>
                     {`${s.enabled && s.next != null ? `Next: ${whenText(s.next) ?? ""}` : "Off"}${last !== undefined ? `. Last ran ${last}` : ""}${s.note != null ? `. ${s.note}` : ""}`}
@@ -1103,10 +1181,19 @@ function localInput(d: Date): string {
 export function ScheduleSheet({ schedule: start, busy, onSave, dismiss }: { schedule: Schedule; busy: boolean; onSave: (s: Schedule) => void; dismiss: () => void }) {
   useStore();
   const app = useApp();
+  const phones = app.phones;
   const [schedule, setSchedule] = useState<Schedule>(start);
   const rule = schedule.rule;
   const kind = rule.kind;
   const setRule = (r: Schedule["rule"]) => setSchedule((s) => ({ ...s, rule: r }));
+  useEffect(() => {
+    if (!phones.loaded) void phones.load();
+  }, [phones]);
+  const phoneList = phones.phones;
+  // Chosen phones Mobilerun no longer lists (deleted there): each run's part on them fails, so they can be taken off.
+  // Only said once the list has been read without trouble, so a missing key or connection doesn't read as deleted.
+  const gone = phones.loaded && phones.error === undefined ? schedule.phone_ids.filter((id) => !phoneList.some((p) => p.id === id)) : [];
+  const iPhones = schedule.phone_ids.filter((id) => phoneList.some((p) => p.id === id && !phoneCanStop(p))).length;
 
   return (
     <SheetLayout
@@ -1118,7 +1205,7 @@ export function ScheduleSheet({ schedule: start, busy, onSave, dismiss }: { sche
           <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
             Cancel
           </Button>
-          <Button kind="primary" keyboardShortcut="defaultAction" onClick={() => onSave(schedule)} disabled={busy || schedule.profile_ids.length === 0}>
+          <Button kind="primary" keyboardShortcut="defaultAction" onClick={() => onSave(schedule)} disabled={busy || schedule.profile_ids.length + schedule.phone_ids.length === 0}>
             {busy ? "Saving…" : "Save Schedule"}
           </Button>
         </>
@@ -1203,6 +1290,35 @@ export function ScheduleSheet({ schedule: start, busy, onSave, dismiss }: { sche
         isRunning={isRunningIn(app)}
         engineShort={shortOf}
       />
+      {phoneList.length > 0 && (
+        <ProfilePicker
+          profiles={phoneList.map((p) => ({ ...p, name: p.name || "Unnamed phone", tags: [] }))}
+          chosen={schedule.phone_ids.filter((id) => phoneList.some((p) => p.id === id))}
+          onChange={(ids) => setSchedule((s) => ({ ...s, phone_ids: [...ids, ...gone] }))}
+          noun={["Phone", "Phones"]}
+          fit
+          engineShort={phoneDetail}
+        />
+      )}
+      {gone.length > 0 && (
+        <InlineNotice
+          tone="caution"
+          text={`${gone.length === 1 ? "One phone" : `${gone.length} phones`} of this schedule ${gone.length === 1 ? "isn't" : "aren't"} on your Mobilerun account any more, so ${gone.length === 1 ? "its" : "their"} part of each run fails.`}
+        >
+          <Button small onClick={() => setSchedule((s) => ({ ...s, phone_ids: s.phone_ids.filter((id) => !gone.includes(id)) }))}>
+            Take {gone.length === 1 ? "It" : "Them"} Off
+          </Button>
+        </InlineNotice>
+      )}
+      {schedule.phone_ids.length > 0 && (
+        <InlineNotice
+          tone="info"
+          text={
+            "Each run starts a stopped Android phone and stops it again afterwards, and uses minutes from your Mobilerun plan. Browser steps work on Android phones only." +
+            (iPhones > 0 ? " An iPhone can't be started again once stopped: its part fails then." : "")
+          }
+        />
+      )}
       <Row label="At the same time">
         <NumberField label="At the same time" value={schedule.concurrency} min={1} max={20} width={64} onChange={(n) => setSchedule((s) => ({ ...s, concurrency: n }))} />
       </Row>

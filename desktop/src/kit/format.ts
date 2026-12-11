@@ -1,7 +1,8 @@
 // Port of MasqKit/Format.swift: words and numbers for the screens (plurals, proxies, dates, license keys, update
 // notices, pasted tables, schedules), plus what Swift gave for free: `deepEqual` (Swift `==` on structs) and
 // `errorText` (Swift `error.localizedDescription`).
-import { asString, member, textOf, type JSONValue } from "./json.ts";
+import { bytesText } from "./cloud.ts";
+import { asArray, asNumber, asString, member, textOf, type JSONValue } from "./json.ts";
 import { browserStateIsActive, engineCases, engineName, type Profile, type Rule, type RuntimeInfo, type StatusInfo } from "./models.ts";
 
 /** Swift `==` on the app's structs: the same values all the way down. Objects compare without regard to key order
@@ -179,6 +180,12 @@ export function updateNotice(updates: JSONValue): { text: string; isError: boole
     if (u === undefined) continue;
     if (asString(member(u, "status")) === "updated") done.push(`${name} updated to ${textOf(member(u, "version"))}.`);
     if (asString(member(u, "status")) === "failed") failed.push(`${name}: ${textOf(member(u, "message"))}`);
+  }
+  // Builds an update replaced are deleted unless a profile was still running from them (those go at the next start).
+  const removed = asArray(member(member(updates, "old_builds"), "removed"))?.length ?? 0;
+  if (removed > 0) {
+    const freed = asNumber(member(member(updates, "old_builds"), "freed")) ?? 0;
+    done.push(`Deleted ${removed === 1 ? "an old browser version" : `${removed} old browser versions`}${freed > 0 ? ` (${bytesText(freed)} freed)` : ""}.`);
   }
   if (done.length === 0 && failed.length === 0) return undefined;
   return { text: [...done, ...failed].join("\n"), isError: failed.length > 0 };

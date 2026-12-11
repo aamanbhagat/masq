@@ -16,6 +16,7 @@ import {
   warmupIsOpen,
   warmupStanding,
   countryFlag,
+  canChangeIp,
   sameProxyAddress,
   type BrowserState,
   type Engine,
@@ -512,8 +513,8 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
   current.current = fields.proxy;
 
   useEffect(() => setResult(undefined), [fields.proxy]);
-  // A pool proxy with a change-IP link: its IP can be changed from here.
-  const pooled = app.proxyPool.find((p) => p.change_url !== "" && sameProxyAddress(p.address, fields.proxy));
+  // A pool proxy with a change-IP link or a phone: its IP can be changed from here.
+  const pooled = app.proxyPool.find((p) => canChangeIp(p) && sameProxyAddress(p.address, fields.proxy));
 
   const test = () => {
     setTesting(true);
@@ -548,7 +549,7 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
               )}
               {pooled && (
                 <Button
-                  title="Opens this proxy's change-IP link (set on the Proxies page), then checks it again. A browser that is open keeps its connections until they close."
+                  title={`${pooled.phone ? "Turns airplane mode (or mobile data) off and on on the phone this proxy runs on" : "Opens this proxy's change-IP link"} (set on the Proxies page), then checks it again. A browser that is open keeps its connections until they close.`}
                   onClick={() => app.changeProxyIp(pooled.id)}
                   disabled={app.proxiesBusy.has(pooled.id)}
                 >
