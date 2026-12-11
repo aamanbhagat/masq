@@ -417,3 +417,37 @@ def test_a_guessed_size_grows_when_more_arrives_and_never_runs_backwards():
     assert any(t == 1500 for _, t, _, _ in reports), "a guess too small grows to what really arrived"
     assert [d for d, *_ in reports] == sorted(d for d, *_ in reports)
     assert [t for _, t, *_ in reports] == sorted(t for _, t, *_ in reports)
+
+
+def test_chromium_never_copies_itself_and_keeps_one_feature_list():
+    # Chromium keeps only the last --disable-features, so a profile's own one must join Masq's, not replace it.
+    args = chromium_args(launch_args=["--disable-features=Foo,Bar", "--x=1"])
+    lists = [a for a in args if a.startswith("--disable-features=")]
+    assert len(lists) == 1 and args[-1] == lists[0] and "--x=1" in args
+    feats = lists[0].split("=", 1)[1].split(",")
+    assert {"DeviceBoundSessions", "EnableBoundSessionCredentials", engines.NO_CODE_SIGN_CLONE, "Foo", "Bar"} <= set(feats)
+    assert len(feats) == len(set(feats))
+
+
+def test_merge_disable_features_folds_and_dedupes():
+    assert engines.merge_disable_features(["--a", "--disable-features=X,,Y", "--disable-features=Y,Z"], "W", "X") == [
+        "--a", "--disable-features=W,X,Y,Z"]
+
+
+def test_playwright_list_is_read_from_the_installed_driver():
+    feats = engines.playwright_disabled_features()
+    assert feats is not None and {"MediaRouter", "Translate"} <= set(feats), "Masq's Playwright reshaped its switches"
+    assert all(f.isidentifier() for f in feats)
+
+
+def test_playwright_list_parser_skips_comments_and_conditions(monkeypatch, tmp_path):
+    lib = tmp_path / "playwright" / "driver" / "package" / "lib"
+    lib.mkdir(parents=True)
+    (tmp_path / "playwright" / "__init__.py").write_text("")
+    (lib / "coreBundle.js").write_text('x; disabledFeatures = [\n // "NotMe" ] see\n "MediaRouter", "Translate",\n'
+                                       ' opts.mode ? "Assist" : "",\n "Last"\n].filter(Boolean); "After"')
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(__import__("sys").modules, "playwright", raising=False)
+    assert engines._read_playwright_disabled_features() == ("MediaRouter", "Translate", "Last")
+    (lib / "coreBundle.js").write_text('disabledFeatures = ["Other"]')
+    assert engines._read_playwright_disabled_features() is None, "a list without Playwright's usual names isn't trusted"

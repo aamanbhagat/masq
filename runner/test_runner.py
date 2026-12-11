@@ -339,3 +339,18 @@ def test_https_trusts_certifis_roots_besides_the_systems():
     bundled = Path(certifi.where()).read_text().count("BEGIN CERTIFICATE")
     assert ssl.create_default_context().cert_store_stats()["x509_ca"] >= bundled
     assert ssl._create_default_https_context is ssl.create_default_context
+
+
+def test_cloakbrowser_keeps_playwrights_features_and_never_copies_itself(monkeypatch):
+    import engines
+
+    p = {**BASE, "launch_args": ["--disable-features=Mine"]}
+    _, args = runner.build_launch(p, {}, cdp=True)
+    lists = [a for a in args if a.startswith("--disable-features=")]
+    assert len(lists) == 1 and args[-1] == "--remote-debugging-port=0"
+    feats = lists[0].split("=", 1)[1].split(",")
+    assert set(engines.playwright_disabled_features()) | {"Mine", engines.NO_CODE_SIGN_CLONE} == set(feats)
+    # Playwright's list unreadable: the launch stays as it was, so Playwright's own list isn't switched off.
+    monkeypatch.setattr(engines, "playwright_disabled_features", lambda: None)
+    _, args = runner.build_launch(p, {})
+    assert [a for a in args if a.startswith("--disable-features=")] == ["--disable-features=Mine"]

@@ -121,10 +121,10 @@ def redact_errors(d: dict) -> dict:
 
 def build_launch(profile: dict, settings: dict, *, headless: bool = False, cdp: bool = False) -> tuple[dict, list[str]]:
     """Map a stored profile to (kwargs, args) for launch_persistent_context."""
+    import engines
+
     args = [f"--fingerprint={int(profile['fingerprint_seed'])}"]
     if profile.get("screen_w") and profile.get("screen_h"):
-        import engines
-
         sw, sh = int(profile["screen_w"]), int(profile["screen_h"])
         # The wrapper maximizes the window unless it is given one, and maximized it fills the real display, not
         # the claimed screen (a 4K Mac made a 3840-wide page on a 1920 screen).
@@ -143,6 +143,11 @@ def build_launch(profile: dict, settings: dict, *, headless: bool = False, cdp: 
     if profile.get("search_engine"):
         args.append(f"--fingerprint-search-engine={profile['search_engine']}")
     args += [a for a in profile.get("launch_args") or [] if a.strip()]
+    pw_features = engines.playwright_disabled_features()
+    if pw_features is not None:
+        # This engine runs with Playwright's own list, so the one switch keeps all of it. If the list can't be
+        # read the launch stays as it was: Chromium then copies itself at start (see NO_CODE_SIGN_CLONE).
+        args = engines.merge_disable_features(args, *pw_features, engines.NO_CODE_SIGN_CLONE)
     if cdp:
         args.append("--remote-debugging-port=0")
 
