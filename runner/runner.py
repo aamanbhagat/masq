@@ -148,6 +148,7 @@ def build_launch(profile: dict, settings: dict, *, headless: bool = False, cdp: 
         # This engine runs with Playwright's own list, so the one switch keeps all of it. If the list can't be
         # read the launch stays as it was: Chromium then copies itself at start (see NO_CODE_SIGN_CLONE).
         args = engines.merge_disable_features(args, *pw_features, engines.NO_CODE_SIGN_CLONE)
+    args.append(engines.NO_RESTORE_BUBBLE)
     if cdp:
         args.append("--remote-debugging-port=0")
 
@@ -804,6 +805,9 @@ async def open_context(profile: dict, settings: dict, cfg: dict, state_dir: Path
     if offline:
         profile = {**profile, "proxy": OFFLINE_PROXY, "geoip": False, "transparent_proxy": False, "extension_paths": [],
                    "start_urls": [], "restore_tabs": False}
+    import engines
+    if engine_of(profile) != engines.FIREFOX:  # Firefox's own restore page is already off (Playwright's prefs)
+        engines.mark_clean_exit(profile["user_data_dir"])
     if engine_of(profile) == "clearcote":
         import clearcote_engine
         return await clearcote_engine.launch(profile, settings, cfg.get("engines_dir") or os.environ.get("MASQ_ENGINES_DIR") or "",
@@ -1179,7 +1183,11 @@ def oneshot_update_browsers(payload: dict) -> dict:
             jobs[e] = pool.submit(safe, engines.update, engines_dir, e)
         out = {name: job.result() for name, job in jobs.items()}
     c, cc = out.pop("cloak"), out.pop("clearcote")
-    return {"cloak": c["browser"], "cloak_wrapper": c["wrapper"], "clearcote": cc["browser"], "clearcote_sdk": cc["wrapper"], **out}
+    # After the updates, so a build just replaced goes at once unless a profile is still running from it.
+    import oldbuilds
+    old = safe(oldbuilds.prune, engines_dir, payload.get("settings") or {})
+    return {"cloak": c["browser"], "cloak_wrapper": c["wrapper"], "clearcote": cc["browser"], "clearcote_sdk": cc["wrapper"],
+            **out, "old_builds": old}
 
 
 async def oneshot_cookies(cmd: str, payload: dict) -> Any:

@@ -423,10 +423,26 @@ def test_chromium_never_copies_itself_and_keeps_one_feature_list():
     # Chromium keeps only the last --disable-features, so a profile's own one must join Masq's, not replace it.
     args = chromium_args(launch_args=["--disable-features=Foo,Bar", "--x=1"])
     lists = [a for a in args if a.startswith("--disable-features=")]
-    assert len(lists) == 1 and args[-1] == lists[0] and "--x=1" in args
+    assert len(lists) == 1 and args[-2:] == [lists[0], engines.NO_RESTORE_BUBBLE] and "--x=1" in args
     feats = lists[0].split("=", 1)[1].split(",")
     assert {"DeviceBoundSessions", "EnableBoundSessionCredentials", engines.NO_CODE_SIGN_CLONE, "Foo", "Bar"} <= set(feats)
     assert len(feats) == len(set(feats))
+
+
+def test_a_profile_closed_from_its_window_doesnt_ask_to_restore_pages(tmp_path):
+    prefs = tmp_path / "Default" / "Preferences"
+    prefs.parent.mkdir()
+    prefs.write_text(json.dumps({"profile": {"exit_type": "Crashed", "exited_cleanly": False, "name": "Person 1"},
+                                 "browser": {"x": 1}}))
+    engines.mark_clean_exit(tmp_path)
+    data = json.loads(prefs.read_text())
+    assert data["profile"] == {"exit_type": "Normal", "exited_cleanly": True, "name": "Person 1"} and data["browser"] == {"x": 1}
+    assert [p.name for p in prefs.parent.iterdir()] == ["Preferences"]
+    # A new profile (no file) and a damaged file are left alone.
+    engines.mark_clean_exit(tmp_path / "none")
+    prefs.write_text("{not json")
+    engines.mark_clean_exit(tmp_path)
+    assert prefs.read_text() == "{not json"
 
 
 def test_merge_disable_features_folds_and_dedupes():

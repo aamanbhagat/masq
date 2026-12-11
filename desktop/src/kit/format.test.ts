@@ -95,6 +95,9 @@ describe("FormatTests", () => {
     const n = updateNotice({ clearcote_sdk: { status: "updated", version: "2.1" }, "aliasmode-firefox": { status: "failed", message: "no network" } });
     assert.ok(n?.text === "Clearcote SDK updated to 2.1.\nAliasMode Firefox: no network" && n.isError === true);
     assert.equal(updateNotice({ error: "offline" })?.text, "Couldn't check for browser updates: offline");
+    assert.equal(updateNotice({ old_builds: { removed: [], kept: ["x"], freed: 0 } }), undefined);
+    assert.equal(updateNotice({ old_builds: { removed: ["a", "b"], freed: 1_600_000_000 } })?.text, "Deleted 2 old browser versions (1.60 GB freed).");
+    assert.equal(updateNotice({ old_builds: { removed: ["a"], freed: 0 } })?.text, "Deleted an old browser version.");
   });
 
   test("pastedTablesSplitOnTabsOrCommas", () => {

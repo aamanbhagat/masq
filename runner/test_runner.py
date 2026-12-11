@@ -347,7 +347,7 @@ def test_cloakbrowser_keeps_playwrights_features_and_never_copies_itself(monkeyp
     p = {**BASE, "launch_args": ["--disable-features=Mine"]}
     _, args = runner.build_launch(p, {}, cdp=True)
     lists = [a for a in args if a.startswith("--disable-features=")]
-    assert len(lists) == 1 and args[-1] == "--remote-debugging-port=0"
+    assert len(lists) == 1 and args[-1] == "--remote-debugging-port=0" and engines.NO_RESTORE_BUBBLE in args
     feats = lists[0].split("=", 1)[1].split(",")
     assert set(engines.playwright_disabled_features()) | {"Mine", engines.NO_CODE_SIGN_CLONE} == set(feats)
     # Playwright's list unreadable: the launch stays as it was, so Playwright's own list isn't switched off.

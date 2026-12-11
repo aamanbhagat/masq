@@ -733,6 +733,34 @@ def window_limit(sw: int, sh: int) -> tuple[int, int]:
 NO_CODE_SIGN_CLONE = "MacAppCodeSignClone"
 
 
+# A browser closed from its own window (macOS keeps Chromium running with no window until Masq stops it) or stopped
+# by Masq is recorded as not shut down cleanly, and the next start shows "Restore pages? Chromium didn't shut down
+# correctly". Masq restores tabs itself (the profile's Restore tabs setting), so that bubble is only noise: the switch
+# hides it and mark_clean_exit stops the profile remembering a crash at all.
+NO_RESTORE_BUBBLE = "--hide-crash-restore-bubble"
+
+
+def mark_clean_exit(user_data_dir: str | Path) -> None:
+    """Records the profile's last exit as a normal one, as Chromium itself does when it quits by its own menu."""
+    prefs = Path(user_data_dir) / "Default" / "Preferences"
+    try:
+        data = json.loads(prefs.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # a new profile has none yet; a damaged file is Chromium's to repair
+        return
+    profile = data.get("profile") if isinstance(data, dict) else None
+    if not isinstance(profile, dict) or (profile.get("exit_type") in (None, "Normal") and profile.get("exited_cleanly") is not False):
+        return
+    profile["exit_type"] = "Normal"
+    profile["exited_cleanly"] = True
+    fd, tmp = tempfile.mkstemp(dir=prefs.parent, prefix=".Preferences-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"))
+        os.replace(tmp, prefs)
+    except OSError:
+        Path(tmp).unlink(missing_ok=True)
+
+
 def merge_disable_features(args: list[str], *base: str) -> list[str]:
     """`args` with `base` and every --disable-features in them folded into one switch at the end: Chromium keeps
     only the last --disable-features on its command line, so a second one would switch the first list back on."""
@@ -827,6 +855,7 @@ def chromium_options(profile: dict, exe: Path, geo: Geo, *, headless: bool, cdp:
     # This list replaces Playwright's, as it always has for this engine. A --disable-features among the profile's
     # own launch args joins it instead of replacing it.
     args = merge_disable_features(args, "DeviceBoundSessions", "EnableBoundSessionCredentials", NO_CODE_SIGN_CLONE)
+    args.append(NO_RESTORE_BUBBLE)
     if cdp:
         args.append("--remote-debugging-port=0")
     # Playwright adds --no-sandbox unless told otherwise; that turns off Chromium's process sandbox and

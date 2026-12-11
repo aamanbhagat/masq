@@ -12,6 +12,7 @@ def test_launch_options_use_the_seed_key_and_a_mac_persona():
     assert "proxy" not in o and "--enable-automation" in o["ignore_default_args"]
     # The SDK folds this into its one --disable-features switch with Playwright's list and its own.
     assert f"--disable-features={cc.NO_CODE_SIGN_CLONE}" in o["args"]
+    assert cc.NO_RESTORE_BUBBLE in o["args"]
 
 
 def test_manual_location_proxy_and_offline():
