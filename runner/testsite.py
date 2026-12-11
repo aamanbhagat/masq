@@ -239,7 +239,7 @@ ROBOTS = "User-agent: *\nDisallow: /private\n"
 
 # Click and hold: a hold-to-confirm button (looks pressed at once, says Confirmed after 1.2 s held), a plain button
 # and a pad at a fixed place. #log lists each press with its click count and each release with how long it was held.
-HOLD = STYLE + """<title>Hold - Test Site</title><h1>Hold</h1><button id="confirm">Hold to confirm</button> <button id="plain">Hold me</button>
+HOLD = STYLE + """<title>Hold - Test Site</title><h1>Hold</h1><button id="confirm" style="width:170px">Hold to confirm</button> <button id="plain">Hold me</button>
 <div id="pad" style="position:fixed;left:400px;top:300px;width:160px;height:90px;background:#ddd">Pad</div><p id="log"></p>
 <script>const log = [], put = () => { document.querySelector('#log').textContent = log.join(' '); }; let downAt = 0, timer = null;
 for (const el of document.querySelectorAll('button, #pad')) {
