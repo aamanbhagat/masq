@@ -3,6 +3,7 @@ a hidden AliasMode Chromium against the local test site (skipped when that engin
 import asyncio
 import csv
 import json
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -96,7 +97,8 @@ def test_every_format_writes_and_the_readable_ones_read_back(tmp_path, fmt):
 def test_odd_names_and_half_characters_write_and_read_back(tmp_path, fmt):
     # A folder name a URI would misread, a column named like a formula, one Python calls a word and XML doesn't,
     # and half a character from a page's text.
-    path = tmp_path / "shop #1 ?50%" / ("out" + scrape.FORMATS[fmt])
+    folder = "shop #1 %50" if os.name == "nt" else "shop #1 ?50%"   # Windows allows no "?" in a file name
+    path = tmp_path / folder / ("out" + scrape.FORMATS[fmt])
     scrape.write_rows(path, fmt, [{"m²": "1", "=total": "=1+1", "note": "x\ud800y"}])
     assert scrape.read_rows(path, fmt) == [{"m²": "1", "=total": "=1+1", "note": "x\ufffdy"}]
 

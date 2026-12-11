@@ -369,7 +369,9 @@ def test_setup_downloads_both_engines_and_reports_the_bytes(tmp_path, monkeypatc
     got = setup(tmp_path, lambda done, total, estimated, labels: reports.append((done, total, estimated)))
     assert sorted(got["downloaded"]) == ["AliasMode Chromium", "AliasMode Firefox"]
     assert reports[0][1:] == (2000, False), "the total is known from the first report, so the app can show the wait"
-    assert (1000, 2000, False) in reports, "a half-saved archive counts"
+    # Each archive is saved in halves of 500 bytes: a half-saved one shows as an odd 500, or as both halves at once
+    # (the two downloads may be out of step on a slow computer).
+    assert any(d % 1000 == 500 for d, _, _ in reports) or (1000, 2000, False) in reports, f"a half-saved archive counts: {reports}"
     assert [d for d, _, _ in reports] == sorted(d for d, _, _ in reports)
     assert all(engines._executable(tmp_path, b).is_file() for b in small_builds.values())
 
