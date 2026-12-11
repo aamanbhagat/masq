@@ -988,7 +988,7 @@ mod tests {
         here.with_db(|c| warmup::save(c, &warmup::Warmup::from_plan(&p.id, 14, true, vec![], &[], &plan).unwrap())).unwrap();
         let flow = here.with_db(|c| automation::save_flow(c, json!({ "name": "Check orders", "steps": [] }))).unwrap();
         here.with_db(|c| automation::save_schedule(c, automation::Schedule { id: String::new(), flow_id: flow["id"].as_str().unwrap().into(),
-            profile_ids: vec![p.id.clone()], rule: automation::Rule::Every { minutes: 60 }, enabled: true, concurrency: 1, last_run: None, next: None, note: None })).unwrap();
+            profile_ids: vec![p.id.clone()], phone_ids: vec![], rule: automation::Rule::Every { minutes: 60 }, enabled: true, concurrency: 1, last_run: None, next: None, note: None })).unwrap();
         here.proxies_add(&["socks5://u:p@gr.example:1080".into()]).unwrap();
         here.with_db(|c| Ok(c.execute("INSERT INTO runs (id, flow_id, started_at, data) VALUES ('r1', ?1, '2026-12-01T00:00:00Z', '{}')", [flow["id"].as_str().unwrap()])?)).unwrap();
 

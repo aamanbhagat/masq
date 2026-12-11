@@ -367,6 +367,12 @@ it has one. It turns orange in the last 5 minutes. A phone's page shows its **Au
 left on your Mobilerun plan aren't something Mobilerun shares with apps: **Minutes Left** at the top opens your
 Mobilerun account, where **Usage** shows them.
 
+**Auto-stop.** **Change…** beside a phone's **Auto-stop** opens a sheet where you choose when Mobilerun stops the
+phone after it sits unused: *Mobilerun default*, *After some minutes unused* (5 to 240), or *Off*. Press **Save**
+to change it. *Off* means Mobilerun never stops the phone on its own, so it uses minutes until you stop it. The
+**New Phone** sheet has the same choice for an Android phone; Masq sets it as soon as the phone is made. An iPhone
+can't be stopped, so it can only use the default or Off.
+
 ### 2.7.1 A browser profile on a phone's IP
 
 A phone's page has a **Network** block. Its **Proxy** line says how the phone goes online: the name of its proxy, or
@@ -1253,8 +1259,23 @@ with dots: `{{ answer.price }}`. The AI is slower and less exact than steps. Mob
 top of the phone's minutes. **Give it up to** (seconds) and **At most this many steps** cap how long it runs and
 what it costs. Stopping the run stops the AI too.
 
-What a phone doesn't have: a row in the Data tab and saved logins (they belong to profiles), and schedules (a
-schedule runs in profiles only). When a step fails on a phone, the run keeps a screenshot of the phone's screen.
+**Schedules.** A flow's **Schedule** tab can run it on phones too: the Schedule sheet has a **Phones** list below
+**Profiles**. Each phone runs as it would from Run, so a stopped Android phone is started and stopped again. A
+phone deleted at Mobilerun fails its part of the run with a note saying so, and the rest still runs. Delete a phone
+in Masq and it leaves every schedule; a schedule left with nothing to run on is turned off.
+
+**Recording on a phone.** Press **Record** on a phone's page, or choose **A Phone** in a flow's **Record** sheet.
+Use the phone in its live screen: taps, long presses, drags, mouse-wheel or trackpad scrolls, typing with your
+computer's keyboard, and the Back, Home and Recent apps buttons under the screen become phone steps. A recorded
+tap remembers the text of what you tapped and also where it was, so when the flow runs it taps that text, or that
+place if the text isn't there. Typing into a password field is saved into a secret variable. What can't become a
+step is listed beside the screen: taps on the phone's own on-screen keyboard (they stay taps on places, so type
+with your computer's keyboard instead), arrows, Esc and shortcuts, pasting, and two-finger gestures. On a phone's
+page, **Stop Recording** then **Save Recorded Steps…** puts the steps into a new flow or one you have; in the flow
+editor they go straight into the flow, after the selected step. Check them before you run the flow.
+
+What a phone doesn't have: a row in the Data tab and saved logins (they belong to profiles). When a step fails on a
+phone, the run keeps a screenshot of the phone's screen.
 
 ---
 

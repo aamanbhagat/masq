@@ -1,8 +1,6 @@
 // Phones: Android cloud phones on the person's own Mobilerun account. The list, a phone's page with its live screen
 // (Mobilerun's DeviceStream: video, touch and keys over WebRTC), the New Phone sheet and the question before a delete.
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { DeviceStream, type StreamError } from "@mobilerun/react";
-import "@mobilerun/react/styles.css";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { useDismiss } from "./Sheets";
@@ -10,7 +8,7 @@ import { openSettingsAt } from "./SettingsView";
 import { errorText, plural, proxyLabel, timeAgo, whenText } from "../kit/format";
 import { openUrl, swallowSecondClick } from "../native";
 import {
-  countryFlag, minutesText, phoneCanStop, phoneIsChanging, phoneProxies, phoneStateLabel, phoneTimeLeft, phoneWarmupDay, type Phone, type PhoneLink,
+  autoStopMinutes, autoStopProblem, countryFlag, minutesText, phoneAutoStop, phoneCanStop, type AutoStop, phoneIsChanging, phoneProxies, phoneStateLabel, phoneTimeLeft, phoneWarmupDay, type Phone, type PhoneLink,
   type PhoneWarmup,
 } from "../kit/models";
 import {
@@ -34,16 +32,15 @@ import {
   Spacer,
   Tick,
   TopBar,
-  useAppearance,
+  Segmented,
 } from "../ui";
 import { BarButton, BarRule, commandClick } from "./ProfileList";
+import { LivePhone, PhoneRecordNotes } from "./PhoneLive";
+import { PhoneRecorder } from "../kit/phoneRecord";
 import "./ProfileList.css";
 import "./ProfileEditor.css";
 import "./Sheets.css";
 import "./Phones.css";
-
-/** Where the live view connects when Mobilerun's answer didn't say. */
-const streamUrlOf = (p: Phone) => p.stream_url || `wss://api.mobilerun.ai/v1/devices/${encodeURIComponent(p.id)}/stream`;
 
 const IPHONE_NOTE =
   "Mobilerun can't stop an iPhone: it runs, using 3 credits a minute (an Android phone uses 1), until you delete it. Delete it when you're done.";
@@ -81,6 +78,111 @@ function autoStopText(phone: Phone): string {
   return left === null ? after : `${after} · ${left.minutes === 0 ? "due now" : `${minutesText(left.minutes)} left`}`;
 }
 
+const AUTO_STOP_OFF_WARNING =
+  "Off: the phone keeps running, and keeps using minutes from your Mobilerun plan, until you stop it, even while nobody uses it.";
+
+/** The choice of an auto-stop: Mobilerun's default, off, or after some minutes unused. Shared by the New Phone and
+ *  Auto-Stop sheets. `defaultMinutes`: what the default is, when known. */
+function AutoStopFields({ value, onChange, defaultMinutes, width = 280 }: { value: AutoStop; onChange: (v: AutoStop) => void; defaultMinutes?: number | null; width?: number }) {
+  // Typed minutes are kept as typed, so a half-typed number isn't put right under the cursor.
+  const [typed, setTyped] = useState<string | undefined>(undefined);
+  const defaultLabel = defaultMinutes ? `Mobilerun default (after ${minutesText(defaultMinutes)})` : "Mobilerun default";
+  const current = value.kind === "off" ? "Off" : value.kind === "default" ? defaultLabel : "After some minutes unused";
+  const problem = autoStopProblem(value);
+  return (
+    <>
+      <Row label="Auto-stop">
+        <div className="m-hstack" style={{ gap: 8 }}>
+          <Dropdown<AutoStop["kind"]>
+            title="Auto-stop"
+            value={value.kind}
+            onChange={(k) => {
+              setTyped(undefined);
+              onChange(k === "minutes" ? { kind: "minutes", minutes: value.kind === "minutes" ? value.minutes : (defaultMinutes ?? 30) } : { kind: k });
+            }}
+            current={current}
+            width={value.kind === "minutes" ? width - 120 : width}
+            options={[
+              { value: "default", label: defaultLabel },
+              { value: "minutes", label: "After some minutes unused" },
+              { value: "off", label: "Off" },
+            ]}
+          />
+          {value.kind === "minutes" && (
+            <>
+              <Input
+                aria-label="Minutes unused"
+                inputMode="numeric"
+                width={60}
+                value={typed ?? String(value.minutes)}
+                onChange={(t) => {
+                  setTyped(t);
+                  const n = Number(t.trim());
+                  onChange({ kind: "minutes", minutes: t.trim() === "" || !Number.isFinite(n) ? NaN : Math.trunc(n) });
+                }}
+                onBlur={() => setTyped(undefined)}
+              />
+              <span>min</span>
+            </>
+          )}
+        </div>
+      </Row>
+      {problem !== null && <InlineNotice tone="caution" text={`${problem} Mobilerun stops a phone after 5 minutes unused at the soonest, 4 hours at the latest.`} />}
+      {value.kind === "off" && <InlineNotice tone="caution" text={AUTO_STOP_OFF_WARNING} />}
+    </>
+  );
+}
+
+/** Changes how long a phone may sit unused before Mobilerun stops it. Nothing changes until Save. */
+function AutoStopSheet({ id }: { id: string }) {
+  useStore();
+  const phones = useApp().phones;
+  const phone = phones.phones.find((p) => p.id === id);
+  const now = phone ? phoneAutoStop(phone) : { choice: { kind: "default" } as AutoStop, defaultMinutes: null };
+  const [choice, setChoice] = useState<AutoStop>(now.choice);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const close = () => (phones.autoStopFor = undefined);
+  const changed = JSON.stringify(choice) !== JSON.stringify(now.choice);
+  const save = () => {
+    if (!changed || busy || autoStopProblem(choice) !== null) return;
+    setBusy(true);
+    setError(undefined);
+    void (async () => {
+      try {
+        await phones.setIdleTimeout(id, autoStopMinutes(choice));
+        close();
+      } catch (e) {
+        setError(errorText(e));
+        setBusy(false);
+      }
+    })();
+  };
+  return (
+    <Sheet open={true} onCancel={() => !busy && close()}>
+      <SheetLayout
+        title="Auto-Stop"
+        message={`How long “${phones.name(id)}” may sit unused before Mobilerun stops it. A stopped phone keeps its apps and data and uses no minutes. Using it (its live screen here, a flow, a warm-up) counts as use.`}
+        width={540}
+        actions={
+          <>
+            <Spacer />
+            <Button keyboardShortcut="cancelAction" onClick={close} disabled={busy}>
+              Cancel
+            </Button>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={save} disabled={busy || !changed || autoStopProblem(choice) !== null}>
+              {busy ? "Saving…" : "Save"}
+            </Button>
+          </>
+        }
+      >
+        <AutoStopFields value={choice} onChange={setChoice} defaultMinutes={now.defaultMinutes} />
+        {error !== undefined && <InlineNotice tone="error" text={error} />}
+      </SheetLayout>
+    </Sheet>
+  );
+}
+
 /** The Phones page, or one phone's. */
 export function PhonesArea() {
   useStore();
@@ -99,6 +201,8 @@ export function PhonesArea() {
     <>
       {phone ? <PhonePage key={phone.id} phone={phone} /> : <PhonesPage />}
       {phones.networkFor !== undefined && <PhoneNetworkSheet key={`network-${phones.networkFor}`} id={phones.networkFor} />}
+      {phones.autoStopFor !== undefined && <AutoStopSheet key={`autostop-${phones.autoStopFor}`} id={phones.autoStopFor} />}
+      {phones.recordSave && phones.recording !== undefined && <SaveRecordingSheet />}
       <Alert
         open={deleting.length > 0}
         title={deleting.length === 1 ? `Delete “${phones.name(deleting[0])}”?` : `Delete ${deleting.length} phones?`}
@@ -369,37 +473,38 @@ function StartStop({ phone, small = false }: { phone: Phone; small?: boolean }) 
   return null;
 }
 
-/** The app's dark or light look as it is now (the switch, or the system's when it follows it). */
-function useDark(): boolean {
-  const [appearance] = useAppearance();
-  const systemDark = useSyncExternalStore(
-    (l) => {
-      const m = window.matchMedia("(prefers-color-scheme: dark)");
-      m.addEventListener("change", l);
-      return () => m.removeEventListener("change", l);
-    },
-    () => window.matchMedia("(prefers-color-scheme: dark)").matches,
-  );
-  return appearance === "dark" || (appearance === "system" && systemDark);
-}
-
-const STREAM_TROUBLE: Record<string, string> = {
-  credentials_unavailable: "Masq couldn't get a pass from Mobilerun to show this phone.",
-  connection_refused: "Mobilerun refused the connection to this phone's screen.",
-  disconnected: "The connection to this phone's screen dropped.",
-  device_unavailable: "The phone isn't available right now.",
-  unknown: "The phone's screen couldn't be shown.",
-};
+/** How many pages show each phone now, so leaving a phone's page can tell a real leave from a quick re-show. */
+const pagesShowing = new Map<string, number>();
 
 function PhonePage({ phone }: { phone: Phone }) {
   useStore();
   const app = useApp();
   const phones = app.phones;
-  const dark = useDark();
   const details = phones.details[phone.id];
   const ready = phone.state === "ready";
-  // Why the last stream pass couldn't be had: Mobilerun's own reason beats the viewer's short code.
-  const passError = useRef<string | undefined>(undefined);
+  const rec = phones.recording?.id === phone.id ? phones.recording : undefined;
+  const recordingHere = rec !== undefined && !rec.stopped;
+  const [readTrouble, setReadTrouble] = useState<string | undefined>(undefined);
+  // A recorder for each recording; its steps are kept in the model until they are saved into a flow.
+  const recorder = useMemo(
+    () => (recordingHere ? new PhoneRecorder({ emit: (e) => phones.recorded(e), ios: !phoneCanStop(phone), skipped: (w) => phones.noteSkipped(w) }) : undefined),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [recordingHere, phones],
+  );
+  // Leaving the page ends a recording on it: nothing would be recorded with its live screen gone. Its steps wait in
+  // the Save Recorded Steps sheet. The stop waits a moment and is skipped if the page shows again at once: React
+  // takes a page down and puts it straight back up when it is checking for mistakes, and that isn't leaving.
+  useEffect(() => {
+    const id = phone.id;
+    pagesShowing.set(id, (pagesShowing.get(id) ?? 0) + 1);
+    return () => {
+      pagesShowing.set(id, (pagesShowing.get(id) ?? 1) - 1);
+      setTimeout(() => {
+        if ((pagesShowing.get(id) ?? 0) > 0) return;
+        if (phones.recording?.id === id && !phones.recording.stopped) phones.stopRecording();
+      }, 0);
+    };
+  }, [phones, phone.id]);
 
   useEffect(() => {
     if (ready) void phones.loadDetails(phone.id);
@@ -408,20 +513,6 @@ function PhonePage({ phone }: { phone: Phone }) {
   useEffect(() => {
     if (ready) void phones.loadLink(phone.id);
   }, [phones, phone.id, ready]);
-
-  const tokenProvider = async () => {
-    try {
-      const token = await phones.streamToken(phone.id);
-      passError.current = undefined;
-      return token;
-    } catch (e) {
-      passError.current = errorText(e);
-      throw e;
-    }
-  };
-  const onError = (e: StreamError) => {
-    if (e.final) app.notify(passError.current ?? STREAM_TROUBLE[e.reason] ?? STREAM_TROUBLE.unknown, true);
-  };
 
   const proxy = details ? (details.proxy_name ? `${details.proxy_name}${details.proxy_connected ? "" : " (not connected)"}` : "Mobilerun's own connection") : undefined;
 
@@ -438,6 +529,32 @@ function PhonePage({ phone }: { phone: Phone }) {
         }
         trailing={
           <>
+            {recordingHere ? (
+              <>
+                {rec.paused ? (
+                  <Button kind="tinted" icon="record.circle" onClick={() => phones.pauseRecording(false)} title="Carry on recording">
+                    Resume Recording
+                  </Button>
+                ) : (
+                  <Button icon="pause.fill" onClick={() => phones.pauseRecording(true)} title="Stop turning what you do into steps for now">
+                    Pause Recording
+                  </Button>
+                )}
+                <Button destructive icon="stop.circle.fill" onClick={() => phones.stopRecording()}>
+                  Stop Recording
+                </Button>
+              </>
+            ) : rec?.stopped ? (
+              <Button icon="square.and.arrow.down" onClick={() => (phones.recordSave = true)} title="Save the steps you recorded into a flow">
+                Save Recorded Steps…
+              </Button>
+            ) : (
+              ready && (
+                <Button icon="record.circle" onClick={() => phones.startRecording(phone.id)} title="Record what you do on the phone as steps for a flow">
+                  Record
+                </Button>
+              )
+            )}
             <StartStop phone={phone} />
             <Menu
               className="pe-more"
@@ -452,30 +569,25 @@ function PhonePage({ phone }: { phone: Phone }) {
         }
       />
       <div className="ph-page">
-        <div className={`ph-screen${dark ? " dark" : ""}`}>
-          {phone.state === "stopped" || ready ? (
-            <div className="ph-device">
-            <DeviceStream
-              key={phone.state}
-              streamUrl={ready ? streamUrlOf(phone) : undefined}
-              deviceState={phone.state}
-              onResume={async () => phones.start([phone.id])}
-              tokenProvider={tokenProvider}
-              onError={onError}
-              hasControl
-              muted
-              hidePublishControls
-              placeholderLabel="Connecting"
-            />
-            </div>
-          ) : (
-            <div className="ph-waiting">
-              <ProgressView size={18} label={phoneStateLabel(phone.state)} />
-              <span>{phoneIsChanging(phone.state) ? `${phoneStateLabel(phone.state)}…` : phoneStateLabel(phone.state)}</span>
-            </div>
-          )}
-        </div>
+        <LivePhone phone={phone} recorder={recorder} paused={rec?.paused === true} onReadTrouble={setReadTrouble} />
         <aside className="pe-summary ph-summary">
+          {rec !== undefined && (
+            <Block title={rec.stopped ? "Recorded" : rec.paused ? "Recording paused" : "Recording"}>
+              <Fact label="Steps" value={String(rec.steps.length)} />
+              {rec.stopped ? (
+                <div className="ph-warm-actions">
+                  <Button kind="primary" onClick={() => (phones.recordSave = true)}>
+                    Save Steps…
+                  </Button>
+                  <Button destructive onClick={() => phones.discardRecording()}>
+                    Discard
+                  </Button>
+                </div>
+              ) : (
+                <PhoneRecordNotes skipped={phones.skipped} readTrouble={readTrouble} />
+              )}
+            </Block>
+          )}
           {/* Mobilerun reads no fingerprint from an iPhone: it is a real iPhone or Apple's own virtual one. */}
           {phone.platform !== "ios" && (
             <Block title="What apps see">
@@ -497,7 +609,17 @@ function PhonePage({ phone }: { phone: Phone }) {
           )}
           <Block title="Phone">
             <Fact label="Made" value={timeAgo(phone.created_at) ?? ""} />
-            <Fact label="Auto-stop" value={autoStopText(phone)} />
+            <div className="pe-fact">
+              <span className="pe-fact-label">Auto-stop</span>
+              <span className="pe-fact-value ph-fact-value" title={autoStopText(phone)}>
+                {autoStopText(phone)}
+              </span>
+              {phoneCanStop(phone) && (
+                <Button small onClick={() => (phones.autoStopFor = phone.id)} title="Change how long the phone may sit unused before it stops">
+                  Change…
+                </Button>
+              )}
+            </div>
             {phone.state === "stopped" && phone.stop_reason === "IDLE_TIMEOUT" && <Fact label="Stopped" value="It sat unused" />}
             {phone.terminates_at && (
               <Fact
@@ -787,6 +909,102 @@ function PhoneNetworkSheet({ id }: { id: string }) {
   );
 }
 
+/** Saves the steps recorded on the phone page: as a new flow, or after the last step of one there is. Nothing is
+ *  saved until Save. */
+function SaveRecordingSheet() {
+  useStore();
+  const app = useApp();
+  const phones = app.phones;
+  const rec = phones.recording;
+  const flows = app.flows.plainFlows;
+  const [into, setInto] = useState<"new" | "flow">("new");
+  const [name, setName] = useState(() => `${phones.name(rec?.id ?? "").replace(/^the phone$/, "Phone")} flow`);
+  const [flowId, setFlowId] = useState<string | undefined>(flows[0]?.id);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (!app.flows.loaded) void app.flows.load();
+  }, [app]);
+  if (!rec) return null;
+  const close = () => (phones.recordSave = false);
+  const can = into === "new" ? name.trim() !== "" : flowId !== undefined;
+  const save = () => {
+    if (!can || busy) return;
+    setBusy(true);
+    setError(undefined);
+    void (async () => {
+      try {
+        await phones.saveRecording(into === "new" ? { name } : { flowId: flowId! });
+      } catch (e) {
+        setError(errorText(e));
+        setBusy(false);
+      }
+    })();
+  };
+  const chosen = flows.find((f) => f.id === flowId);
+  return (
+    <Sheet open={true} onCancel={() => !busy && close()}>
+      <SheetLayout
+        title="Save Recorded Steps"
+        message={`${plural(rec.steps.length, "step")} recorded on “${phones.name(rec.id)}”. Save them into a flow to run on phones, alone or on a schedule.`}
+        width={520}
+        actions={
+          <>
+            <Button destructive onClick={() => phones.discardRecording()} disabled={busy}>
+              Discard Steps
+            </Button>
+            <Spacer />
+            <Button keyboardShortcut="cancelAction" onClick={close} disabled={busy}>
+              Not Now
+            </Button>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={save} disabled={!can || busy}>
+              {busy ? "Saving…" : "Save"}
+            </Button>
+          </>
+        }
+      >
+        {flows.length > 0 && (
+          <Row label="Save into">
+            <Segmented
+              aria-label="Save into"
+              value={into}
+              onChange={(v) => setInto(v as "new" | "flow")}
+              options={[
+                { value: "new", label: "A New Flow" },
+                { value: "flow", label: "A Flow There Is" },
+              ]}
+              width={280}
+            />
+          </Row>
+        )}
+        {into === "new" ? (
+          <Row label="Name">
+            <Input value={name} onChange={setName} onCommit={save} prompt="Flow name" aria-label="Flow name" width={280} />
+          </Row>
+        ) : (
+          <Row label="Flow">
+            <Dropdown<string | undefined>
+              title="Flow"
+              value={flowId}
+              onChange={setFlowId}
+              current={chosen?.name ?? "Choose…"}
+              width={280}
+              options={flows.map((f) => ({ value: f.id as string | undefined, label: f.name }))}
+            />
+          </Row>
+        )}
+        <div className="sheets-callout">
+          {into === "new"
+            ? "The steps become a new flow. Open it under Automations → Flows to check them, then run it on a phone."
+            : "The steps go after the flow's last step."}{" "}
+          {rec.vars.length > 0 ? "What you typed into password fields is kept as a secret variable, not in the steps." : ""}
+        </div>
+        {error !== undefined && <InlineNotice tone="error" text={error} />}
+      </SheetLayout>
+    </Sheet>
+  );
+}
+
 function Block({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="pe-block">
@@ -820,6 +1038,7 @@ export function NewPhoneSheet() {
   const [platform, setPlatform] = useState<"android" | "ios">("android");
   const [country, setCountry] = useState("");
   const [proxyId, setProxyId] = useState<string | null>(null);
+  const [autoStop, setAutoStop] = useState<AutoStop>({ kind: "default" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
@@ -829,6 +1048,8 @@ export function NewPhoneSheet() {
   }, [app, phones]);
 
   const usable = phoneProxies(app.proxyPool);
+  // Mobilerun can't stop an iPhone, so it has no auto-stop to set.
+  const stops = platform !== "ios";
   const others = app.proxyPool.length - usable.length;
   const countries = phones.countries ?? [];
   const countryName = (code: string) => countries.find((c) => c.code === code)?.name ?? code.toUpperCase();
@@ -841,13 +1062,13 @@ export function NewPhoneSheet() {
   // two phones, each paid for.
   const making = useRef(false);
   const create = () => {
-    if (making.current) return;
+    if (making.current || (stops && autoStopProblem(autoStop) !== null)) return;
     making.current = true;
     setBusy(true);
     setError(undefined);
     void (async () => {
       try {
-        await phones.create({ name: name.trim(), platform, country, proxy_id: proxyId });
+        await phones.create({ name: name.trim(), platform, country, proxy_id: proxyId, idle_timeout: stops ? autoStopMinutes(autoStop) : null });
         dismiss();
       } catch (e) {
         setError(errorText(e));
@@ -869,7 +1090,7 @@ export function NewPhoneSheet() {
             <Button keyboardShortcut="cancelAction" onClick={dismiss}>
               Cancel
             </Button>
-            <Button kind="primary" keyboardShortcut="defaultAction" onClick={create} disabled={busy}>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={create} disabled={busy || (stops && autoStopProblem(autoStop) !== null)}>
               {busy ? "Making Phone…" : "Make Phone"}
             </Button>
           </>
@@ -918,6 +1139,7 @@ export function NewPhoneSheet() {
             ]}
           />
         </Row>
+        {stops && <AutoStopFields value={autoStop} onChange={setAutoStop} />}
         <div className="sheets-callout">
           {proxyId !== null
             ? "The phone goes online through this proxy. Its location, time zone, language and carrier follow where the proxy comes out."

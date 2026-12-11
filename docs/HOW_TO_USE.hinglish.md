@@ -383,6 +383,12 @@ dikhta hai (jaise *After 30 min unused · 22 min left*), aur is tarah stop hue p
 unused*. Aapke Mobilerun plan ke bache minutes Mobilerun apps ko nahi deta: upar **Minutes Left** aapka Mobilerun
 account kholta hai, jahan **Usage** mein woh dikhte hain.
 
+**Auto-stop.** Phone ke **Auto-stop** ke saath **Change…** ek sheet kholta hai jahan aap chunte ho ki bina use ke
+pade phone ko Mobilerun kab stop kare: *Mobilerun default*, *After some minutes unused* (5 se 240), ya *Off*.
+Badalne ke liye **Save** dabao. *Off* ka matlab Mobilerun phone ko khud kabhi stop nahi karta, isliye woh aapke
+stop karne tak minutes khata hai. **New Phone** sheet mein Android phone ke liye yahi choice hai; phone bante hi Masq
+use set karta hai. iPhone stop nahi ho sakta, isliye uske liye sirf default ya Off hai.
+
 ### 2.7.1 Phone ki IP par browser profile
 
 Phone ke page par ek **Network** block hai. Uski **Proxy** line batati hai ki phone internet par kaise jaata hai: uske
@@ -1289,8 +1295,24 @@ ho: `{{ answer.price }}`. AI steps se dheema aur kam exact hai. Mobilerun iske A
 minutes ke upar. **Give it up to** (seconds) aur **At most this many steps** time aur kharcha limit karte hain. Run
 Stop karne par AI bhi ruk jaata hai.
 
-Phone ke paas kya nahi hai: Data tab ki row aur saved logins (yeh profiles ke hain), aur schedules (schedule sirf
-profiles mein chalta hai). Phone par step fail ho to run phone ki screen ka screenshot rakhta hai.
+**Schedules.** Flow ka **Schedule** tab use phones par bhi chala sakta hai: Schedule sheet mein **Profiles** ke
+neeche **Phones** ki list hai. Har phone waise hi chalta hai jaise Run se, yaani stopped Android phone start hota hai
+aur baad mein phir stop hota hai. Mobilerun par delete hua phone run ka apna hissa ek note ke saath fail karta hai,
+baaki run chalta rehta hai. Masq mein phone delete karo to woh har schedule se hat jaata hai; jis schedule mein
+chalane ko kuch na bache woh band ho jaata hai.
+
+**Phone par recording.** Phone ke page par **Record** dabao, ya flow ki **Record** sheet mein **A Phone** chuno. Live
+screen mein phone use karo: taps, long press, drag, mouse-wheel ya trackpad scroll, computer ke keyboard se typing,
+aur screen ke neeche Back, Home aur Recent apps buttons phone steps ban jaate hain. Record hua tap jis cheez par tap
+kiya uska text aur uski jagah dono yaad rakhta hai, isliye flow chalne par woh us text par tap karta hai, ya text na
+ho to us jagah par. Password field mein typing ek secret variable mein save hoti hai. Jo step nahi ban sakta woh
+screen ke saath likha aata hai: phone ke apne on-screen keyboard ke taps (woh jagah par taps hi rehte hain, isliye
+computer ke keyboard se type karo), arrows, Esc aur shortcuts, paste, aur do ungli wale gestures. Phone ke page par
+**Stop Recording** phir **Save Recorded Steps…** steps ko naye flow ya pehle wale flow mein daalta hai; flow editor
+mein woh seedhe flow mein, chune hue step ke baad, jaate hain. Flow chalane se pehle unhe check karo.
+
+Phone ke paas kya nahi hai: Data tab ki row aur saved logins (yeh profiles ke hain). Phone par step fail ho to run
+phone ki screen ka screenshot rakhta hai.
 
 ---
 

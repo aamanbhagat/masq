@@ -1607,7 +1607,7 @@ mod e2e {
         assert!(run.items.iter().all(|i| i.status == ItemStatus::Stopped), "{}", run.summary());
 
         // A schedule that has come due starts a run and moves on to its next time.
-        let sched = core.save_schedule(Schedule { id: String::new(), flow_id: fid.clone(), profile_ids: vec![ids[1].clone()], rule: Rule::Every { minutes: 30 },
+        let sched = core.save_schedule(Schedule { id: String::new(), flow_id: fid.clone(), profile_ids: vec![ids[1].clone()], phone_ids: vec![], rule: Rule::Every { minutes: 30 },
                                                   enabled: true, concurrency: 1, last_run: None, next: None, note: None }).unwrap();
         let mut due = sched.clone();
         due.next = Some(chrono::Utc::now() - chrono::Duration::seconds(5));

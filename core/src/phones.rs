@@ -19,6 +19,10 @@ const WAKE_LOOK: Duration = Duration::from_secs(3);
 const WAKE_WAIT: Duration = Duration::from_secs(240);
 /// A phone still "stopped" this long after a start, never having shown it was waking, didn't start.
 const WAKE_NOTICE: Duration = Duration::from_secs(60);
+/// A new phone's auto-stop, when Mobilerun doesn't take it at once: tried again this often, this many times (while
+/// the phone is still being made, Mobilerun may not know yet that it can be stopped).
+const IDLE_LOOK: Duration = Duration::from_secs(15);
+const IDLE_TRIES: usize = 16;
 
 pub fn api_base() -> &'static str {
     #[cfg(test)]
@@ -55,6 +59,11 @@ pub struct Phone {
     pub last_activity_at: Option<String>,
     /// Why a stopped phone stopped, as Mobilerun says it ("IDLE_TIMEOUT").
     pub stop_reason: Option<String>,
+    /// Whose auto-stop applies: "device" (this phone's own, which may be off), "workspace" (the account's) or
+    /// "default" (Mobilerun's). None when no auto-stop can apply.
+    pub idle_timeout_source: Option<String>,
+    /// The auto-stop this phone would have without its own setting; None when that would be none.
+    pub idle_timeout_default_minutes: Option<u32>,
 }
 
 /// A field Mobilerun sends as `null` (a stopped phone's stream, a proxy not set up yet) reads as its empty value,
@@ -88,6 +97,8 @@ struct DeviceInfo {
     idle_timeout_minutes: Option<u32>,
     last_activity_at: Option<String>,
     stop_reason: Option<String>,
+    idle_timeout_source: Option<String>,
+    idle_timeout_default_minutes: Option<u32>,
 }
 
 impl From<DeviceInfo> for Phone {
@@ -105,6 +116,8 @@ impl From<DeviceInfo> for Phone {
             idle_timeout_minutes: d.idle_timeout_minutes,
             last_activity_at: d.last_activity_at,
             stop_reason: d.stop_reason,
+            idle_timeout_source: d.idle_timeout_source,
+            idle_timeout_default_minutes: d.idle_timeout_default_minutes,
         }
     }
 }
@@ -121,6 +134,9 @@ pub struct NewPhone {
     pub country: String,
     /// A SOCKS5 proxy from Masq's pool. Its exit decides the country, so it doesn't go with `country`.
     pub proxy_id: Option<String>,
+    /// Its auto-stop, set once it is made (Mobilerun's create doesn't take one): minutes unused, 0 for off.
+    /// None: Mobilerun's default, so nothing is sent.
+    pub idle_timeout: Option<u32>,
 }
 
 /// What the phone's page shows beside the screen: what apps on it see, and its proxy.
@@ -225,6 +241,12 @@ impl Client<'_> {
         self.send(self.http.get(self.url(&format!("/devices/{}/ui-state", path_id(id)?)))).await.map(drop)
     }
 
+    /// What the phone shows now, as Mobilerun reads it: its accessibility tree (`a11y_tree`), the app in front
+    /// (`phone_state`) and the screen's size (`device_context`). The phone recorder uses it to name what was tapped.
+    pub async fn screen(&self, id: &str) -> Result<Value> {
+        self.json(self.http.get(self.url(&format!("/devices/{}/ui-state", path_id(id)?)))).await
+    }
+
     /// Starts a stopped phone and comes back once it is up and has been used once. Without that use a phone
     /// started from the list (where nothing connects to it) still had its last use from before it stopped, and
     /// Mobilerun's auto-stop stopped it again at once; from its page the live screen connected and kept it on.
@@ -252,6 +274,19 @@ impl Client<'_> {
             if started.elapsed() > patience {
                 return Ok(()); // still on its way: the list goes on showing how it is doing
             }
+        }
+    }
+
+    /// Sets how long the phone may sit unused before Mobilerun stops it: 5 to 240 minutes, 0 for never, None to
+    /// go back to the account's (or Mobilerun's) default. Answers the phone as it is then.
+    pub async fn set_idle_timeout(&self, id: &str, minutes: Option<u32>) -> Result<Phone> {
+        check_idle(minutes)?;
+        let req = self.http.put(self.url(&format!("/devices/{}/idle-timeout", path_id(id)?))).json(&json!({ "minutes": minutes }));
+        match self.answer(req).await? {
+            Ok(res) => Ok(res.json::<DeviceInfo>().await.map_err(|e| anyhow!("Mobilerun's answer couldn't be read: {e}"))?.into()),
+            // Mobilerun takes a number of minutes only for a phone it can stop: not an iPhone.
+            Err((409, _)) if minutes.is_some_and(|m| m > 0) => bail!("Mobilerun can't stop this phone, so it can't stop it after a time unused either."),
+            Err((status, body)) => Err(failure(status, &body)),
         }
     }
 
@@ -334,6 +369,14 @@ impl Client<'_> {
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
+    }
+}
+
+/// The auto-stop Mobilerun takes: 0 (off) or 5 to 240 minutes; None is its default.
+pub(crate) fn check_idle(minutes: Option<u32>) -> Result<()> {
+    match minutes {
+        Some(m) if m != 0 && !(5..=240).contains(&m) => bail!("Mobilerun stops a phone after 5 to 240 minutes unused, or never (Off)."),
+        _ => Ok(()),
     }
 }
 
@@ -518,9 +561,46 @@ impl Core {
             "ios" => "ios_phone",
             other => bail!("Masq doesn't know the phone kind “{other}”"),
         };
+        check_idle(new.idle_timeout)?;
+        if device_type == "ios_phone" && new.idle_timeout.is_some_and(|m| m > 0) {
+            bail!("Mobilerun can't stop an iPhone, so it has no auto-stop.");
+        }
+        let idle = new.idle_timeout;
         let spec = spec_of(&NewPhone { country, ..new }, proxy);
         let once = uuid::Uuid::new_v4().to_string();
-        Client { http: &self.http, base: api_base(), key: &key }.create(&spec, device_type, &once).await
+        let client = Client { http: &self.http, base: api_base(), key: &key };
+        let phone = client.create(&spec, device_type, &once).await?;
+        let Some(minutes) = idle else { return Ok(phone) };
+        // The phone is made (and paid for) by now, so a refused auto-stop doesn't undo it: it is tried again while
+        // the phone comes up, and the person is told if it never takes.
+        if let Ok(set) = client.set_idle_timeout(&phone.id, Some(minutes)).await {
+            return Ok(Phone { state: phone.state, state_message: phone.state_message, ..set });
+        }
+        let (http, id, name) = (self.http.clone(), phone.id.clone(), phone.name.clone());
+        let notify = self.notify.clone();
+        tokio::spawn(async move {
+            let client = Client { http: &http, base: api_base(), key: &key };
+            let mut said = String::new();
+            for _ in 0..IDLE_TRIES {
+                tokio::time::sleep(IDLE_LOOK).await;
+                match client.set_idle_timeout(&id, Some(minutes)).await {
+                    Ok(_) => {
+                        notify("phones-changed", json!({ "id": id }));
+                        return;
+                    }
+                    Err(e) => said = format!("{e:#}"),
+                }
+            }
+            let name = if name.trim().is_empty() { "the new phone".to_string() } else { format!("“{}”", name.trim()) };
+            notify("phone-notice", json!({ "text": format!("Masq couldn't set the auto-stop of {name}: {said} Set it on the phone's page."), "error": true }));
+        });
+        Ok(phone)
+    }
+
+    /// Sets a phone's auto-stop (see Client::set_idle_timeout); answers the phone as Mobilerun has it then.
+    pub async fn phone_set_idle_timeout(&self, id: &str, minutes: Option<u32>) -> Result<Phone> {
+        let key = self.mobilerun_key()?;
+        Client { http: &self.http, base: api_base(), key: &key }.set_idle_timeout(id, minutes).await
     }
 
     pub async fn phone_get(&self, id: &str) -> Result<Phone> {
@@ -549,8 +629,11 @@ impl Core {
     pub async fn phone_delete(&self, id: &str) -> Result<()> {
         let key = self.mobilerun_key()?;
         Client { http: &self.http, base: api_base(), key: &key }.delete(id).await?;
-        // Its Gmail warm-up has nothing left to warm.
+        // Its Gmail warm-up has nothing left to warm, and its schedules nothing to run on.
         self.phone_warmup_forget(id);
+        if self.with_db(|c| crate::automation::forget_phone(c, id)).unwrap_or(false) {
+            (self.notify)("schedules-changed", Value::Null);
+        }
         Ok(())
     }
 
@@ -566,6 +649,12 @@ impl Core {
             bail!("Start the phone first: Mobilerun changes a phone's network only while it runs.");
         }
         client.set_proxy(id, &network).await
+    }
+
+    /// The phone's screen as its accessibility tree, for the phone recorder.
+    pub async fn phone_screen(&self, id: &str) -> Result<Value> {
+        let key = self.mobilerun_key()?;
+        Client { http: &self.http, base: api_base(), key: &key }.screen(id).await
     }
 
     pub async fn phone_stream_token(&self, id: &str) -> Result<String> {
@@ -589,7 +678,7 @@ mod tests {
     use super::*;
     use axum::extract::{Path, Query, State};
     use axum::http::{HeaderMap, StatusCode};
-    use axum::routing::{delete, get, post};
+    use axum::routing::{delete, get, post, put};
     use axum::{Json, Router};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
@@ -669,6 +758,24 @@ mod tests {
                     seen.lock().unwrap().push((format!("POST /devices/{id}/proxy"), None, body));
                     StatusCode::NO_CONTENT
                 }))
+            .route("/v1/devices/{id}/idle-timeout", put(|State(seen): State<Seen>, Path(id): Path<String>, Json(body): Json<Value>| async move {
+                seen.lock().unwrap().push((format!("PUT /devices/{id}/idle-timeout"), None, body.clone()));
+                let minutes = &body["minutes"];
+                if id == "ios1" && minutes.as_u64().unwrap_or(0) > 0 {
+                    return (StatusCode::CONFLICT, Json(json!({ "title": "Conflict", "status": 409, "detail": "custom idle timeout requires stop capability" })));
+                }
+                if minutes.as_u64().is_some_and(|m| (1..5).contains(&m) || m > 240) {
+                    return (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "title": "Unprocessable Entity", "status": 422, "detail": "minutes out of range" })));
+                }
+                // As Mobilerun answers: the minutes only while a timer applies, and whose setting it is.
+                let mut d = device(&id, "ready");
+                match minutes.as_u64() {
+                    Some(0) => { d["idleTimeoutSource"] = json!("device"); d["idleTimeoutDefaultMinutes"] = json!(30); }
+                    Some(m) => { d["idleTimeoutMinutes"] = json!(m); d["idleTimeoutSource"] = json!("device"); d["idleTimeoutDefaultMinutes"] = json!(30); }
+                    None => { d["idleTimeoutMinutes"] = json!(30); d["idleTimeoutSource"] = json!("default"); }
+                }
+                (StatusCode::OK, Json(d))
+            }))
             .route("/v1/connect/countries", get(|Query(q): Query<HashMap<String, String>>| async move {
                 let items = if q.get("page").map(String::as_str) == Some("2") {
                     json!([{ "code": "de", "name": "Germany", "proxyTypes": ["residential"] }])
@@ -820,6 +927,30 @@ mod tests {
         ]);
     }
 
+    #[tokio::test]
+    async fn the_auto_stop_is_set_to_minutes_off_or_back_to_the_default() {
+        let (base, seen) = fake().await;
+        let http = reqwest::Client::new();
+        let client = Client { http: &http, base: &base, key: KEY };
+        let p = client.set_idle_timeout("a1", Some(45)).await.unwrap();
+        assert_eq!((p.idle_timeout_minutes, p.idle_timeout_source.as_deref(), p.idle_timeout_default_minutes), (Some(45), Some("device"), Some(30)));
+        let off = client.set_idle_timeout("a1", Some(0)).await.unwrap();
+        assert_eq!((off.idle_timeout_minutes, off.idle_timeout_source.as_deref()), (None, Some("device")), "off: no minutes, the phone's own setting");
+        let back = client.set_idle_timeout("a1", None).await.unwrap();
+        assert_eq!((back.idle_timeout_minutes, back.idle_timeout_source.as_deref()), (Some(30), Some("default")));
+        let bodies: Vec<Value> = seen.lock().unwrap().iter().map(|s| s.2.clone()).collect();
+        assert_eq!(bodies, vec![json!({ "minutes": 45 }), json!({ "minutes": 0 }), json!({ "minutes": null })], "null is sent, not left out");
+        // Mobilerun's own range is checked before anything is sent.
+        for bad in [1, 4, 241] {
+            assert!(client.set_idle_timeout("a1", Some(bad)).await.unwrap_err().to_string().contains("5 to 240"));
+        }
+        assert_eq!(seen.lock().unwrap().len(), 3);
+        let ios = client.set_idle_timeout("ios1", Some(30)).await.unwrap_err().to_string();
+        assert!(ios.contains("can't stop this phone"), "{ios}");
+        assert!(client.set_idle_timeout("ios1", Some(0)).await.is_ok(), "off is always taken");
+        assert!(client.set_idle_timeout("../x", Some(0)).await.is_err());
+    }
+
     #[test]
     fn a_phone_with_empty_fields_still_reads() {
         // A stopped phone has no stream, and a new one no message yet: null, not left out.
@@ -875,7 +1006,12 @@ mod tests {
         let app = Router::new()
             .route("/v1/devices", get({ let st = states.clone(); move || async move {
                 Json(json!({ "items": [dev("p1", &st), dev("p2", &st)], "pagination": { "hasNext": false } })) } }))
-            .route("/v1/devices/{id}", get({ let st = states.clone(); move |Path(id): Path<String>| async move { Json(dev(&id, &st)) } }))
+            .route("/v1/devices/{id}", get({ let st = states.clone(); move |Path(id): Path<String>| async move {
+                // A phone deleted at Mobilerun: not found.
+                if !st.lock().unwrap().contains_key(&id) {
+                    return (StatusCode::NOT_FOUND, Json(json!({ "title": "Not Found", "status": 404, "detail": "device not found" })));
+                }
+                (StatusCode::OK, Json(dev(&id, &st))) } }).delete(|| async { StatusCode::NO_CONTENT }))
             .route("/v1/devices/{id}/{what}", post({ let (st, asked) = (states.clone(), asked.clone());
                 move |Path((id, what)): Path<(String, String)>, body: Option<Json<Value>>| async move {
                     asked.lock().unwrap().push((format!("{what} {id}"), None, body.map(|b| b.0).unwrap_or(Value::Null)));
@@ -919,6 +1055,37 @@ mod tests {
         assert!(said.contains(&"resume p2".to_string()) && said.contains(&"stop p2".to_string()), "{said:?}");
         assert!(!said.iter().any(|a| a == "resume p1" || a == "stop p1"), "a phone that was running is left running: {said:?}");
         assert_eq!(states.lock().unwrap()["p2"], "stopped");
+
+        // A schedule on a phone and on one deleted at Mobilerun since it was chosen: the schedule runs, the phone that
+        // is there does the flow, the deleted one's part fails and says why.
+        use crate::automation::{self, Rule, Schedule};
+        let fid = flow["id"].as_str().unwrap().to_string();
+        let sched = core.save_schedule(Schedule { id: String::new(), flow_id: fid.clone(), profile_ids: vec![], phone_ids: vec!["p2".into(), "gone".into()],
+                                                  rule: Rule::Every { minutes: 30 }, enabled: true, concurrency: 2, last_run: None, next: None, note: None }).unwrap();
+        let mut due = sched.clone();
+        due.next = Some(chrono::Utc::now() - chrono::Duration::seconds(5));
+        core.with_db(|c| automation::save_schedule(c, due)).unwrap();
+        core.automation_tick().await;
+        let started = core.runs(Some(&fid)).unwrap();
+        assert_eq!(started[0]["trigger"], "schedule");
+        let run_id = started[0]["id"].as_str().unwrap().to_string();
+        let run = loop {
+            let run = core.run(&run_id).unwrap();
+            if !run.active() { break run; }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        };
+        let by: HashMap<&str, &crate::automation::RunItem> = run.items.iter().map(|i| (i.profile_id.as_str(), i)).collect();
+        assert_eq!(by["phone:p2"].status, ItemStatus::Ok, "{:?}", by["phone:p2"].error);
+        let gone = by["phone:gone"];
+        assert_eq!((gone.status, gone.profile_name.as_str()), (ItemStatus::Failed, "Phone gone"));
+        assert!(gone.error.as_ref().map(|e| e.to_string()).unwrap_or_default().contains("doesn't have that phone"), "{:?}", gone.error);
+        let after = core.schedules().unwrap().remove(0);
+        assert!(after.note.is_none() && after.last_run.is_some(), "{after:?}");
+        assert_eq!(states.lock().unwrap()["p2"], "stopped", "started for the scheduled run and stopped again");
+        // Deleted from Masq: the schedule has nothing left to run on and turns off.
+        core.phone_delete("p2").await.unwrap();
+        let after = core.with_db(|c| automation::forget_phone(c, "gone")).and_then(|_| core.schedules()).unwrap().remove(0);
+        assert!(!after.enabled && after.phone_ids.is_empty(), "{after:?}");
 
         // A Gmail warm-up session cut short (Masq ended in the middle of it) left p1 on: the next tick stops it,
         // whatever the warm-up's state.

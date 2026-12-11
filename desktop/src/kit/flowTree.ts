@@ -694,6 +694,10 @@ export function applyRecorded(steps: Step[], e: { op: string; step?: Step; id?: 
   if (op === "update" && id !== undefined) {
     return [update(steps, id, (s) => (p ? { ...s, p } : s)), at];
   }
+  // A step recorded as one kind that turned out to be another (the phone recorder's tap that opened an app), in place.
+  if (op === "replace" && id !== undefined && step) {
+    return [update(steps, id, (s) => ({ ...s, type: step.type, p: step.p })), at];
+  }
   if (op === "remove" && id !== undefined) {
     const was = locate(steps, id);
     const back = was && was.parent === at.parent && was.branch === at.branch && was.index < at.index ? 1 : 0;

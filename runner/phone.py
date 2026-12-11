@@ -29,6 +29,8 @@ KEYS = {"enter": 66, "delete": 67, "tab": 61, "search": 84}
 LOOK_EVERY = 0.7
 # The AI's task is asked about this often.
 TASK_EVERY = 3.0
+# A recorded tap ("text, or else the place"): how long its text is looked for before the place it was is tapped.
+TEXT_OR_PLACE_WAIT = 6.0
 
 
 class PhoneError(Exception):
@@ -301,14 +303,18 @@ async def ask(run: Run, work: Any) -> Any:
         raise FlowError("failed", str(e)) from None
 
 
-async def look_for(run: Run, phone: Phone, text: str, nth: int = 1, *, want: bool = True) -> dict | None:
-    """Reads the screen until `text` shows (or, `want` False, until it is gone), within the step's time limit."""
+async def look_for(run: Run, phone: Phone, text: str, nth: int = 1, *, want: bool = True, within: float | None = None) -> dict | None:
+    """Reads the screen until `text` shows (or, `want` False, until it is gone), within the step's time limit.
+    `within`: give up sooner, after that many seconds, and answer None."""
     run.waiting_for, run.waiting_missing = f'"{text}" to {"show" if want else "go"} on the phone', want
+    started = time.monotonic()
     try:
         while True:
             node = find(await ask(run, phone.screen()), text, nth)
             if (node is not None) == want:
                 return node
+            if within is not None and time.monotonic() - started >= within:
+                return None
             await run.sleep(LOOK_EVERY)
     finally:
         run.waiting_for = None
@@ -318,12 +324,30 @@ def _int(v: Any, default: int) -> int:
     return int(num(v, default))
 
 
-async def do_phone_tap(run: Run, _s: dict, p: dict) -> None:
+def _place(p: dict) -> tuple[Any, Any]:
+    x, y = num(p.get("x"), None), num(p.get("y"), None)
+    if x is None or y is None:
+        raise FlowError("value", "Give the place to tap as two numbers: across and down the phone's screen.")
+    return x, y
+
+
+async def do_phone_tap(run: Run, step: dict, p: dict) -> None:
     phone = P(run)
-    if (p.get("on") or "text") == "point":
-        x, y = num(p.get("x"), None), num(p.get("y"), None)
-        if x is None or y is None:
-            raise FlowError("value", "Give the place to tap as two numbers: across and down the phone's screen.")
+    on = p.get("on") or "text"
+    if on == "point":
+        x, y = _place(p)
+    elif on == "either":
+        # A recorded tap: found by its text where the screen has moved things, and where the text doesn't show (an
+        # icon without a name, a list that loads late) the place it was when it was recorded.
+        place = _place(p)
+        text = to_text(p.get("text")).strip()
+        node = await look_for(run, phone, text, max(1, _int(p.get("nth"), 1)), within=TEXT_OR_PLACE_WAIT) if text else None
+        if node is None:
+            if text:
+                run.log(f'"{text}" wasn\'t on the phone\'s screen: tapped the place it was when recorded.', level="warn", step=step.get("id"))
+            x, y = place
+        else:
+            x, y = middle(node)
     else:
         text = to_text(p.get("text")).strip()
         if not text:
