@@ -803,8 +803,9 @@ def _read_playwright_disabled_features() -> tuple[str, ...] | None:
     body = re.sub(r"//[^\n]*", "", src[at.end():at.end() + 6000]).split("]", 1)[0]
     body = re.sub(r"[\w.]+\s*\?\s*[\"'][^\"']*[\"']\s*:\s*[\"'][^\"']*[\"']", "", body)
     names = tuple(re.findall(r"[\"']([A-Za-z0-9_]+)[\"']", body))
-    # A reshaped source would give a short or empty list; trust it only if it holds names Playwright always had.
-    return names if {"MediaRouter", "Translate"} <= set(names) else None
+    # A reshaped source would give a short or empty list; trust it only if it is a real list holding the one name
+    # Playwright has always had there (1.66 dropped "Translate", so that one can't be asked for).
+    return names if "MediaRouter" in names and len(names) >= 3 else None
 
 
 def chromium_options(profile: dict, exe: Path, geo: Geo, *, headless: bool, cdp: bool) -> dict:

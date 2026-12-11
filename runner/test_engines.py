@@ -452,7 +452,7 @@ def test_merge_disable_features_folds_and_dedupes():
 
 def test_playwright_list_is_read_from_the_installed_driver():
     feats = engines.playwright_disabled_features()
-    assert feats is not None and {"MediaRouter", "Translate"} <= set(feats), "Masq's Playwright reshaped its switches"
+    assert feats is not None and "MediaRouter" in feats, "Masq's Playwright reshaped its switches"
     assert all(f.isidentifier() for f in feats)
 
 
@@ -465,5 +465,9 @@ def test_playwright_list_parser_skips_comments_and_conditions(monkeypatch, tmp_p
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(__import__("sys").modules, "playwright", raising=False)
     assert engines._read_playwright_disabled_features() == ("MediaRouter", "Translate", "Last")
+    # Playwright 1.66's shape: no "Translate" any more, comments between the names.
+    (lib / "coreBundle.js").write_text('disabledFeatures = [\n  // See https://x/14047\n  "AvoidUnnecessaryBeforeUnloadCheckSync",\n'
+                                       '  "LensOverlay",\n  // a [bracket] in a comment\n  "MediaRouter",\n  "AimEnabled"\n];')
+    assert engines._read_playwright_disabled_features() == ("AvoidUnnecessaryBeforeUnloadCheckSync", "LensOverlay", "MediaRouter", "AimEnabled")
     (lib / "coreBundle.js").write_text('disabledFeatures = ["Other"]')
     assert engines._read_playwright_disabled_features() is None, "a list without Playwright's usual names isn't trusted"
