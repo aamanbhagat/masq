@@ -83,7 +83,7 @@ export type Sheet =
   | { kind: "restore" }
   | { kind: "addProxies" }
   | { kind: "check"; id: string }
-  | { kind: "proxyLink"; id: string }
+  | { kind: "changeIp"; id: string }
   | { kind: "mobilerunProxies" }
   | { kind: "newMobilerunProxy"; profileId?: string }
   | { kind: "newPhone" }
@@ -112,7 +112,7 @@ export function sheetId(s: Sheet): string {
     case "cloudShare": return `cloudShare-${s.id}-${s.video ? "video" : "live"}`;
     case "cloudCookies": return `cloudCookies-${s.id}`;
     case "check": return `check-${s.id}`;
-    case "proxyLink": return `proxyLink-${s.id}`;
+    case "changeIp": return `changeIp-${s.id}`;
     case "mobilerunProxies": return "mobilerunProxies";
     case "newMobilerunProxy": return `newMobilerunProxy-${s.profileId ?? "pool"}`;
     case "login": return `login-${s.login?.id ?? "new"}`;
@@ -503,14 +503,17 @@ export class AppModel {
     })();
   }
 
-  /** Opens a pool proxy's change-IP link and checks it again. */
+  /** Opens a pool proxy's change-IP link, or switches the phone it runs on, and checks it again. */
   changeProxyIp(id: string): void {
     if (this.proxiesBusy.has(id)) return;
+    const phone = this.proxyPool.find((p) => p.id === id)?.phone;
     this.proxiesWorking([id], true);
     void (async () => {
       try {
-        const { before, check } = await this.api.changeProxyIp(id);
-        if (!check.ok) this.notify(`The link was opened, but the proxy didn't answer afterwards: ${check.error ?? "no exit IP"}`, true);
+        const { before, check, way } = await this.api.changeProxyIp(id);
+        const done = way === "link" ? "The link was opened" : way === "airplane" ? "Airplane mode went on and off" : "Mobile data went off and on";
+        if (way === "data" && phone?.way === "airplane") this.notify("This Android can't switch airplane mode from a computer, so Masq switched its mobile data instead.");
+        if (!check.ok) this.notify(`${done}, but the proxy didn't answer afterwards: ${check.error ?? "no exit IP"}`, true);
         else if (before && check.ip === before) this.notify(`The proxy is still on ${before}. Some providers take longer: check it again in a minute.`, true);
         else this.notify(`New IP: ${check.ip}${check.country ? ` (${check.country})` : ""}`);
       } catch (e) {

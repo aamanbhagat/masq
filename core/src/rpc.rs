@@ -21,7 +21,7 @@ pub const METHODS: &[&str] = &[
     "delete_flow", "check_flow", "flow_inputs", "save_flow_inputs", "run_flow", "control_run", "stop_run", "list_runs", "get_run",
     "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
     "test_element", "scrape_pick", "scrape_preview", "scrape_detect",
-    "check_profile", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "check_pool_proxies", "change_proxy_ip",
+    "check_profile", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "set_proxy_phone", "list_android_phones", "check_pool_proxies", "change_proxy_ip",
     "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "backup_app", "restore_backup",
     "list_phones", "create_phone", "start_phone", "stop_phone", "delete_phone", "phone_stream_token", "phone_details", "phone_countries",
     "mobilerun_proxies", "mobilerun_proxy_create", "mobilerun_proxy_take", "phone_link", "phone_link_take", "phone_set_network", "phone_warmups", "phone_warmup_start", "phone_warmup_op",
@@ -52,6 +52,8 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "add_pool_proxies" => json!(core.proxies_add(&arg::<Vec<String>>(&p, "lines")?)?),
         "delete_pool_proxies" => json!(core.proxies_delete(&arg::<Vec<String>>(&p, "ids")?)?),
         "set_proxy_change_url" => json!(core.proxy_set_change_url(&arg::<String>(&p, "id")?, &arg::<String>(&p, "url")?)?),
+        "set_proxy_phone" => json!(core.proxy_set_phone(&arg::<String>(&p, "id")?, arg(&p, "phone")?)?),
+        "list_android_phones" => core.android_phones().await?,
         "check_pool_proxies" => json!(core.proxies_check(arg(&p, "ids")?).await?),
         "change_proxy_ip" => core.proxy_change_ip(&arg::<String>(&p, "id")?).await?,
         // ----- saved logins (the keychain may ask the person first: off the async threads) -----

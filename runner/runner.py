@@ -1232,6 +1232,12 @@ def main() -> int:
                 data = oneshot_test_proxy(cfg)
             elif cmd == "proxy_change_ip":
                 data = oneshot_proxy_change_ip(cfg)
+            elif cmd == "android_phones":
+                import android
+                data = android.phones(os.environ.get("MASQ_ENGINES_DIR") or "")
+            elif cmd == "android_new_ip":
+                import android
+                data = android.new_ip(os.environ.get("MASQ_ENGINES_DIR") or "", cfg.get("serial") or "", cfg.get("way") or "")
             elif cmd == "profile_check":
                 import check
                 data = asyncio.run(check.run(cfg))

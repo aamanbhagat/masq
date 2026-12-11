@@ -106,6 +106,7 @@ function proxyPool(): MockPoolProxy[] {
     { id: "x2", address: "socks5://user:pass@gate.example.net:1081", change_url: "", created_at: ago(86400 * 20), check: ok("203.0.113.77", "US", "America/New_York", 388) },
     { id: "x3", address: "http://user:pass@pr.example.com:7777", change_url: "", created_at: ago(86400 * 12), check: ok("198.51.100.14", "GR", "Europe/Athens", 640) },
     { id: "x4", address: "http://user:pass@mobile.example.io:9000", change_url: "https://mobile.example.io/api/rotate?key=demo", created_at: ago(86400 * 6), check: ok("192.0.2.140", "DE", "Europe/Berlin", 1350, 600) },
+    { id: "x8", address: "socks5://user:pass@192.168.43.1:1080", change_url: "", phone: { serial: "R58M12345XY", model: "SM G973F", way: "airplane" }, created_at: ago(86400 * 2), check: ok("100.64.12.9", "GR", "Europe/Athens", 820) },
     { id: "x5", address: "socks5://user:pass@gr-res.example.org:1080", change_url: "", created_at: ago(86400 * 6), check: ok("198.51.100.92", "GR", "Europe/Athens", 702) },
     { id: "x6", address: "socks5://user:pass@gr-res.example.org:1081", change_url: "", created_at: ago(86400 * 6), check: { at: ago(900), ok: false, error: "The proxy at gr-res.example.org:1081 didn't answer within 5 s." } },
     { id: "x7", address: "http://user:pass@uk.example.net:3128", change_url: "", created_at: ago(300), check: null },
@@ -811,9 +812,32 @@ export class MockBackend implements Backend {
         return null;
       case "set_proxy_change_url": {
         const x = this.pool.find((y) => y.id === a.id);
-        if (x) x.change_url = String(a.url).trim();
+        if (x) {
+          x.change_url = String(a.url).trim();
+          if (x.change_url !== "") x.phone = null;
+        }
         return null;
       }
+      case "set_proxy_phone": {
+        const x = this.pool.find((y) => y.id === a.id);
+        if (x) {
+          x.phone = (a.phone as PoolProxy["phone"]) ?? null;
+          if (x.phone) x.change_url = "";
+        }
+        return null;
+      }
+      case "list_android_phones":
+        return sleep(this.screen === "proxies-phone-looking" ? 600000 : 700).then(() => ({
+          phones:
+            this.screen === "proxies-phone-none"
+              ? []
+              : [
+                  { serial: "R58M12345XY", state: "device", model: "SM G973F", wifi: false },
+                  { serial: "192.168.1.5:5555", state: "device", model: "Pixel 7", wifi: true },
+                  { serial: "0123ABCD", state: "unauthorized", model: "", wifi: false },
+                ],
+          steps: "On the phone: Settings → About phone → tap Build number 7 times; then Settings → Developer options → turn on USB debugging. Connect it to this computer with a cable and tap Allow on the phone.",
+        }));
       case "check_pool_proxies":
         return sleep(900).then(() => {
           let answered = 0;
@@ -829,7 +853,7 @@ export class MockBackend implements Backend {
           const x = this.pool.find((y) => y.id === a.id);
           const before = x?.check?.ip ?? null;
           if (x) x.check = { at: isoString(new Date()), ok: true, ip: "192.0.2.201", country: x.check?.country ?? "DE", timezone: x.check?.timezone ?? "Europe/Berlin", latency_ms: 1210 };
-          return { before, check: x?.check };
+          return { before, check: x?.check, way: x?.phone ? x.phone.way : "link" };
         });
       case "backup_profiles":
         return sleep(this.screen === "backup-running" ? 600000 : 1200).then(() => ({
@@ -1367,7 +1391,8 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     await app.loadProxyPool();
     app.show({ kind: "proxies" });
     if (name === "proxies-add") app.sheet = { kind: "addProxies" };
-    if (name === "proxies-link") app.sheet = { kind: "proxyLink", id: "x4" };
+    if (name === "proxies-link") app.sheet = { kind: "changeIp", id: "x4" };
+    if (name.startsWith("proxies-phone")) app.sheet = { kind: "changeIp", id: name === "proxies-phone" ? "x8" : "x7" };
     if (name === "proxies-mobilerun") app.sheet = { kind: "mobilerunProxies" };
     if (name === "proxies-mobilerun-nokey") {
       backend.settings.mobilerun_key = "";

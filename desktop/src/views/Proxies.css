@@ -160,3 +160,24 @@
   color: var(--text2);
   white-space: nowrap;
 }
+
+/* Change IP sheet: the phones adb sees, and the two ways a phone changes its IP, each explained beneath. */
+.px-phones-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  color: var(--text2);
+  line-height: 1.45;
+}
+.px-choices .m-radiorow {
+  flex-wrap: wrap;
+  row-gap: 1px;
+  padding: 4px 0;
+}
+.px-choices .m-radiorow-detail {
+  flex-basis: 100%;
+  padding-left: 25px;
+  font-size: 12px;
+  line-height: 1.4;
+}

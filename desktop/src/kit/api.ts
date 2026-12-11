@@ -6,7 +6,7 @@ import { decodeFlow, type Flow } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, member, asInt, type JSONValue } from "./json.ts";
 import {
   decodeSchedule, profileFields, type AppSettings, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
-  type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
+  type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
   type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup,
 } from "./models.ts";
@@ -153,12 +153,21 @@ export class API {
   setProxyChangeUrl(id: string, url: string): Promise<void> {
     return this.run("set_proxy_change_url", { id, url });
   }
+  /** Sets or clears the Android phone a pool proxy runs on. */
+  setProxyPhone(id: string, phone: AndroidPhone | null): Promise<void> {
+    return this.run("set_proxy_phone", { id, phone });
+  }
+  /** The phones this computer reaches over adb, and what to do on the phone to let it. Fetches adb the first time. */
+  listAndroidPhones(): Promise<{ phones: AdbPhone[]; steps: string }> {
+    return this.get("list_android_phones");
+  }
   /** Checks them, a few at a time ("proxies-changed" comes as each is done). Answers how many answered. */
   checkPoolProxies(ids: string[]): Promise<number> {
     return this.get("check_pool_proxies", { ids: wire(ids) });
   }
   /** Opens its change-IP link and checks it again: the IP it had, and what the check found. */
-  changeProxyIp(id: string): Promise<{ before?: string | null; check: ProxyCheck }> {
+  /** `way` is how it was changed: "link", "airplane", or "data" (also an older Android asked for airplane mode). */
+  changeProxyIp(id: string): Promise<{ before?: string | null; check: ProxyCheck; way: "link" | "airplane" | "data" }> {
     return this.get("change_proxy_ip", { id });
   }
   // Backups

@@ -428,6 +428,8 @@ export interface PoolProxy {
   address: string;
   /** The provider's link that gives it a new exit IP (mobile proxies); empty if none. */
   change_url: string;
+  /** The Android phone it runs on, switched over adb for a new IP. A proxy has this or a link, not both. */
+  phone?: AndroidPhone | null;
   created_at: string;
   check?: ProxyCheck | null;
   used_by: string[];
@@ -534,6 +536,30 @@ export function mobilerunStatusLabel(status: string): string {
     case "error": return "Failed";
     default: return status;
   }
+}
+
+/** How a phone gets a new IP: airplane mode off and on, or only its mobile data (which keeps its hotspot on). */
+export type PhoneWay = "airplane" | "data";
+
+export interface AndroidPhone {
+  /** adb's serial for it. */
+  serial: string;
+  model: string;
+  way: PhoneWay;
+}
+
+/** A phone adb sees: `state` is "device" when it can be used ("unauthorized" until the phone allows this computer). */
+export interface AdbPhone {
+  serial: string;
+  state: string;
+  model: string;
+  /** adb reaches it over Wi-Fi, which airplane mode would cut. */
+  wifi: boolean;
+}
+
+/** Whether a pool proxy's IP can be changed from Masq: it has a change-IP link or a phone. */
+export function canChangeIp(p: PoolProxy): boolean {
+  return p.change_url !== "" || !!p.phone;
 }
 
 /** The pool proxies a set of profiles can be given: answering, used by none of the other profiles, in `country`
