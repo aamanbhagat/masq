@@ -255,6 +255,12 @@ impl Client<'_> {
         }
     }
 
+    /// Puts a running phone on a proxy (Mobilerun's proxy settings, as `network_of` makes them), in place of the one
+    /// it goes online through now.
+    pub async fn set_proxy(&self, id: &str, network: &Value) -> Result<()> {
+        self.send(self.http.post(self.url(&format!("/devices/{}/proxy", path_id(id)?))).json(network)).await.map(drop)
+    }
+
     /// Ends the phone for good: Mobilerun erases it.
     pub async fn delete(&self, id: &str) -> Result<()> {
         self.send(self.http.delete(self.url(&format!("/devices/{}", path_id(id)?)))).await.map(drop)
@@ -412,7 +418,7 @@ fn socks5_of(address: &str) -> Result<Value> {
 }
 
 /// A proxy by its host and port only: never its login.
-fn label(address: &str) -> String {
+pub(crate) fn label(address: &str) -> String {
     let rest = address.split_once("://").map_or(address, |(_, r)| r);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     authority.rsplit_once('@').map_or(authority, |(_, hp)| hp).to_string()
@@ -447,12 +453,20 @@ fn spec_of(new: &NewPhone, proxy: Option<(Value, String)>) -> Value {
     }
     // smartIp: the phone's GPS, time zone, language and (without an eSIM) carrier follow where the proxy comes out,
     // as a profile's do. Without a proxy the phone keeps Mobilerun's defaults: New York time on a European IP.
-    if let Some((socks5, name)) = proxy {
-        spec["proxy"] = json!({ "socks5": socks5, "name": name, "smartIp": true });
-    } else if !new.country.is_empty() {
-        spec["proxy"] = json!({ "connect": { "country": new.country }, "smartIp": true });
+    if let Some(network) = network_of(&new.country, proxy) {
+        spec["proxy"] = network;
     }
     spec
+}
+
+/// Where a phone goes online, as Mobilerun's proxy settings: a pool proxy (SOCKS5 with its login), or else a Mobilerun
+/// residential IP in `country`. None: neither, so Mobilerun's own connection.
+fn network_of(country: &str, proxy: Option<(Value, String)>) -> Option<Value> {
+    match proxy {
+        Some((socks5, name)) => Some(json!({ "socks5": socks5, "name": name, "smartIp": true })),
+        None if !country.is_empty() => Some(json!({ "connect": { "country": country }, "smartIp": true })),
+        None => None,
+    }
 }
 
 pub(crate) fn check_key(key: &str) -> Result<String> {
@@ -478,13 +492,14 @@ impl Core {
         Client { http: &self.http, base: api_base(), key: &key }.list().await
     }
 
-    pub async fn phone_create(&self, new: NewPhone) -> Result<Phone> {
-        let key = self.mobilerun_key()?;
-        let country = new.country.trim().to_lowercase();
+    /// A phone's country and pool proxy as asked for, checked: the country in lower case, and the pool proxy as
+    /// Mobilerun takes it (SOCKS5 with its login) with its name.
+    fn phone_network(&self, country: &str, proxy_id: Option<&str>) -> Result<(String, Option<(Value, String)>)> {
+        let country = country.trim().to_lowercase();
         if !country.is_empty() && (country.len() != 2 || !country.chars().all(|c| c.is_ascii_lowercase())) {
             bail!("Choose a country from the list");
         }
-        let proxy = match new.proxy_id.as_deref().filter(|id| !id.is_empty()) {
+        let proxy = match proxy_id.filter(|id| !id.is_empty()) {
             Some(_) if !country.is_empty() => bail!("Choose a country or a proxy, not both: the proxy decides the country"),
             Some(id) => {
                 let p = self.with_db(|c| proxies::get(c, id))?;
@@ -492,6 +507,12 @@ impl Core {
             }
             None => None,
         };
+        Ok((country, proxy))
+    }
+
+    pub async fn phone_create(&self, new: NewPhone) -> Result<Phone> {
+        let key = self.mobilerun_key()?;
+        let (country, proxy) = self.phone_network(&new.country, new.proxy_id.as_deref())?;
         let device_type = match new.platform.as_str() {
             "" | "android" => "android_cloud_phone",
             "ios" => "ios_phone",
@@ -527,7 +548,24 @@ impl Core {
 
     pub async fn phone_delete(&self, id: &str) -> Result<()> {
         let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.delete(id).await
+        Client { http: &self.http, base: api_base(), key: &key }.delete(id).await?;
+        // Its Gmail warm-up has nothing left to warm.
+        self.phone_warmup_forget(id);
+        Ok(())
+    }
+
+    /// Puts a running phone that goes online through Mobilerun's own connection on a proxy: a Mobilerun residential
+    /// IP in `country`, or a pool proxy. Its time zone and language then follow the new IP (smartIp), and a browser
+    /// profile can share that IP (New Profile on This IP).
+    pub async fn phone_set_network(&self, id: &str, country: &str, proxy_id: Option<&str>) -> Result<()> {
+        let key = self.mobilerun_key()?;
+        let (country, proxy) = self.phone_network(country, proxy_id)?;
+        let network = network_of(&country, proxy).ok_or_else(|| anyhow!("Choose a country or a proxy"))?;
+        let client = Client { http: &self.http, base: api_base(), key: &key };
+        if client.get(id).await?.state != "ready" {
+            bail!("Start the phone first: Mobilerun changes a phone's network only while it runs.");
+        }
+        client.set_proxy(id, &network).await
     }
 
     pub async fn phone_stream_token(&self, id: &str) -> Result<String> {
@@ -626,7 +664,11 @@ mod tests {
                 (StatusCode::OK, Json(json!({ "model": { "brand": "samsung", "model": "SM-S918B", "aospVersion": "14" }, "display": { "width": 1080, "height": 2340, "densityDpi": 480 },
                              "carrier": { "GsmSimOperatorAlpha": "T-Mobile", "GsmSimOperatorIsoCountry": "US" }, "identifiers": {} })))
             }))
-            .route("/v1/devices/{id}/proxy", get(|| async { Json(json!({ "connected": true, "protocol": "socks5", "name": "gate.example.net:1080" })) }))
+            .route("/v1/devices/{id}/proxy", get(|| async { Json(json!({ "connected": true, "protocol": "socks5", "name": "gate.example.net:1080" })) })
+                .post(|State(seen): State<Seen>, Path(id): Path<String>, Json(body): Json<Value>| async move {
+                    seen.lock().unwrap().push((format!("POST /devices/{id}/proxy"), None, body));
+                    StatusCode::NO_CONTENT
+                }))
             .route("/v1/connect/countries", get(|Query(q): Query<HashMap<String, String>>| async move {
                 let items = if q.get("page").map(String::as_str) == Some("2") {
                     json!([{ "code": "de", "name": "Germany", "proxyTypes": ["residential"] }])
@@ -640,6 +682,22 @@ mod tests {
         let base = format!("http://{}/v1", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (base, seen)
+    }
+
+    #[tokio::test]
+    async fn a_running_phone_is_put_on_a_proxy_with_its_settings_following_the_new_ip() {
+        let (base, seen) = fake().await;
+        let http = reqwest::Client::new();
+        let client = Client { http: &http, base: &base, key: KEY };
+        let country = network_of("in", None).unwrap();
+        client.set_proxy("a1", &country).await.unwrap();
+        let pool = network_of("", Some((socks5_of("socks5://u:p@gate.example.net:1080").unwrap(), "gate.example.net:1080".into()))).unwrap();
+        client.set_proxy("a1", &pool).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0], ("POST /devices/a1/proxy".into(), None, json!({ "connect": { "country": "in" }, "smartIp": true })));
+        assert_eq!(seen[1].2, json!({ "socks5": { "host": "gate.example.net", "port": 1080, "user": "u", "password": "p" }, "name": "gate.example.net:1080", "smartIp": true }));
+        assert_eq!(network_of("", None), None, "neither: nothing to put it on");
+        assert!(client.set_proxy("../x", &country).await.is_err(), "an id can't reach another path");
     }
 
     #[tokio::test]

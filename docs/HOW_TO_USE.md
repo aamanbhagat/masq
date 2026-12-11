@@ -19,11 +19,14 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 | Build robust, reusable, scheduled automations | Parts 8 and 9, Lessons 5 to 8 (Level 3) |
 | See almost every action working together in one complex automation | Lesson 9 (Level 4) |
 | Look up one action and every setting it has | Part 10, the action reference |
+| Use cloud phones, cloud browsers or AI agent runs | 2.7 and Part 14 |
+| Use your own Android phone as a mobile proxy (ADB) | [ANDROID_ADB.md](ANDROID_ADB.md) |
+| Keep Gmail accounts healthy | [GMAIL_ACCOUNTS.md](GMAIL_ACCOUNTS.md) |
 
 ## Contents
 
 - [Part 1. Getting started (Level 0)](#part-1-getting-started-level-0)
-- [Part 2. Profiles](#part-2-profiles)
+- [Part 2. Profiles](#part-2-profiles) (2.4.1 [Proxies from Mobilerun](#241-proxies-from-your-mobilerun-account), 2.7.1 [A profile on a phone's IP](#271-a-browser-profile-on-a-phones-ip), 2.7.2 [Gmail warm-up on a phone](#272-gmail-warm-up-on-a-phone))
 - [Part 3. Profile settings, tab by tab](#part-3-profile-settings-tab-by-tab)
 - [Part 4. Warm-up](#part-4-warm-up)
 - [Part 5. Synchronizer (mirror one browser into others)](#part-5-synchronizer)
@@ -31,10 +34,13 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 7. Flows: automations without code](#part-7-flows-automations-without-code)
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, from beginner to advanced](#part-9-lessons-from-beginner-to-advanced)
-- [Part 10. Action reference: all 99 actions and every setting](#part-10-action-reference)
+- [Part 10. Action reference: all 100 actions and every setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions and built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
+- [Part 14. Cloud Browsers: hosted browsers, take control, agent runs](#part-14-cloud-browsers)
+
+**Other guides:** [Gmail accounts: keep them healthy](GMAIL_ACCOUNTS.md) · [Android and ADB, A to Z (your own phone as a mobile proxy)](ANDROID_ADB.md)
 
 ---
 
@@ -88,7 +94,8 @@ SHA-256, and keeps the previous build.
 11. **Settings.** Licenses, browsers and the automation API (Part 6).
 12. **Appearance.** Click to switch between light, dark, and following your system.
 
-Below **Network** (Proxies) the sidebar has **Mobile → Phones**: Android cloud phones (2.7).
+Below **Network** (Proxies) the sidebar has **Cloud**: **Cloud Browsers** (hosted browsers, Part 14) and
+**Phones** (Android cloud phones, 2.7).
 
 Click a column title (**Name**, **Last launched**, **Last run**) to sort by it; click again to reverse.
 **Last run** is when a flow or a warm-up last started in the profile, with its name underneath. Sort by it, or by
@@ -100,6 +107,12 @@ Masq is on: **Grid**, **Side by Side** or **Cascade**. During a sync the main wi
 bigger than the screen its profile claims to have. Windows Masq leaves where they are: AliasMode Firefox (it can't be
 moved from outside), and a profile busy with a flow, a recording or a warm-up (moving it would shift what it is about
 to click). On Linux with Wayland the system may not let any app place windows.
+
+**Menus and lists by keyboard.** In any open menu or drop-down list (a country, a time zone, a group), type the first
+letters of a name to jump to it. A space counts as part of the name while you are typing it. Stop for a moment and
+the next letter starts a new search; type the same letter again to go to the next name that starts with it. Flags
+and symbols in front of a name are skipped. **Return** or **Space** chooses, the arrow keys move, **Home** and **End**
+go to the first and last item, and **Esc** closes the menu.
 
 ---
 
@@ -118,14 +131,22 @@ you are looking at, and opens its settings. Change what you need and press **Sav
 2. **Create Several…**: many at once (below).
 3. **New Group…**: a folder with a name and a colour.
 
+The same menu has **Back Up Everything…** and **Restore from Backup…** (2.6, 6.4).
+
 ![Create several profiles](images/06-create-several.png)
 
 1. **Name.** The start of each name: *Profile* gives *Profile 1*, *Profile 2* and so on.
 2. **How many.** The number of profiles to make.
 3. **Group.** Where they go.
-4. **Proxies (optional).** One proxy per line. Paste a list and **How many** follows the number of lines: the
-   first profile gets the first proxy, the second the second, and so on.
-5. **Create N Profiles.** Each new profile gets its own random fingerprint seed, so no two look alike.
+4. **Proxies (optional).** Choose **One per profile** and paste one proxy per line: **How many** follows the number
+   of lines, the first profile gets the first proxy, the second the second, and so on. Or choose **Same for all**
+   and type one **Proxy for every profile** (every profile uses this one proxy).
+5. **Browser.** One engine for all (**Every profile runs on this browser**), or **Mix of browsers**: set how many
+   profiles each browser gets; the counts add up to **How many**, and profiles are numbered in that order (for
+   example *Profile 1–6 on CloakBrowser, 7–10 on Clearcote*).
+   With one profile open or ticked, **Copy settings from "…"** gives the new ones its hardware, behavior,
+   compatibility, extensions and start pages (seeds are always new).
+6. **Create N Profiles.** Each new profile gets its own random fingerprint seed, so no two look alike.
 
 ### 2.2 One profile's menu
 
@@ -199,6 +220,46 @@ Keep your proxies in one place instead of pasting them profile by profile: **Pro
 Before every launch Masq makes sure the profile's proxy answers. If it doesn't, the browser isn't opened, so a
 profile never browses from your own IP by accident.
 
+### 2.4.1 Proxies from your Mobilerun account
+
+If you have a [Mobilerun](https://cloud.mobilerun.ai) key in **Settings → Licenses** (6.1), its residential proxies
+work for profiles too, not only for phones. Masq adds them to the pool as SOCKS5 proxies with their login.
+
+**Add the ones you have**
+
+1. On the **Proxies** page, press **Add from Mobilerun**. The sheet lists the proxies on your Mobilerun account: the
+   country, the kind (**Residential**, **Dedicated home IP** or **Mobile**), the login and address, and the status
+   (**Active**, **Ends soon**, **Being set up**, **Waiting for payment**, **Ended**, **Failed**, or **In the pool**).
+2. The usable ones that aren't in the pool yet are ticked. Click a row to tick or untick it.
+3. Press **Add Proxy** (or **Add 3 Proxies**, and so on). Each one goes into the pool and is checked at once. In the
+   pool its row shows *Mobilerun* and the name Mobilerun gave it.
+
+**Make a new one**
+
+1. In the same sheet, press **New Proxy…**.
+2. Choose the **Country** and the **Kind**:
+   - **Residential**: a home IP, billed by traffic from your Mobilerun plan (the sheet shows the price). Press
+     **Make Proxy**. Mobilerun sets it up in a minute or two, and Masq adds it to the pool.
+   - **Dedicated home IP**: one fixed home IP only you use, paid for every 4 weeks. Press **Buy Proxy**: Mobilerun's
+     payment page opens in your web browser. Finish paying there. The button reads **Waiting for Payment…**, and Masq
+     adds the proxy as soon as Mobilerun has it ready.
+3. You can close the sheet while it waits. The proxy still goes into the pool when it is ready (for a dedicated one,
+   when it is paid within 30 minutes). Paid later than that? Use **Add from Mobilerun**.
+4. If Mobilerun isn't done in time, the sheet says so and the button becomes **Add It Now**. Press it to try again:
+   it takes the same proxy, it doesn't make (or charge for) another.
+
+**Make one for a single profile.** On a profile's **Network** tab, press **New Mobilerun Proxy…** under the proxy
+address. It is the same sheet. The new proxy goes into the pool and also into this profile's **Proxy address**. Press
+**Save Changes** to keep it. (If you close the sheet before the proxy is ready, it goes into the pool only, and the
+profile is left as it was.)
+
+Good to know:
+
+- Mobilerun proxies answer only as SOCKS5. Don't change the address to `http://`.
+- Taking a proxy out of the pool (**Remove from Pool**) doesn't cancel it at Mobilerun. Cancel it at
+  cloud.mobilerun.ai, under **Proxies**.
+- *"Mobilerun has no free proxies of that kind in that country right now"*: try another country, or again later.
+
 ### 2.5 Check a profile
 
 **Check Profile…** in a profile's menu, or on its Network tab (save first), opens a hidden, throwaway copy of the
@@ -240,6 +301,22 @@ Without a proxy, the check says so and judges the rest against your own connecti
 4. After a restore Masq tells you what didn't come along: extensions that aren't on this computer (add them again
    on the Extensions tab), and a warm-up that was running (it is paused: resume it once the proxy works there).
 
+**Move all of Masq to a new computer**
+
+1. Close every profile.
+2. Choose **Back Up Everything…** (in the arrow beside **New Profile**, or **Settings → Backup**).
+3. Choose a password, type it twice, then **Choose Where to Save…**. Downloaded browsers aren't in the file (Masq
+   downloads them again on the new computer). Unpacked extensions from your own folders aren't in it either.
+4. On the new computer, install Masq and choose **Restore from Backup…** *before* you make anything there. A backup
+   of everything can only go into a Masq with no profiles, groups, flows, schedules or proxies yet.
+5. Everything comes back as it was. Keys you have already typed on the new computer stay, and the backup's keys are
+   added to them.
+6. Schedules come back turned off and warm-ups paused, so the same accounts aren't driven from two computers at
+   once. Turn them on again once the proxies work there and the old computer no longer runs them.
+
+Each profile's browser downloads the first time it opens on the new computer, and its cookies go back in then. If
+the backup says *Sign-ins of some profiles stay on this computer*, open those profiles once, then back up again.
+
 On macOS and Windows, Chromium-based browsers lock cookies to the computer they were saved on. A backup restored on
 the same computer signs in as before; on another computer, only cookies saved with **Portable cookies** on
 (Compatibility tab) carry the sign-ins. The backup tells you which profiles have it off. Turn it on *before*
@@ -247,7 +324,7 @@ signing in to the sites you want to move.
 
 ### 2.7 Phones: Android cloud phones
 
-**Phones** in the sidebar (under *Mobile*) makes and runs Android phones and iPhones in the cloud, on your own
+**Phones** in the sidebar (under *Cloud*) makes and runs Android phones and iPhones in the cloud, on your own
 [Mobilerun](https://cloud.mobilerun.ai) account. Each phone is a real Android system with its own phone model,
 carrier and SIM country; you see its screen in Masq and use it with the mouse and keyboard as you would a phone in
 your hand. Mobilerun keeps the phones, so they are the same on every computer you use your key on.
@@ -290,8 +367,99 @@ it has one. It turns orange in the last 5 minutes. A phone's page shows its **Au
 left on your Mobilerun plan aren't something Mobilerun shares with apps: **Minutes Left** at the top opens your
 Mobilerun account, where **Usage** shows them.
 
+### 2.7.1 A browser profile on a phone's IP
+
+A phone's page has a **Network** block. Its **Proxy** line says how the phone goes online: the name of its proxy, or
+*Mobilerun's own connection* (a phone made without a country or proxy). From here a browser profile can go online
+through the very same proxy, so sites see the phone's IP on your computer. Why you would want that, for Gmail
+accounts made on a phone, is in [GMAIL_ACCOUNTS.md](GMAIL_ACCOUNTS.md).
+
+**New Profile on This IP**
+
+1. Open the phone's page and **Start** the phone. Mobilerun says which proxy a phone uses only while it runs, so a
+   stopped phone's page says to start it instead of showing the button.
+2. Under **Network**, press **New Profile on This IP**.
+3. Masq puts the phone's proxy into the pool (2.4), then makes a profile called *(phone name) · PC* that uses it, with
+   **Match the exit IP** on, and opens it. Rename it if you like.
+
+If Masq can't tell which of your Mobilerun proxies the phone uses, the button reads **New Profile on This IP…** and
+opens a list of your proxies. Pick the one whose name matches the phone's **Proxy** line. Masq remembers your choice
+for this phone.
+
+The phone and the profile share one IP: if Mobilerun moves the proxy to a new IP, both move together. The profile's
+traffic counts against your Mobilerun proxy data. Stop the phone when you're done, don't delete it: deleting a phone
+can end a proxy Mobilerun made for it.
+
+When there is no button, the block says why:
+
+- *Masq couldn't read which proxy this phone uses*: press **Try Again** (and check the Mobilerun key in Settings if it
+  keeps failing).
+- *Masq couldn't find the Mobilerun proxy this phone uses*: the phone's proxy isn't one of your account's usable
+  proxies.
+- *This phone uses Mobilerun's own data-centre connection*: put it on a proxy first (below).
+
+**Put This Phone on a Proxy**
+
+Only for a phone on Mobilerun's own connection. It gives the phone a home-internet IP that a profile can share.
+
+1. **Start** the phone (Mobilerun changes a phone's network only while it runs).
+2. Under **Network**, press **Put This Phone on a Proxy…**.
+3. Choose one:
+   - **Proxy**: a SOCKS5 proxy with a login from your pool, not used by another phone. This is the better choice: one
+     proxy of its own per phone. **Proxies → Add from Mobilerun** makes one (2.4.1).
+   - **Or a country**: Mobilerun picks a home-internet IP there and bills it by the data the phone uses. It may give
+     phones in the same country the same proxy, so afterwards check that each phone's **Proxy** line shows a
+     different name.
+4. Press **Put on Proxy**. The phone's time zone and language follow the new IP, and **New Profile on This IP**
+   appears.
+
+The accounts on the phone see its IP change. Do it once, in the account's own country, and don't change it again.
+
+### 2.7.2 Gmail warm-up on a phone
+
+Android phones have a **Gmail warm-up** block on their page. Once a day, at a time between 9:00 and 21:30 on the
+phone's own clock, Masq starts the phone, opens the Gmail app, looks down the inbox, reads a mail or two (unread ones
+first), and stops the phone again. It is for the weeks a new account stays on the phone it was made on. What it does
+and why is in [GMAIL_ACCOUNTS.md](GMAIL_ACCOUNTS.md).
+
+**Start it**
+
+1. Sign in to the Gmail app on the phone yourself. Masq never signs in.
+2. On the phone's page, under **Gmail warm-up**, leave **Keep it up every few days after 14 days** ticked if you want
+   it to go on after the 14 days.
+3. Press **Start Gmail Warm-up**. The first session is a few minutes away, or in the phone's next morning.
+
+Masq learns the phone's time zone in its first session; until then it goes by this computer's clock.
+
+**Follow it**
+
+- **Status**: *Day 3 of 14*, *Upkeep*, *Paused*, *In a session now*, or *Held* with the reason.
+- **Next session**, **So far** (sessions and mails read) and **Last session**.
+- **Run Now** runs a session at once. A stopped phone is started and stopped again afterwards; a phone that is
+  already on is left on.
+- **Pause** stops the sessions until you press **Resume**.
+- **…** has **Turn Off Upkeep After 14 Days** (or **Keep It Up After 14 Days**) and **Stop Warm-up**.
+
+After 14 days, with upkeep on, a session comes every 2 to 4 days. With upkeep off the warm-up ends there (*Done: 14
+days*).
+
+**When it waits, holds or pauses**
+
+- **The phone is on** when a session is due: Masq leaves it alone (you may be using it) and asks again 30 minutes
+  later. **Run Now** doesn't wait.
+- **2 phones are already in a session**, or a flow is running on this phone: the session waits 20 minutes.
+- **Held** (*Gmail is signed out*, *Google wants a check*, *the account is disabled*, *no Gmail app*): no more sessions
+  until you act. Do what the phone asks yourself, in its live screen, then press **Try Again**.
+- **A session couldn't run** (no minutes left, Mobilerun busy): it is tried again an hour or two later. After 3 in a
+  row the warm-up pauses, and the block shows the last reason.
+- **Masq was closed** when a session was due: the session is moved to the next good time, not run at night.
+
+Each session uses a few Mobilerun minutes and some proxy data. Masq must be open for sessions to run. Deleting the
+phone deletes its warm-up too. iPhones have no Gmail warm-up: Mobilerun can't stop an iPhone between sessions.
+
 Masq keeps the key on this computer and talks to Mobilerun itself; the phone screen gets only a short-lived pass
-for one connection. Flows can run on phones (Part 7.15); warm-up and sync don't drive them yet.
+for one connection. Flows can run on phones (Part 7.15), and Android
+phones have a Gmail warm-up of their own (2.7.2). Sync doesn't drive them yet.
 
 ---
 
@@ -339,6 +507,9 @@ first. A profile that is open uses saved changes the next time it launches.
 Also on this tab: **Change IP** when the profile's proxy is a pool proxy with a change-IP link (2.4), and the
 **Check** panel with **Check Profile…** (2.5).
 
+**New Mobilerun Proxy…** (under the proxy address) asks your Mobilerun account for a new proxy in a country you
+choose and puts it here (2.4.1). Press **Save Changes** to keep it.
+
 ### 3.3 Hardware
 
 ![Hardware tab](images/09-profile-hardware.png)
@@ -378,10 +549,17 @@ Also on this tab: **Change IP** when the profile's proxy is a pool proxy with a 
 1. **Chrome Web Store.** Paste an extension's address from the store (or its 32-letter ID) and press **Add**.
    Masq downloads it once into its own library and switches it on for this profile.
 2. **Your library.** Every extension added from the store, for every profile. Switch one on to load it in this
-   profile, off to stop. Adding a link that is already in the library downloads nothing. The **⋯** menu beside
-   an extension has **Update** (fetches the store's newest version into the same folder, so every profile keeps
-   it and its settings) and **Remove from Library…** (deletes it and takes it out of every profile). Close the
-   profiles whose browsers use an extension before updating or removing it.
+   profile, off to stop. Adding a link that is already in the library downloads nothing.
+   The **⋯** menu beside an extension has **Update** (fetches the store's newest version into the same folder, so
+   every profile keeps it and its settings) and **Remove from Library…** (deletes it and takes it out of every
+   profile). Close the profiles whose browsers use an extension before updating or removing it.
+
+   **Updates.** Masq looks for newer versions in the store when it starts and every six hours. It only looks: it
+   never updates on its own, because a new version can ask for new permissions. An extension with a newer version
+   shows *1.2.3 available* beside its version, and its **⋯** menu reads **Update to 1.2.3**. Below the list,
+   **Check for Updates** looks again now, and **Update All** (or **Update**, for one) updates every extension that
+   has a newer version, one after another. One that an open browser is using is skipped and named; the others
+   still update.
 3. **Unpacked folders.** Your own unpacked Chrome extension folders, loaded every launch. Type a path and
    **Add Path**, or
 4. **Choose Folder…**.
@@ -450,6 +628,13 @@ profile reads Greek news and hears Greek music; it never draws from another coun
    platform you will use the profile on. Type an address and **Add Site**.
 4. **Start Warm-ups.** Each profile gets its own person and its own schedule.
 
+Between **Upkeep** and **Sites to visit** the sheet also has **Social accounts** (optional): Gmail, Facebook,
+Instagram, X, TikTok, YouTube, LinkedIn, Reddit, Pinterest and Threads. Click an account to turn it on. Turn on only
+accounts you have already signed in to in that profile (4.4). Unlike *Sites to visit*, they are used from the first
+day.
+
+The same options are on a profile's **Warm-up** tab, with **Start Warm-up** to start it for that one profile.
+
 ### 4.1 Who the profile becomes
 
 Masq reads the country of the proxy's exit IP and gives the profile a person who lives there. The person is fixed
@@ -487,11 +672,18 @@ and Wikipedia list, in the browser's language.
 - **Looks round a shop:** its front page and a few of its pages. Never the basket.
 - **Reads Wikipedia:** something the country is reading that day.
 - **Visits your sites**, logged out, from day 3.
+- **Uses your social accounts**, if you turned any on (4.4).
 
 A morning is mostly the regular sites; an evening or a day off has more video and more shops.
 
+**Pop-ups.** When a pop-up covers the page (a newsletter sign-up, an offer, a "before you go" box), the warm-up
+closes it as a person does: it looks at it for a moment, then presses its close button, or else presses Escape. It
+tries a few times on a page at most. Cookie banners, bot checks and ads are never touched this way. **Browse like a
+person** and **Warm up a social account** in flows close pop-ups the same way.
+
 **What it never does:** solve CAPTCHAs or bot checks (it leaves the site), click ads or sponsored results, log in,
-sign up, fill in forms, buy, post or download, or open adult or gambling pages.
+sign up, fill in forms, buy, post or download, or open adult or gambling pages. Social accounts you turn on are used
+only as you left them signed in, and only to look (4.4).
 
 ### 4.3 Follow it
 
@@ -524,8 +716,16 @@ On the profile's Warm-up tab:
 8. **Schedule.** The last few sessions and the next ones: day, time in the profile's zone, length, and whether it
    is Done, Planned or Skipped (with why). **Show all** lists every session.
 
+Two more rows on this tab:
+
+- **Keeps going on a new IP** (or **Pauses on a new IP**), under **Upkeep**, with **Turn Off** / **Turn On**.
+  What it does is in 4.5.
+- **Social accounts**, under *What it has built*: how each account the warm-up uses is doing (4.4).
+
 Below the schedule, **Activity** lists what it did, most recent first: searches, visits, links followed, videos,
-and every bot check it walked away from.
+pop-ups closed, social accounts used, IP changes, and every bot check it walked away from. Each day starts with its
+date as a heading; the rows show only the time (hover a time to see the day too). Problems show in orange: *Refused
+by site*, *Skipped a bot check*, *IP changed*, *Signed out*, *Identity check*, *Account disabled*, *Problem*.
 
 Good to know:
 
@@ -534,12 +734,83 @@ Good to know:
 - **If the IP is the problem, Masq says so.** When sites keep refusing the proxy's IP or putting bot checks in
   front of it, or no search engine accepts it, a warning appears in *What it has built*. Warm-up cannot mend a
   bad IP: try another proxy.
-- If the proxy's exit IP changes, the warm-up pauses and tells you. Three sessions in a row that cannot run (an
-  expired proxy, for example) pause it too, with the reason.
+- If the proxy's exit IP changes to another IP in the same country, the warm-up carries on with it (rotating and
+  mobile proxies do this). A move to another country, or to an IP whose country can't be told, pauses it and says
+  why (4.5). A profile that warms up a Gmail account pauses on any new IP. Three sessions in a row that cannot run
+  (an expired proxy, for example) pause it too, with the reason.
 - A build that ends before the profile is warmed says what is short. Turn on **Upkeep** to carry on from there.
 - SOCKS4 proxies are not supported by warm-up; use SOCKS5 or HTTP.
 
 The sidebar's **Warming up** list shows every profile with a plan.
+
+### 4.4 Social accounts and Gmail
+
+A warm-up can also use the profile's own social accounts, so a new account is used a little every day, as a new
+member uses it. It only looks. It never signs in for you.
+
+**Set it up**
+
+1. Launch the profile and sign in to each account yourself. Close the profile.
+2. Start the warm-up with those accounts turned on under **Social accounts**.
+
+   Already warming up? On the profile's **Warm-up** tab, under **Social accounts**, press **Add Social Accounts**
+   (or **Change**), click the accounts on or off, and press **Save**. The change counts from the next session.
+
+**What a visit does:** each session spends a few minutes on one to three of the accounts, more as the days go on.
+It opens the site's home feed, scrolls it and reads, watches the videos it plays, opens a post now and then and
+comes back, and sometimes searches with the site's own search.
+
+**What a visit never does:** like, react, follow, subscribe, join, comment, reply, share, repost, save, vote, post,
+or send a message or a friend or connection request. It never opens messages, settings, stories or ads, and never
+types. A sign-in page or an identity check ("confirm it's you") ends the visit, and the tab says so. A bot check is
+left alone, as everywhere in warm-up.
+
+**Gmail.** A visit opens the inbox, looks down it, opens a mail or two (unread ones first), reads it and goes back to
+the inbox. It never sends, replies, forwards, deletes, archives, stars or labels a mail, and never opens a link, an
+attachment or a picture in one. Gmail has stricter rules than the other accounts:
+
+- **Any new IP pauses the warm-up**, even one in the same country (switching Wi-Fi does this). The row reads
+  **Pauses on a new IP** and can't be turned off. The IP is also checked just before Gmail opens: if it changed
+  during the session, Gmail isn't opened and the session ends.
+- **At most 2 at once.** No more than 2 profiles warming up Gmail are in a session at the same time. The others are
+  postponed (the schedule says why) and tried again a little later.
+- **Held after a check.** When Google wants you to confirm the account, or shows it disabled, Masq stops opening
+  Gmail in that profile. The rest of the warm-up goes on.
+
+Day-by-day amounts and advice for new Gmail accounts are in [GMAIL_ACCOUNTS.md](GMAIL_ACCOUNTS.md).
+
+**Follow it:** the **Social accounts** panel on the Warm-up tab shows each account:
+
+| It says | What to do |
+|---|---|
+| *Not visited yet* | Nothing. |
+| *3 visits, 12 min* (for example) | Nothing: all is well. |
+| *Signed out: sign in to it in this profile* | Launch the profile and sign in. The next session tries again. |
+| *Wants you to confirm the account* | Launch the profile and confirm it yourself. The next session tries again. |
+| *Google wants you to confirm it. Do that in this profile, then Try Again* | Gmail is held. Launch the profile, do what Google asks, close the profile, then press **Try Again**. |
+| *Google shows it disabled. Appeal from this profile only, then Try Again* | Gmail is held. Appeal from this profile only. Press **Try Again** after Google gives the account back. |
+| *Trying again at the next session* | You pressed **Try Again**: Gmail is opened again from the next session. |
+
+### 4.5 When the exit IP changes
+
+Rotating and mobile proxies hand out a new IP every so often. The row **Keeps going on a new IP** on the Warm-up
+tab decides what happens. It is on for every new warm-up.
+
+- **On** (**Keeps going on a new IP**): a new IP in the profile's own country is taken on, and the session runs.
+  Activity shows *New IP*.
+- **Off** (**Pauses on a new IP**): any new IP pauses the warm-up.
+- **Gmail:** with Gmail turned on, any new IP pauses it, whatever the setting (4.4).
+
+Whatever the setting, the warm-up pauses when the new IP is in another country, or in a country that can't be told.
+The profile's sites, language and clock belong to its own country. Activity shows *IP changed*, and the tab says
+what happened and what to do:
+
+- **Same country, or a country that can't be told:** press **Resume** to carry on with the new IP. If the IP
+  shouldn't have changed, fix the proxy first.
+- **Another country:** give the profile a proxy in its own country, then press **Resume**. Or **Stop** the warm-up
+  and start a new one with **New Warm-up**: the profile then becomes a resident of the new country.
+- **Gmail:** if the new network is now the profile's usual one, press **Resume**. If not, go back to the usual
+  network first.
 
 ---
 
@@ -580,11 +851,12 @@ Settings is a page in the main window (sidebar, bottom). Like everything else it
 
 ![Settings, Licenses](images/20-settings-licenses.png)
 
-1. **Tabs:** Licenses, Browsers, Automation API.
+1. **Tabs:** Licenses, Browsers, Automation API, Backup.
 2. **A CloakBrowser key.** Each open CloakBrowser profile uses one key, so 3 keys = up to 3 at once.
 3. **Its plan**, or *Invalid* when the server refuses it (that key is then skipped).
 4. **What it is doing**: *In use by Shop A*, *Available* or *Skipped*. The **⊖** removes the key.
-5. **Paste another key** here (the eye shows or hides what you type) and press
+5. **Paste another key** here, or several at once (one per line, or separated by spaces or commas). The eye shows or
+   hides what you type. Then press
 6. **Add**.
 7. **Clearcote keys.** One seat per free key, the plan's number on Pro. When a key is busy on another computer,
    the next one is used.
@@ -594,6 +866,10 @@ AliasMode profiles need no key at all.
 
 **Mobilerun key** (below the browser keys) is for Phones (2.7): one key from cloud.mobilerun.ai, hidden unless you
 press **Show**. The **⊖** removes it.
+
+**Clearcote API key** (below the Mobilerun key) is for Cloud Browsers: one key from clearcotelabs.com under
+**Dashboard → API keys**. It starts with `cc_live_`. It is not one of the Clearcote license keys above (those start
+with `cc_lic_`). Hidden unless you press **Show**; the **⊖** removes it.
 
 ### 6.2 Browsers
 
@@ -649,6 +925,15 @@ with sync_playwright() as p:
     page = browser.contexts[0].pages[0]
     page.goto("https://example.com")
 ```
+
+### 6.4 Backup
+
+The **Backup** tab is for moving the whole of Masq to another computer.
+
+- **Back Up Everything…** writes one password-locked file with everything in this Masq: the profiles with their
+  cookies, sign-ins and history, groups, flows and schedules, run history, proxies, warm-ups, saved logins,
+  extensions and settings. It is also in the arrow beside **New Profile**.
+- **Restore from Backup…** restores a backup of some profiles (2.6) or of everything.
 
 ---
 
@@ -804,8 +1089,21 @@ deleting it.
 4. **Start Recording**. Do the task once in the browser; each thing you do becomes a step, added after the
    selected step.
 
-Passwords you type become **secret variables**, never shown in the steps. Scrolling isn't recorded (a run scrolls
-to each element by itself), and neither is hovering to open a menu: add a Hover step where a menu needs one.
+Choose **Adaptive** for flows you will run many times or in many profiles. Choose **Standard** when you need every
+page address exactly as the browser saw it. Masq remembers your choice for the next recording.
+
+Passwords you type become **secret variables**, never shown in the steps. Both recorders also record:
+
+- **Scrolling.** Scrolling with the wheel or trackpad, or dragging a scroll bar, becomes a **Scroll** step. All the
+  scrolling you do in one place is one step, for the whole distance. If you scrolled right to the bottom or the top,
+  the step is *To the bottom* or *To the top*, so it still gets there on a page that is longer or shorter next time.
+  Scrolling inside a panel that has its own scroll bar records that panel in the step's **Over** field. Scrolling
+  down and back to where you were is no step. Keys that scroll (Page Down, Space, the arrows) are recorded as key
+  presses. Scrolling the page does by itself (a link to another part of the page, a field getting the cursor) is
+  not recorded.
+- **Hovering to open a menu.** When you point at something, a menu opens, and you then click something in that menu,
+  the recorder adds a **Hover** step before the click. A menu inside a menu gives a Hover step for each. Other
+  pointing around isn't recorded.
 
 ![Recording](images/31-recording.png)
 
@@ -1515,7 +1813,7 @@ and Lesson 8. The 12 phone actions are in Part 7.15.
 
 ## Part 10. Action reference
 
-All 99 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
+All 100 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
 only after another setting has that value. Settings marked *Seconds or a range* take `2` or `2-5` (a random time
 in the range). Every text setting can hold `{{ }}` expressions (Part 11). Every step also has **Timing, errors
 and notes** (Part 7.4).
@@ -1749,8 +2047,9 @@ Scrolls with the mouse wheel the way a person does. Modes: until an element is i
 | Pixels (negative scrolls up) | Number | yes |  | Scroll is By a distance |  |
 | Scroll for | Seconds or a range (2-5) | yes | e.g. `10 or 8-15` | Scroll is For a set time | Seconds. Stops sooner if the page ends first. |
 | Stop after | Seconds or a range (2-5) |  | e.g. `60` | Scroll is To the bottom, and on while more loads | Seconds. A feed may never end, so scrolling stops after this long even if more keeps loading. |
+| Over | Element |  |  | Scroll is By a distance / To the bottom / To the bottom, and on while more loads / For a set time / To the top | Leave empty to scroll the page. To scroll a panel that has its own scroll bar, choose the panel: the mouse goes over it first. |
 
-### Like a person (3)
+### Like a person (4)
 
 #### Browse like a person
 
@@ -1789,6 +2088,25 @@ The step's time limit does not apply (it runs as long as it needs).
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
 | Wait for it up to | Seconds or a range (2-5) |  | e.g. `3` |  | Seconds. A banner often shows a moment after the page does. |
+
+#### Warm up a social account
+
+Opens the site's home feed and uses it as a new member does: scrolls and reads, watches videos, opens a post now and
+then and comes back. Sign in to the account in the profile once yourself first: Masq never signs in. Fixed rules, not
+options: it never likes, follows, comments, shares, saves, posts or sends a message. If no one is signed in, the step
+fails. At an identity check the run pauses so you can confirm the account in the browser, then resume. Gmail reads
+the inbox (4.4).
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Warm up a social account; Site: Reddit; For: `180-300`; Only do: Scroll the feed, Open posts
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Site | One choice |  | Facebook, **Instagram**, X (Twitter), TikTok, YouTube, LinkedIn, Reddit, Pinterest, Threads, Gmail (reads the inbox) |  | Sign in to the account in this profile once yourself first. Masq never signs in. |
+| For | Seconds or a range (2-5) |  | e.g. `180-300` |  | Seconds, or a range such as 180-300. |
+| Only do | Several choices |  | Scroll the feed, Watch videos, Open posts, Hover, Move the mouse, Search |  | Leave all off to do what suits the site. Whatever is chosen, it never likes, follows, comments, shares, saves, posts or sends a message. |
+| Search for | Text |  | e.g. `running shoes, or {{ topic }}` |  | Optional. Looked up with the site's own search, part way through. |
 
 ### Keyboard (6)
 
@@ -2832,8 +3150,296 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | Sync leaves a profile out | AliasMode Firefox can't be mirrored. |
 | A warm-up's build ended but the profile has no *Warmed* tag | The tag is earned, not timed: the Warm-up tab's *What it has built* shows what is short (Part 4.3). Turn on **Upkeep** to carry on. |
 | Warm-up warns that the proxy's IP is the problem | Sites keep refusing that IP or showing it bot checks. Warm-up can't mend an IP's reputation: change the proxy and start a new warm-up. |
+| Warm-up paused on a new IP | Same country: **Resume**. Another country: give the profile a proxy in its own country, then **Resume** (4.5). |
+| Gmail is *Held* | Do what Google asks in that profile (or on that phone), then **Try Again** (4.4, 2.7.2). |
+| No **New Profile on This IP** button | Start the phone; press **Try Again** if Masq couldn't read its proxy; a phone on Mobilerun's own connection needs **Put This Phone on a Proxy…** first (2.7.1). |
+| A cloud browser won't start | It needs €0.50 on your Clearcote balance; a time zone that doesn't fit the IP is refused at no charge (Part 14). |
+| A cloud browser ended when Masq closed | Start it with **Keep running when Masq closes** (14.10). |
+| Your own Android phone isn't seen, or adb says `unauthorized` | See [ANDROID_ADB.md](ANDROID_ADB.md), Part 11. |
 | macOS says the app can't be opened | System Settings → Privacy & Security → **Open Anyway** (see [INSTALL.md](../INSTALL.md)). |
 | Where is my data? | macOS `~/Library/Application Support/Masq`, Windows `%APPDATA%\Masq`, Linux `~/.local/share/Masq`. Each profile's folder is on its Data tab. |
 
 **What Masq never does**, by design: solve CAPTCHAs or bot checks, click ads, and (in warm-up and Browse like a
 person) sign in, fill in forms, buy, post or download. Automate only accounts and sites you are allowed to.
+
+---
+
+## Part 14. Cloud Browsers
+
+### 14.1 What a cloud browser is
+
+A cloud browser is a Chrome browser that runs on Clearcote's servers, not on your computer. It gets its own
+home-internet (residential) IP in the country you choose, and its own device. You watch it in Masq, or take control
+and use it with your mouse and keyboard as you would a browser on this computer. Flows can run on it too.
+
+It is not the same as a **Clearcote profile** (Part 3). A Clearcote profile runs on your computer and needs a
+`cc_lic_` license key. A cloud browser runs at Clearcote and is billed to your own Clearcote account.
+
+| | Clearcote profile | Cloud browser |
+|---|---|---|
+| Runs on | This computer | Clearcote's servers (a Windows computer) |
+| Key | Clearcote license key, `cc_lic_…` | Clearcote API key, `cc_live_…` |
+| Paid by | Your Clearcote plan | Your Clearcote balance: €1 per GB of data, time is free |
+| Kept | Until you delete the profile | Until it ends; it can't be started again (sign-ins can be kept in a cloud login, 14.7) |
+
+Find it in the sidebar under **Cloud → Cloud Browsers**. The page has three tabs: **Browsers**, **Agent Runs**
+(an AI agent does a task for you, 14.8) and **Cloud Logins** (saved sign-ins, 14.7).
+
+### 14.2 Your Clearcote API key
+
+1. Make a key at clearcotelabs.com under **Dashboard → API keys**. It starts with `cc_live_`. (Without a key, the
+   Cloud Browsers page shows **Make a Key**, which opens that page, and **Open Settings**.)
+2. In Masq open **Settings → Licenses**. Paste the key in the **Clearcote API key** panel (the field says *Paste a
+   cc_live_ key*). It is not one of the keys in the **Clearcote keys** panel above it.
+3. Press **Save Changes**.
+
+**Show** / **Hide** reveal the key; the minus button removes it. Masq keeps the key on this computer and only its
+core talks to Clearcote: the screen you see is passed on by Masq, so the key never reaches the page.
+
+If you paste a `cc_lic_` license key here, Save refuses it: *That's a Clearcote license key. Cloud browsers need an
+API key…*. A key with spaces in it is refused too. If Clearcote turns the key down later, the page says *Clearcote
+didn't accept the API key. Check it in Settings → Licenses*.
+
+Changing the key to another one lets go of the browsers Masq started with the old key, as quitting does (14.10):
+the other key may be another account.
+
+### 14.3 The Browsers tab
+
+At the top: **€… left** is your Clearcote balance (it turns a warning colour under €0.50, the least a browser needs
+to start). **Add Funds** opens Clearcote's site: money goes in there, Masq can't take payments. The main button
+changes with the tab: **New Cloud Browser**, **New Agent Run** or **New Cloud Login**.
+
+The list shows every cloud browser on your account, also ones started outside Masq. Tick **Only running** to hide
+the ended ones.
+
+| Column | What it shows |
+|---|---|
+| **Name** | The name you gave it, or *Cloud browser* and the end of its id. Underneath: where its IP is (flag, city, region, country), or *Clearcote IP*, and *Held by Masq* when Masq is connected to it. |
+| **Status** | *Starting*, *Running*, *Needs you* (an agent is waiting for you), *Ended* or *Failed*. |
+| **Data** | How much it has sent and received. This is what Clearcote bills. |
+| **Cost** | What it has cost so far. |
+| **Started** | How long ago it started. |
+
+Each running row has **Stop**; the **…** menu has **Open** and **Stop…**. Click a row to open the browser's page.
+Tick rows (the box at the top ticks them all, Shift-click a box ticks a run, ⌘-click / Ctrl-click a row ticks it):
+a bar appears with **Stop**, which stops the running ones after asking once.
+
+**Stop** asks first: *It ends for good: its tabs close and its IP is let go.* **Stop Browser** ends it,
+**Keep Running** leaves it. A cloud browser can't be started again: start a new one.
+
+### 14.4 Start a cloud browser
+
+Click **New Cloud Browser**. Every field is optional: **Start Browser** with nothing filled in gives one Chrome in
+any country. The sheet's footer reminds you of the price: *€1 per GB used · needs €0.50 to start*.
+
+**Browser**
+
+- **Name**: what the list calls it. With several, Masq adds a number to each (*Shop A 1*, *Shop A 2*).
+- **Opens**: the first page, for example `https://example.com`. A bare `example.com` gets `https://` added.
+- **How many**: 1 to 20 at once, each with its own IP and device. The button becomes **Start 3 Browsers**.
+
+**Where it is.** Choose one of the two:
+
+- **Clearcote home IP**: a home-internet IP from Clearcote.
+  - **Country**: *Any country*, or one from the list.
+  - **State, city**: narrow it further. A state needs a country first, and a city needs a state: Clearcote finds a
+    city within one. The narrower the place, the fewer IPs there are.
+  - **Same IP**: a label such as `shop-a`. Start a browser with the same label later and you get the same IP again,
+    for 24 hours, while that home is online. With several browsers each gets its own label (`shop-a-1`, `shop-a-2`).
+- **My proxy**: a proxy from Masq's proxy pool (2.4), chosen under **Proxy**. Only HTTP and SOCKS5 proxies are
+  listed. The proxy must be reachable from the internet (Clearcote's servers connect to it, not your computer). The
+  browser's time zone and language follow the proxy's IP. Clearcote still bills the data.
+
+**Device**
+
+- **Device name**: the same name gives the same device every time (*Same name, same device*). Empty: a new one.
+- **Browser**: *Chrome (Clearcote's choice)*, **Chrome**, **Edge**, **Opera** or **Vivaldi**.
+- **Time zone, language**: empty means *From the IP*. Set them as `Europe/Berlin` and `de-DE`. A time zone that
+  doesn't fit the IP stops the browser from starting, at no charge.
+
+The device is always a Windows computer.
+
+**Sign-ins**
+
+- **Cloud login**: *None: a fresh browser*, one of your cloud logins (it starts signed in, 14.7), or **A new cloud
+  login…**, which asks for **Its name**.
+- **Save the sign-ins when it ends**: its cookies and site storage go back into the cloud login, for the next
+  browser. Only one browser at a time can save to a login, so this can't be on with **How many** above 1.
+
+**While it runs**
+
+| Switch | Default | What it does |
+|---|---|---|
+| **Solve are-you-human checks** | On | Clearcote solves sliders, tick boxes and press-and-hold checks, free. |
+| **Block ads** | Off | Less data, so it costs less. |
+| **Record a video** | Off | A video of the session, kept 14 days; save or share it from the browser's page (14.6). |
+| **Keep running when Masq closes** | Off | Otherwise it ends when Masq closes (14.10). |
+
+**Limits**
+
+| Field | Range | What happens |
+|---|---|---|
+| **Ends after** | 1 to 240 minutes | It ends when the time is up. |
+| **Ends unused** | 1 to 30 minutes | It ends after this long with nothing done in it. |
+| **Data limit** | 0.001 to 1000 GB | It stops at this much data. At €1 per GB, that is also the most it costs, in euros. |
+
+Empty fields leave Clearcote's own setting. Press **Start Browser**. With one browser its page opens at once; it is
+ready in a few seconds. If one of several can't start, Masq says *Started 2 of 5: …* and the others run.
+
+Sometimes Clearcote's own launch of a browser fails. Masq then starts the same browser again by itself (up to two
+more times) and says *Clearcote couldn't launch "…", so Masq started it again*. The page moves to the new one.
+
+### 14.5 A browser's page: watch it or take control
+
+The page shows the browser's live screen, with control on when Clearcote allows it.
+
+- **Take Control**: your mouse, wheel and keyboard go to the browser. Click into the screen to type.
+  ⌘V / Ctrl+V pastes from this computer's clipboard (up to 5,000 characters at a time). The browser runs on
+  Windows, so on a Mac your ⌘ shortcuts are sent as Ctrl (⌘C is Ctrl+C there). ⌘R / Ctrl+R reloads the cloud page,
+  not Masq.
+- **Just Watch**: only watch; your mouse and keys stop going to the browser.
+- **Back**, **Forward**, **Reload** and the address field work with control. Type an address and press Enter.
+- **Tabs**: when Masq holds the browser, a strip above the screen shows its tabs. Click a tab to bring it to the
+  front, **×** closes it, **+** opens a new tab.
+- **Hide Details** / **Show Details** hides the side panel for a bigger screen. Each cloud browser has its own
+  screen size, so pages can look small.
+
+If the screen closes, it says why and offers **Show It Again**. If Clearcote allows only watching, Masq says
+*Clearcote let Masq watch this browser, but not drive it*.
+
+**The side panel**
+
+- **Browser**: **Status**, **Location**, **Data used**, **Cost**, **Started**, **When Masq closes** (*Keeps running*
+  or *Ends*), **Masq** (*Holds it (keeps it awake)*, *Connecting* or *Not connected*) and the **Clearcote id**
+  with a copy button. An ended browser shows **Ended** and **Why**.
+- **Data by site**: the sites it used most data on. Use it to see what costs money.
+- **Video**: when it records: *Recording*, *Being made* or *Ready*, its length, and **Save…** / **Share…**.
+- **Activity**: what Clearcote logged, newest first: pages opened, puzzles solved, limits reached, agent steps.
+  The arrow reads it again.
+
+**Why a browser ended** (shown on its page)
+
+| Why | Meaning |
+|---|---|
+| *Its time ran out* | It reached **Ends after**. |
+| *It sat unused* | It reached **Ends unused**. |
+| *It reached its data limit* | It reached **Data limit**. |
+| *The balance ran out* | Your Clearcote balance reached €0. |
+| *Its files passed 1 GB* | Clearcote's limit on its files. |
+| *Its connection closed* | The program driving it let go (for example Masq closed). |
+| *Stopped* | You, or a flow, stopped it. |
+
+### 14.6 The … menu on a browser's page
+
+- **Rename…**: the name Clearcote keeps with the browser.
+- **Share a Link…**: a link anyone can open, with no account, to watch the browser live. **Let them use it** lets
+  them click and type in it too. **Works for**: 15 minutes to 4 hours. **Make Link** shows the link with a copy
+  button and **Open**. Only for a running browser.
+- **Copy Cookies to a Profile…**: choose a Masq **Profile** and press **Copy Cookies**. The cloud browser's cookies
+  are added beside the ones the profile has, so its sign-ins carry over to this computer. Only for a browser Masq
+  holds.
+- **Save the Video…**: saves the video as an `.mp4` on this computer. **Share the Video…**: a link to watch it
+  (15 minutes to 4 hours). Both once the video is *Ready*.
+- **Connect Again**: for a browser started with **Keep running** that Masq isn't connected to. Opening its page
+  does this by itself once; use this if that failed.
+- **Stop…**: ends it for good (14.3).
+
+### 14.7 Cloud logins
+
+A cloud login keeps a browser's cookies and site storage on Clearcote, so the next browser that uses it starts
+signed in. Clearcote keeps them encrypted, up to 5,000 cookies or 3.5 MB per login. Masq can't read them back out.
+
+**Make one** on the **Cloud Logins** tab with **New Cloud Login**:
+
+1. **Name**: up to 64 letters, numbers, dashes, dots or underscores (other characters become dashes).
+2. Copy from **From a Masq profile** (choose the **Profile**) or **From a cookie file** (**Choose File…**: JSON
+   from Playwright or EditThisCookie, or `cookies.txt`).
+3. **Only these sites**: for example `example.com, accounts.example.com`. `example.com` covers its subdomains too.
+   Empty copies every cookie.
+4. Press **Copy Cookies**.
+
+You can also make one while starting a browser: **Cloud login → A new cloud login…** with **Save the sign-ins when
+it ends** on. Sign in by hand on the live screen, then stop the browser: the sign-ins are saved for next time.
+
+The list shows each login's **Name**, **Sites**, **Cookies** and when it was **Saved**. **Start Browser** opens New
+Cloud Browser with that login chosen. The **…** menu has **Copy Cookies In…** (add more cookies; **Replace what it
+has** swaps them instead) and **Delete…** (Clearcote erases its cookies and site storage).
+
+To bring a cloud login's sign-ins into a Masq profile: start a browser with it, then **Copy Cookies to a
+Profile…** on its page.
+
+### 14.8 Agent runs
+
+An agent run tells an AI agent what to do in a cloud browser, in your own words. It does it and brings back the
+answer. On the **Agent Runs** tab click **New Agent Run**.
+
+1. **What to do**: the task, up to 4,000 characters. For example *Sign in as {{user}} with {{password}}, open
+   Billing and read the plan name and the next invoice date.*
+2. **Starts at**: the first page (optional).
+3. **What to bring back**: **Add a Field** for each thing you want, with a name and a kind: **Text**, **Number**,
+   **Yes or no** or **List of text**. Tick **A list of these (one per item found)** to get one row per item, such
+   as every product on a page. No fields: the agent answers in its own words. **Write JSON Schema** lets you type
+   the shape yourself (an object or a list, up to 16 KB); **Use Fields Instead** goes back.
+4. **Secrets**: **Add a Secret** for each password or code (up to 20). Give it a **name**, write `{{name}}` in the
+   task where it goes, and its value. The AI never sees the value. The kind is **Value** (up to 1,024 characters) or
+   **2FA key** (a base32 key: Clearcote makes the six-digit codes from it). **Only on (sites)** limits where it can be
+   typed (up to 10 sites); empty means the start page's site. A secret the task doesn't use is refused.
+5. **How it runs**:
+   - **Ask me when it's stuck** (on by default): it stops and waits for you to take control, for a sign-in or a
+     code, then goes on.
+   - **Record a video**.
+   - **Country** and **Cloud login**, as for a browser.
+   - **Most steps**: 1 to 100. It stops there.
+6. Press **Start Run**. The run's page opens.
+
+**The run's page** shows the live screen while the agent works. Its status is *Queued*, *Working*, *Needs you*,
+*Done*, *Failed*, *Cancelled* or *Not started*.
+
+- **Needs you**: *The agent needs you* says why. Use the screen to do what it can't (a sign-in, a code), then press
+  **I'm Done**: the agent goes on. If Masq can't show the screen, **Take Control in Your Browser** opens Clearcote's
+  page for it.
+- **Cancel Run** stops the agent where it is. It can't carry on later; what it did stays done.
+- When it ends: the **Answer** (a table for a list, rows for one item) with a copy button, **In words** when it also
+  wrote text, and the list of steps it took. A note says when it didn't finish: the site blocked it, it needed
+  something it wasn't given, or it ran out of steps.
+- The side panel has **Status**, **Started**, **Cost**, **Steps**, the **Run id**, and **Open Its Browser**.
+
+**Cost.** A run is billed for its browser's data (€1 per GB) and for the AI's work, at the prices Clearcote shows in
+your dashboard. The cost is counted at the end. A run Clearcote couldn't start in 5 minutes (*Not started*) isn't
+billed.
+
+### 14.9 Flows on cloud browsers
+
+A flow (Part 7) can run on a running cloud browser, as well as in profiles and phones.
+
+1. Start the cloud browser first (14.4). Masq doesn't start one for a run.
+2. **Run** the flow. When a cloud browser is running, the Run sheet lists **Cloud Browsers** below **Profiles** (and
+   **Phones**), with where each one's IP is. Tick them. The button says, for example, **Run on 2 Cloud Browsers**.
+3. The flow runs in the cloud browser's front tab, through Masq's connection to it. Watch it on the browser's live
+   screen in **Cloud Browsers**. Masq's own human-like mouse and typing are used.
+4. The browser keeps running afterwards. Only the **Close the browser** step ends it, and that ends it for good.
+
+Which cloud browsers can run a flow: running ones that Masq started, or ones started anywhere with **Keep running**
+(Masq connects to them again). Others are greyed out in the list, with the reason: their status, or *Started
+outside Masq*.
+
+What cloud browsers can't do: **recording** a flow, **picking** an element or a place on the page, and **schedules**
+(a schedule runs in profiles only; a cloud browser is temporary). Do those in a profile, then run the flow on cloud
+browsers. Saved logins belong to profiles, so a cloud browser has none. **Stop All** doesn't stop a flow on a cloud
+browser.
+
+### 14.10 Costs, limits and closing Masq
+
+- **Price**: €1 per GB of data a cloud browser uses, its home-internet IP included. Time is free. Agent runs add the
+  AI's work.
+- **Balance**: a browser needs €0.50 on the account to start, and every running one stops when the balance reaches
+  €0. Add money with **Add Funds**.
+- **Save money**: **Block ads**, a **Data limit**, and the **Data by site** panel to see where the data goes.
+- **How many**: up to 20 per New Cloud Browser. Clearcote allows 75 running at once on an account; Masq tells you
+  when you reach it.
+- **Failed launches** are started again by Masq (14.4). A browser Masq started but couldn't connect to is stopped,
+  so it doesn't sit there billed.
+
+**When Masq closes**, every cloud browser it started ends with it, unless it was started with **Keep running when
+Masq closes**. That one goes on until its time runs out or you stop it, and keeps costing for the data it uses. Open
+its page in Masq again and Masq connects to it again by itself. A browser started outside Masq isn't touched.

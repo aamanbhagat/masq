@@ -1180,6 +1180,10 @@
       [
        "threads",
        "Threads"
+      ],
+      [
+       "gmail",
+       "Gmail (reads the inbox)"
       ]
      ],
      "default": "instagram",

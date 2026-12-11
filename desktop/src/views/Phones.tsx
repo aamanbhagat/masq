@@ -7,15 +7,17 @@ import { useStore } from "../store";
 import { useApp } from "./context";
 import { useDismiss } from "./Sheets";
 import { openSettingsAt } from "./SettingsView";
-import { errorText, plural, proxyLabel, timeAgo } from "../kit/format";
+import { errorText, plural, proxyLabel, timeAgo, whenText } from "../kit/format";
 import { openUrl, swallowSecondClick } from "../native";
 import {
-  countryFlag, minutesText, phoneCanStop, phoneIsChanging, phoneProxies, phoneStateLabel, phoneTimeLeft, type Phone,
+  countryFlag, minutesText, phoneCanStop, phoneIsChanging, phoneProxies, phoneStateLabel, phoneTimeLeft, phoneWarmupDay, type Phone, type PhoneLink,
+  type PhoneWarmup,
 } from "../kit/models";
 import {
   Alert,
   BackButton,
   Button,
+  Check,
   CopyButton,
   Dropdown,
   EmptyState,
@@ -96,6 +98,7 @@ export function PhonesArea() {
   return (
     <>
       {phone ? <PhonePage key={phone.id} phone={phone} /> : <PhonesPage />}
+      {phones.networkFor !== undefined && <PhoneNetworkSheet key={`network-${phones.networkFor}`} id={phones.networkFor} />}
       <Alert
         open={deleting.length > 0}
         title={deleting.length === 1 ? `Delete “${phones.name(deleting[0])}”?` : `Delete ${deleting.length} phones?`}
@@ -401,6 +404,10 @@ function PhonePage({ phone }: { phone: Phone }) {
   useEffect(() => {
     if (ready) void phones.loadDetails(phone.id);
   }, [phones, phone.id, ready]);
+  // Mobilerun says which proxy a phone uses only while it runs, so this waits for it like the details above.
+  useEffect(() => {
+    if (ready) void phones.loadLink(phone.id);
+  }, [phones, phone.id, ready]);
 
   const tokenProvider = async () => {
     try {
@@ -481,7 +488,13 @@ function PhonePage({ phone }: { phone: Phone }) {
           )}
           <Block title="Network">
             <Fact label="Proxy" value={proxy} />
+            <SameIp phone={phone} link={phones.links[phone.id]} />
           </Block>
+          {phone.platform !== "ios" && (
+            <Block title="Gmail warm-up">
+              <GmailWarmup phone={phone} warmup={phones.warmups[phone.id]} />
+            </Block>
+          )}
           <Block title="Phone">
             <Fact label="Made" value={timeAgo(phone.created_at) ?? ""} />
             <Fact label="Auto-stop" value={autoStopText(phone)} />
@@ -509,6 +522,268 @@ function PhonePage({ phone }: { phone: Phone }) {
         </aside>
       </div>
     </div>
+  );
+}
+
+const SAME_IP_NOTE =
+  "The profile goes online through the same Mobilerun proxy as this phone, so sites see the phone's IP, and its time zone and language follow that IP. If Mobilerun moves the proxy to a new IP, the phone and the profile move together. Its traffic counts against your Mobilerun proxy data, and deleting the phone can end a proxy Mobilerun made for it.";
+
+/** A new browser profile on the phone's IP: through the proxy the phone goes online through. */
+function SameIp({ phone, link }: { phone: Phone; link: PhoneLink | undefined }) {
+  const phones = useApp().phones;
+  if (link === undefined) {
+    const failed = phones.linkErrors[phone.id];
+    if (phone.state !== "ready") {
+      return <div className="ph-cost">To make a browser profile on this phone's IP, start the phone: Mobilerun says which proxy it uses only while it runs.</div>;
+    }
+    if (failed === undefined) return <div className="ph-cost">Reading which proxy this phone uses…</div>;
+    return (
+      <div className="ph-sameip">
+        <div className="ph-cost">Masq couldn't read which proxy this phone uses, so it can't make a profile on its IP yet: {failed}</div>
+        <Button onClick={() => void phones.loadLink(phone.id)}>Try Again</Button>
+      </div>
+    );
+  }
+  const busy = phones.linking.has(phone.id);
+  const go = (choice: { proxyId?: string; poolId?: string }) => void phones.profileOnIp(phone.id, choice);
+  if (link.name === "") {
+    return (
+      <div className="ph-sameip">
+        <div className="ph-cost">
+          This phone uses Mobilerun's own data-centre connection, so it has no IP a profile can share. Put it on a proxy first: it then
+          has a home-internet IP, and a profile can share it.
+        </div>
+        <Button icon="network" disabled={phones.networking.has(phone.id)} onClick={() => (phones.networkFor = phone.id)}>
+          {phones.networking.has(phone.id) ? "Putting on Proxy…" : "Put This Phone on a Proxy…"}
+        </Button>
+      </div>
+    );
+  }
+  const known = link.proxy ? { proxyId: link.proxy.id } : link.pool_id ? { poolId: link.pool_id } : undefined;
+  if (known) {
+    return (
+      <div className="ph-sameip">
+        <Button icon="plus" disabled={busy} onClick={() => go(known)}>
+          {busy ? "Making Profile…" : "New Profile on This IP"}
+        </Button>
+        <div className="ph-cost">{SAME_IP_NOTE}</div>
+      </div>
+    );
+  }
+  if (link.choices.length === 0) {
+    return <div className="ph-cost">Masq couldn't find the Mobilerun proxy this phone uses (Mobilerun calls it “{link.name}”).</div>;
+  }
+  return (
+    <div className="ph-sameip">
+      <Menu kind="secondary" icon="plus" disabled={busy} items={link.choices.map((c) => ({ label: c.name || c.id, action: () => go({ proxyId: c.id }) }))}>
+        {busy ? "Making Profile…" : "New Profile on This IP…"}
+      </Menu>
+      <div className="ph-cost">
+        Masq can't tell which of your Mobilerun proxies this phone uses (Mobilerun calls it “{link.name}”): choose it. {SAME_IP_NOTE}
+      </div>
+    </div>
+  );
+}
+
+const WARMUP_ABOUT =
+  "Opens the Gmail app on this phone once a day for a few minutes, at a time in the phone's own morning to evening: it looks down the inbox, reads a mail or two (unread ones first) and leaves. It never sends, replies, deletes, archives or types, and never signs in. After 14 days it can keep going every few days.";
+const WARMUP_COST =
+  "Each session starts the phone and stops it afterwards, so it uses a few minutes of your Mobilerun plan (and proxy data) each time. Sign in to the Gmail app on the phone yourself first. Masq has to be open for sessions to run.";
+
+const HELD_LABEL: Record<string, string> = {
+  out: "Held: Gmail is signed out",
+  check: "Held: Google wants a check",
+  disabled: "Held: the account is disabled",
+  no_app: "Held: no Gmail app",
+};
+
+function warmupStatus(w: PhoneWarmup): string {
+  if (w.running) return "In a session now";
+  if (w.held) return HELD_LABEL[w.held] ?? "Held";
+  switch (w.state) {
+    case "active": {
+      const day = phoneWarmupDay(w);
+      return day > w.days ? "Upkeep" : `Day ${day} of ${w.days}`;
+    }
+    case "paused":
+      return "Paused";
+    case "stopped":
+      return "Stopped";
+    case "done":
+      return `Done: ${w.days} days`;
+  }
+}
+
+function visitText(w: PhoneWarmup): string | undefined {
+  const v = w.visits.at(-1);
+  if (!v) return undefined;
+  const when = timeAgo(v.at) ?? "";
+  if (v.state === "ok") return `${plural(v.mails, "mail")} read, ${Math.max(1, Math.round(v.seconds / 60))} min · ${when}`;
+  return `${v.state === "error" ? "Couldn't run" : (HELD_LABEL[v.state] ?? v.state).replace("Held: ", "")} · ${when}`;
+}
+
+/** The phone's Gmail warm-up: start one, or follow the one it has. */
+function GmailWarmup({ phone, warmup }: { phone: Phone; warmup: PhoneWarmup | undefined }) {
+  const phones = useApp().phones;
+  const [upkeep, setUpkeep] = useState(true);
+  const busy = phones.warmupBusy.has(phone.id);
+  const open = warmup !== undefined && (warmup.state === "active" || warmup.state === "paused");
+  if (!open) {
+    return (
+      <div className="ph-sameip">
+        {warmup && <Fact label="Last warm-up" value={`${warmupStatus(warmup)} · ${plural(warmup.sessions, "session")}, ${plural(warmup.mails, "mail")} read`} />}
+        <div className="ph-cost">{WARMUP_ABOUT}</div>
+        <Check checked={upkeep} onChange={setUpkeep}>
+          Keep it up every few days after 14 days
+        </Check>
+        <Button icon="play" disabled={busy} onClick={() => void phones.startWarmup(phone.id, upkeep)}>
+          {busy ? "Starting…" : "Start Gmail Warm-up"}
+        </Button>
+        <div className="ph-cost">{WARMUP_COST}</div>
+      </div>
+    );
+  }
+  const w = warmup;
+  const op = (name: string) => () => void phones.warmupOp(phone.id, name);
+  return (
+    <>
+      <Fact label="Status" value={warmupStatus(w)} />
+      {w.state === "active" && !w.running && <Fact label="Next session" value={w.next_at ? (w.forced ? "In a moment" : (whenText(w.next_at) ?? "")) : ""} />}
+      <Fact label="So far" value={`${plural(w.sessions, "session")}, ${plural(w.mails, "mail")} read`} />
+      {visitText(w) && <Fact label="Last session" value={visitText(w)} />}
+      {w.note && <div className="ph-cost">{w.note}</div>}
+      <div className="ph-warm-actions">
+        {w.held ? (
+          <Button icon="arrow.clockwise" disabled={busy || w.running} onClick={op("resume")}>
+            Try Again
+          </Button>
+        ) : w.state === "paused" ? (
+          <Button icon="play" disabled={busy} onClick={op("resume")}>
+            Resume
+          </Button>
+        ) : (
+          <>
+            <Button icon="play" disabled={busy || w.running} onClick={op("run_now")}>
+              Run Now
+            </Button>
+            <Button icon="pause" disabled={busy} onClick={op("pause")}>
+              Pause
+            </Button>
+          </>
+        )}
+        <Spacer />
+        <Menu
+          kind="secondary"
+          align="end"
+          title="More"
+          aria-label="More"
+          disabled={busy}
+          items={[
+            { label: w.upkeep ? "Turn Off Upkeep After 14 Days" : "Keep It Up After 14 Days", action: op(w.upkeep ? "upkeep_off" : "upkeep_on") },
+            { label: "Stop Warm-up", icon: "stop", destructive: true, action: op("stop") },
+          ]}
+        >
+          <Icon name="ellipsis" size={13} weight="semibold" />
+        </Menu>
+      </div>
+      {w.held === "check" || w.held === "out" ? (
+        <div className="ph-cost">Do what the phone asks yourself (in its live screen on the left), then press Try Again.</div>
+      ) : null}
+    </>
+  );
+}
+
+/** Puts a running phone that uses Mobilerun's own connection on a proxy: a Mobilerun IP in a country, or a pool proxy. */
+function PhoneNetworkSheet({ id }: { id: string }) {
+  useStore();
+  const app = useApp();
+  const phones = app.phones;
+  const [country, setCountry] = useState("");
+  const [proxyId, setProxyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const busy = phones.networking.has(id);
+  const close = () => (phones.networkFor = undefined);
+
+  useEffect(() => {
+    void phones.loadCountries();
+    void app.attempt(() => app.loadProxyPool());
+  }, [app, phones]);
+
+  const usable = phoneProxies(app.proxyPool).filter((p) => !p.phone_id || p.phone_id === id);
+  const countries = phones.countries ?? [];
+  const countryName = (code: string) => countries.find((c) => c.code === code)?.name ?? code.toUpperCase();
+  const proxyName = (pid: string | null) => {
+    const p = usable.find((x) => x.id === pid);
+    return p ? (p.name || (proxyLabel(p.address)?.host ?? "Proxy")) : "None";
+  };
+  const chosen = proxyId !== null || country !== "";
+  const go = () => {
+    if (!chosen || busy) return;
+    setError(undefined);
+    void (async () => {
+      try {
+        await phones.setNetwork(id, proxyId !== null ? { proxyId } : { country });
+        close();
+      } catch (e) {
+        setError(errorText(e));
+      }
+    })();
+  };
+
+  return (
+    <Sheet open={true} onCancel={close}>
+      <SheetLayout
+        title="Put This Phone on a Proxy"
+        message={`“${phones.name(id)}” goes online through Mobilerun's own data-centre connection now. On a proxy it has a home-internet IP, its time zone and language follow that IP, and a browser profile can share it (New Profile on This IP).`}
+        width={540}
+        actions={
+          <>
+            <Spacer />
+            <Button keyboardShortcut="cancelAction" onClick={close}>
+              Cancel
+            </Button>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={go} disabled={!chosen || busy}>
+              {busy ? "Putting on Proxy…" : "Put on Proxy"}
+            </Button>
+          </>
+        }
+      >
+        <Row label="Proxy">
+          <Dropdown<string | null>
+            title="Proxy"
+            value={proxyId}
+            onChange={(pid) => {
+              setProxyId(pid);
+              if (pid !== null) setCountry("");
+            }}
+            current={proxyId === null ? "None" : proxyName(proxyId)}
+            width={300}
+            options={[{ value: null, label: "None" }, ...usable.map((p) => ({ value: p.id as string | null, label: p.name || (proxyLabel(p.address)?.host ?? p.address) }))]}
+          />
+        </Row>
+        <Row label="Or a country">
+          <Dropdown<string>
+            title="Country"
+            value={country}
+            onChange={setCountry}
+            disabled={proxyId !== null}
+            current={proxyId !== null ? "Where the proxy comes out" : country === "" ? "Choose…" : `${countryFlag(country)} ${countryName(country)}`}
+            width={300}
+            options={[{ value: "", label: "Choose…" }, ...countries.map((c) => ({ value: c.code, label: `${countryFlag(c.code)} ${c.name}` }))]}
+          />
+        </Row>
+        <div className="sheets-callout">
+          Best: a proxy of its own for each phone, from your pool (Proxies → Add from Mobilerun makes one). With a country, Mobilerun picks a
+          home-internet IP there and bills it by the data the phone uses; it may give phones in the same country the same proxy, so check each
+          phone's Proxy line shows a different name afterwards.
+        </div>
+        <div className="sheets-callout">
+          The accounts on this phone see its IP change once. Do it once, choose the account's own country, and let the phone use the new IP
+          for a few days before you move an account to a computer. Don't change it again.
+        </div>
+        {error !== undefined && <InlineNotice tone="error" text={error} />}
+      </SheetLayout>
+    </Sheet>
   );
 }
 

@@ -34,6 +34,9 @@ pub struct PoolProxy {
     pub name: String,
     /// The Mobilerun Connect proxy it is, when it was taken from the person's Mobilerun account; empty if not.
     pub mobilerun_id: String,
+    /// The Mobilerun phone that goes online through it too, when it was taken for a profile to share that phone's IP;
+    /// empty if not.
+    pub phone_id: String,
 }
 
 /// A pool proxy as the app shows it: with the profiles that use it.
@@ -159,6 +162,14 @@ pub fn keep(conn: &Connection, address: &str, name: &str, mobilerun_id: &str) ->
     p.address = address.to_string();
     p.name = name.to_string();
     p.mobilerun_id = mobilerun_id.to_string();
+    save(conn, &p)?;
+    Ok(p)
+}
+
+/// Notes that phone `phone_id` goes online through pool proxy `id` (the one a profile shares that phone's IP by).
+pub fn link_phone(conn: &Connection, id: &str, phone_id: &str) -> Result<PoolProxy> {
+    let mut p = get(conn, id)?;
+    p.phone_id = phone_id.to_string();
     save(conn, &p)?;
     Ok(p)
 }

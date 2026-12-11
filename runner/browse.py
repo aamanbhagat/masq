@@ -202,6 +202,10 @@ AT_JS = "([x, y, kind, href]) => {" + PRELUDE + r"""
   if (kind === 'link') return near('a[href]', safeLink) && el.closest(USED) === el.closest('a[href]');
   // A link chosen by its address (a post on a social site): that very link, and nothing inside it.
   if (kind === 'post') return near('a[href]', (a) => a.href === href && !a.closest('form')) && el.closest(USED) === el.closest('a[href]');
+  // A mail in Gmail's inbox list (gmail.py), by its subject: never its tick box, star, the buttons that come up over
+  // it (archive, delete…), a link, or a sponsored row.
+  if (kind === 'mail') { const row = el.closest('tr.zA'); return !!row && !el.closest('a[href], button, input, [role="button"], [role="checkbox"], [role="link"], [data-tooltip]')
+    && ![...row.querySelectorAll('span, div')].some((e) => !e.children.length && /^(ad|sponsored)$/i.test((e.textContent || '').trim())); }
   if (kind === 'image') return near('img', okImage);
   if (kind === 'expander') return near(EXPANDER, okExpander);
   if (kind === 'number') return near('input', okNumber);

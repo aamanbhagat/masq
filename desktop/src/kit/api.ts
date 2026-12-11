@@ -8,7 +8,7 @@ import {
   decodeSchedule, profileFields, type AppSettings, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
   type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
-  type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails,
+  type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup,
 } from "./models.ts";
 import type { CloudList, CloudLogin, CloudObject, CloudRun, CloudSession, LiveMessage, NewCloudBrowser, NewCloudRun } from "./cloud.ts";
 import { decodeScrapeDetected, type ScrapeDetected, type ScrapePicked, type ScrapePreview, type ScraperSpec } from "./scraper.ts";
@@ -406,6 +406,29 @@ export class API {
   /** Puts it into the pool once it is usable, waiting up to `waitSeconds` for Mobilerun to set it up or be paid. */
   takeMobilerunProxy(id: string, waitSeconds = 0): Promise<Omit<PoolProxy, "used_by">> {
     return this.get("mobilerun_proxy_take", { id, wait_seconds: waitSeconds });
+  }
+
+  /** Puts a running phone on Mobilerun's own connection onto a proxy: a Mobilerun IP in a country, or a pool proxy. */
+  setPhoneNetwork(id: string, choice: { country?: string; proxyId?: string }): Promise<void> {
+    return this.run("phone_set_network", { id, country: choice.country ?? null, proxy_id: choice.proxyId ?? null });
+  }
+  phoneWarmups(): Promise<PhoneWarmup[]> {
+    return this.get("phone_warmups");
+  }
+  startPhoneWarmup(id: string, upkeep: boolean): Promise<PhoneWarmup> {
+    return this.get("phone_warmup_start", { id, upkeep });
+  }
+  /** Pause, resume (also Try Again), run_now, stop, upkeep_on, upkeep_off, or delete. */
+  phoneWarmupOp(id: string, op: string): Promise<PhoneWarmup | null> {
+    return this.get("phone_warmup_op", { id, op });
+  }
+  /** Which proxy phone `id` goes online through, for a profile to share its IP. */
+  phoneLink(id: string): Promise<PhoneLink> {
+    return this.get("phone_link", { id });
+  }
+  /** Puts that proxy (a Mobilerun one, or one already in the pool) into the pool, marked as the phone's. */
+  takePhoneLink(id: string, choice: { proxyId?: string; poolId?: string }): Promise<Omit<PoolProxy, "used_by">> {
+    return this.get("phone_link_take", { id, proxy_id: choice.proxyId ?? null, pool_id: choice.poolId ?? null });
   }
 
   /** Lays out the open windows of `ids` (in that order) in `area` of the screen; the ones it couldn't move, and why. */

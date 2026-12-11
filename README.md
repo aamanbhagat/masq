@@ -85,7 +85,7 @@ Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
 
 ![The flow editor](docs/images/24-flow-editor.png)
 
-- **87 actions** in 13 groups: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, Variables and
+- **100 actions** in 14 groups: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, Phone, Variables and
   data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
   Stop flow), Errors and retries (Retry, Try, Fail), and Custom and debug (sub-flows, JavaScript, Pause for me,
   stop points). Every one is described with all its settings in
@@ -189,22 +189,25 @@ arrows on the picture, and a numbered list under it saying what each part is, ho
 |---|---|
 | [docs/HOW_TO_USE.md](docs/HOW_TO_USE.md) | The complete guide in English |
 | [docs/HOW_TO_USE.hinglish.md](docs/HOW_TO_USE.hinglish.md) | The same guide in Hinglish |
+| [docs/GMAIL_ACCOUNTS.md](docs/GMAIL_ACCOUNTS.md) · [Hinglish](docs/GMAIL_ACCOUNTS.hinglish.md) | Keeping Gmail accounts healthy, and Masq's Gmail tools |
+| [docs/ANDROID_ADB.md](docs/ANDROID_ADB.md) · [Hinglish](docs/ANDROID_ADB.hinglish.md) | ADB from A to Z: your own Android phone as a mobile proxy |
 | [INSTALL.md](INSTALL.md) | Installing and building on each system |
 
-The guide in 13 parts:
+The guide in 14 parts:
 
 | Part | Topic |
 |---|---|
-| 1-2 | Getting started, a tour of the window, creating and managing profiles |
-| 3 | Every profile tab: Identity, Network, Hardware, Behavior, Compatibility, Extensions, Warm-up, Data |
-| 4-6 | Warm-up, the Synchronizer, Settings (licenses, browsers, the API) |
+| 1-2 | Getting started, a tour of the window, creating and managing profiles, the proxy pool and Mobilerun proxies, backups, cloud phones |
+| 3 | Every profile tab: Identity, Network, Hardware, Behavior, Compatibility, Extensions, Warm-up, Logins, Data |
+| 4-6 | Warm-up (social accounts, Gmail, new exit IPs), the Synchronizer, Settings (licenses, browsers, the API, backup) |
 | 7 | Flows: the editor, steps, timing and errors, conditions, running and debugging, stop points, recording, variables, per-profile data, schedules, run history, pictures, blocks, the Scraper action |
 | 8 | Scrapers |
 | 9 | Nine lessons from beginner to expert |
-| 10 | Action reference: all 87 actions with every setting, its options and default, and an example |
+| 10 | Action reference: all 100 actions with every setting, its options and default, and an example |
 | 11 | Expressions: values, operators and every function |
 | 12 | Keyboard shortcuts |
 | 13 | Troubleshooting and FAQ |
+| 14 | Cloud Browsers: hosted browsers, take control, cloud logins, agent runs, flows on them |
 
 The lessons go in four levels:
 

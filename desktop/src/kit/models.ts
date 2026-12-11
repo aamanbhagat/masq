@@ -435,6 +435,55 @@ export interface PoolProxy {
   name: string;
   /** The Mobilerun Connect proxy it is; empty if it wasn't taken from Mobilerun. */
   mobilerun_id: string;
+  /** The Mobilerun phone that goes online through it too (a profile on it shares that phone's IP); empty if none. */
+  phone_id?: string;
+}
+
+/** Which proxy a Mobilerun phone goes online through, so a profile can share the phone's IP. `name`: what Mobilerun
+ * calls it, empty when the phone uses Mobilerun's own connection. `proxy` (a Connect proxy) or `pool_id` (a pool
+ * proxy the phone was made through) when Masq can tell; otherwise `choices`, for the person to say which. */
+export interface PhoneLink {
+  name: string;
+  connected: boolean;
+  proxy?: MobilerunProxy | null;
+  pool_id?: string | null;
+  choices: MobilerunProxy[];
+}
+
+/** One Gmail warm-up session on a phone. `state`: "ok", or what ended it ("out", "check", "disabled", "no_app",
+ *  "error"). */
+export interface PhoneWarmupVisit {
+  at: string;
+  state: string;
+  detail: string;
+  mails: number;
+  seconds: number;
+}
+
+/** Gmail warm-up on a Mobilerun phone (core/src/phone_warmup.rs): a session a day for `days`, then every few days
+ *  with upkeep. `held`: what stopped it until the person presses Try Again. */
+export interface PhoneWarmup {
+  phone_id: string;
+  started_at: string;
+  days: number;
+  upkeep: boolean;
+  state: "active" | "paused" | "stopped" | "done";
+  next_at: string | null;
+  forced: boolean;
+  offset: number | null;
+  held: "out" | "check" | "disabled" | "no_app" | null;
+  note: string | null;
+  failures: number;
+  visits: PhoneWarmupVisit[];
+  sessions: number;
+  mails: number;
+  seconds: number;
+  running: boolean;
+}
+
+/** The build's day `now` falls on (1 on the day it started), as the core counts it. */
+export function phoneWarmupDay(w: PhoneWarmup, now: Date = new Date()): number {
+  return Math.max(0, Math.floor((now.getTime() - Date.parse(w.started_at)) / 86_400_000)) + 1;
 }
 
 /** A proxy on the person's Mobilerun account (Mobilerun Connect), without its password. */
@@ -600,6 +649,7 @@ export interface WarmupGoal {
 
 /** The social sites warm-up can visit (runner/social.py), each signed in to by the person in the profile. */
 export const SOCIAL_SITES: { key: string; name: string }[] = [
+  { key: "gmail", name: "Gmail" },
   { key: "facebook", name: "Facebook" },
   { key: "instagram", name: "Instagram" },
   { key: "x", name: "X" },
@@ -615,12 +665,19 @@ export function socialName(key: string): string {
   return SOCIAL_SITES.find((s) => s.key === key)?.name ?? key;
 }
 
-/** How warm-up's visits to one social account have gone. `state`: how the latest found it. */
+/** How warm-up's visits to one social account have gone. `state`: how the latest found it; Gmail may also be
+ * "disabled", and "retry" once the person asked to try a held Gmail again. */
 export interface WarmupSocial {
   visits: number;
   minutes: number;
   last?: string | null;
-  state: "ok" | "signed_out" | "check" | string;
+  state: "ok" | "signed_out" | "check" | "disabled" | "retry" | string;
+}
+
+/** Gmail is held (not opened again) after a check that wants the person, or a disabled account, until they ask again. */
+export function warmupGmailHeld(w: Warmup): boolean {
+  const state = w.report.socials?.gmail?.state;
+  return (w.socials ?? []).includes("gmail") && (state === "check" || state === "disabled");
 }
 
 /** What the sessions have built so far. */

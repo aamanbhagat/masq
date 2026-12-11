@@ -66,6 +66,11 @@ pub(crate) const MIGRATIONS: &[&str] = &[r#"
 "#, r#"
     ALTER TABLE profiles ADD COLUMN last_run_at TEXT;
     ALTER TABLE profiles ADD COLUMN last_run_name TEXT;
+"#, r#"
+    CREATE TABLE phone_warmups (
+        phone_id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+    );
 "#];
 
 /// Something asked for by id that isn't in the store (a profile, group, flow or run). Its text is what the person

@@ -347,6 +347,9 @@ export class AppModel {
       case "proxies-changed":
         void this.attempt(() => this.loadProxyPool());
         break;
+      case "phone-warmup-changed":
+        void this.phones.loadWarmups();
+        break;
       case "sync-changed":
         this.sync = payload === null || payload === undefined ? undefined : (payload as unknown as SyncState);
         break;
@@ -1063,7 +1066,9 @@ export class AppModel {
 
   // MARK: Making and removing profiles
 
-  createProfile(): void {
+  /** A new profile, opened on its Identity tab. `preset`: fields it starts with instead of the defaults (a profile
+   *  made on a phone's IP comes with its name and proxy). */
+  createProfile(preset?: Partial<ProfileFields>): void {
     this.guarded(() => {
       this.run(async () => {
         const fields = await this.api.defaultProfile();
@@ -1072,8 +1077,10 @@ export class AppModel {
         while (this.profiles.some((x) => x.name === `Profile ${n}`)) n++;
         fields.name = `Profile ${n}`;
         if (this.sidebar.kind === "group") fields.group_id = this.sidebar.id;
+        Object.assign(fields, preset);
         const p = await this.api.createProfile(fields);
         this.profiles = [...this.profiles, p];
+        if (preset?.proxy) void this.attempt(() => this.loadProxyPool()); // which profiles use each proxy changed
         const k = this.sidebar.kind;
         // Pages with no profile list: the new profile is shown in All Profiles.
         if (k === "running" || k === "warming" || k === "settings" || k === "proxies" || k === "phones" || k === "cloud" || this.inAutomations) this.sidebar = { kind: "all" };
