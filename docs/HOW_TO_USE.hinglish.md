@@ -313,6 +313,11 @@ Proxy na ho to check yahi batata hai aur baaki aapke apne connection se jaanchta
    naam pehle se hai uske peeche *(restored)* lagta hai); group naam se match hota hai ya ban jaata hai.
 4. Restore ke baad Masq batata hai kya saath nahi aaya: jo extensions is computer par nahi hain (Extensions tab se
    dobara add karo), aur chalta hua warm-up (pause ho jaata hai: wahan proxy chalne par resume karo).
+5. Restore chalte waqt Masq quit karo to woh *Finishing the restore…* dikhata hai aur restore poora hone par quit
+   hota hai. **Stop and Undo It** use rok kar ab tak ka kaam hata deta hai; **Don't Quit** Masq khula rakhta hai. Agar
+   Masq beech mein hi band ho jaye (Force Quit, crash, bijli jaana), to agli baar start par restore ka kiya hua hat
+   jaata hai aur Masq batata hai *A restore was stopped part-way and was undone. Run it again.* Restore se pehle jo
+   aapke paas tha use haath nahi lagaya jaata.
 
 **Poora Masq naye computer par le jaana**
 
@@ -1223,9 +1228,15 @@ Kuch cheezon ka koi kaam ka element nahi hota (canvas, game, remote desktop, ima
 4. **Kitna milna chahiye**: *Closely*, *Normal* ya *Loosely*.
 5. **If several look alike, use number**: padhne ke order mein kaunsa match lena hai.
 6. Picture par click karke chuno ki **press kahan ho**.
+7. **If it's not in view**: *Scroll to look for it* (aam choice) ya *Only look at what's showing*.
 
 Pictures wale actions: **Mouse on a picture** (click, double click, right click, hover, move, hold, double hold,
-drag), **Wait for picture**, **If picture shows**. Sirf window mein jo dikh raha hai wahi search hota hai.
+drag), **Wait for picture**, **If picture shows**. Picture window mein na ho to press ya point karne wala step use
+scroll karke dhoondhta hai, insaan ki tarah wheel se: lagbhag ek screen ek baar mein, neeche bottom tak, phir jahan se
+shuru kiya wahan se upar top tak, step ke time limit tak (limit mein sirf dekhne ka time gina jaata hai, scroll ka
+nahi). **Wait for picture** tabhi scroll karta hai jab aap *Scroll to look for it* chuno; picture ke jaane ka wait,
+**If picture shows** aur conditions sirf dikh rahi cheez dekhte hain, aur drag jis picture par chhodna hai use kabhi
+scroll karke nahi dhoondha jaata (drag wahan se shuru hota hai jahan pehli picture mili).
 
 ### 7.13 Blocks: apne reusable steps
 
@@ -2028,7 +2039,7 @@ Ek click, phir doosra press jo daba hi rehta hai (double click jaisa, par doosra
 
 #### Mouse on a picture
 
-Picture par mouse action karta hai: Masq window mein dikh rahe hisse mein woh picture dhoondhta hai (page use kahin bhi rakhe) aur us par action karta hai. Actions: click, double click, right click, hover, wahan mouse le jaana, click and hold, double click and hold, ya drag (doosri picture par, ya kuch pixels door). Editor mein picture par click karke choose karo ki press kahan ho.
+Picture par mouse action karta hai: Masq window mein woh picture dhoondhta hai (page use kahin bhi rakhe; jab tak aap mana na karo, na dikhe to scroll karke dhoondhta hai) aur us par action karta hai. Actions: click, double click, right click, hover, wahan mouse le jaana, click and hold, double click and hold, ya drag (doosri picture par, ya kuch pixels door). Editor mein picture par click karke choose karo ki press kahan ho.
 
 **Example:** Mouse on a picture; Picture: (taken from the page); Do: Drag; Drop it: On another picture; Onto: (second picture)
 
@@ -2044,6 +2055,8 @@ Picture par mouse action karta hai: Masq window mein dikh rahe hisse mein woh pi
 | Onto | Picture | haan |  | Drop it = On another picture |
 | Right by (pixels) | Number |  |  | Drop it = A distance away |
 | Down by (pixels) | Number |  |  | Drop it = A distance away |
+| If it's not in view | Ek option |  | **Scroll to look for it**, Only look at what's showing |  |
+| Scroll over | Element |  |  | If it's not in view = Scroll to look for it |
 
 #### Hover
 
@@ -2242,7 +2255,7 @@ Tab tak rukta hai jab tak element dikhne lage, page par aa jaye, chhup jaye/gaya
 
 #### Wait for picture
 
-Tab tak rukta hai jab tak window mein picture dikh na jaye, ya chali na jaye. Step ka time limit wait khatam karta hai.
+Tab tak rukta hai jab tak window mein picture dikh na jaye, ya chali na jaye. *Scroll to look for it* chuno to poore page par scroll karke dhoondhta hai (sirf "Shows" ke liye). Step ka time limit wait khatam karta hai.
 
 **Example:** Wait for picture; Picture: (logo); Until it: Shows
 
@@ -2250,6 +2263,8 @@ Tab tak rukta hai jab tak window mein picture dikh na jaye, ya chali na jaye. St
 |---|---|---|---|---|
 | Picture | Picture | haan |  |  |
 | Until it | Ek option |  | **Shows**, Is gone |  |
+| If it's not in view | Ek option |  | Scroll to look for it, **Only look at what's showing** | Until it = Shows |
+| Scroll over | Element |  |  | If it's not in view = Scroll to look for it |
 
 #### Wait for text
 
@@ -2835,7 +2850,7 @@ Is action mein koi setting nahi hai.
 
 #### If picture shows
 
-Window mein picture dikh rahi ho (ya na dikh rahi ho) to Then, warna Else. Picture ek hi baar dekhi jaati hai, jab step aata hai.
+Window mein picture dikh rahi ho (ya na dikh rahi ho) to Then, warna Else. Picture ek hi baar dekhi jaati hai, jab step aata hai; scroll nahi hota. Picture page mein neeche ho sakti hai to pehle scroll karne wala Wait for picture lagao.
 
 Branches wala block: Then, Else.
 

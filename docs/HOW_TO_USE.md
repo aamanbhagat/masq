@@ -300,6 +300,11 @@ Without a proxy, the check says so and judges the rest against your own connecti
    (a name already used gets *(restored)* after it); their group is matched by name or made.
 4. After a restore Masq tells you what didn't come along: extensions that aren't on this computer (add them again
    on the Extensions tab), and a warm-up that was running (it is paused: resume it once the proxy works there).
+5. If you quit Masq while a restore runs, it says *Finishing the restore…* and quits once it is done. **Stop and
+   Undo It** stops it and takes out what it did so far; **Don't Quit** keeps Masq open. If Masq is closed in the
+   middle anyway (Force Quit, a crash, the power going), the next start takes out what the restore had done and
+   tells you *A restore was stopped part-way and was undone. Run it again.* Nothing you had before the restore is
+   touched.
 
 **Move all of Masq to a new computer**
 
@@ -1187,9 +1192,15 @@ how they **look**.
 4. **How closely** it must match: *Closely*, *Normal* or *Loosely*.
 5. **If several look alike, use number**: which match to take, in reading order.
 6. Click the picture itself to choose **where on it to press**.
+7. **If it's not in view**: *Scroll to look for it* (the usual choice) or *Only look at what's showing*.
 
 Actions built on pictures: **Mouse on a picture** (click, double click, right click, hover, move, hold, double
-hold, drag), **Wait for picture**, **If picture shows**. Only what the window shows is searched.
+hold, drag), **Wait for picture**, **If picture shows**. When a picture isn't in the window, a step that presses or
+points at it scrolls to look for it, with the wheel as a person does: about a screen at a time, down to the bottom,
+then up from where it started to the top, until the step's time limit (only the looking counts against the limit,
+not the scrolling). **Wait for picture** scrolls only if you choose *Scroll to look for it*; waiting for a picture
+to go away, **If picture shows** and conditions only look at what is showing, and the picture to drop a drag onto is
+never scrolled to (the drag starts where the first picture was found).
 
 ### 7.13 Blocks: your own reusable steps
 
@@ -1992,7 +2003,7 @@ A click, then a second press that stays down (like a double click whose second p
 
 #### Mouse on a picture
 
-Does a mouse action on a picture: Masq looks for the picture in what the window shows, wherever the page puts it, and acts on it. Actions: click, double click, right click, hover, move there, click and hold, double click and hold, or drag (onto another picture, or a distance away). Click the picture in the editor to choose where on it to press.
+Does a mouse action on a picture: Masq looks for the picture in the window, wherever the page puts it (scrolling to look for it unless you choose not to), and acts on it. Actions: click, double click, right click, hover, move there, click and hold, double click and hold, or drag (onto another picture, or a distance away). Click the picture in the editor to choose where on it to press.
 
 **Example:** Mouse on a picture; Picture: (taken from the page); Do: Drag; Drop it: On another picture; Onto: (second picture)
 
@@ -2008,6 +2019,8 @@ Does a mouse action on a picture: Masq looks for the picture in what the window 
 | Onto | Picture | yes |  | Drop it is On another picture |  |
 | Right by (pixels) | Number |  |  | Drop it is A distance away |  |
 | Down by (pixels) | Number |  |  | Drop it is A distance away |  |
+| If it's not in view | One choice |  | **Scroll to look for it**, Only look at what's showing |  | Scrolling looks a screen at a time, down to the bottom and then up from where it started to the top, until the step's time limit. |
+| Scroll over | Element |  |  | If it's not in view is Scroll to look for it | Leave empty to scroll the page. To look through a panel that has its own scroll bar, choose the panel: the mouse goes over it first. |
 
 #### Hover
 
@@ -2212,8 +2225,10 @@ Waits until a picture shows in the window, or is gone. The step's time limit end
 
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
-| Picture | Picture | yes |  |  | Looked for in what the window shows. The step's time limit ends the wait. |
+| Picture | Picture | yes |  |  | Looked for in what the window shows, or anywhere on the page when it scrolls to look. The step's time limit ends the wait. |
 | Until it | One choice |  | **Shows**, Is gone |  |  |
+| If it's not in view | One choice |  | Scroll to look for it, **Only look at what's showing** | Until it is Shows | Scrolling moves the page, so the next steps start where the picture was found. Waiting for a picture to go away only looks at what is showing. |
+| Scroll over | Element |  |  | If it's not in view is Scroll to look for it | Leave empty to scroll the page. To look through a panel that has its own scroll bar, choose the panel: the mouse goes over it first. |
 
 #### Wait for text
 
@@ -2798,7 +2813,7 @@ This action has no settings.
 
 #### If picture shows
 
-Runs Then when a picture shows in the window (or isn't showing), Else otherwise. The picture is looked for once, when the step is reached.
+Runs Then when a picture shows in the window (or isn't showing), Else otherwise. The picture is looked for once, when the step is reached; it doesn't scroll. If it may be further down the page, put a Wait for picture that scrolls to look before it.
 
 Block with branches: Then, Else.
 
