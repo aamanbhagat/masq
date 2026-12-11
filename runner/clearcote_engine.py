@@ -38,7 +38,8 @@ def proxy_option(proxy: str) -> dict | None:
         return None
     u = urlparse(proxy if "://" in proxy else f"http://{proxy}")
     scheme = "socks5" if u.scheme.lower() == "socks5h" else u.scheme.lower()
-    opt: dict = {"server": f"{scheme}://{u.hostname}:{u.port or (1080 if scheme.startswith('socks') else 443 if scheme == 'https' else 80)}"}
+    host = f"[{u.hostname}]" if ":" in (u.hostname or "") else u.hostname   # an IPv6 address keeps its brackets
+    opt: dict = {"server": f"{scheme}://{host}:{u.port or (1080 if scheme.startswith('socks') else 443 if scheme == 'https' else 80)}"}
     if u.username:
         opt.update(username=unquote(u.username), password=unquote(u.password or ""))
     return opt

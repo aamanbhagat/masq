@@ -50,10 +50,36 @@ pub fn save_flow(conn: &Connection, mut flow: Value) -> Result<Value> {
     }
     obj.insert("updated_at".into(), json!(Utc::now()));
     let id = obj["id"].as_str().unwrap().to_string();
-    conn.execute(
+    // A per-profile variable renamed since the flow was last saved says so (`was`, which isn't kept): its profiles'
+    // values on the Data tab, which are held by name, move to the new name with it.
+    let mut renamed: Vec<(String, String)> = Vec::new();
+    for var in obj.get_mut("vars").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        if let (Some(Value::String(was)), Some(name)) = (var.remove("was"), var.get("name").and_then(Value::as_str)) {
+            if !name.is_empty() && name != was {
+                renamed.push((was, name.to_string()));
+            }
+        }
+    }
+    let tx = conn.unchecked_transaction()?;
+    if !renamed.is_empty() {
+        let ids: Vec<String> = flow_data(&tx, &id)?.into_keys().collect();
+        for profile_id in ids {
+            put_data(&tx, &id, &profile_id, |d| {
+                // All taken out first, so that two variables that swapped names each get the other's values.
+                let old: Vec<Option<Value>> = renamed.iter().map(|(was, _)| d.vars.remove(was)).collect();
+                for ((_, name), value) in renamed.iter().zip(old) {
+                    if let Some(value) = value.filter(|_| !d.vars.contains_key(name)) {
+                        d.vars.insert(name.clone(), value);
+                    }
+                }
+            })?;
+        }
+    }
+    tx.execute(
         "INSERT INTO flows (id, data) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
         params![id, flow.to_string()],
     )?;
+    tx.commit()?;
     Ok(flow)
 }
 
@@ -511,9 +537,19 @@ pub fn interrupt_stale(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The values a profile's run starts with: its own row from the Data tab, then anything given for this run.
-pub fn run_vars(data: Option<&ProfileData>, given: &Map<String, Value>, row: Option<&Map<String, Value>>) -> Map<String, Value> {
-    let mut vars = data.map(|d| d.vars.clone()).unwrap_or_default();
+/// The values a profile's run starts with: its own row from the Data tab, then anything given for this run. Of the
+/// row, only what the flow's per-profile variables are named today: a value left from a variable that was deleted,
+/// or is no longer per profile, isn't on the Data tab any more and must not be used unseen. A variable renamed in a
+/// flow run before it is saved (`was`) still finds its values.
+pub fn run_vars(flow: &Value, data: Option<&ProfileData>, given: &Map<String, Value>, row: Option<&Map<String, Value>>) -> Map<String, Value> {
+    let mut vars = Map::new();
+    for var in flow["vars"].as_array().into_iter().flatten().filter(|v| v["per_profile"] == true) {
+        let Some(name) = var["name"].as_str() else { continue };
+        let stored = data.and_then(|d| d.vars.get(name).or_else(|| d.vars.get(var["was"].as_str()?)));
+        if let Some(value) = stored {
+            vars.insert(name.to_string(), value.clone());
+        }
+    }
     vars.extend(given.iter().map(|(k, v)| (k.clone(), v.clone())));
     if let Some(row) = row {
         vars.extend(row.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -571,6 +607,24 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_per_profile_variable_takes_its_values_along() {
+        let conn = crate::db::memory();
+        let row = |v: Value| v.as_object().unwrap().clone();
+        let saved = save_flow(&conn, json!({ "name": "F", "vars": [{ "name": "a", "per_profile": true }, { "name": "b", "per_profile": true }, { "name": "c", "per_profile": true }] })).unwrap();
+        let id = saved["id"].as_str().unwrap().to_string();
+        save_inputs(&conn, &id, &HashMap::from([("p1".to_string(), row(json!({ "a": "1", "b": "2", "c": "3" }))), ("p2".to_string(), row(json!({ "c": "30", "mail": "typed since" })))])).unwrap();
+        save_store(&conn, &id, "p1", row(json!({ "last": 7 }))).unwrap();
+        // a and b swap names, c becomes "mail": said by `was`, which the saved flow doesn't keep.
+        let mut edited = saved.clone();
+        edited["vars"] = json!([{ "name": "b", "per_profile": true, "was": "a" }, { "name": "a", "per_profile": true, "was": "b" }, { "name": "mail", "per_profile": true, "was": "c" }]);
+        let again = save_flow(&conn, edited).unwrap();
+        assert!(again["vars"].as_array().unwrap().iter().all(|v| v.get("was").is_none()));
+        let data = flow_data(&conn, &id).unwrap();
+        assert_eq!(data["p1"], ProfileData { vars: row(json!({ "a": "2", "b": "1", "mail": "3" })), store: row(json!({ "last": 7 })) });
+        assert_eq!(Value::Object(data["p2"].vars.clone()), json!({ "mail": "typed since" }), "a value typed under the new name is the one kept");
+    }
+
+    #[test]
     fn a_profiles_rows_and_stored_values_are_kept_apart() {
         let conn = crate::db::memory();
         let row = |v: Value| v.as_object().unwrap().clone();
@@ -581,8 +635,15 @@ mod tests {
         let data = flow_data(&conn, "f").unwrap();
         assert_eq!(data.len(), 1);
         assert_eq!(data["p1"], ProfileData { vars: row(json!({ "q": "boots" })), store: row(json!({ "last": 7 })) });
-        let vars = run_vars(data.get("p1"), &row(json!({ "q": "given", "n": 2 })), Some(&row(json!({ "n": 3 }))));
+        let flow = json!({ "vars": [{ "name": "q", "per_profile": true }, { "name": "n" }] });
+        let vars = run_vars(&flow, data.get("p1"), &row(json!({ "q": "given", "n": 2 })), Some(&row(json!({ "n": 3 }))));
         assert_eq!(Value::Object(vars), json!({ "q": "given", "n": 3 }), "this run's values win over the saved row");
+        assert_eq!(Value::Object(run_vars(&flow, data.get("p1"), &Map::new(), None)), json!({ "q": "boots" }));
+        // No longer per profile: the row's value isn't on the Data tab any more, and isn't used unseen.
+        assert!(run_vars(&json!({ "vars": [{ "name": "q" }] }), data.get("p1"), &Map::new(), None).is_empty());
+        // Renamed in a flow that is run before it is saved: the values are still found.
+        let renamed = json!({ "vars": [{ "name": "term", "per_profile": true, "was": "q" }] });
+        assert_eq!(Value::Object(run_vars(&renamed, data.get("p1"), &Map::new(), None)), json!({ "term": "boots" }));
         forget_profile(&conn, "p1").unwrap();
         assert!(flow_data(&conn, "f").unwrap().is_empty());
     }

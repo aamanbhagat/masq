@@ -89,7 +89,8 @@ export async function copyText(text: string): Promise<void> {
     const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
     await writeText(text);
   } else {
-    await navigator.clipboard?.writeText(text);
+    if (!navigator.clipboard) throw new Error("The clipboard can't be used here.");
+    await navigator.clipboard.writeText(text);
   }
 }
 

@@ -528,10 +528,15 @@ export class AppModel {
     });
   }
 
+  private apiErrorTold = false;
+
   async loadInfo(): Promise<void> {
     try {
       this.info = await this.api.runtimeInfo();
       this.infoError = undefined;
+      // Said once, when it is first seen (at start, as a rule): Settings goes on showing it.
+      if (this.info?.api_error && !this.apiErrorTold) this.notify(`The Automation API isn't running: ${this.info.api_error}. Choose another port in Settings.`, true);
+      this.apiErrorTold = Boolean(this.info?.api_error);
     } catch (e) {
       this.info = undefined;
       this.infoError = errorText(e);
@@ -784,7 +789,8 @@ export class AppModel {
     this.savingSettings = true;
     try {
       const before = this.settingsSaved;
-      const kept = await this.api.saveSettings(s);
+      const sent = cloneJSON(s);
+      const kept = await this.api.saveSettings(sent);
       const newKey = (now: string[], was: string[] | undefined) => now.some((k) => !(was ?? []).includes(k));
       if (newKey(kept.license_keys, before?.license_keys) || newKey(kept.clearcote_keys, before?.clearcote_keys)) {
         void this.prepare(); // a new key: its browser downloads now, not at its first launch
@@ -797,7 +803,8 @@ export class AppModel {
         this.cloud.reset(); // another key may be another account
         if (kept.clearcote_api_key !== "") void this.cloud.load();
       }
-      this.settingsDraft = cloneJSON(kept);
+      // As with a profile: what was changed while the save was out stays on the page, unsaved.
+      if (deepEqual(this.settingsDraft, sent)) this.settingsDraft = cloneJSON(kept);
       this.settingsSaved = kept;
       this.settingsError = undefined;
       await this.loadInfo();
@@ -931,10 +938,14 @@ export class AppModel {
     }
     this.saving = true;
     try {
-      const p = await this.api.updateProfile(d.id, d.fields);
+      const sent = profileFields(d.fields);
+      const p = await this.api.updateProfile(d.id, sent);
       this.profiles = this.profiles.map((x) => (x.id === p.id ? p : x));
-      if (this.draft?.id === p.id) this.draft = new ProfileDraft(p.id, profileFields(p), profileFields(p));
+      // A change made while the save was out stays, as an unsaved one; otherwise the draft is what was stored.
+      const now = this.draft;
+      if (now?.id === p.id) this.draft = new ProfileDraft(p.id, profileFields(p), deepEqual(now.fields, sent) ? profileFields(p) : now.fields);
       this.saveError = undefined;
+      if (sent.proxy !== d.base.proxy) void this.attempt(() => this.loadProxyPool()); // which profiles use each proxy
       this.notify("Changes saved");
       return true;
     } catch (e) {
@@ -1064,7 +1075,8 @@ export class AppModel {
         const p = await this.api.createProfile(fields);
         this.profiles = [...this.profiles, p];
         const k = this.sidebar.kind;
-        if (k === "running" || k === "warming" || k === "settings" || k === "proxies" || this.inAutomations) this.sidebar = { kind: "all" };
+        // Pages with no profile list: the new profile is shown in All Profiles.
+        if (k === "running" || k === "warming" || k === "settings" || k === "proxies" || k === "phones" || k === "cloud" || this.inAutomations) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.search = "";
         this.open = p.id;
@@ -1080,6 +1092,7 @@ export class AppModel {
       this.run(async () => {
         const p = await this.api.cloneProfile(id);
         this.profiles = [...this.profiles, p];
+        void this.attempt(() => this.loadProxyPool()); // the copy uses its proxy too
         if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.open = p.id;

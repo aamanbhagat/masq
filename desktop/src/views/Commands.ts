@@ -36,6 +36,8 @@ export function handleCommand(app: AppModel, e: KeyboardEvent): boolean {
   /** The step list is what Copy, Paste and Select All act on. */
   const stepsActive = flowActive && flows.tab === "steps";
   const shift = e.shiftKey;
+  // Held down, a key repeats: one New Profile, one Save and one Launch for one press, not one per repeat.
+  if (e.repeat && ["n", "s", "l"].includes(letter(e))) return true;
 
   switch (letter(e)) {
     case "n": // New Profile, New Flow
@@ -65,8 +67,10 @@ export function handleCommand(app: AppModel, e: KeyboardEvent): boolean {
       return true;
     case "f": // Find Profiles
       if (shift) return false;
-      if (app.inAutomations || app.settingsInFront || app.open !== undefined) {
-        app.show(app.inAutomations || app.settingsInFront ? { kind: "all" } : app.sidebar);
+      // From a page without the profile list's search field (Automations, Settings, Proxies, Phones, Cloud
+      // Browsers), All Profiles is shown with it.
+      if (app.inAutomations || app.settingsInFront || app.inProxies || app.inPhones || app.inCloud || app.open !== undefined) {
+        app.show(app.inAutomations || app.settingsInFront || app.inProxies || app.inPhones || app.inCloud ? { kind: "all" } : app.sidebar);
       }
       app.searching = true;
       return true;
@@ -106,8 +110,10 @@ export function useCommands(app: AppModel): void {
     // and never a reload.
     const onReload = (e: KeyboardEvent) => {
       if (!inTauri || !reloads(e)) return;
-      if (handleCommand(app, e)) e.stopPropagation();
       e.preventDefault();
+      // A cloud browser's screen being used takes the key itself: there it is the remote page's reload.
+      if (e.target instanceof Element && e.target.closest(".cl-stage-control")) return;
+      if (handleCommand(app, e)) e.stopPropagation();
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keydown", onReload, true);

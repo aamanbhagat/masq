@@ -216,3 +216,10 @@ def test_only_flows_with_browser_steps_open_the_phones_chrome():
     assert phone.needs_browser({"steps": [st("call", flow="sub")]}, {"sub": {"steps": [st("loop", [{"k": "body", "steps": [st("read_text")]}])]}}, core)
     assert phone.needs_browser({"steps": [st("if", [{"k": "then", "steps": [], "cond": {"rows": [{"op": "exists", "target": {}}]}}])]}, {}, core)
     assert phone.needs_browser({"steps": [st("if_picture", [{"k": "then", "steps": []}])]}, {}, core)
+    # A loop's while or until, Retry's until, or a loop over the page's elements reads the page too.
+    on_page = {"rows": [{"op": "exists", "target": {}}]}
+    body = [{"k": "body", "steps": []}]
+    assert phone.needs_browser({"steps": [st("loop", body, mode="while", cond=on_page)]}, {}, core)
+    assert phone.needs_browser({"steps": [st("retry", body, until=on_page)]}, {}, core)
+    assert phone.needs_browser({"steps": [st("loop", body, mode="elements", target={})]}, {}, core)
+    assert not phone.needs_browser({"steps": [st("loop", body, mode="while", cond={"rows": [{"op": "eq", "a": "1", "b": "1"}]})]}, {}, core)

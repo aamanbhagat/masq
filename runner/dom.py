@@ -225,7 +225,8 @@ def normalize(target: Any) -> dict:
 
 def scopes(page: Any, target: dict) -> list[Any]:
     """The documents a target may be in: the page, or the frames its `frame` rules pick."""
-    rules = target.get("frame") or []
+    # A rule with nothing in it (the frame box left empty) picks no frame: it is left out, not a dead end.
+    rules = [r for r in target.get("frame") or [] if isinstance(r, dict) and (r.get("css") or r.get("name") or r.get("url"))]
     if not rules:
         return [page]
     scope: list[Any] = [page]

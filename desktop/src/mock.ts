@@ -260,7 +260,7 @@ function warmups(): Warmup[] {
   const day = 86400;
   const date = (daysAgo: number) => ago(daysAgo * day).slice(0, 10);
   return [{
-    profile_id: "p2", state: "active", days: 14, upkeep: true, timezone: "Europe/Athens", locale: "el-GR", country: "GR", ip: "203.0.113.24",
+    profile_id: "p2", state: "active", days: 14, upkeep: true, follow_ip: true, timezone: "Europe/Athens", locale: "el-GR", country: "GR", ip: "203.0.113.24",
     persona: {
       chronotype: "evening", wpm: 238, max_sessions_per_day: 2, langs: ["el", "en"], engine: "google",
       interests: ["nation", "sports", "entertainment", "cooking"], shops: ["skroutz.gr", "public.gr"], city: "Θεσσαλονίκη", upkeep_per_week: 2,
@@ -943,6 +943,12 @@ export class MockBackend implements Backend {
       case "warmup_set_socials": {
         const w = this.warmups.find((x) => x.profile_id === a.id);
         if (w) w.socials = (a.socials as string[]).slice();
+        this.emit("warmup-changed", null);
+        return null;
+      }
+      case "warmup_set_follow_ip": {
+        const w = this.warmups.find((x) => x.profile_id === a.id);
+        if (w) w.follow_ip = a.on === true;
         this.emit("warmup-changed", null);
         return null;
       }

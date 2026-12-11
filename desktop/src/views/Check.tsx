@@ -99,7 +99,7 @@ export function CheckSheet({ profile }: { profile: Profile | undefined }) {
               const s = symbols[c.state];
               return (
                 <li key={c.key} className="ck-item">
-                  <span className="ck-mark" style={{ color: s.color, background: s.fill }} title={s.said} aria-label={s.said}>
+                  <span className="ck-mark" style={{ color: s.color, background: s.fill }} title={s.said} role="img" aria-label={s.said}>
                     <Icon name={s.icon} size={13} />
                   </span>
                   <div className="ck-words">

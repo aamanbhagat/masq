@@ -364,6 +364,10 @@ class Steps:
     def last(self) -> dict | None:
         return self.steps[-1] if self.steps else None
 
+    def actor(self) -> dict | None:
+        """The last step that is something the person did to the page: not a scroll or a hover."""
+        return next((s for s in reversed(self.steps) if s["type"] not in ("scroll", "hover")), None)
+
     def same(self, step: dict | None, el: dict) -> bool:
         """`step` was done to the element the report `el` describes."""
         return bool(step) and same_target(step["p"].get("target"), el.get("target"))
@@ -524,7 +528,10 @@ class Steps:
                 self.acted_at = now
         elif kind == "key":
             key = ev.get("key") or ""
-            if last and last["type"] == "press" and now - self.acted_at < 1.5 and not last["p"].get("target"):
+            # A browser shortcut stays a step of its own: in one with other keys a run would press it, which does
+            # nothing, where on its own it becomes what it did (Reload, Go back) when the page changes.
+            if last and last["type"] == "press" and now - self.acted_at < 1.5 and not last["p"].get("target") \
+                    and key not in BROWSER_KEYS and not browser_key(last):
                 self.update(last, keys=f"{last['p']['keys']}, {key}")
             else:
                 self.add("press", keys=key)
@@ -545,11 +552,14 @@ class Steps:
             self.acted_at = now
         elif kind == "nav":
             url = ev.get("url") or ""
+            # What the person did last, past the scrolling and pointing recorded since: a link scrolled to, then
+            # clicked, then pointed at while the page loads is still the click that loaded it.
+            last = self.actor()
             caused = now - self.acted_at < 2.5 and last is not None
             did = browser_key(last)
             if did:
                 self.remove(last)            # ⌘R, ⌘[, ⌘L: the step below does what the keys did
-                last = self.last
+                last = self.actor()
             if did and did != "goto" and caused:
                 self.add(did)
             elif did:
@@ -625,8 +635,9 @@ class Recorder:
             await self.attach(page)
         self.ctx.on("page", self.on_page)
         self.on = True
-        current = self.pages[-1] if self.pages else None
-        self.steps.tab = len(self.pages) - 1 if self.pages else 0
+        # The tab the person is on, which need not be the newest: the steps start there.
+        current = await _front(self.ctx, self.pages) if self.pages else None
+        self.steps.tab = self.pages.index(current) if current in self.pages else max(0, len(self.pages) - 1)
         if current and recordable(current.url):
             self.steps.add("goto", url=literal(current.url))     # so the flow can be replayed from a fresh browser
         return {"recording": True, "url": current.url if current else None}
@@ -851,7 +862,9 @@ async def pick(ctx: Any, page: Any, timeout: float = 120.0, *, function: str | N
             "functionDeclaration": function or "function() { const el = this.nodeType === 1 ? this : this.parentElement; return (" + DESCRIBE_JS + ")(el).target; }"})
         if got.get("exceptionDetails"):
             raise RuntimeError(((got["exceptionDetails"].get("exception") or {}).get("description") or "script error").splitlines()[0])
-        return (got.get("result") or {}).get("value")
+        value = (got.get("result") or {}).get("value")
+        # A button named "{{ total }}" is found by that text, as when it is recorded: not worked out as an expression.
+        return literal(value) if function is None else value
     finally:
         try:
             await cdp.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": HIGHLIGHT})

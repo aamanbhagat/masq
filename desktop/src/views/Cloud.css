@@ -448,6 +448,7 @@
   font-size: 13px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
   user-select: text;
 }
 .cl-answer-rows {
@@ -455,6 +456,7 @@
   flex-direction: column;
   border-radius: 10px;
   background: var(--sunken);
+  -webkit-user-select: text;
   user-select: text;
 }
 .cl-answer-row {
@@ -486,6 +488,7 @@
 .cl-answer-table {
   border-collapse: collapse;
   font-size: 12.5px;
+  -webkit-user-select: text;
   user-select: text;
 }
 .cl-answer-table th,

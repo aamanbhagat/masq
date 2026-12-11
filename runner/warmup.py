@@ -25,6 +25,13 @@ from urllib.parse import urlparse
 
 import region
 
+
+def first_line(e: BaseException) -> str:
+    """An error's first line, or its kind when it has no text (a timeout often has none). As flow.first_line: the
+    flow engine is loaded only once a session has a browser."""
+    text = str(e).strip()
+    return text.splitlines()[0] if text else type(e).__name__
+
 try:
     from zoneinfo import ZoneInfo  # Python 3.9+
 except ImportError:  # pragma: no cover
@@ -459,7 +466,9 @@ class Session:
     def left(self) -> float:
         return self.deadline - time.monotonic()
 
-    def note(self, kind: str, url: str = "", title: str = "", detail: str = "") -> None:
+    def note(self, kind: str, url: str = "", title: str = "", detail: str = "", count: bool = True) -> None:
+        """`count`: a refusal or challenge is counted in the report (False: it was counted already, by the note of
+        the page that showed it)."""
         entry = {"t": datetime.now(timezone.utc).isoformat(timespec="seconds"), "kind": kind}
         if url:
             entry["url"] = url[:300]
@@ -468,7 +477,7 @@ class Session:
         if detail:
             entry["detail"] = detail[:200]
         self.log.append(entry)
-        if kind in ("refused", "challenge"):
+        if count and kind in ("refused", "challenge"):
             self.stats["refused" if kind == "refused" else "challenges"] += 1
         print(f"warmup {kind} {url} {detail}", file=sys.stderr)
 
@@ -488,8 +497,12 @@ class Session:
             profile = self.plan.get("profile") or {"fingerprint_seed": self.seed}
             self.flow, self.world = await actions.run_flow(self.ctx, profile, self.plan.get("state_dir"), self.plan.get("engine") or "cloak",
                                                            {"flow": {"steps": []}, "run_id": "warmup"}, lambda _e: None, page=self.page)
-            self.flow.wait_limit = 12.0            # an element that never shows or stays covered is given up on
             self.world.leaves_bot_checks = True    # no one is here to deal with one: the site is left
+        # Each press is a step of its own, as in a flow: an element that never shows or stays covered is given up on
+        # after 12 s of waiting for it. The waiting of the presses before must not count, or once a session had
+        # waited 12 s in all, every press after it was given up on at once.
+        self.flow.waiting_for = None
+        self.flow.waited, self.flow.wait_limit = 0.0, 12.0
         self.world.page = self.page
         return self.world, self.flow
 
@@ -574,6 +587,22 @@ class Session:
         raw = await self.fetch("https://api.ipify.org?format=json")
         m = re.search(r'"ip"\s*:\s*"([^"]+)"', raw or "")
         return m.group(1) if m else None
+
+    async def new_ip(self, ip: str | None) -> dict | None:
+        """Whether this session may run on exit IP `ip`, which may not be the one the warm-up has seen so far.
+        Rotating and mobile proxies hand out a new IP every so often, as a phone or home line does: with `follow_ip`
+        on (the default) a new IP in the profile's own country is taken on and the session runs. One in another
+        country, or one whose country can't be told, doesn't fit the profile's sites, language and clock: the
+        session isn't run, and the result (`aborted`) says where the IP is so the warm-up can say why it paused."""
+        expected = self.plan.get("expected_ip")
+        if not expected or not ip or ip == expected:
+            return None
+        where = await asyncio.to_thread(region.exit_country, ip)
+        if self.plan.get("follow_ip", True) and where == self.country:
+            self.note("new_ip", detail=f"exit IP changed from {expected} to {ip}, still in {where}: carrying on with the new IP")
+            return None
+        self.note("ip", detail=f"exit IP changed from {expected} to {ip}" + (f" in {where}" if where else "") + "; session not run")
+        return {"aborted": "ip_changed", "ip": ip, "country": where, "log": self.log, "visited": []}
 
     def follows(self) -> list[str]:
         """The sections of the news this person follows."""
@@ -664,7 +693,7 @@ class Session:
                 await self.read(min(budget_s, self.rng.uniform(25, 90)), kind, hop=False)
                 await self.step_back()
         except Exception as e:
-            self.note("error", page.url, detail=f"reading: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+            self.note("error", page.url, detail=f"reading: {first_line(e)}")
             await self.pause(2, 5)
         return time.monotonic() - started
 
@@ -717,11 +746,15 @@ class Session:
                 if attempt == 0 and "ERR_" in str(e):  # transient proxy/tunnel failure: one retry
                     await self.pause(3, 6)
                     continue
-                self.note("error", url, detail=str(e).splitlines()[0])
+                self.note("error", url, detail=first_line(e))
                 return False
         if resp is not None and resp.status in (403, 429):
             # The site refuses this exit IP (bad reputation or rate limit): leave, don't retry.
             self.note("refused", url, detail=f"the site refused this proxy IP (HTTP {resp.status})")
+            return False
+        if resp is not None and resp.status >= 400:
+            # A page that isn't there, or a site that is down: nothing was read, and it isn't a site to come back to.
+            self.note("error", url, detail=f"the site answered HTTP {resp.status}")
             return False
         blocked = await settle(self.page, accept=self.accept_consent)
         if blocked:
@@ -760,15 +793,16 @@ class Session:
     def search_ok(self) -> bool:
         return bool(self.engines)
 
-    def drop_engine(self, name: str, why: str, refused: bool = True) -> None:
+    def drop_engine(self, name: str, why: str, refused: bool = True, noted: bool = False) -> None:
         """Stops using a search engine for the rest of the session. `refused`: it turned the proxy's IP away (which
-        the report counts), as opposed to showing nothing this session could open."""
+        the report counts), as opposed to showing nothing this session could open; `noted`: the page that did so was
+        noted, and counted, already."""
         if name in self.engines:
             self.engines.remove(name)
             nxt = f"; using {ENGINES[self.engines[0]]['name']} instead" if self.engines else "; no more searches this session"
             if refused:
                 self.stats["search_refused"] += 1
-                self.note("refused", ENGINES[name]["home"], detail=f"{why}{nxt}")
+                self.note("refused", ENGINES[name]["home"], detail=f"{why}{nxt}", count=not noted)
             else:
                 self.note("error", ENGINES[name]["home"], detail=f"{why}{nxt}")
 
@@ -801,7 +835,7 @@ class Session:
                 return False
             await self.page.wait_for_load_state("domcontentloaded", timeout=30000)
         except Exception as e:
-            self.note("error", self.page.url, detail=f"search box: {str(e).splitlines()[0]}")
+            self.note("error", self.page.url, detail=f"search box: {first_line(e)}")
             return False
         if await challenged(self.page):
             self.drop_engine(name, f"{eng['name']} asked to verify this proxy IP")
@@ -832,7 +866,7 @@ class Session:
         try:
             return await d.call(scan, {"sel": selector, "most": most, "ads": ads}) or []
         except Exception as e:
-            self.note("error", self.page.url, detail=f"reading the links: {str(e).splitlines()[0]}")
+            self.note("error", self.page.url, detail=f"reading the links: {first_line(e)}")
             return []
 
     async def results(self, eng: dict) -> list[tuple[Any, str]]:
@@ -909,7 +943,7 @@ class Session:
             self.opened.add(text)
             await self.press(link)
         except Exception as e:
-            self.note("error", self.page.url, detail=f"result click: {str(e).splitlines()[0]}")
+            self.note("error", self.page.url, detail=f"result click: {first_line(e)}")
             return False
         for _ in range(20):  # same tab, or a new tab (Bing and Naver open results in one)
             tab = next((p for p in self.ctx.pages if p not in before), None)
@@ -1009,7 +1043,7 @@ class Session:
         eng = ENGINES[name]
         if not await self.goto(eng["home"], "visit"):
             if self.log and self.log[-1]["kind"] in ("refused", "challenge"):
-                self.drop_engine(name, f"{eng['name']} refused this proxy IP")
+                self.drop_engine(name, f"{eng['name']} refused this proxy IP", noted=True)
             return
         if not await self.ask(name, query):
             return
@@ -1123,7 +1157,7 @@ class Session:
             await self.key("Enter")
             await self.page.wait_for_selector("ytd-video-renderer a#video-title", timeout=20000)
         except Exception as e:
-            self.note("error", self.page.url, detail=f"youtube search: {str(e).splitlines()[0]}")
+            self.note("error", self.page.url, detail=f"youtube search: {first_line(e)}")
             return
         self.note("search", self.page.url, detail=f"YouTube: {query}")
         await self.pause(1.5, 4)
@@ -1160,7 +1194,7 @@ class Session:
                 await asyncio.sleep(0.5)
             raise RuntimeError("the video page didn't open")
         except Exception as e:
-            self.note("error", self.page.url, detail=f"video click: {str(e).splitlines()[0]}")
+            self.note("error", self.page.url, detail=f"video click: {first_line(e)}")
             return False
 
     async def social(self) -> None:
@@ -1234,10 +1268,9 @@ class Session:
             except Exception:
                 pass
         ip = await self.exit_ip()
-        expected = self.plan.get("expected_ip")
-        if expected and ip and ip != expected:
-            self.note("ip", detail=f"exit IP changed from {expected} to {ip}; session not run")
-            return {"aborted": "ip_changed", "ip": ip, "log": self.log, "visited": []}
+        moved = await self.new_ip(ip)
+        if moved is not None:
+            return moved
         try:
             local = datetime.now(ZoneInfo(self.plan["timezone"])) if ZoneInfo and self.plan.get("timezone") else datetime.now()
         except Exception:
@@ -1263,7 +1296,14 @@ class Session:
                 # A morning starts with the sites one reads every day.
                 act = "home" if first and "morning" in name and "home" in ready else self.rng.choices(list(ready), list(ready.values()))[0]
                 first = False
-                await acts[act]()
+                try:
+                    await acts[act]()
+                except Exception as e:
+                    # One activity going wrong is noted and counted like any other error; it mustn't end the
+                    # session without its report, which holds what was built so far.
+                    self.note("error", getattr(self.page, "url", ""), detail=f"{act}: {first_line(e)}")
+                    if self.page.is_closed() and not self.ctx.pages:
+                        break
                 # Something that went wrong, or found nothing to do, four times running ends the session.
                 done = self.log[before:]
                 errors = errors + 1 if not done or any(e["kind"] == "error" for e in done) else 0

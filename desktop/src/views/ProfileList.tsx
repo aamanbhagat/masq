@@ -313,7 +313,8 @@ export function ProfileRow({ profile, cols, last }: { profile: Profile; cols: Co
     { divider: true },
     ...ProfileActions({
       app,
-      ids: ticked && app.selection.size > 1 ? app.profiles.map((p) => p.id).filter((id) => app.selection.has(id)) : [profile.id],
+      // The ticked rows the list shows, as the toolbar acts on: never one a search or a filter hides now.
+      ids: ticked && app.ticked.length > 1 ? app.ticked : [profile.id],
       inMenu: true,
     }),
   ];

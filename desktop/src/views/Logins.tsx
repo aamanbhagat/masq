@@ -1,15 +1,23 @@
 // A profile's saved logins: each site's username, password and 2FA secret, with the live 2FA code. Flows type them
 // in with {{ logins["example.com"].password }} and .code. Passwords are shown only when asked, and stored locked
-// with a key kept in the system's keychain.
+// with a key kept in the system's keychain (a private key file on Linux).
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { useDismiss } from "./Sheets";
 import { errorText } from "../kit/format";
 import type { Login, LoginCode, LoginInput } from "../kit/models";
-import { copyText } from "../native";
+import { copyText, platform } from "../native";
 import { Alert, Button, Icon, InlineNotice, Input, Menu, Panel, ProgressView, Sheet, SheetLayout, Spacer, StackedField, TextArea } from "../ui";
 import "./Logins.css";
+
+/** Where the key that locks saved logins is kept: as core's logins.rs keeps it on each system. */
+const KEY_PLACE =
+  platform === "mac"
+    ? "the key is kept in this Mac's Keychain."
+    : platform === "windows"
+      ? "the key is kept in Windows Credential Manager."
+      : "the key is kept in a file beside Masq's data that only your account can read.";
 
 export function LoginsTab({ profileId, name }: { profileId: string; name: string }) {
   useStore();
@@ -46,7 +54,7 @@ export function LoginsTab({ profileId, name }: { profileId: string; name: string
         note={
           <>
             Flows type them in with <code className="lg-code">{'{{ logins["example.com"].password }}'}</code> and <code className="lg-code">.code</code> for the 2FA
-            code. They are stored locked; the key is kept in this computer's keychain.
+            code. They are stored locked; {KEY_PLACE}
           </>
         }
       >
@@ -93,9 +101,11 @@ export function LoginsTab({ profileId, name }: { profileId: string; name: string
 function LoginRow({ login, onEdit, onRemove }: { login: Login; onEdit: () => void; onRemove: () => void }) {
   const app = useApp();
   const [password, setPassword] = useState<string | undefined>(undefined);
+  // A shown password is hidden again once the login is saved anew, so an old one is never left on screen.
+  useEffect(() => setPassword(undefined), [login.updated_at]);
 
   const reveal = async () => (await app.api.revealLogin(login.id)).password;
-  const copy = (what: string, text: string) => void copyText(text).then(() => app.notify(`${what} copied`));
+  const copy = (what: string, text: string) => void copyText(text).then(() => app.notify(`${what} copied`), () => app.notify(`${what} couldn't be copied.`, true));
   const copyPassword = () => void app.attempt(async () => copy("Password", password ?? (await reveal())));
 
   return (
@@ -238,6 +248,9 @@ export function LoginSheet({ profileId, login }: { profileId: string; login?: Lo
     })();
   };
 
+  // The field the person just asked for ("Change or Remove", "Add"): it takes the keyboard as it appears, as the
+  // button they pressed is gone.
+  const [opened, setOpened] = useState<"password" | "totp" | undefined>(undefined);
   const kept = (has: boolean | undefined, what: string, change: () => void) => (
     <div className="lg-kept">
       <span>{has ? `The saved ${what} is kept.` : `No ${what} saved.`}</span>
@@ -273,7 +286,10 @@ export function LoginSheet({ profileId, login }: { profileId: string; login?: Lo
         </StackedField>
         <StackedField title="Password">
           {password === undefined ? (
-            kept(login?.has_password, "password", () => setPassword(""))
+            kept(login?.has_password, "password", () => {
+              setOpened("password");
+              setPassword("");
+            })
           ) : (
             <div className="m-hstack">
               <Input
@@ -284,6 +300,7 @@ export function LoginSheet({ profileId, login }: { profileId: string; login?: Lo
                 aria-label="Password"
                 boxStyle={{ flex: "1 1 auto" }}
                 data-autofocus={editing || undefined}
+                autoFocus={opened === "password"}
               />
               <Button
                 kind="icon"
@@ -298,9 +315,12 @@ export function LoginSheet({ profileId, login }: { profileId: string; login?: Lo
         </StackedField>
         <StackedField title="2FA secret" hint="The line of letters and digits the site shows under “can't scan the code?”, or the otpauth:// link in its QR code. Masq then makes the 6-digit codes.">
           {totp === undefined ? (
-            kept(login?.has_totp, "2FA secret", () => setTotp(""))
+            kept(login?.has_totp, "2FA secret", () => {
+              setOpened("totp");
+              setTotp("");
+            })
           ) : (
-            <Input value={totp} onChange={setTotp} mono prompt="JBSW Y3DP EHPK 3PXP" aria-label="2FA secret" />
+            <Input value={totp} onChange={setTotp} mono prompt="JBSW Y3DP EHPK 3PXP" aria-label="2FA secret" autoFocus={opened === "totp"} />
           )}
           {editing && totp === "" && login.has_totp && <span className="lg-hint">Left empty, the saved 2FA secret is removed.</span>}
         </StackedField>

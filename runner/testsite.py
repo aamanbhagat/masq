@@ -191,14 +191,16 @@ CONSENT = STYLE + """<title>News - Test Site</title><h1>News</h1><p>Some text to
 # An article whose newsletter pop-up comes up over it a moment after it shows: with a × button outside the sign-up
 # form, or (?esc) with none at all, closed only by Escape. Its Subscribe must never be pressed.
 POPUP = STYLE + f"""<title>Reading - Test Blog</title><main><article><h1>How lamps work</h1>{"".join(f"<p>{_WORDS}</p>" for _ in range(24))}</article></main>
-<p id="state">none</p>""" + _WATCH + """<script>setTimeout(() => { const esc = location.search.includes('esc');
+<p id="state">none</p>""" + _WATCH + """<script>setTimeout(() => { const esc = location.search.includes('esc') || location.search.includes('signup');
   const d = document.createElement('div'); d.className = 'newsletter-overlay';
   d.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;z-index:99';
   d.innerHTML = '<div class="nl-box" style="background:#fff;padding:28px;width:420px;position:relative">'
     + (esc ? '' : '<button class="modal__close" aria-label="Close" style="position:absolute;top:6px;right:8px;border:0;background:none;font-size:22px">×</button>')
+    + (location.search.includes('signup') ? '<button class="cta" data-dismiss="modal">Yes, subscribe me</button>' : '')
     + '<h2>Get our newsletter</h2><p>The best stories every morning.</p><form action="/subscribe" method="post"><input type="email" name="email" placeholder="Email"> <button type="submit">Subscribe</button></form></div>';
   const shut = (how) => { document.getElementById('state').textContent = how; d.remove(); };
   d.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); log('SUBMIT'); });
+  d.querySelector('.cta')?.addEventListener('click', () => { log('SIGNUP'); shut('signed up'); });
   if (!esc) d.querySelector('.modal__close').addEventListener('click', (e) => shut('closed ' + (e.isTrusted ? 'real' : 'fake')));
   addEventListener('keydown', (e) => { if (e.key === 'Escape' && d.isConnected) shut('escaped ' + (e.isTrusted ? 'real' : 'fake')); });
   document.body.appendChild(d); }, 1200);</script>"""

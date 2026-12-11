@@ -37,6 +37,23 @@ def lang_of(locale: str | None) -> str:
     return m.group(1) if m else "en"
 
 
+def exit_country(ip: str | None) -> str | None:
+    """The country an exit IP lies in, from the database the engines already keep; None when it can't be told."""
+    if not ip:
+        return None
+    try:
+        import geoip2.database
+        from cloakbrowser.geoip import _ensure_geoip_db
+
+        db = _ensure_geoip_db()
+        if not db:
+            return None
+        with geoip2.database.Reader(str(db)) as reader:
+            return reader.city(ip).country.iso_code
+    except Exception:
+        return None
+
+
 def country_of(tz: str | None, locale: str | None) -> str:
     """The country a profile lives in when its exit IP wasn't looked up: where its time zone lies, else its
     language's region. The time zone comes first: 'en-US' on a profile set to Athens time is a visitor's browser."""

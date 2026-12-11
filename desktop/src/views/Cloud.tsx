@@ -8,7 +8,7 @@ import { useDismiss } from "./Sheets";
 import { openSettingsAt } from "./SettingsView";
 import { errorText, plural, proxyLabel, timeAgo } from "../kit/format";
 import { countryFlag } from "../kit/models";
-import { isMac, openUrl, readClipboard } from "../native";
+import { isMac, openUrl, readClipboard, swallowSecondClick } from "../native";
 import { onLiveFrame, type CloudTab } from "../app/CloudModel";
 import {
   CLOUD_COUNTRIES, bytesText, countryName, euro, keyMessage, modifierBits, mouseButton, newCloudBrowser, phaseLabel, pick, pointOnPicture,
@@ -244,14 +244,15 @@ function BrowserList() {
 function BrowsersBar({ ids }: { ids: string[] }) {
   useStore();
   const cloud = useApp().cloud;
-  const on = cloud.sessions.filter((s) => ids.includes(s.id) && sessionLive(s) && !cloud.busy.has(s.id)).length;
+  const running = cloud.sessions.filter((s) => ids.includes(s.id) && sessionLive(s) && !cloud.busy.has(s.id)).map((s) => s.id);
+  const on = running.length;
   return (
     <div className="pl-bulkwrap">
       <div className="pl-bulkshown" role="group" aria-label="Selected cloud browsers">
         <div className="pl-bulkbar">
           <span className="pl-bulkcount">{ids.length} selected</span>
           <BarRule />
-          <BarButton iconOnly={false} title="Stop" icon="stop.fill" help={`Stop the running ones (${on})`} disabled={on === 0} onClick={() => (cloud.stopping = ids)} />
+          <BarButton iconOnly={false} title="Stop" icon="stop.fill" help={`Stop the running ones (${on})`} disabled={on === 0} onClick={() => (cloud.stopping = running)} />
           <BarRule />
           <button type="button" className="pl-barbtn" title="Clear the selection" aria-label="Clear the selection" onClick={() => (cloud.selection = new Set())}>
             <Icon name="xmark" />
@@ -292,9 +293,15 @@ function BrowserRow({ session, last }: { session: CloudSession; last: boolean })
       className={`pl-row cl-row${ticked ? " pl-row-ticked" : ""}${last ? " pl-row-last" : ""}`}
       role="row"
       tabIndex={0}
-      onClick={(e) => (commandClick(e) ? cloud.tick(session.id) : open())}
+      onClick={(e) => {
+        if (commandClick(e)) cloud.tick(session.id);
+        else {
+          open();
+          swallowSecondClick();
+        }
+      }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") open();
+        if (e.key === "Enter" && e.target === e.currentTarget) open();
       }}
     >
       <button
@@ -378,9 +385,14 @@ function BrowserPage({ session }: { session: CloudSession }) {
     void cloud.loadEvents(id);
     void cloud.loadTabs(id);
   }, [cloud, id]);
-  // A browser left running (Keep running) that Masq isn't connected to: connect again, so it stays awake.
+  // A browser left running (Keep running) that Masq isn't connected to: connect again, so it stays awake. Once for
+  // each time its page is opened: if that fails it is told, and Connect Again in the menu tries again.
+  const attached = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (live && keeps && session.masq_held === undefined && phase === "running") void cloud.attach(id);
+    if (live && keeps && session.masq_held === undefined && phase === "running" && attached.current !== id) {
+      attached.current = id;
+      void cloud.attach(id);
+    }
   }, [cloud, id, live, keeps, session.masq_held, phase]);
   useEffect(() => {
     if (!live) return;
@@ -567,7 +579,8 @@ function eventText(e: CloudObject): string {
  *  `handBack`: a run waiting for a person, which goes on when they say they're done. */
 function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: string; starting?: boolean; controlFirst?: boolean; handBack?: () => void }) {
   useStore();
-  const cloud = useApp().cloud;
+  const app = useApp();
+  const cloud = app.cloud;
   const live = cloud.live?.id === id ? cloud.live : undefined;
   const interactive = live?.interactive === true && live.ended === undefined;
   const tabs = cloud.tabs[id];
@@ -629,6 +642,10 @@ function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: stri
   // Input: mouse moves go one per frame; keys held down are let go if the screen loses the keyboard.
   const moveQueued = useRef<LiveMessage | undefined>(undefined);
   const held = useRef(new Map<string, LiveMessage>());
+  // The last point sent and the presses so far: a pointer event's `detail` is always 0, so a double click is counted
+  // here, and a button let go of outside the picture is let go of where the pointer last was on it.
+  const lastPoint = useRef<{ x: number; y: number } | undefined>(undefined);
+  const presses = useRef({ at: 0, x: 0, y: 0, b: -1, n: 0 });
   const at = (e: { clientX: number; clientY: number }) => {
     const c = canvas.current;
     if (!c) return undefined;
@@ -742,19 +759,24 @@ function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: stri
             const p = at(e);
             if (!p) return;
             e.currentTarget.setPointerCapture(e.pointerId);
-            send([{ t: "mouse", e: "down", x: p.x, y: p.y, b: mouseButton(e.button), n: Math.max(1, Math.min(3, e.detail || 1)), m: modifierBits(e, isMac) }]);
+            lastPoint.current = p;
+            const before = presses.current;
+            const again = e.button === before.b && e.timeStamp - before.at < 500 && Math.abs(e.clientX - before.x) < 6 && Math.abs(e.clientY - before.y) < 6;
+            presses.current = { at: e.timeStamp, x: e.clientX, y: e.clientY, b: e.button, n: again ? Math.min(3, before.n + 1) : 1 };
+            send([{ t: "mouse", e: "down", x: p.x, y: p.y, b: mouseButton(e.button), n: presses.current.n, m: modifierBits(e, isMac) }]);
           }}
           onPointerUp={(e) => {
             if (!interactive) return;
-            const p = at(e) ?? (moveQueued.current ? { x: Number(moveQueued.current.x), y: Number(moveQueued.current.y) } : undefined);
+            const p = at(e) ?? lastPoint.current;
             if (!p) return;
-            send([{ t: "mouse", e: "up", x: p.x, y: p.y, b: mouseButton(e.button), n: Math.max(1, Math.min(3, e.detail || 1)), m: modifierBits(e, isMac) }]);
+            send([{ t: "mouse", e: "up", x: p.x, y: p.y, b: mouseButton(e.button), n: presses.current.n || 1, m: modifierBits(e, isMac) }]);
           }}
           onPointerMove={(e) => {
             if (!interactive) return;
             const p = at(e);
             if (!p) return;
             const first = moveQueued.current === undefined;
+            lastPoint.current = p;
             moveQueued.current = { t: "mouse", e: "move", x: p.x, y: p.y, m: modifierBits(e, isMac) };
             if (first) {
               requestAnimationFrame(() => {
@@ -770,7 +792,12 @@ function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: stri
             e.stopPropagation();
             // Paste: this computer's clipboard, typed into the browser (its own clipboard is on the server).
             if ((isMac ? e.metaKey : e.ctrlKey) && e.key.toLowerCase() === "v") {
-              void readClipboard().then((text) => text && send([{ t: "text", text: text.slice(0, 5000) }]));
+              void readClipboard().then((text) => {
+                if (!text) return;
+                // Counted as Masq counts it (characters, not halves of one), and never cut: a cut paste goes unseen.
+                if ([...text].length > 5000) app.notify("Paste up to 5,000 characters at a time.", true);
+                else send([{ t: "text", text }]);
+              });
               return;
             }
             const m = keyMessage(e.nativeEvent, isMac);
@@ -786,6 +813,8 @@ function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: stri
             if (!m) return;
             held.current.delete(String(m.code || m.key));
             send([m]);
+            // A Mac sends no key-up for a key let go of while ⌘ is down: with ⌘ up, the others are let go of too.
+            if (isMac && e.key === "Meta") letGo();
           }}
           onBlur={letGo}
         />
@@ -938,6 +967,7 @@ function RunPage({ run }: { run: CloudRun }) {
   const browser = runBrowserId(run);
   const takeOver = runHandoffLink(run);
   const note = runResultNote(run);
+  const [cancelling, setCancelling] = useState(false);
   useEffect(() => {
     void cloud.loadRun(run.id);
     if (!active) return;
@@ -957,7 +987,7 @@ function RunPage({ run }: { run: CloudRun }) {
         }
         trailing={
           active ? (
-            <Button icon="stop.fill" onClick={() => void cloud.cancelRun(run.id)}>
+            <Button icon="stop.fill" onClick={() => setCancelling(true)}>
               Cancel Run
             </Button>
           ) : undefined
@@ -1042,6 +1072,16 @@ function RunPage({ run }: { run: CloudRun }) {
           )}
         </aside>
       </div>
+      <Alert
+        open={cancelling && active}
+        title="Cancel the run?"
+        message="The agent stops where it is and can't carry on later. What it has done so far stays done."
+        buttons={[
+          { label: "Cancel Run", role: "destructive", action: () => void cloud.cancelRun(run.id) },
+          { label: "Keep Running", role: "cancel" },
+        ]}
+        onClose={() => setCancelling(false)}
+      />
     </div>
   );
 }
@@ -1232,7 +1272,10 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
   const newLogin = loginChoice === NEW_LOGIN;
   const count = Math.max(1, Math.min(20, b.count || 1));
 
+  // Your own proxy chosen, but which one not yet: the browser would start on Clearcote's IP instead.
+  const noProxy = where === "proxy" && !b.proxy_id;
   const start = () => {
+    if (noProxy) return;
     setBusy(true);
     setError(undefined);
     const spec: NewCloudBrowser = {
@@ -1257,18 +1300,7 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
   };
 
   const numberInput = (value: number | null, onChange: (n: number | null) => void, prompt: string, label: string, step = false) => (
-    <Input
-      value={value === null ? "" : String(value)}
-      onChange={(v) => {
-        const t = v.trim().replace(",", ".");
-        if (t === "") return onChange(null);
-        const n = Number(t);
-        if (Number.isFinite(n)) onChange(step ? n : Math.round(n));
-      }}
-      prompt={prompt}
-      aria-label={label}
-      width={120}
-    />
+    <NumberText value={value} onChange={onChange} prompt={prompt} label={label} decimals={step} />
   );
 
   return (
@@ -1284,7 +1316,7 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
             <Button keyboardShortcut="cancelAction" onClick={dismiss}>
               Cancel
             </Button>
-            <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || (newLogin && b.login.trim() === "")}>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || noProxy || (newLogin && b.login.trim() === "")}>
               {busy ? "Starting…" : count > 1 ? `Start ${count} Browsers` : "Start Browser"}
             </Button>
           </>
@@ -1326,7 +1358,7 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
                 />
               </Row>
               <Row label="State, city">
-                <Input value={b.state} onChange={(v) => set("state", v)} prompt="State or region" aria-label="State or region" width={146} disabled={b.country === ""} />
+                <Input value={b.state} onChange={(v) => setB((x) => ({ ...x, state: v, city: v.trim() === "" ? "" : x.city }))} prompt="State or region" aria-label="State or region" width={146} disabled={b.country === ""} />
                 <Input value={b.city} onChange={(v) => set("city", v)} prompt="City" aria-label="City" width={146} disabled={b.country === "" || b.state.trim() === ""} />
               </Row>
               <Row label="Same IP">
@@ -1383,7 +1415,7 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
               value={loginChoice}
               onChange={(v) => {
                 setLoginChoice(v);
-                if (v !== NEW_LOGIN) set("login", v);
+                if (v !== NEW_LOGIN) setB((x) => ({ ...x, login: v, save_login: v === "" ? false : x.save_login }));
               }}
               current={loginChoice === "" ? "None: a fresh browser" : newLogin ? "A new cloud login" : loginChoice}
               width={300}
@@ -1866,5 +1898,36 @@ export function NewCloudRunSheet() {
         {error !== undefined && <InlineNotice tone="error" text={error} />}
       </SheetLayout>
     </Sheet>
+  );
+}
+
+/** A number typed as text: what is typed stays as typed ("0." on the way to "0.5") while the number it reads as is
+ *  handed on. Empty is null. */
+function NumberText({ value, onChange, prompt, label, decimals }: { value: number | null; onChange: (n: number | null) => void; prompt: string; label: string; decimals: boolean }) {
+  const [text, setText] = useState(value === null ? "" : String(value));
+  const read = (t: string): number | null | undefined => {
+    const s = t.trim().replace(",", ".");
+    if (s === "") return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? (decimals ? n : Math.round(n)) : undefined;
+  };
+  // Changed from outside (a choice reset it): shown as it is now.
+  if (read(text) !== value && !(value === null && text.trim() === "")) {
+    const shown = value === null ? "" : String(value);
+    if (shown !== text) setText(shown);
+  }
+  return (
+    <Input
+      value={text}
+      onChange={(v) => {
+        const n = read(v);
+        if (n === undefined) return;
+        setText(v);
+        onChange(n);
+      }}
+      prompt={prompt}
+      aria-label={label}
+      width={120}
+    />
   );
 }

@@ -146,6 +146,14 @@
   gap: 12px;
   min-width: 0;
 }
+.warmup-day {
+  margin-top: 6px;
+  font-weight: 600;
+  color: var(--text2);
+}
+.warmup-day:first-child {
+  margin-top: 0;
+}
 .warmup-entry > span {
   flex: none;
 }

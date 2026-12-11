@@ -9,7 +9,8 @@ import type { AppModel } from "./AppModel";
 export class PhonesModel {
   private readonly api: API;
   private appRef: (() => AppModel) | undefined = undefined;
-  private loading = false;
+  private reading: Promise<void> | undefined = undefined;
+  private again = false;
 
   phones: Phone[] = [];
   /** The list has been asked for at least once (and answered, or failed). */
@@ -55,9 +56,27 @@ export class PhonesModel {
   }
 
   /** Reads the list again. A failure is kept in `error` (the page shows it), not announced: this runs on a timer. */
-  async load(): Promise<void> {
-    if (this.loading) return;
-    this.loading = true;
+  load(): Promise<void> {
+    // Asked while a read is under way (after a change, say): that read may have started before the change, so one
+    // more follows it, and the caller waits for that one.
+    if (this.reading) {
+      this.again = true;
+      return this.reading;
+    }
+    this.reading = (async () => {
+      try {
+        do {
+          this.again = false;
+          await this.readOnce();
+        } while (this.again);
+      } finally {
+        this.reading = undefined;
+      }
+    })();
+    return this.reading;
+  }
+
+  private async readOnce(): Promise<void> {
     try {
       const listed = await this.api.listPhones();
       const ids = new Set(listed.map((p) => p.id));
@@ -68,7 +87,6 @@ export class PhonesModel {
     } catch (e) {
       this.error = errorText(e);
     } finally {
-      this.loading = false;
       this.loaded = true;
     }
   }
@@ -172,18 +190,19 @@ export class PhonesModel {
 
   async loadDetails(id: string): Promise<void> {
     try {
-      this.details = { ...this.details, [id]: await this.api.phoneDetails(id) };
+      const got = await this.api.phoneDetails(id);
+      this.details = { ...this.details, [id]: got };
     } catch {
       // Shown as "not known yet"; read again when the page next opens.
     }
   }
 
   async loadCountries(): Promise<void> {
-    if (this.countries !== undefined) return;
+    if (this.countries !== undefined && this.countries.length > 0) return;
     try {
       this.countries = await this.api.phoneCountries();
     } catch {
-      this.countries = []; // only "Any country" to choose
+      this.countries = []; // only "Any country" to choose; asked again the next time a list opens
     }
   }
 

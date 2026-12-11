@@ -809,7 +809,7 @@ class Hands:
             finally:
                 await self.let_go(button, n)
             if n < count:
-                await asyncio.sleep(max(0.045, self.rng.gauss(self.p.dbl_gap, 22.0) - self.p.hold) / 1000)
+                await asyncio.sleep(max(45.0, self.rng.gauss(self.p.dbl_gap, 22.0) - self.p.hold) / 1000)   # ms: at least 45 between the clicks
 
     async def click(self, box: dict, *, button: str = "left", count: int = 1, kind: str = "button") -> tuple[float, float]:
         x, y = aim(self.rng, box, self.pos, kind)

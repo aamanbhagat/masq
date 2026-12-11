@@ -34,6 +34,34 @@ def test_chromium_proxy_keeps_credentials_and_pins_webrtc_to_the_exit():
     assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in args
 
 
+def test_an_ipv6_proxy_keeps_its_brackets():
+    import clearcote_engine
+    assert engines._firefox_proxy("http://u:p@[2001:db8::1]:8080")[0] == {"server": "http://[2001:db8::1]:8080", "username": "u", "password": "p"}
+    assert clearcote_engine.proxy_option("socks5h://[2001:db8::1]:1080") == {"server": "socks5://[2001:db8::1]:1080"}
+    assert engines._firefox_proxy("socks5://u:p@[2001:db8::1]:1080")[1] == ("2001:db8::1", 1080, "u", "p")
+
+
+def test_a_proxy_login_can_never_be_read_as_proxy_rules():
+    """--proxy-server is a list of rules: with `=` in the login the engine used no proxy at all and loaded sites from
+    the computer's own address, with `;` or `,` it signed in as someone else (measured on AliasMode Chromium 159,
+    which reads %XX back). Whatever the login holds, only letters, digits, -._~ and %XX reach the flag."""
+    made = {
+        "http://user:pa=ss@h:8080": "http://user:pa%3Dss@h:8080",
+        "http://user:pa;ss@h:8080": "http://user:pa%3Bss@h:8080",
+        "http://user:pa,ss@h:8080": "http://user:pa%2Css@h:8080",
+        "socks5h://us=er:p@ss:w;or,d %x@h:1080": "socks5://us%3Der:p%40ss%3Aw%3Bor%2Cd%20%25x@h:1080",
+        "user-session=abc:p%40ss%3D@h:3128": "http://user-session%3Dabc:p%40ss%3D@h:3128",  # written safely already: unchanged
+        "SOCKS5H://u:p@h:1080/": "socks5://u:p@h:1080",
+        "h:3128": "http://h:3128",
+        "http://[::1]:8080": "http://[::1]:8080",
+        "socks5://u:@h:1": "socks5://u:@h:1",
+    }
+    for proxy, flag in made.items():
+        assert engines._chromium_proxy(proxy) == flag, proxy
+        login = flag.split("://")[1].rpartition("@")[0]
+        assert not set(login) & set("=;, @/"), f"{proxy}: {login}"
+
+
 def test_chromium_extensions_are_allowed_through_playwright_defaults():
     opts = engines.chromium_options({**BASE, "extension_paths": ["/ext/a"]}, EXE, Geo(), headless=False, cdp=True)
     assert f"--load-extension={os.path.abspath('/ext/a')}" in opts["args"] and "--remote-debugging-port=0" in opts["args"]

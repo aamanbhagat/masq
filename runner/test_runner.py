@@ -33,12 +33,18 @@ def test_build_launch_maps_profile():
 
 
 def test_a_profile_opens_on_its_start_pages_its_saved_tabs_or_else_google(tmp_path):
-    s = runner.Session(None, {"start_urls": [" ", ""], "restore_tabs": True}, tmp_path)
-    assert s.initial_urls() == ["https://www.google.com/"], "never a blank tab"
-    s.profile["start_urls"] = ["https://example.com"]
-    assert s.initial_urls() == ["https://example.com"]
-    (tmp_path / "tabs.json").write_text('["https://example.org/a"]')
-    assert s.initial_urls() == ["https://example.org/a"]
+    import asyncio
+
+    async def check():
+        # A session is always made inside the running loop (Python 3.9 ties its Event to that loop when made).
+        s = runner.Session(None, {"start_urls": [" ", ""], "restore_tabs": True}, tmp_path)
+        assert s.initial_urls() == ["https://www.google.com/"], "never a blank tab"
+        s.profile["start_urls"] = ["https://example.com"]
+        assert s.initial_urls() == ["https://example.com"]
+        (tmp_path / "tabs.json").write_text('["https://example.org/a"]', encoding="utf-8")
+        assert s.initial_urls() == ["https://example.org/a"]
+
+    asyncio.run(check())
 
 
 def test_build_launch_manual_geo_and_custom_gpu():
@@ -155,6 +161,17 @@ def test_a_proxy_test_says_the_exit_country(monkeypatch):
     monkeypatch.setattr(runner, "exit_country", lambda ip: "GR" if ip == "5.6.7.8" else None)
     got = runner.oneshot_test_proxy({"proxy": ""})
     assert (got["ip"], got["country"], got["timezone"]) == ("5.6.7.8", "GR", "Europe/Athens")
+    # The core writes a warm-up's start with nine digits of a second, which Python before 3.11 doesn't read.
+    plan = runner.oneshot_warmup_upkeep({"profile": {"fingerprint_seed": 7}, "timezone": "Europe/Athens", "country": "GR", "born": "2026-11-20T10:00:00.123456789Z"})
+    assert plan["sessions"]
+    # A proxy written as host:port is an HTTP one: the lookup, which reads a URL, is given it as one (without the
+    # scheme it found no exit, and a working proxy failed its test).
+    asked = []
+    monkeypatch.setattr(g, "resolve_proxy_geo_with_ip", lambda proxy: asked.append(proxy) or ("Europe/Athens", "el-GR", "5.6.7.8"))
+    monkeypatch.setattr(runner, "check_proxy_reachable", lambda proxy: None)
+    runner.oneshot_test_proxy({"proxy": " user:pw@1.2.3.4:8000 "})
+    runner.oneshot_test_proxy({"proxy": "socks5://1.2.3.4:1080"})
+    assert asked == ["http://user:pw@1.2.3.4:8000", "socks5://1.2.3.4:1080"]
 
 
 def test_cloak_launch_uses_installed_build(monkeypatch, tmp_path):
@@ -194,6 +211,28 @@ def test_cookie_access_on_a_stopped_profile_can_reach_nothing(monkeypatch, tmp_p
     assert seen["proxy"] == runner.OFFLINE_PROXY and "geoip" not in seen and "extension_paths" not in seen
 
 
+def test_a_browser_closes_even_when_its_tabs_cant_be_saved(tmp_path):
+    import asyncio
+
+    class Page:
+        url = "https://example.com/"
+
+    class Ctx:
+        pages = [Page()]
+        closed = False
+
+        async def close(self):
+            self.closed = True
+
+    async def check():
+        ctx = Ctx()
+        s = runner.Session(ctx, {}, tmp_path / "gone" / "deeper")   # a folder that isn't there: the write fails
+        await s.stop()
+        assert ctx.closed and s.done.is_set()
+
+    asyncio.run(check())
+
+
 def test_cookies_a_backup_carried_go_in_once_then_their_file_is_gone(tmp_path):
     import asyncio
 
@@ -213,11 +252,39 @@ def test_cookies_a_backup_carried_go_in_once_then_their_file_is_gone(tmp_path):
     assert [c["name"] for c in ctx.added] == ["sid"] and ctx.added[0]["httpOnly"]
     assert not carried.exists()
 
+    # The browser takes all or none: one cookie it refuses doesn't cost the others, or stop every launch after it.
+    class Picky(Ctx):
+        async def add_cookies(self, cookies):
+            if any(c["name"] == "bad" for c in cookies):
+                raise RuntimeError("Invalid cookie fields")
+            self.added.extend(cookies)
+
+    picky = Picky()
+    picky.added = []
+    cookie = lambda name: {"name": name, "value": "1", "domain": ".shop.example", "path": "/"}
+    carried.write_text(json.dumps([cookie("a"), cookie("bad"), cookie("b")]), encoding="utf-8")
+    asyncio.run(runner.put_carried_cookies(picky, tmp_path))
+    assert [c["name"] for c in picky.added] == ["a", "b"] and not carried.exists()
+    # None taken: the browser is in trouble, and they wait for the next launch.
+    carried.write_text(json.dumps([cookie("bad")]), encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        asyncio.run(runner.put_carried_cookies(picky, tmp_path))
+    assert carried.exists()
+    # Not a file Masq can read: set aside, so the profile opens.
+    carried.write_bytes(b"[{\xff")
+    asyncio.run(runner.put_carried_cookies(picky, tmp_path))
+    assert not carried.exists() and (tmp_path / (runner.CARRIED_COOKIES + ".unread")).exists()
+
 
 def test_replies_hide_proxy_logins_and_never_carry_nan(capsys):
     import io
     assert runner.redact("--proxy-server=http://user:pa:ss@1.2.3.4:8080 socks5://u:@h:1") == "--proxy-server=http://•••@1.2.3.4:8080 socks5://•••@h:1"
     assert runner.redact("https://example.com/a@b and mailto:x@y.z") == "https://example.com/a@b and mailto:x@y.z"
+    # A password with an @ in it is hidden to its end, with or without a scheme before the login.
+    assert runner.redact("http://user:p@ss@1.2.3.4:8080 failed") == "http://•••@1.2.3.4:8080 failed"
+    assert runner.redact("proxy user:p@ss@1.2.3.4:8080 failed") == "proxy •••@1.2.3.4:8080 failed"
+    # Clearcote's engine takes the login in a switch of its own, which a launch error repeats.
+    assert runner.redact("chrome --socks5-credentials=user:secret --proxy-auth=u:p@ss --lang=en") == "chrome --socks5-credentials=••• --proxy-auth=••• --lang=en"
     out = io.StringIO()
     monkey = runner._PROTO
     runner._PROTO = out

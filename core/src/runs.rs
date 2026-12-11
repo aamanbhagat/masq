@@ -156,6 +156,9 @@ impl Core {
     /// Called with the warm-up tick: starts whatever a schedule says is due.
     pub async fn automation_tick(self: &Arc<Self>) {
         let now = Utc::now();
+        if self.quitting() {
+            return; // a schedule due now is found late at the next start, as any is that came due while Masq was closed
+        }
         let Ok(all) = self.schedules() else { return };
         for s in all.into_iter().filter(|s| s.enabled && s.next.map(|n| n <= now).unwrap_or(false)) {
             let still_going = self.active.lock().unwrap().values().any(|r| r.schedule_id.as_deref() == Some(s.id.as_str()));
@@ -226,6 +229,9 @@ impl Core {
 
     /// Starts a run and returns its id at once; progress arrives as events.
     pub async fn run_start(self: &Arc<Self>, req: RunRequest) -> Result<String> {
+        if self.quitting() {
+            bail!("Masq is closing.");
+        }
         let flow = match (&req.flow, &req.flow_id) {
             (Some(f), _) => f.clone(),
             (None, Some(id)) => self.with_db(|c| automation::get_flow(c, id))?,
@@ -428,7 +434,7 @@ impl Core {
         };
         let msg = json!({
             "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
-            "vars": automation::run_vars(data, &sh.req.vars, sh.req.rows.get(pid)),
+            "vars": automation::run_vars(&sh.flow, data, &sh.req.vars, sh.req.rows.get(pid)),
             "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
             "logins": logins, "logins_error": logins_error,
             "from_step": sh.req.from_step, "mode": sh.req.mode,
@@ -479,12 +485,24 @@ impl Core {
             i.started_at = Some(Utc::now());
         });
         let device = pid.trim_start_matches("phone:");
-        let (phone, started) = match self.phone_ready(run_id, pid, device).await {
-            Ok(Some(ready)) => ready,
-            Ok(None) => return self.item(run_id, pid, item_stopped),
-            Err(e) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
-        };
         let keep = sh.req.keep_open || sh.flow["settings"]["keep_open"] == true;
+        let mut started = false;
+        let phone = match self.phone_ready(run_id, pid, device, &mut started).await {
+            Ok(Some(phone)) => phone,
+            gave_up => {
+                // Started for this run, which won't happen now (stopped, or the phone never came up): it mustn't go
+                // on using minutes either.
+                let left_on = if started && !keep { self.phone_stop(device).await.err() } else { None };
+                match gave_up {
+                    Err(e) => self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+                    _ => self.item(run_id, pid, item_stopped),
+                }
+                if let Some(e) = left_on {
+                    self.item(run_id, pid, |i| i.note = Some(format!("The run started this phone and couldn't stop it again: {e:#}")));
+                }
+                return;
+            }
+        };
         let result = match (self.settings(), self.mobilerun_key()) {
             (Ok(settings), Ok(key)) => {
                 let state_dir = self.paths.state.join("phones").join(&phone.id);
@@ -510,25 +528,25 @@ impl Core {
         }
     }
 
-    /// Waits until Mobilerun has the phone running. Some((phone, whether this started it)); None: the run was stopped.
-    async fn phone_ready(&self, run_id: &str, pid: &str, device: &str) -> Result<Option<(crate::phones::Phone, bool)>> {
+    /// Waits until Mobilerun has the phone running. None: the run was stopped. `started` is set once this has started
+    /// the phone, however the wait then ends.
+    async fn phone_ready(&self, run_id: &str, pid: &str, device: &str, started: &mut bool) -> Result<Option<crate::phones::Phone>> {
         let until = tokio::time::Instant::now() + PHONE_WAIT;
-        let mut started = false;
         loop {
             if self.stop_asked(run_id) {
                 return Ok(None);
             }
             let phone = self.phone_get(device).await?;
             match phone.state.as_str() {
-                "ready" => return Ok(Some((phone, started))),
+                "ready" => return Ok(Some(phone)),
                 "stopped" if phone.platform == "ios" => bail!("Mobilerun has this iPhone stopped, and can't start it again."),
-                "stopped" if !started => {
+                "stopped" if !*started => {
                     self.item(run_id, pid, |i| i.note = Some("Starting the phone".into()));
                     self.phone_resume(device).await?;
-                    started = true;
+                    *started = true;
                 }
                 "creating" | "assigned" | "rebooting" | "migrating" | "resetting" | "stopping" | "stopped" => {
-                    if !started {
+                    if !*started {
                         self.item(run_id, pid, |i| i.note = Some("Waiting for the phone to be ready".into()));
                     }
                 }
@@ -602,7 +620,7 @@ impl Core {
         let data = sh.data.get(pid);
         let msg = json!({
             "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
-            "vars": automation::run_vars(data, &sh.req.vars, sh.req.rows.get(pid)),
+            "vars": automation::run_vars(&sh.flow, data, &sh.req.vars, sh.req.rows.get(pid)),
             "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
             "logins": {}, "logins_error": no_logins,
             "from_step": sh.req.from_step, "mode": sh.req.mode,
@@ -639,6 +657,7 @@ impl Core {
     /// Stops a whole run: running parts are told to stop, waiting parts never start.
     pub async fn run_stop(&self, run_id: &str) -> Result<()> {
         if !self.active.lock().unwrap().contains_key(run_id) {
+            self.run(run_id)?; // not one Masq has at all: not found, rather than finished
             bail!("That run has already finished");
         }
         // Marked first: a part that turns Running after this sees the mark itself, one already Running is told below.

@@ -22,6 +22,12 @@ import sys
 from typing import Any, Callable
 from urllib.parse import parse_qsl, urlparse
 
+
+def _said(e: BaseException) -> str:
+    """An error for the runner's log: Playwright repeats the browser's command line, proxy login and all."""
+    from runner import redact
+    return redact(str(e))
+
 WORLD = "masq-sync"
 BINDING = "masqSync"
 NAV_SETTLE_S = 2.5  # let a mirrored click navigate on its own before forcing the address
@@ -371,7 +377,7 @@ class Follower:
                 if done:
                     done.set_result(result)
             except Exception as e:
-                print(f"sync {kind} failed: {payload.get('t') if isinstance(payload, dict) else ''}: {e}", file=sys.stderr)
+                print(f"sync {kind} failed: {payload.get('t') if isinstance(payload, dict) else ''}: {_said(e)}", file=sys.stderr)
                 if done and not done.done():
                     done.set_exception(e)
 
@@ -473,7 +479,7 @@ class Follower:
                     await page.goto(url, wait_until="commit", timeout=30000)
                     moved += 1
                 except Exception as e:
-                    print(f"sync align: {url}: {e}", file=sys.stderr)
+                    print(f"sync align: {url}: {_said(e)}", file=sys.stderr)
         return {"tabs": len(urls), "navigated": moved}
 
     async def apply(self, a: dict) -> None:
@@ -502,7 +508,7 @@ class Follower:
             try:
                 await page.select_option(a["sel"], a["v"], timeout=5000)
             except Exception as e:
-                print(f"sync select: {e}", file=sys.stderr)
+                print(f"sync select: {_said(e)}", file=sys.stderr)
             return
         if t == "blur":
             await self.let_go()
@@ -613,7 +619,7 @@ class Follower:
             try:
                 await page.goto(url, wait_until="commit", timeout=30000)
             except Exception as e:
-                print(f"sync nav: {url}: {e}", file=sys.stderr)
+                print(f"sync nav: {url}: {_said(e)}", file=sys.stderr)
 
     async def let_go(self) -> None:
         """Every key and button this follower holds comes up (the main window lost the keyboard, or the sync ended):

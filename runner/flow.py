@@ -676,15 +676,24 @@ def _pair2(a: Any, b: Any) -> tuple[Any, Any]:
 _PLAIN_FIELDS = frozenset({"step", "kind", "status", "level", "reason", "ms", "round", "attempt", "wait", "error_type", "steps_run"})
 
 
-def _clip(v: Any, depth: int = 0, limit: int = 201) -> Any:
-    """Enough of a value to show it in 200 characters, without turning all of a large one into text first."""
+def _clip(v: Any, depth: int = 0, limit: int = 201, secrets: list[str] | tuple = ()) -> Any:
+    """Enough of a value to show it in 200 characters, without turning all of a large one into text first. A text is
+    never cut inside one of `secrets`: the part before the cut would no longer be hidden, and an earlier secret,
+    hidden as •••, can pull that part into what is shown."""
     if isinstance(v, str):
-        return v[:limit]
+        if len(v) <= limit:
+            return v
+        cut = limit
+        for s in secrets:
+            at = v.find(s, max(0, cut - len(s) + 1))
+            if 0 <= at < cut:
+                cut = max(cut, at + len(s))
+        return v[:cut]
     if isinstance(v, list):
-        return [_clip(x, depth + 1, limit) for x in v[:40]] + (["…"] if len(v) > 40 else []) if depth < 4 else "…"
+        return [_clip(x, depth + 1, limit, secrets) for x in v[:40]] + (["…"] if len(v) > 40 else []) if depth < 4 else "…"
     if isinstance(v, dict):
         items = list(v.items())[:40]
-        return {str(k)[:60]: _clip(x, depth + 1, limit) for k, x in items} if depth < 4 else "…"
+        return {str(k)[:60]: _clip(x, depth + 1, limit, secrets) for k, x in items} if depth < 4 else "…"
     return v
 
 
@@ -808,7 +817,7 @@ class Run:
     def preview(self, v: Any) -> str:
         # Hidden before the cut: a secret across it would no longer match whole, and its start would show.
         longest = len(self.secrets[0]) if self.secrets else 0
-        s = to_text(self.redact(_clip(v, limit=201 + longest)))
+        s = to_text(self.redact(_clip(v, limit=201 + longest, secrets=self.secrets)))
         return s if len(s) <= 200 else s[:197] + "…"
 
     def keep_secret(self, value: Any) -> None:
@@ -1008,7 +1017,7 @@ class Run:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                err = e if isinstance(e, FlowError) else FlowError("script" if not isinstance(e, ExprError) else "value", str(e) or type(e).__name__)
+                err = e if isinstance(e, FlowError) else FlowError("script" if not isinstance(e, ExprError) else "value", first_line(e))
                 err.step = err.step or sid
                 if attempt < attempts:
                     wait = backoff(policy, attempt)
@@ -1149,7 +1158,7 @@ class Run:
         cap = int(to_number(self.value(p.get("max")))) if p.get("max") not in (None, "") else MAX_ROUNDS
         items: list | None = None
         if mode == "times":
-            items = list(range(max(0, int(to_number(self.value(p.get("count") or 0))))))
+            items = range(max(0, int(to_number(self.value(p.get("count") or 0)))))   # not a list: a count may be huge
         elif mode == "each":
             got = self.value(p.get("list"))
             if isinstance(got, dict):

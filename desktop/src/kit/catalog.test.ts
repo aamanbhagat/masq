@@ -19,6 +19,22 @@ describe("CatalogTests", () => {
     assert.ok(deepEqual(new Set(c.actions.map((a) => a.group)), new Set(c.groups.map((g) => g.id))));
   });
 
+  test("keysAreNamedAsTheComputerNamesThem", () => {
+    const raw = { groups: [], operators: { value: [], element: [], page: [], unary: [] }, actions: [
+      { type: "click", group: "g", label: "Click", summary: "", fields: [{ key: "modifiers", label: "Hold", kind: "choices", options: [["Alt", "Option"], ["Meta", "Command"], ["Shift", "Shift"]] }] },
+      { type: "press", group: "g", label: "Press", summary: "", fields: [{ key: "keys", label: "Keys", kind: "keys", placeholder: "Enter, Tab, Meta+A" }] },
+    ] };
+    const labels = (cat: Catalog) => cat.spec("click")?.fields[0].options?.map((o) => o.label);
+    const hint = (cat: Catalog) => cat.spec("press")?.fields[0].placeholder;
+    const mac = new Catalog(raw as never, true);
+    const pc = new Catalog(raw as never, false);
+    assert.deepEqual(labels(mac), ["Option", "Command", "Shift"]);
+    assert.deepEqual(labels(pc), ["Alt", "Command (Ctrl here)", "Shift"]);
+    assert.equal(hint(mac), "Enter, Tab, Meta+A");
+    assert.equal(hint(pc), "Enter, Tab, Control+A");
+    assert.deepEqual(pc.spec("click")?.fields[0].options?.map((o) => o.value), ["Alt", "Meta", "Shift"], "only what is shown changes");
+  });
+
   test("aNewStepGetsDefaultsAndABlockItsBranches", () => {
     assert.equal(c.newStep("loop").branches?.[0]?.cond, undefined, "a branch that takes no condition has none, not an empty one");
     assert.ok(deepEqual(c.newStep("if").branches?.[0]?.cond, new Cond().json));
@@ -81,6 +97,10 @@ describe("CatalogTests", () => {
     assert.ok(c.shows(count, loop, { mode: "" }), "an empty choice is the default (times), as in the runner");
     assert.ok(c.shows(count, loop, { mode: null }));
     assert.ok(!c.shows(count, loop, { mode: "each" }));
+    // A field under a switch: shown once it is on (the catalogue says `true`, not "true").
+    const tap = c.spec("phone_tap")!;
+    const hold = tap.fields.find((f) => f.key === "hold")!;
+    assert.ok(c.shows(hold, tap, { long: true }) && !c.shows(hold, tap, { long: false }) && !c.shows(hold, tap, {}));
   });
 
   test("spacesAloneAreAnEmptyRequiredField", () => {

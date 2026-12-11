@@ -20,6 +20,7 @@ import {
 import { copyText, openUrl } from "../native";
 import { openSettingsAt } from "./SettingsView";
 import {
+  Alert,
   Button,
   Dropdown,
   EmptyState,
@@ -138,6 +139,7 @@ function ProxyRow({ proxy, last }: { proxy: PoolProxy; last: boolean }) {
   const check = proxy.check ?? undefined;
   const busy = app.proxiesBusy.has(proxy.id);
   const users = proxy.used_by.map((id) => app.name(id));
+  const [removing, setRemoving] = useState(false);
   const checked = check ? timeAgo(check.at) : undefined;
   // Where it came from: what Mobilerun calls it, for one taken from the person's Mobilerun account.
   const source = proxy.mobilerun_id !== "" ? `Mobilerun ${proxy.name}` : proxy.name;
@@ -203,12 +205,22 @@ function ProxyRow({ proxy, last }: { proxy: PoolProxy; last: boolean }) {
             { label: "Check", icon: "checkmark.shield", action: () => app.checkPoolProxies([proxy.id]), disabled: busy },
             proxy.change_url !== "" && { label: "Change IP", icon: "arrow.triangle.2.circlepath", action: () => app.changeProxyIp(proxy.id), disabled: busy },
             { label: proxy.change_url === "" ? "Add Change-IP Link…" : "Edit Change-IP Link…", icon: "link", action: () => (app.sheet = { kind: "proxyLink", id: proxy.id }) },
-            { label: "Copy Address", icon: "doc.on.doc", action: () => void copyText(proxy.address).then(() => app.notify("Proxy address copied")) },
+            { label: "Copy Address", icon: "doc.on.doc", action: () => void copyText(proxy.address).then(() => app.notify("Proxy address copied"), () => app.notify("Couldn't copy the proxy address.", true)) },
             { divider: true },
-            { label: "Remove from Pool", icon: "trash", destructive: true, action: () => app.deletePoolProxies([proxy.id]) },
+            { label: "Remove from Pool", icon: "trash", destructive: true, action: () => setRemoving(true) },
           ]}
         />
       </div>
+      <Alert
+        open={removing}
+        title={`Remove ${label?.host ?? "this proxy"} from the pool?`}
+        message={users.length === 0 ? "Its address and login are deleted from Masq." : "Profiles that use it keep it; the pool no longer offers it."}
+        buttons={[
+          { label: "Cancel", role: "cancel" },
+          { label: "Remove", role: "destructive", action: () => app.deletePoolProxies([proxy.id]) },
+        ]}
+        onClose={() => setRemoving(false)}
+      />
     </div>
   );
 }
@@ -472,6 +484,9 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
   const [kind, setKind] = useState<MobilerunProxyKind>("residential");
   const [phase, setPhase] = useState<"idle" | "making" | "setting up" | "paying">("idle");
   const [error, setError] = useState<string | undefined>(undefined);
+  // Made at Mobilerun but not taken into the pool yet (it wasn't ready in time): trying again takes this one rather
+  // than making, and paying for, another.
+  const [made, setMade] = useState<string | undefined>(undefined);
   const profileName = profileId ? app.name(profileId) : undefined;
   // Closed while Mobilerun sets it up: it still goes into the pool, but no profile is changed behind the person's back.
   const shown = useRef(false);
@@ -487,20 +502,26 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
   const countries = phones.countries ?? [];
   const countryName = (code: string) => countries.find((c) => c.code === code)?.name ?? code.toUpperCase();
   const busy = phase !== "idle";
+  const fixed = busy || made !== undefined;
 
   const make = () => {
-    setPhase("making");
+    setPhase(made === undefined ? "making" : "setting up");
     setError(undefined);
     void (async () => {
       try {
-        const made = await app.api.createMobilerunProxy(country, kind);
-        if (made.payment_url) {
-          setPhase("paying");
-          await openUrl(made.payment_url);
-        } else {
-          setPhase("setting up");
+        let id = made;
+        if (id === undefined) {
+          const created = await app.api.createMobilerunProxy(country, kind);
+          id = created.id;
+          setMade(id);
+          if (created.payment_url) {
+            setPhase("paying");
+            await openUrl(created.payment_url);
+          } else {
+            setPhase("setting up");
+          }
         }
-        const pooled = await app.api.takeMobilerunProxy(made.id, WAIT_SECONDS[kind]);
+        const pooled = await app.api.takeMobilerunProxy(id, WAIT_SECONDS[kind]);
         await app.attempt(() => app.loadProxyPool());
         app.checkPoolProxies([pooled.id]);
         if (shown.current && profileId !== undefined && app.open === profileId && app.draft) {
@@ -535,7 +556,7 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
               {busy ? "Close" : "Cancel"}
             </Button>
             <Button kind="primary" keyboardShortcut="defaultAction" onClick={make} disabled={busy || country === ""}>
-              {phase === "making" ? "Asking Mobilerun…" : phase === "setting up" ? "Setting Up…" : phase === "paying" ? "Waiting for Payment…" : kind === "residential" ? "Make Proxy" : "Buy Proxy"}
+              {phase === "making" ? "Asking Mobilerun…" : phase === "setting up" ? "Setting Up…" : phase === "paying" ? "Waiting for Payment…" : made !== undefined ? "Add It Now" : kind === "residential" ? "Make Proxy" : "Buy Proxy"}
             </Button>
           </>
         }
@@ -545,7 +566,7 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
             title="Country"
             value={country}
             onChange={setCountry}
-            disabled={busy}
+            disabled={fixed}
             current={country === "" ? (phones.countries === undefined ? "Loading…" : "Choose a country") : `${countryFlag(country)} ${countryName(country)}`}
             width={280}
             options={countries.map((c) => ({ value: c.code, label: `${countryFlag(c.code)} ${c.name}` }))}
@@ -556,7 +577,7 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
             title="Kind"
             value={kind}
             onChange={setKind}
-            disabled={busy}
+            disabled={fixed}
             current={kind === "residential" ? "Residential" : "Dedicated home IP"}
             width={280}
             options={[

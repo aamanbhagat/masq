@@ -103,6 +103,10 @@ pub struct Core {
     /// Tells the UI a profile's warm-up changed.
     on_warmup: Arc<dyn Fn(&str) + Send + Sync>,
     api: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Why the Automation API isn't answering though it is turned on (its port is taken), for `info`.
+    api_error: Mutex<Option<String>>,
+    /// Masq is closing: nothing new is started.
+    quitting: std::sync::atomic::AtomicBool,
     /// What the update check at startup did, per browser; None while it runs.
     updates: Mutex<Option<Value>>,
     /// Library extensions the store has a newer build of (id -> its version), as the last check found.
@@ -153,7 +157,11 @@ impl Core {
                         c.remove(&info.id); // the browser being recorded closed
                     }
                 }
-                emit(info)
+                // The runner of a phone or a cloud browser isn't a profile's browser: the app would count it among
+                // the running profiles. What it does is told through its run.
+                if !runner::is_remote(&info.id) {
+                    emit(info)
+                }
             })
         };
         let core = Arc::new(Core {
@@ -167,6 +175,8 @@ impl Core {
             warming: Default::default(),
             on_warmup,
             api: Mutex::new(None),
+            api_error: Mutex::new(None),
+            quitting: Default::default(),
             updates: Mutex::new(None),
             ext_newer: Mutex::new(HashMap::new()),
             claims,
@@ -354,6 +364,11 @@ impl Core {
             let _ = self.restart_api().await;
             return Err(e);
         }
+        if before.clearcote_api_key != s.clearcote_api_key {
+            // Another key may be another account: Masq lets go of the browsers it held with the old one, as when it
+            // closes, rather than keeping them awake where no list shows them.
+            self.cloud_quit().await;
+        }
         Ok(s)
     }
 
@@ -365,14 +380,43 @@ impl Core {
             h.abort();
             let _ = h.await; // wait until the old listener is dropped
         }
+        *self.api_error.lock().unwrap() = None;
         if s.api_enabled {
             let listener = std::net::TcpListener::bind(("127.0.0.1", s.api_port))
-                .with_context(|| format!("Automation API could not use port {}", s.api_port))?;
-            listener.set_nonblocking(true)?;
+                .and_then(|l| l.set_nonblocking(true).map(|_| l))
+                .with_context(|| format!("Automation API could not use port {}", s.api_port));
+            let listener = match listener {
+                Ok(l) => l,
+                Err(e) => {
+                    // Kept for `info`: at start nobody is there to be told, and Settings would show the API as on.
+                    *self.api_error.lock().unwrap() = Some(format!("{e:#}"));
+                    return Err(e);
+                }
+            };
             let task = tokio::spawn(crate::api::serve(self.clone(), listener, s.api_token));
             *self.api.lock().unwrap() = Some(task);
         }
         Ok(())
+    }
+
+    /// Masq is closing. Nothing is started from here on, and every run stops where it is: a browser opened or a phone
+    /// started after this would be left behind, running, when the core ends.
+    pub fn begin_quit(&self) {
+        self.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
+        let going: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
+        self.stopping.lock().unwrap().extend(going);
+    }
+
+    pub(crate) fn quitting(&self) -> bool {
+        self.quitting.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Resolves once no run is in progress: at quit, a run winds down after its browsers close (it stops a phone it
+    /// started, and writes itself to the history).
+    pub async fn runs_ended(&self) {
+        while !self.active.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     // ----- lifecycle ------------------------------------------------------
@@ -391,6 +435,9 @@ impl Core {
     }
 
     pub(crate) async fn launch(&self, id: &str, warmup: Purpose) -> Result<StatusInfo> {
+        if self.quitting() {
+            bail!("Masq is closing.");
+        }
         let p = self.get(id)?;
         self.dirs(&p)?;
         let s = self.settings()?;
@@ -481,8 +528,13 @@ impl Core {
     }
 
     pub async fn autolaunch(self: &Arc<Self>) {
-        let ids = self.list().unwrap_or_default().into_iter().filter(|p| p.fields.auto_launch).map(|p| p.id).collect();
-        self.start_many(ids).await;
+        let auto: Vec<Profile> = self.list().unwrap_or_default().into_iter().filter(|p| p.fields.auto_launch).collect();
+        // How many browsers a Clearcote key admits is learnt from Clearcote (`info`), which the app asks for a moment
+        // after this: until then every key counts for one seat, and only one of several Clearcote profiles would open.
+        if auto.iter().filter(|p| p.fields.engine == profiles::ENGINE_CLEARCOTE).count() > 1 {
+            let _ = self.info().await;
+        }
+        self.start_many(auto.into_iter().map(|p| p.id).collect()).await;
     }
 
     // ----- data -----------------------------------------------------------
@@ -569,6 +621,9 @@ impl Core {
                 entry["in_use_by"] = json!(self.keys.holder(key));
             }
             self.keys.set_validity(&validity);
+        }
+        if let Some(e) = self.api_error.lock().unwrap().clone() {
+            info["api_error"] = json!(e);
         }
         Ok(info)
     }
@@ -952,12 +1007,18 @@ impl Core {
 
     pub fn warmup_resume(&self, id: &str) -> Result<Warmup> {
         self.update_warmup(id, |w| {
-            if w.state == warmup::State::Paused {
-                w.state = warmup::State::Active;
-                w.reason = None;
-                w.mark_missed(chrono::Utc::now());
-                w.finish_if_complete();
+            w.resume(chrono::Utc::now());
+            Ok(())
+        })
+    }
+
+    /// Whether a new exit IP in the profile's country is taken on (on) or pauses the warm-up (off).
+    pub fn warmup_set_follow_ip(&self, id: &str, on: bool) -> Result<Warmup> {
+        self.update_warmup(id, |w| {
+            if w.state == warmup::State::Stopped {
+                bail!("This warm-up was stopped. Start a new one.");
             }
+            w.follow_ip = on;
             Ok(())
         })
     }
@@ -1031,54 +1092,71 @@ impl Core {
     /// for those that have run out of sessions, and starts whatever is due.
     pub async fn warmup_tick(self: &Arc<Self>) {
         let now = chrono::Utc::now();
-        // Who is in a session is noted before the warm-ups are read: a session that ends in between has already
-        // written its result, and a copy read before that must not be saved over it.
-        let in_session = self.warming.lock().unwrap().clone();
+        if self.quitting() {
+            return;
+        }
         let Ok(all) = self.warmups() else { return };
-        for mut w in all.into_iter().filter(|w| w.state == warmup::State::Active) {
-            let id = w.profile_id.clone();
-            if in_session.contains(&id) {
+        let mut upkeep = Vec::new();
+        for id in all.into_iter().filter(|w| w.state == warmup::State::Active).map(|w| w.profile_id) {
+            // Who is in a session is asked before its warm-up is read: a session that ends in between has already
+            // written its result, and a copy read before that must not be saved over it.
+            if self.warming.lock().unwrap().contains(&id) {
                 continue;
             }
-            let mut changed = false;
-            for s in w.sessions.iter_mut().filter(|s| s.state == SessionState::Running) {
-                // Nothing is running it (Masq quit mid-session): count it as interrupted.
-                s.state = SessionState::Failed;
-                s.note = Some("interrupted: Masq closed during the session".into());
-                changed = true;
-            }
-            changed |= w.mark_missed(now);
-            changed |= w.finish_if_complete();
-            let mut start = None;
-            if let Some(i) = w.due(now) {
-                let open = self.sup.is_active(&id) || self.launching.lock().unwrap().contains(&id);
-                if open || self.busy_with(&id).is_some() {
-                    // The user has this profile open, or a flow or recording has it: don't drive it. Try again later,
-                    // still counting lateness from the planned time, so it is skipped rather than run at an odd hour.
-                    w.sessions[i].retry_at = Some(now + chrono::Duration::minutes(20));
-                    w.sessions[i].note = Some(if open { "postponed: the profile was open" } else { "postponed: the profile was in use" }.into());
+            let open = self.sup.is_active(&id) || self.launching.lock().unwrap().contains(&id);
+            let busy = open || self.busy_with(&id).is_some();
+            // Read and saved in one step, each warm-up on its own: the person may pause, stop or replace one at any
+            // moment, and a copy read earlier in this pass would be saved over what they did.
+            let step = self.with_db(|c| {
+                let Some(mut w) = warmup::get(c, &id)?.filter(|w| w.state == warmup::State::Active) else { return Ok(None) };
+                let mut changed = false;
+                for s in w.sessions.iter_mut().filter(|s| s.state == SessionState::Running) {
+                    // Nothing is running it (Masq quit mid-session): count it as interrupted.
+                    s.state = SessionState::Failed;
+                    s.note = Some("interrupted: Masq closed during the session".into());
                     changed = true;
-                } else {
-                    start = Some(i);
                 }
-            }
-            // Saved before the session starts: the session writes its own progress, which this copy would undo.
+                changed |= w.mark_missed(now);
+                changed |= w.finish_if_complete();
+                let mut start = None;
+                if let Some(i) = w.due(now) {
+                    if busy {
+                        // The user has this profile open, or a flow or recording has it: don't drive it. Try again
+                        // later, still counting lateness from the planned time, so it is skipped rather than run at
+                        // an odd hour.
+                        w.sessions[i].retry_at = Some(now + chrono::Duration::minutes(20));
+                        w.sessions[i].note = Some(if open { "postponed: the profile was open" } else { "postponed: the profile was in use" }.into());
+                        changed = true;
+                    } else {
+                        start = Some(i);
+                    }
+                }
+                // Saved before the session starts: the session writes its own progress, which this copy would undo.
+                if changed {
+                    warmup::save(c, &w)?;
+                }
+                Ok(Some((changed, start, w.wants_upkeep())))
+            });
+            let Ok(Some((changed, start, wants_upkeep))) = step else { continue };
             if changed {
-                let _ = self.with_db(|c| warmup::save(c, &w));
-                self.warmup_changed(&w.profile_id);
+                self.warmup_changed(&id);
             }
-            if w.wants_upkeep() {
-                self.warmup_extend(&id).await;
+            if wants_upkeep {
+                upkeep.push(id.clone());
             }
             if let Some(i) = start {
                 self.warming.lock().unwrap().insert(id.clone());
-                let core = self.clone();
+                // Dropped when the session ends, however it ends: a profile left "in a session" could never be
+                // warmed, opened by a flow or given a new warm-up until Masq was started again.
+                let in_session = InSession(self.clone(), id);
                 tokio::spawn(async move {
-                    core.warmup_session(&id, i).await;
-                    core.warming.lock().unwrap().remove(&id);
-                    core.warmup_changed(&id);
+                    in_session.0.warmup_session(&in_session.1, i).await;
                 });
             }
+        }
+        // Planning asks the runner and takes a while: last, so that nothing above waits on it.
+        for id in upkeep {
+            self.warmup_extend(&id).await;
         }
     }
 
@@ -1107,7 +1185,7 @@ impl Core {
     async fn warmup_session(self: &Arc<Self>, id: &str, i: usize) {
         let set = |f: &dyn Fn(&mut Warmup)| {
             let _ = self.with_db(|c| {
-                if let Some(mut w) = warmup::get(c, id)? {
+                if let Some(mut w) = warmup::get(c, id)?.filter(|w| i < w.sessions.len()) {
                     f(&mut w);
                     warmup::save(c, &w)?;
                 }
@@ -1115,10 +1193,27 @@ impl Core {
             });
             self.warmup_changed(id);
         };
-        let Ok(Some(w)) = self.with_db(|c| warmup::get(c, id)) else { return };
-        let plan = w.plan_for(i);
-        let minutes = w.sessions[i].minutes;
-        set(&|w| w.sessions[i].state = SessionState::Running);
+        // The warm-up as it is now, not as the tick saw it: paused, stopped or replaced since, the session isn't run.
+        // Nor is it when the person has opened the profile since: their browser would be driven, then closed.
+        let open = self.sup.is_active(id) || self.launching.lock().unwrap().contains(id);
+        let ready = self.with_db(|c| {
+            let Some(mut w) = warmup::get(c, id)? else { return Ok(None) };
+            if w.state != warmup::State::Active || w.sessions.get(i).is_none_or(|s| s.state != SessionState::Pending) {
+                return Ok(None);
+            }
+            if open {
+                w.sessions[i].retry_at = Some(chrono::Utc::now() + chrono::Duration::minutes(20));
+                w.sessions[i].note = Some("postponed: the profile was open".into());
+                warmup::save(c, &w)?;
+                return Ok(None);
+            }
+            let ready = (w.plan_for(i), w.sessions[i].minutes);
+            w.sessions[i].state = SessionState::Running;
+            warmup::save(c, &w)?;
+            Ok(Some(ready))
+        });
+        let Ok(Some((plan, minutes))) = ready else { return };
+        self.warmup_changed(id);
 
         if let Err(e) = self.launch(id, Purpose::Warmup).await {
             let msg = format!("{e:#}");
@@ -1144,16 +1239,7 @@ impl Core {
         let result = self.sup.command_within(id, json!({ "cmd": "warmup_session", "plan": plan }), timeout).await;
         let _ = self.sup.stop(id).await;
         set(&|w| match &result {
-            Ok(r) if r["aborted"] == "ip_changed" => {
-                w.sessions[i].state = SessionState::Pending;
-                w.state = warmup::State::Paused;
-                w.reason = Some(format!(
-                    "The proxy's exit IP changed from {} to {}. A new IP undoes warm-up progress, so it's paused. Fix the proxy (or accept the new IP by restarting the warm-up).",
-                    w.ip.clone().unwrap_or_default(), r["ip"].as_str().unwrap_or("unknown")));
-                if let Some(log) = r["log"].as_array() {
-                    w.log.extend(log.iter().cloned());
-                }
-            }
+            Ok(r) if r["aborted"] == "ip_changed" => w.pause_for_ip(i, r),
             Ok(r) => w.record(i, r, chrono::Utc::now()),
             Err(e) => {
                 w.sessions[i].state = SessionState::Failed;
@@ -1183,6 +1269,18 @@ impl Core {
                 }
             }
         }
+    }
+}
+
+/// A profile's place among those in a warm-up session, given up when this is dropped.
+struct InSession(Arc<Core>, String);
+
+impl Drop for InSession {
+    fn drop(&mut self) {
+        if let Ok(mut warming) = self.0.warming.lock() {
+            warming.remove(&self.1);
+        }
+        self.0.warmup_changed(&self.1);
     }
 }
 
@@ -1644,6 +1742,74 @@ mod e2e {
         assert!(!check.ok && check.error.as_deref().is_some_and(|e| e.contains("127.0.0.1:9") && !e.contains("u:p")), "{check:?}");
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_taken_api_port_is_remembered_and_nothing_starts_once_masq_is_closing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+            Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let p = core.create(ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+        assert!(core.run_stop("no-such-run").await.unwrap_err().downcast_ref::<crate::db::Missing>().is_some(), "not found, rather than finished");
+
+        // The API's port in use by another program when Masq starts: `info` has it to tell, until the API is up.
+        let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut s = core.settings().unwrap();
+        (s.api_enabled, s.api_port) = (true, taken.local_addr().unwrap().port());
+        core.with_db(|c| profiles::save_settings(c, &s)).unwrap();
+        assert!(core.restart_api().await.is_err());
+        assert!(core.api_error.lock().unwrap().as_deref().is_some_and(|e| e.contains("could not use port")));
+        drop(taken);
+        core.restart_api().await.unwrap();
+        assert!(core.api_error.lock().unwrap().is_none());
+
+        core.begin_quit();
+        assert!(core.start(&p.id).await.unwrap_err().to_string().contains("closing"));
+        let run = crate::runs::RunRequest { flow: Some(json!({ "name": "F", "steps": [] })), profile_ids: vec![p.id.clone()], ..Default::default() };
+        assert!(core.run_start(run).await.unwrap_err().to_string().contains("closing"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_warmup_session_runs_only_on_the_warmup_as_it_is_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+            Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let p = core.create(ProfileFields { name: "W".into(), ..Default::default() }).unwrap();
+        let plan = json!({"timezone": "Europe/Athens", "locale": "el-GR", "lang": "el", "country": "GR", "persona": {},
+            "sessions": [{"at": chrono::Utc::now() + chrono::Duration::days(1), "minutes": 10}]});
+        core.with_db(|c| warmup::save(c, &Warmup::from_plan(&p.id, 14, false, vec![], &[], &plan).unwrap())).unwrap();
+        let read = || core.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap();
+
+        // A session chosen from an older copy: one the warm-up no longer has, or of a warm-up paused since.
+        core.warmup_session(&p.id, 99).await;
+        core.warmup_pause(&p.id).unwrap();
+        core.warmup_session(&p.id, 0).await;
+        assert_eq!((read().state, read().sessions[0].state), (warmup::State::Paused, SessionState::Pending));
+        assert!(!core.sup.is_active(&p.id), "nothing was opened");
+
+        // Opened by the person since the scheduler looked: the session waits, and their browser is left alone.
+        core.warmup_resume(&p.id).unwrap();
+        {
+            let _starting = core.begin_launch(&p.id, "taken").unwrap();
+            core.warmup_session(&p.id, 0).await;
+        }
+        let s = read().sessions[0].clone();
+        assert_eq!((s.state, s.note.as_deref()), (SessionState::Pending, Some("postponed: the profile was open")));
+        assert!(s.retry_at.is_some());
+        core.warmup_pause(&p.id).unwrap();
+
+        // The scheduler leaves a paused warm-up as it is, and counts a session nothing is running as interrupted.
+        core.update_warmup(&p.id, |w| { w.sessions[0].state = SessionState::Running; Ok(()) }).unwrap();
+        core.warmup_tick().await;
+        assert_eq!(read().sessions[0].state, SessionState::Running);
+        core.warmup_resume(&p.id).unwrap();
+        core.warmup_tick().await;
+        assert_eq!(read().sessions[0].state, SessionState::Failed);
+
+        // A session's place is given up however it ends.
+        core.warming.lock().unwrap().insert(p.id.clone());
+        drop(InSession(core.clone(), p.id.clone()));
+        assert!(core.busy_with(&p.id).is_none());
+    }
+
     /// One real warm-up session through scheduler, key pool, runner and browser, then the
     /// IP-change pause. `MASQ_E2E_KEY=… MASQ_E2E_PROXY=… cargo test -- --ignored warmup_e2e --nocapture`
     #[tokio::test(flavor = "multi_thread")]
@@ -1678,8 +1844,8 @@ mod e2e {
         assert!(!w.visited.is_empty());
         assert!(!core.sup.is_active(&p.id), "browser closes after the session");
 
-        // A different exit IP must pause the warm-up instead of browsing.
-        core.update_warmup(&p.id, |w| { w.ip = Some("203.0.113.7".into()); Ok(()) }).unwrap();
+        // With Keep going on a new IP off, a different exit IP must pause the warm-up instead of browsing.
+        core.update_warmup(&p.id, |w| { w.ip = Some("203.0.113.7".into()); w.follow_ip = false; Ok(()) }).unwrap();
         core.warmup_run_now(&p.id).unwrap();
         core.warmup_tick().await;
         while core.warming.lock().unwrap().contains(&p.id) {
@@ -1688,7 +1854,11 @@ mod e2e {
         let w = core.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap();
         println!("after IP change: {:?}: {:?}", w.state, w.reason);
         assert_eq!(w.state, warmup::State::Paused);
-        assert!(w.reason.unwrap().contains("exit IP changed"));
+        assert!(w.reason.unwrap().contains("exit IP"));
+        // Resume takes the new IP on.
+        let seen = w.new_ip.clone().expect("the new IP is kept for Resume");
+        let w = core.warmup_resume(&p.id).unwrap();
+        assert_eq!((w.state, w.ip.as_deref()), (warmup::State::Active, Some(seen.as_str())));
     }
 
 }

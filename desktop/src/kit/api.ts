@@ -35,6 +35,8 @@ export interface RestoreResult {
   missing_extensions: string[];
   paused_warmups: number;
   paused_schedules?: number;
+  /** Profiles of a profile backup that came back without their launch arguments: a backup doesn't bring its own. */
+  without_launch_args?: number;
   /** A whole-app restore turned the Automation API on, and it couldn't start (its port is taken). */
   api_error?: string;
 }
@@ -253,6 +255,10 @@ export class API {
   }
   warmupSetUpkeep(id: string, on: boolean): Promise<void> {
     return this.run("warmup_set_upkeep", { id, on });
+  }
+  /** Whether a new exit IP in the profile's country is taken on (on) or pauses the warm-up (off). */
+  warmupSetFollowIp(id: string, on: boolean): Promise<void> {
+    return this.run("warmup_set_follow_ip", { id, on });
   }
   warmupPause(id: string): Promise<void> {
     return this.run("warmup_pause", { id });

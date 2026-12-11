@@ -1,6 +1,6 @@
 // A profile's Warm-up tab (start one, or follow the one that's planned: who the profile is, what it has built, its
 // schedule and what it did), the options it shares with the sheet for several profiles, and that sheet.
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { useDismiss } from "./Sheets";
@@ -47,6 +47,7 @@ const logLabels: Record<string, string> = {
   refused: "Refused by site",
   challenge: "Skipped a bot check",
   ip: "IP changed",
+  new_ip: "New IP",
   error: "Problem",
 };
 
@@ -621,6 +622,24 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
             </Button>
           </Row>
         )}
+        {open && (
+          <Row
+            label={
+              <Explained
+                title={w.follow_ip ? "Keeps going on a new IP" : "Pauses on a new IP"}
+                hint={
+                  w.follow_ip
+                    ? `When the proxy's exit IP changes to another one in ${named("region", w.country)}, as rotating and mobile proxies do, the warm-up carries on with it. A move to another country, or to an IP whose country can't be told, still pauses it.`
+                    : "Any change of the proxy's exit IP pauses the warm-up until you resume it."
+                }
+              />
+            }
+          >
+            <Button disabled={busy} onClick={() => act(undefined, () => app.api.warmupSetFollowIp(id, !w.follow_ip))}>
+              {w.follow_ip ? "Turn Off" : "Turn On"}
+            </Button>
+          </Row>
+        )}
         {!open && (
           <Row label="Warm up again with a new schedule.">
             <Button icon="arrow.counterclockwise" disabled={busy} onClick={() => act(undefined, () => app.api.warmupDelete(id))}>
@@ -637,25 +656,31 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
 
       <Panel title="Activity" note={w.log.length === 0 ? "Appears once the first session runs." : "Most recent first."}>
         {w.log.length === 0 && <span style={{ color: Paint.text2 }}>Nothing yet.</span>}
-        {numbered(w.log.slice().reverse().slice(0, 150)).map(({ id: rowId, value: e }) => {
+        {numbered(w.log.slice().reverse().slice(0, 150)).map(({ id: rowId, value: e }, i, all) => {
+          // The entries span days: each day's first one is headed by its date, as the rows show only the time.
+          const day = dayText(e.t);
+          const newDay = day !== "" && (i === 0 || dayText(all[i - 1].value.t) !== day);
           const what = [e.title, e.detail].find((t): t is string => t != null && t !== "") ?? host(e.url);
           const bad = ["refused", "challenge", "error", "ip", "social_out", "social_check"].includes(e.kind);
           const more = e.title != null && e.title !== "" && (e.url != null || (e.detail != null && e.detail !== ""));
           return (
-            <div key={rowId} className="warmup-entry">
-              <span className="warmup-callout" style={{ color: Paint.text3, width: 64 }}>
-                {timeText(e.t, undefined, false)}
-              </span>
-              <span className="warmup-callout" style={{ color: bad ? Paint.warn : e.kind === "warmed" ? Paint.good : Paint.text2, width: 140 }}>
-                {logLabels[e.kind] ?? capitalized(e.kind)}
-              </span>
-              <div className="warmup-entry-what">
-                <span className="warmup-oneline" title={what}>
-                  {what}
+            <Fragment key={rowId}>
+              {newDay && <div className="warmup-callout warmup-day">{day}</div>}
+              <div className="warmup-entry">
+                <span className="warmup-callout" style={{ color: Paint.text3, width: 64 }} title={timeText(e.t)}>
+                  {timeText(e.t, undefined, false)}
                 </span>
-                {more && <span className="warmup-callout warmup-oneline">{[host(e.url), e.detail ?? ""].filter((t) => t !== "").join(", ")}</span>}
+                <span className="warmup-callout" style={{ color: bad ? Paint.warn : e.kind === "warmed" ? Paint.good : Paint.text2, width: 140 }}>
+                  {logLabels[e.kind] ?? capitalized(e.kind)}
+                </span>
+                <div className="warmup-entry-what">
+                  <span className="warmup-oneline" title={what}>
+                    {what}
+                  </span>
+                  {more && <span className="warmup-callout warmup-oneline">{[host(e.url), e.detail ?? ""].filter((t) => t !== "").join(", ")}</span>}
+                </div>
               </div>
-            </div>
+            </Fragment>
           );
         })}
       </Panel>

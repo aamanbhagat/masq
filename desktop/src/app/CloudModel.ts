@@ -33,10 +33,15 @@ export function onLiveFrame(sink: ((jpeg: string) => void) | undefined): void {
   frameSink = sink;
 }
 
+/** The last closing of a live screen, on its way to the core. The core answers requests in no fixed order, so an
+ *  opening sent right behind it waits for it: a close that arrived second would close the new screen. */
+let liveClosing: Promise<unknown> = Promise.resolve();
+
 export class CloudModel {
   private readonly api: API;
   private appRef: (() => AppModel) | undefined = undefined;
-  private loading = false;
+  private reading: Promise<void> | undefined = undefined;
+  private again = false;
 
   tab: CloudTab = "browsers";
   sessions: CloudSession[] = [];
@@ -109,9 +114,27 @@ export class CloudModel {
   }
 
   /** Reads the list again. A failure is kept in `error` (the page shows it): this runs on a timer. */
-  async load(): Promise<void> {
-    if (this.loading) return;
-    this.loading = true;
+  load(): Promise<void> {
+    // Asked while a read is under way (after a change, say): that read may have started before the change, so one
+    // more follows it, and the caller waits for that one.
+    if (this.reading) {
+      this.again = true;
+      return this.reading;
+    }
+    this.reading = (async () => {
+      try {
+        do {
+          this.again = false;
+          await this.readOnce();
+        } while (this.again);
+      } finally {
+        this.reading = undefined;
+      }
+    })();
+    return this.reading;
+  }
+
+  private async readOnce(): Promise<void> {
     try {
       const list: CloudList = await this.api.cloudList();
       this.sessions = Array.isArray(list.sessions) ? list.sessions.filter((s) => typeof s?.id === "string") : [];
@@ -122,7 +145,6 @@ export class CloudModel {
     } catch (e) {
       this.error = errorText(e);
     } finally {
-      this.loading = false;
       this.loaded = true;
     }
   }
@@ -150,7 +172,8 @@ export class CloudModel {
   /** The browser's own read (traffic by site, cost, video). */
   async loadDetail(id: string): Promise<void> {
     try {
-      this.detail = { ...this.detail, [id]: await this.api.cloudGet(id) };
+      const got = await this.api.cloudGet(id);
+      this.detail = { ...this.detail, [id]: got };
     } catch {
       // The list's row stands in.
     }
@@ -167,7 +190,8 @@ export class CloudModel {
 
   async loadTabs(id: string): Promise<void> {
     try {
-      this.tabs = { ...this.tabs, [id]: await this.api.cloudTabs(id) };
+      const got = await this.api.cloudTabs(id);
+      this.tabs = { ...this.tabs, [id]: got };
     } catch {
       // Not held by Masq (started elsewhere): no tab list, the live screen still shows.
       const next = { ...this.tabs };
@@ -276,8 +300,10 @@ export class CloudModel {
     const ask = ++this.liveAsk;
     this.live = { id, generation: -1, interactive: false, connecting: true, info: before?.id === id ? before.info : {}, seen: before?.id === id && before.seen };
     try {
-      const got = await this.api.cloudLiveStart(id, control);
+      await liveClosing;
       if (this.liveAsk !== ask || this.live?.id !== id) return; // left, or opened again, meanwhile
+      const got = await this.api.cloudLiveStart(id, control);
+      if (this.liveAsk !== ask || this.live?.id !== id) return;
       this.live = { ...this.live, generation: got.generation, interactive: got.interactive, connecting: false, ended: undefined };
       if (control && !got.interactive) this.notify("Clearcote let Masq watch this browser, but not drive it.", true);
     } catch (e) {
@@ -288,7 +314,7 @@ export class CloudModel {
   closeLive(): void {
     const id = this.live?.id;
     this.live = undefined;
-    if (id !== undefined) void this.api.cloudLiveStop(id).catch(() => undefined);
+    if (id !== undefined) liveClosing = this.api.cloudLiveStop(id).catch(() => undefined);
   }
 
   /** The person's mouse and keys, to the live screen. Failures are quiet: the screen shows when it closes. */
@@ -321,10 +347,12 @@ export class CloudModel {
         if (shows()) {
           const info = liveInfo(p.info);
           const was = this.live!.info;
-          this.live = { ...this.live!, info: { url: info.url ?? was.url, title: info.title ?? was.title, tabs: info.tabs ?? was.tabs } };
-          // A tab opened or closed, or the page changed (the tab strip shows each tab's page and title).
+          // A tab opened or closed, or the page changed (the tab strip shows each tab's page and title). Nothing new
+          // leaves the live screen as it is, so the page isn't drawn again for every message.
           const changed = (info.tabs !== undefined && info.tabs !== was.tabs) || (info.url !== undefined && info.url !== was.url) || (info.title !== undefined && info.title !== was.title);
-          if (changed && typeof p.id === "string") void this.loadTabs(p.id);
+          if (!changed) break;
+          this.live = { ...this.live!, info: { url: info.url ?? was.url, title: info.title ?? was.title, tabs: info.tabs ?? was.tabs } };
+          if (typeof p.id === "string") void this.loadTabs(p.id);
         }
         break;
       case "cloud-live-ended":
@@ -347,7 +375,8 @@ export class CloudModel {
         }
         if (typeof p.error === "string" && p.error !== "") {
           const id = typeof p.id === "string" ? p.id : "";
-          this.notify(`“${this.name(id)}” didn't start: ${p.error}`, true);
+          // `attach`: one that was running already (Keep running), which goes on without Masq's connection.
+          this.notify(p.attach === true ? `Masq couldn't connect to “${this.name(id)}” again: ${p.error}` : `“${this.name(id)}” didn't start: ${p.error}`, true);
         }
         void this.load();
         if (typeof p.id === "string" && p.id === this.open) {

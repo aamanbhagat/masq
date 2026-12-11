@@ -506,6 +506,8 @@ export class FlowModel {
       if (this.draft === d) this.draft = saved;
       this.saveError = undefined;
       this.notify(flowIsScraper(saved) ? "Scraper saved" : "Flow saved");
+      // A renamed per-profile variable took its Data values along in the core: the rows here are read again.
+      if (d.vars.some((v) => v.was !== undefined) && this.dataFor === saved.id) await this.loadData();
       // Problems shown from the last check are looked at again, so the ones just fixed go.
       if (this.problems.length > 0) {
         try {
@@ -856,7 +858,7 @@ export class FlowModel {
     if (!this.stepsEditable) return;
     const picked = roots(this.steps, this.selected);
     if (picked.length === 0) return;
-    void copyText(jsonText(picked)).catch(() => {});
+    void copyText(jsonText(picked)).catch(() => this.notify("Couldn't copy the steps.", true));
   }
 
   /** Pastes copied steps after the selected one. */
@@ -1216,7 +1218,11 @@ export class FlowModel {
   }
 
   stopRun(run: string): void {
-    this.api.stopRun(run).catch((e) => this.notify(errorText(e), true));
+    this.api.stopRun(run).catch((e) => {
+      // Stop pressed as the run ended: what the person wanted has happened, so it isn't told as a failure.
+      const said = errorText(e);
+      this.notify(said, !said.includes("already finished"));
+    });
   }
 
   // MARK: Recording and picking
@@ -1260,12 +1266,14 @@ export class FlowModel {
       return;
     }
     // A new step goes after the last recorded step still in the flow, wherever edits, Undo or a pause moved it;
-    // with none left, after the step that was selected when recording started.
+    // with none yet or none left, after the step that was selected when recording started, where it is now (steps
+    // added or removed before it since move it); with none selected then, at the end.
     let at = rec.at;
     if (ev.op === "add") {
-      const anchor = [...(rec.trail ?? [])].reverse().find((id) => findStep(this.steps, id) !== undefined) ?? (rec.trail?.length ? rec.after : undefined);
+      const anchor = [...(rec.trail ?? [])].reverse().find((id) => findStep(this.steps, id) !== undefined) ?? rec.after;
       const was = anchor !== undefined ? locate(this.steps, anchor) : undefined;
       if (was) at = { parent: was.parent, branch: was.branch, index: was.index + 1 };
+      else if (rec.after === undefined && !rec.trail?.length) at = { branch: 0, index: this.steps.length };
     }
     const from = at;
     this.edit((f) => {

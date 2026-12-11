@@ -848,7 +848,11 @@ function FieldsEditor({ fields, path, within, mergeKey, detail = false }: { fiel
           flows.editScraper((s) => {
             const list = fieldsAt(s, path);
             const i = list.findIndex((x) => x.id === id);
-            if (i >= 0) change(list[i]);
+            if (i < 0) return;
+            const was = list[i].name;
+            change(list[i]);
+            // The item-page link follows its field by name: a renamed field takes it along.
+            if (path === "fields" && was !== "" && s.follow.field === was) s.follow.field = list[i].name;
           }, mergeKey);
         return (
           <FieldRow
