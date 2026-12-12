@@ -6,7 +6,7 @@ import pytest
 
 import record
 from record import Steps
-from test_actions import ENGINE, QUICK, b, br, ok, st  # noqa: F401  (b is the shared browser fixture)
+from test_actions import QUICK, b, br, ok, st  # noqa: F401  (b is the shared browser fixture)
 from test_actions import pytestmark  # noqa: F401
 
 
@@ -268,8 +268,9 @@ def test_pick_an_element_without_the_page_noticing(b):
         await page.goto(b.base + "/shop")
         task = asyncio.ensure_future(record.pick_any(b.ctx, 20))
         await asyncio.sleep(0.8)
-        run, world = await __import__("actions").run_flow(b.ctx, b.profile, None, ENGINE, {"flow": {"steps": []}}, lambda e: None, persona=QUICK)
+        run, world = await __import__("actions").run_flow(b.ctx, b.profile, None, b.engine, {"flow": {"steps": []}}, lambda e: None, persona=QUICK)
         _page, hands, d = await world.tools()
+        await page.locator("#covered-btn").scroll_into_view_if_needed()     # below the fold in a shorter window
         box = await page.locator("#covered-btn").bounding_box()
         await world.pointer(hands, d)
         await hands.click(box)                       # the person clicks the element they mean
@@ -290,7 +291,7 @@ def test_take_a_picture_of_an_element_by_clicking_it(b):
         await page.goto(b.base + "/pics")
         task = asyncio.ensure_future(record.pick_any(b.ctx, 20, image=True))
         await asyncio.sleep(0.8)
-        run, world = await __import__("actions").run_flow(b.ctx, b.profile, None, ENGINE, {"flow": {"steps": []}}, lambda e: None, persona=QUICK)
+        run, world = await __import__("actions").run_flow(b.ctx, b.profile, None, b.engine, {"flow": {"steps": []}}, lambda e: None, persona=QUICK)
         _page, hands, d = await world.tools()
         await world.pointer(hands, d)
         await hands.click(await page.locator("#b4").bounding_box())

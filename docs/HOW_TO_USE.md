@@ -1099,8 +1099,8 @@ deleting it.
 
 ![Record in a browser](images/30-record-sheet.png)
 
-1. **Profile** to record in. Every engine records, AliasMode Firefox too (picking an element by clicking it still
-   needs a Chromium-based profile).
+1. **Profile** to record in. Every engine records, AliasMode Firefox too, and every engine can pick an element or
+   a place by clicking it (in Firefox the element isn't highlighted under the pointer while you pick).
 2. **Adaptive** (recommended): keeps what you meant, not what the site made up for this visit. Addresses lose
    bot-check tokens and session ids, buttons are found by the row they're in, a one-time code becomes a Pause for
    you, a cookie banner's Accept becomes *Accept the cookie banner*.

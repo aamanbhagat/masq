@@ -1134,8 +1134,9 @@ liye.
 
 ![Browser mein record](images/30-record-sheet.png)
 
-1. Kis **Profile** mein record karna hai. Har engine record karta hai, AliasMode Firefox bhi (element ko click karke
-   pick karna abhi bhi sirf Chromium wale profile mein hota hai).
+1. Kis **Profile** mein record karna hai. Har engine record karta hai, AliasMode Firefox bhi, aur har engine mein
+   element ya jagah click karke pick ho sakti hai (Firefox mein pick karte waqt pointer ke neeche element highlight
+   nahi hota).
 2. **Adaptive** (recommended): jo aapka matlab tha woh rakhta hai, site ne is visit ke liye jo banaya woh nahi.
    Addresses se bot-check tokens aur session ids hat jaate hain, buttons apni row se pehchaane jaate hain,
    one-time code aapke liye Pause ban jaata hai, cookie banner ka Accept *Accept the cookie banner* ban jaata hai.
