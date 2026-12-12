@@ -3335,7 +3335,7 @@ The device is always a Windows computer.
 | Field | Range | What happens |
 |---|---|---|
 | **Ends after** | 1 to 240 minutes | It ends when the time is up. |
-| **Ends unused** | 1 to 30 minutes | It ends after this long with nothing done in it. |
+| **Ends unused** | 1 to 30 minutes | It ends after this long with nothing done in it. Time counts only while its live screen is closed and no flow is running in it. |
 | **Data limit** | 0.001 to 1000 GB | It stops at this much data. At €1 per GB, that is also the most it costs, in euros. |
 
 Empty fields leave Clearcote's own setting. Press **Start Browser**. With one browser its page opens at once; it is

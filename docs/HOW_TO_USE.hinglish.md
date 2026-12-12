@@ -3373,7 +3373,7 @@ Device hamesha ek Windows computer hota hai.
 | Field | Range | Kya hota hai |
 |---|---|---|
 | **Ends after** | 1 se 240 minute | Time poora hone par khatam. |
-| **Ends unused** | 1 se 30 minute | Itni der bina kuch kiye pada rahe to khatam. |
+| **Ends unused** | 1 se 30 minute | Itni der bina kuch kiye pada rahe to khatam. Time tabhi ginta hai jab uski live screen band ho aur koi flow us mein na chal raha ho. |
 | **Data limit** | 0.001 se 1000 GB | Itne data par ruk jaata hai. €1 per GB par, euros mein sabse zyada kharch bhi yahi hai. |
 
 Khaali fields Clearcote ki apni setting rakhte hain. **Start Browser** dabao. Ek browser ho to uska page turant khulta
