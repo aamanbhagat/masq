@@ -840,8 +840,11 @@ moment: clicks, typing, scrolling, tabs and addresses. Use it for the same manua
 
 1. **You act here.** The main window: the profile you will use yourself.
 2. **Opens, follows.** The others open if closed and copy you.
-3. A profile Masq can't control this way (AliasMode Firefox) stays out, and the sheet says so.
-4. **Start Sync.** Every follower window is resized to match the main one.
+3. Every engine can take part, AliasMode Firefox too, as the main window or following it.
+4. **Start Sync.** Every follower window is resized to match the main one. Masq can't resize an AliasMode Firefox
+   window, so a Firefox follower keeps its own size: its clicks still find the same button or link, and other points
+   (moves, scrolling, presses inside a frame) are scaled to its window. Giving it the main window's screen size makes
+   them land exactly.
 
 ![A sync running](images/17-sync-running.png)
 
@@ -1096,8 +1099,8 @@ deleting it.
 
 ![Record in a browser](images/30-record-sheet.png)
 
-1. **Profile** to record in. Every engine records, AliasMode Firefox too (picking an element by clicking it still
-   needs a Chromium-based profile).
+1. **Profile** to record in. Every engine records, AliasMode Firefox too, and every engine can pick an element or
+   a place by clicking it (in Firefox the element isn't highlighted under the pointer while you pick).
 2. **Adaptive** (recommended): keeps what you meant, not what the site made up for this visit. Addresses lose
    bot-check tokens and session ids, buttons are found by the row they're in, a one-time code becomes a Pause for
    you, a cookie banner's Accept becomes *Accept the cookie banner*.
@@ -1123,6 +1126,11 @@ Passwords you type become **secret variables**, never shown in the steps. Both r
 - **Drag and drop.** Moving a card to another column, a file to another place in a list, or anything else you drag
   with the mouse becomes a **Drag** step: onto the element you dropped it on, or a distance away when you let go
   over nothing in particular.
+- **Long presses.** Keeping the mouse button down on something for 0.6 seconds or more without moving becomes a
+  **Click and hold** step for as long as you held it (to a tenth of a second), with the right button if you held
+  that one. A double click whose second press you held becomes **Double click and hold**. A quick press stays a
+  Click (or a Right click), and a press that moves is a Drag. A long press on a field, a tick box or a dropdown is
+  just the step for what it did there (Type text, Tick, Select).
 
 ![Recording](images/31-recording.png)
 
@@ -2000,7 +2008,7 @@ Right-clicks an element or a place in the window (opens the page's own context m
 
 #### Click and hold
 
-Presses the mouse button on an element or a place and keeps it down: for a set time (a range such as 2-4 picks a random time), or until the watched element changes (its text, look, size, place, or it goes away). If a bot check shows up first, the run pauses for you.
+Presses the left (or the right) mouse button on an element or a place and keeps it down: for a set time (a range such as 2-4 picks a random time), or until the watched element changes (its text, look, size, place, or it goes away). If a bot check shows up first, the run pauses for you.
 
 **Example:** Click and hold; Element: Text = `Hold to confirm`; Let go: When the element changes
 
@@ -2010,13 +2018,14 @@ Presses the mouse button on an element or a place and keeps it down: for a set t
 | Element | Element | yes |  | Hold is An element |  |
 | From the left (pixels) | Number | yes |  | Hold is A place in the window |  |
 | From the top (pixels) | Number | yes |  | Hold is A place in the window | Counted from the top-left corner of the page area, below the address bar. |
+| Button | One choice |  | **Left**, Right |  | A right press may open the page's menu, as it would for a person. |
 | Let go | One choice |  | **After a set time**, When the element changes |  |  |
 | Hold for | Seconds or a range (2-5) |  | e.g. `2` | Let go is After a set time | Seconds, or a range such as 2-4. |
 | Watch | Element |  |  | Let go is When the element changes | Leave empty to watch the element being held. It counts as changed when its text, its look or state, its size or its place changes, or it goes away. The step's time limit ends the wait. |
 
 #### Double click and hold
 
-A click, then a second press that stays down (like a double click whose second press is held). Same choices as Click and hold.
+A click, then a second press that stays down (like a double click whose second press is held). Same choices as Click and hold, always with the left button.
 
 **Example:** Double click and hold; On: A place in the window; x `480`, y `345`; Hold for: `1-2`
 
@@ -2041,6 +2050,7 @@ Does a mouse action on a picture: Masq looks for the picture in the window, wher
 | Picture | Picture | yes |  |  | Found by how it looks in the window, wherever the page puts it. Click the picture to choose where to press. |
 | Do | One choice |  | **Click**, Double click, Right click, Hover, Move the mouse there, Click and hold, Double click and hold, Drag |  |  |
 | Stay for | Seconds or a range (2-5) |  | e.g. `0.5-1.5` | Do is Hover | Seconds, or a range such as 1-3. |
+| Button | One choice |  | **Left**, Right | Do is Click and hold | A right press may open the page's menu, as it would for a person. |
 | Let go | One choice |  | **After a set time**, When the element changes | Do is Click and hold / Double click and hold |  |
 | Hold for | Seconds or a range (2-5) |  | e.g. `2` | Let go is After a set time | Seconds, or a range such as 2-4. |
 | Watch | Element |  |  | Let go is When the element changes | Leave empty to watch the element under the picture's press point. It counts as changed when its text, its look or state, its size or its place changes, or it goes away. |
@@ -3192,7 +3202,7 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | A flow stops with a bot check / CAPTCHA | By design: Masq pauses and never solves it. Solve it in the browser, then **Resume**. |
 | A scheduled run didn't happen | Masq must be open at that time; the schedule must be on; the run before it may still have been going. |
 | Masq says it is already open | Only one Masq can use a data folder at a time. Close the other window. |
-| Sync leaves a profile out | AliasMode Firefox can't be mirrored. |
+| A Firefox follower presses beside the spot | Its window keeps its own size (Masq can't resize it): give the profile the main window's screen size, or resize its window by hand, then **Match Main Window**. |
 | A warm-up's build ended but the profile has no *Warmed* tag | The tag is earned, not timed: the Warm-up tab's *What it has built* shows what is short (Part 4.3). Turn on **Upkeep** to carry on. |
 | Warm-up warns that the proxy's IP is the problem | Sites keep refusing that IP or showing it bot checks. Warm-up can't mend an IP's reputation: change the proxy and start a new warm-up. |
 | Warm-up paused on a new IP | Same country: **Resume**. Another country: give the profile a proxy in its own country, then **Resume** (4.5). |
@@ -3325,7 +3335,7 @@ The device is always a Windows computer.
 | Field | Range | What happens |
 |---|---|---|
 | **Ends after** | 1 to 240 minutes | It ends when the time is up. |
-| **Ends unused** | 1 to 30 minutes | It ends after this long with nothing done in it. |
+| **Ends unused** | 1 to 30 minutes | It ends after this long with nothing done in it. Time counts only while its live screen is closed and no flow is running in it. |
 | **Data limit** | 0.001 to 1000 GB | It stops at this much data. At €1 per GB, that is also the most it costs, in euros. |
 
 Empty fields leave Clearcote's own setting. Press **Start Browser**. With one browser its page opens at once; it is

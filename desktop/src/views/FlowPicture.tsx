@@ -178,7 +178,7 @@ function Take({ flows, pic, onTaken }: { flows: FlowModel; pic: StepPicture; onT
     );
   }
   return (
-    <span className="fp-text3" title="Open a Chromium-based profile and go to the page; then click the element there and Masq keeps its picture.">
+    <span className="fp-text3" title="Open a profile and go to the page; then click the element there and Masq keeps its picture.">
       Open a profile to take it by clicking
     </span>
   );

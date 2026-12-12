@@ -73,6 +73,10 @@ describe("CatalogTests", () => {
     assert.deepEqual(c.missing(c.newStep("dblclick", { on: "point" })), ["From the left (pixels)", "From the top (pixels)"], "a place needs both numbers, not an element");
     assert.equal(line(c.newStep("hold", { target: ok })), "Click and hold OK for 2 s", "an empty time holds for the default 2 s");
     assert.equal(line(c.newStep("hold", { target: ok, until: "change" })), "Click and hold OK until it changes");
+    assert.equal(c.newStep("hold").p.button, "left", "a new hold is on the left button");
+    assert.equal(line(c.newStep("hold", { target: ok, button: "right", seconds: "1.2" })), "Right click and hold OK for 1.2 s");
+    assert.equal(line(c.newStep("dblhold", { target: ok, button: "right" })), "Double click and hold OK for 2 s", "a double hold is always the left button");
+    assert.equal(line(c.newStep("image", { do: "hold", button: "right" })), "Right click and hold … for 2 s");
     assert.equal(line(c.newStep("dblhold", { on: "point", x: "480", y: "345", seconds: "1-2" })), "Double click and hold at 480, 345 for 1-2 s");
     assert.equal(line(c.newStep("hold", { on: "point", until: "change", watch: { by: [{ text: "Done" }], name: "Done" } })), "Click and hold at …, … until Done changes");
     assert.equal(line(c.newStep("loop", { mode: "each", list: "{{ rows }}", as: "row" })), "For each row in {{ rows }}");

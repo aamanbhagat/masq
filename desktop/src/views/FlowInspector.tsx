@@ -311,7 +311,7 @@ function PlacePicker({ step }: { step: Step }) {
     );
   } else {
     action = (
-      <span className="fi-text3" title="Open a Chromium-based profile and go to the page; then you can point at the place there.">
+      <span className="fi-text3" title="Open a profile and go to the page; then you can point at the place there.">
         Open a profile to choose the place there
       </span>
     );
@@ -781,7 +781,7 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
       );
     }
     return (
-      <span className="fi-text3" title="Open a Chromium-based profile and go to the page; then you can click the element there.">
+      <span className="fi-text3" title="Open a profile and go to the page; then you can click the element there.">
         Open a profile to pick by clicking
       </span>
     );

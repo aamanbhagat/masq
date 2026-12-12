@@ -11,7 +11,7 @@ loads a page is marked as such, a password becomes a secret variable.
 Firefox has no CDP. There Playwright's own scripts run in a sandbox the page can't see into (AliasMode Firefox keeps
 evaluate apart from the page: its globals, listeners and calls aren't the page's), so the same capture script runs in
 that sandbox of every frame, and its reports wait in a queue there that Masq reads with a call that answers as soon
-as there is something in it (`firefox_js`, `Recorder.ff_loop`).
+as there is something in it (`firefox_js`, `Recorder.ff_loop`). Picking works the same way there (`_Sandboxes`).
 """
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ from urllib.parse import urlparse
 
 WORLD = "masq-record"
 BINDING = "masqRecord"
+# A press held still this long (ms) or longer is recorded as Click and hold, not a click (see `capture_js`).
+HOLD_MS = 600
 
 # Names a build tool or the site made up (hashes, counters, framework prefixes): they change with each release or
 # visit, so a way of finding an element never rests on one. Shared by both recorders, Pick and the scraper's picker.
@@ -227,21 +229,57 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
     return [];
   };
 
-  let down = null, dragged = false;
+  // A press held still for HOLD ms or more is a Click and hold step, for as long as it was held: a person's click is
+  // down for about a tenth of a second and a slow one under half a second, while a page that wants a long press
+  // (hold to confirm, a menu that opens on a long press) asks for one. A press that moves more than a few pixels is
+  // a drag, however long. A dropdown opens its list on the press, so a long one there is still the click that opened it.
+  const HOLD = """ + str(HOLD_MS) + r""";
+  const held = (p, e) => e.timeStamp - p.at >= HOLD && Math.hypot(e.clientX - p.x, e.clientY - p.y) <= 8 && p.d.tag !== 'select';
+  const holding = (p, e, button) => send({ t: 'hold', el: p.d, ms: Math.round(e.timeStamp - p.at), n: p.n, button });
+  let down = null, dragged = false, right = null;
   on('mousedown', (e) => {
     if (!e.isTrusted) return;
     settle();
-    if (bar(e)) { barred = true; remember(top(e)); down = null; acted = performance.now(); return; }
+    if (bar(e)) { barred = true; remember(top(e)); down = right = null; acted = performance.now(); return; }
     if (e.button === 0 || e.button === 2) for (const h of shownBy(pressed(top(e)), 0)) send({ t: 'hover', el: describe(h) });
     acted = performance.now();
-    if (e.button === 0) down = { x: e.clientX, y: e.clientY, el: top(e), d: describe(pressed(top(e))) }; });
+    const p = { x: e.clientX, y: e.clientY, at: e.timeStamp, n: e.detail, el: top(e), d: describe(pressed(top(e))) };
+    if (e.button === 0) down = p;
+    else if (e.button === 2) right = p; });
   on('mouseup', (e) => { if (e.isTrusted && barred) { barred = false; dragged = true; setTimeout(() => { dragged = false; }, 0); } });
   on('mouseup', (e) => {
     if (!e.isTrusted || e.button !== 0 || !down) return;
     const dx = e.clientX - down.x, dy = e.clientY - down.y;
     if (Math.hypot(dx, dy) > 8) { const under = document.elementFromPoint(e.clientX, e.clientY); send({ t: 'drag', el: down.d, dx: Math.round(dx), dy: Math.round(dy), to: under && under !== down.el ? describe(pressed(under)) : null });
       dragged = true; setTimeout(() => { dragged = false; }, 0); }     // the click the browser fires after it is part of the drag
+    else if (held(down, e)) { holding(down, e, 'left'); dragged = true; setTimeout(() => { dragged = false; }, 0); }   // and after a hold
     down = null; });
+  // A right press is a right click, or a hold when it was held. Where the browser's menu comes with it decides when
+  // that is known. On Windows the menu comes after the let go, which has said which it was. On a Mac and on Linux
+  // it comes on the press: a page that keeps the menu for itself (its own menu, or none) gets the let go too, and
+  // that says which; the browser's own menu takes the let go, so that press is a right click, said at once.
+  on('mouseup', (e) => {
+    const r = right;
+    if (!e.isTrusted || e.button !== 2 || !r) return;
+    if (r.menu) { right = null; if (held(r, e)) holding(r, e, 'right'); else send({ t: 'right', el: r.d }); return; }
+    r.up = true; r.long = held(r, e);                        // the menu comes next
+    if (r.long) holding(r, e, 'right'); });
+  on('contextmenu', (e) => {
+    if (!e.isTrusted) return;
+    const r = right;
+    if (r && e.button === 2 && r.up) { right = null; if (!r.long) send({ t: 'right', el: r.d }); return; }
+    if (r && e.button === 2) {                               // on the press: the page has had its say once this event is over
+      setTimeout(() => {
+        if (right !== r) return;
+        if (r.up) { right = null; if (!r.long) send({ t: 'right', el: r.d }); }   // a quick press let go already
+        else if (e.defaultPrevented) r.menu = true;
+        else { right = null; send({ t: 'right', el: r.d }); }
+      }, 0);
+      return;
+    }
+    down = null;                                             // Control and a click on a Mac: the menu is the step, not a hold
+    send({ t: 'right', el: describe(pressed(top(e))) });     // that, the menu key, or Shift+F10
+  });
   // A click with no mouse press behind it (detail 0) is a key's doing: Enter on a button, Enter in a form's field.
   // The key is recorded, so the click would happen twice when played back. A double click's second press is the
   // double click; a third press on top of it adds nothing a run can do.
@@ -259,7 +297,6 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
     const dx = end.x - l.x, dy = end.y - l.y;
     if (l.to || Math.hypot(dx, dy) > 8) send({ t: 'drag', el: l.d, dx: Math.round(dx), dy: Math.round(dy), to: l.to && l.to.el !== l.el ? l.to.d : null });
   });
-  on('contextmenu', (e) => { if (e.isTrusted) send({ t: 'right', el: describe(pressed(top(e))) }); });
   // A field's text when it was last reported. One the page has emptied since (a tag or a message it took on Enter or
   // a comma) starts a new entry: what is typed next goes after what the page left, not in place of the last entry.
   const said = new WeakMap();
@@ -532,6 +569,19 @@ class Steps:
                 self.remove(last)
             self.add("dblclick", target=target)
             self.acted_at = now
+        elif kind == "hold":
+            if el.get("tag") == "select":
+                return                       # a dropdown opens on the press: the choice that follows is the step
+            # A double click whose second press was held: the page reported the first press as a click. A right
+            # press is never part of one (a run holds a double click and hold with the left button).
+            right = ev.get("button") == "right"
+            double = not right and ev.get("n") == 2 and bool(last) and last["type"] == "click" and self.same(last, el)
+            if double:
+                self.remove(last)
+            seconds = max(round(float(ev.get("ms") or 0) / 1000, 1), HOLD_MS / 1000)
+            step = self.add("dblhold" if double else "hold", target=target, button="right" if right else None, until="time", seconds=f"{seconds:g}")
+            self.tags[step["id"]] = el.get("tag") or ""
+            self.acted_at = now
         elif kind == "input" and el.get("field"):
             text = el.get("value", "")
             if el.get("secret") or self.secret_of(el):
@@ -547,8 +597,8 @@ class Steps:
             if not fresh and last and last["type"] == "type" and self.same(last, el):
                 self.update(last, text=text)
             else:
-                if last and last["type"] == "click" and self.same(last, el):
-                    self.remove(last)        # Type text clicks the field itself
+                if last and last["type"] in ("click", "hold") and self.same(last, el):
+                    self.remove(last)        # Type text clicks the field itself (a slow press on it was only that)
                 self.add("type", target=target, text=text, clear=not fresh)
             self.acted_at = now
         elif kind == "change":               # a text field's change (on leaving it) is no step: its typing was
@@ -560,12 +610,12 @@ class Steps:
                 # one on the box). A click on anything else just before it is a step of its own.
                 for _ in range(2):
                     c = self.last
-                    if c and c["type"] == "click" and now - self.made.get(c["id"], -1e9) < 0.6 and (self.same(c, el) or self.tags.get(c["id"]) == "label"):
+                    if c and c["type"] in ("click", "hold") and now - self.made.get(c["id"], -1e9) < 0.6 and (self.same(c, el) or self.tags.get(c["id"]) == "label"):
                         self.remove(c)
                 self.add("check", target=target, state="on" if el.get("checked") else "off")
                 self.acted_at = now
             elif el.get("type") == "file":
-                if last and last["type"] == "click":
+                if last and last["type"] in ("click", "hold"):
                     self.remove(last)        # the button that opened the file dialog
                 self.add("upload", target=target, files=el.get("files") or [])
                 self.acted_at = now
@@ -610,7 +660,7 @@ class Steps:
                     self.add("goto", url=url)
             elif caused and last["type"] in ("click", "dblclick"):
                 self.update(last, expects_nav=True)
-            elif caused and last["type"] in ("press", "type", "select", "check"):
+            elif caused and last["type"] in ("press", "type", "select", "check", "hold", "dblhold"):
                 self.add("wait_load", state="load")
             elif not (last and last["type"] == "goto" and last["p"].get("url") == url):
                 self.add("goto", url=url)
@@ -957,6 +1007,10 @@ class Recorder:
 HIGHLIGHT = {"showInfo": False, "contentColor": {"r": 226, "g": 187, "b": 107, "a": 0.35}, "borderColor": {"r": 226, "g": 187, "b": 107, "a": 0.9}}
 
 
+# What a pick returns when no other `function` is given: how a flow finds the element (`this`) again.
+DESCRIBE_FN = "function() { const el = this.nodeType === 1 ? this : this.parentElement; return (" + DESCRIBE_JS + ")(el).target; }"
+
+
 async def pick(ctx: Any, page: Any, timeout: float = 120.0, *, function: str | None = None, arg: Any = None, image: bool = False,
                front: bool = True) -> dict | None:
     """Lets the person click one element in `page` and returns how a flow can find it. The highlight is the
@@ -985,7 +1039,7 @@ async def pick(ctx: Any, page: Any, timeout: float = 120.0, *, function: str | N
         obj = await cdp.send("DOM.resolveNode", {"backendNodeId": node, "executionContextId": world["executionContextId"]})
         got = await cdp.send("Runtime.callFunctionOn", {
             "objectId": obj["object"]["objectId"], "returnByValue": True, "arguments": [{"value": arg}],
-            "functionDeclaration": function or "function() { const el = this.nodeType === 1 ? this : this.parentElement; return (" + DESCRIBE_JS + ")(el).target; }"})
+            "functionDeclaration": function or DESCRIBE_FN})
         if got.get("exceptionDetails"):
             raise RuntimeError(((got["exceptionDetails"].get("exception") or {}).get("description") or "script error").splitlines()[0])
         value = (got.get("result") or {}).get("value")
@@ -1070,7 +1124,10 @@ async def _front(ctx: Any, pages: list) -> Any:
 
 async def _outline(ctx: Any, page: Any, box: dict, seconds: float) -> None:
     """Outlines a place on the page for a while. The browser draws it, as it does for its own inspector: the page
-    gets no element and no event for it."""
+    gets no element and no event for it. Firefox has no such outline (one in the page would be the page's to see),
+    so there it is left out."""
+    if is_firefox(ctx):
+        return
     cdp = None
     try:
         cdp = await ctx.new_cdp_session(page)
@@ -1184,10 +1241,13 @@ async def _find_picture(ctx: Any, page: Any, t: dict, show: float, about: dict) 
 
 
 async def pick_any(ctx: Any, timeout: float = 120.0, *, function: str | None = None, arg: Any = None, image: bool = False) -> dict | None:
-    """Pick in whichever tab the person clicks."""
+    """Pick in whichever tab the person clicks. In Firefox the pick runs in Playwright's sandbox of each frame
+    (`_ff_pick`), with no highlight under the pointer."""
     pages = [p for p in ctx.pages if not p.is_closed()]
     if not pages:
         return None
+    if is_firefox(ctx):
+        return await _ff_pick(ctx, pages, timeout, function=function, arg=arg, image=image)
     # Every tab can be picked in; only the one the person has in front is brought forward (each in turn would leave
     # whichever came last in front).
     shown = await _front(ctx, pages) or pages[-1]
@@ -1219,7 +1279,8 @@ POINT_WORLD = "masq-point"
 # CSS pixels of the whole window, and when the person chose: `keys` waits for Shift with ⌘ (or Ctrl) held, `click`
 # for a press, which never reaches the page. A frame from another site gets no script: while picking, the pointer
 # passes through it (pointer-events: none, put back after) to the document around it. Should one still take the
-# pointer, it is reported as unknown rather than left where it was last seen.
+# pointer, it is reported as unknown rather than left where it was last seen. In Firefox it runs in Playwright's
+# sandbox of each frame instead (`_ff_pick_point`), and the frame from another site is passed through the same way.
 POINT_JS = r"""(binding, mode) => {
   if (globalThis.__masqPoint) globalThis.__masqPoint.stop(true);
   const offset = () => {
@@ -1232,7 +1293,8 @@ POINT_JS = r"""(binding, mode) => {
     } catch (e) { return null; }
     return [x, y];
   };
-  const send = (o) => { const f = globalThis[binding]; if (typeof f === "function") f(JSON.stringify(o)); };
+  // Each report says when it was made: in Firefox each frame's reports are read on their own, and may arrive out of turn.
+  const send = (o) => { const f = globalThis[binding]; if (typeof f === "function") { o.ms = performance.timeOrigin + performance.now(); f(JSON.stringify(o)); } };
   const where = (e) => { const o = offset(); return o ? [e.clientX + o[0], e.clientY + o[1]] : null; };
   let down = false, ending = false, done = false;
   const on = [];
@@ -1304,6 +1366,8 @@ async def pick_point(ctx: Any, mode: str = "click", timeout: float = 120.0) -> d
     if not pages:
         return None
     page = await _front(ctx, pages)
+    if is_firefox(ctx):
+        return await _ff_pick_point(page, mode, timeout)
     cdp = await ctx.new_cdp_session(page)
     name = "masqPoint_" + "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
     chosen: asyncio.Future = asyncio.get_event_loop().create_future()
@@ -1343,11 +1407,7 @@ async def pick_point(ctx: Any, mode: str = "click", timeout: float = 120.0) -> d
             at = await asyncio.wait_for(chosen, timeout)
         except asyncio.TimeoutError:
             return None
-        if at == "unmoved":
-            raise RuntimeError("Masq didn't see the pointer over the page yet. Move it over the place, then press the keys again.")
-        if not at:
-            raise RuntimeError("The pointer was over a part of the page from another site, where Masq can't read it. Choose a place outside it.")
-        x, y = round(float(at[0])), round(float(at[1]))
+        x, y = _place(at)
         task = asyncio.ensure_future(_outline(ctx, page, {"x": x - 6, "y": y - 6, "width": 12, "height": 12}, 2.5))
         _outlines.add(task)
         task.add_done_callback(_outlines.discard)
@@ -1362,3 +1422,289 @@ async def pick_point(ctx: Any, mode: str = "click", timeout: float = 120.0) -> d
             await cdp.detach()
         except Exception:
             pass
+
+
+def _place(at: Any) -> tuple[int, int]:
+    """The place a pick reported, in whole CSS pixels, or why there is none."""
+    if at == "unmoved":
+        raise RuntimeError("Masq didn't see the pointer over the page yet. Move it over the place, then press the keys again.")
+    if not at:
+        raise RuntimeError("The pointer was over a part of the page from another site, where Masq can't read it. Choose a place outside it.")
+    return round(float(at[0])), round(float(at[1]))
+
+
+# ---------------------------------------------------------------------------
+# Picking in Firefox
+# ---------------------------------------------------------------------------
+# Firefox has no CDP, so no inspect mode and no bindings. A pick's script runs in Playwright's sandbox of every frame,
+# as a recording's capture does (`firefox_js`): the page can't see its globals or listeners there. Its reports wait in
+# a queue in that sandbox and are read by a call that answers as soon as there is one. Nothing is added to the page's
+# DOM, so there is no highlight under the pointer (the browser draws none for us there).
+
+def _ff_queue_js(name: str, script: str) -> str:
+    """The pick script `script` in a frame's sandbox, with what it reports through: `send(o)` (or `<name>(json)`)
+    queues a report until `<name>_poll()` takes them, at once if there are some, else the moment one comes.
+    `<name>_stop()` ends the pick there: each function the script put in `ending` runs (its listeners come off), the
+    names go and a poll waiting answers null. Once in a document is enough."""
+    return r"""(() => {
+  const NAME = """ + json.dumps(name) + r""";
+  if (typeof globalThis[NAME + '_poll'] === 'function') return;
+  const box = { q: [], wake: null }, ending = [];
+  const put = (s) => { if (box.q.length < 2000) box.q.push(s); if (box.wake) { const w = box.wake; box.wake = null; w(box.q.splice(0)); } };
+  const send = (o) => put(JSON.stringify(o));
+  globalThis[NAME] = put;
+  globalThis[NAME + '_poll'] = () => new Promise((r) => { if (box.wake) box.wake([]); if (box.q.length) r(box.q.splice(0)); else box.wake = r; });
+  globalThis[NAME + '_stop'] = () => {
+    for (const f of ending.splice(0)) { try { f(); } catch (x) {} }
+    delete globalThis[NAME]; delete globalThis[NAME + '_poll']; delete globalThis[NAME + '_stop'];
+    const w = box.wake; box.wake = null; if (w) w(null);
+  };
+  """ + script + r""";
+})()"""
+
+
+# Firefox's pick of an element, in each frame's sandbox. The press that picks is swallowed before the page has it (as
+# POINT_JS does), and so is the rest of it: the click it ends in comes after the pick is over, so the listeners stay a
+# moment for it. The element is described there, at once: `fn` is called with it as `this` and `arg`, as the
+# Chromium pick does; `image` reports its box instead, in CSS pixels of the frame, with where the frame is in the
+# window when this frame can say (one from another site can't: `off` is null).
+PICK_FF_JS = r"""(send, ending, fn, arg, image) => {
+  const offset = () => {
+    let x = 0, y = 0, w = window;
+    try {
+      while (w !== w.top) {
+        const f = w.frameElement, r = f.getBoundingClientRect();
+        x += r.left + f.clientLeft; y += r.top + f.clientTop; w = w.parent;
+      }
+    } catch (e) { return null; }
+    return [x, y];
+  };
+  const on = [];
+  let picked = false, down = false, stopping = false;
+  const listen = (type, f) => { addEventListener(type, f, true); on.push([type, f]); };
+  const off = () => { for (const [t, f] of on) removeEventListener(t, f, true); on.length = 0; };
+  const swallow = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
+  listen("pointerdown", (e) => {
+    swallow(e);
+    if (picked) return;
+    picked = down = true;
+    const p = e.composedPath && e.composedPath()[0];
+    let el = p && p.nodeType === 1 ? p : e.target;
+    if (el && el.nodeType !== 1) el = el.parentElement;
+    if (!el) { send({ t: "pick", error: "Nothing to pick there." }); return; }
+    if (image) {
+      const r = el.getBoundingClientRect();
+      send({ t: "pick", box: [r.left, r.top, r.width, r.height], off: offset() });
+      return;
+    }
+    // Describing a password field marks it (DESCRIBE_JS's __masqSecrets): only for as long as this pick, unless a
+    // recording here keeps it.
+    const had = "__masqSecrets" in globalThis;
+    try { send({ t: "pick", value: fn.call(el, arg) }); }
+    catch (x) { send({ t: "pick", error: String(x && x.message ? (x.name || "Error") + ": " + x.message : x) }); }
+    finally { if (!had) delete globalThis.__masqSecrets; }
+  });
+  for (const t of ["mousedown", "pointerup", "mouseup", "auxclick", "contextmenu", "dblclick"]) listen(t, swallow);
+  listen("click", (e) => { swallow(e); down = false; if (stopping) off(); });
+  ending.push(() => { stopping = true; if (!down) off(); else setTimeout(off, 1500); });
+}"""
+
+
+class _Sandboxes:
+    """For Firefox: a pick's script in the sandbox of every frame of `pages` (frames that come later too, and the
+    next document of each), and a reader per frame handing its reports to `report(page, frame, report)`. `close()`
+    takes it all away: listeners off, names gone, any waiting read answered."""
+
+    def __init__(self, pages: list, script: Callable[[str], str], report: Callable[[Any, Any, dict], None]):
+        self.name = "masqPick_" + "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
+        self.js = _ff_queue_js(self.name, script(self.name))
+        self.poll_js = "(() => { const p = globalThis[" + json.dumps(self.name + "_poll") + "]; return typeof p === 'function' ? p() : 'none'; })()"
+        self.stop_js = "(() => { const s = globalThis[" + json.dumps(self.name + "_stop") + "]; if (typeof s === 'function') s(); })()"
+        self.pages, self.report = pages, report
+        self.ended = False
+        self.reading: set = set()
+        self.tasks: set = set()
+        self.listening: list[tuple[Any, str, Any]] = []
+
+    async def open(self) -> None:
+        for page in self.pages:
+            for event in ("frameattached", "framenavigated"):
+                handler = (lambda f, page=page: self.read(page, f))
+                page.on(event, handler)
+                self.listening.append((page, event, handler))
+        await asyncio.gather(*(self.install(f) for p in self.pages for f in p.frames))
+        for page in self.pages:
+            for f in page.frames:
+                self.read(page, f)
+
+    async def install(self, frame: Any) -> bool:
+        if self.ended:
+            return False
+        try:
+            await asyncio.wait_for(frame.evaluate(self.js), 5)
+            return True
+        except Exception:
+            return False
+
+    def read(self, page: Any, frame: Any) -> None:
+        if self.ended or frame in self.reading or page.is_closed():
+            return
+        self.reading.add(frame)
+        task = asyncio.ensure_future(self.loop(page, frame))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def loop(self, page: Any, frame: Any) -> None:
+        """Reads one frame's reports for as long as the pick and the frame last (as `Recorder.ff_loop`)."""
+        misses = 0
+        try:
+            while not self.ended and not page.is_closed() and not frame.is_detached():
+                try:
+                    got = await frame.evaluate(self.poll_js)
+                except Exception:
+                    misses += 1                  # the document went (the next one gets the script) or isn't ready yet
+                    await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                    continue
+                if got == "none":
+                    if not await self.install(frame):
+                        misses += 1
+                        await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                    continue
+                misses = 0
+                if got is None:
+                    break                        # this pick was stopped there
+                for payload in got:
+                    try:
+                        msg = json.loads(payload)
+                    except (ValueError, TypeError):
+                        continue
+                    if isinstance(msg, dict) and not self.ended:
+                        self.report(page, frame, msg)
+        finally:
+            self.reading.discard(frame)
+
+    async def close(self) -> None:
+        self.ended = True
+        for page, event, handler in self.listening:
+            try:
+                page.remove_listener(event, handler)
+            except Exception:
+                pass
+        self.listening.clear()
+        # The readers end first, so none puts the script in a document after it was taken out of it. A read still
+        # waiting in the page is answered by the stop.
+        for task in list(self.tasks):
+            task.cancel()
+        await asyncio.gather(*list(self.tasks), return_exceptions=True)
+        frames = [f for p in self.pages if not p.is_closed() for f in p.frames if not f.is_detached()]
+        await asyncio.gather(*(asyncio.wait_for(f.evaluate(self.stop_js), 2) for f in frames), return_exceptions=True)
+
+
+async def _ff_pick(ctx: Any, pages: list, timeout: float, *, function: str | None, arg: Any, image: bool) -> dict | None:
+    """`pick_any` in Firefox: the person clicks an element in any tab (in any frame, one from another site too)."""
+    chosen: asyncio.Future = asyncio.get_event_loop().create_future()
+
+    def got(page: Any, frame: Any, msg: dict) -> None:
+        if msg.get("t") == "pick" and not chosen.done():
+            chosen.set_result((page, frame, msg))
+
+    shown = await _front(ctx, pages)
+    picks = _Sandboxes(pages, lambda _name: f"({PICK_FF_JS})(send, ending, ({function or DESCRIBE_FN}), {json.dumps(arg)}, {json.dumps(image)})", got)
+    try:
+        await picks.open()
+        try:
+            await shown.bring_to_front()
+        except Exception:
+            pass
+        try:
+            page, frame, msg = await asyncio.wait_for(chosen, timeout)
+        except asyncio.TimeoutError:
+            return None
+    finally:
+        await picks.close()
+    if msg.get("error"):
+        raise RuntimeError(str(msg["error"]).splitlines()[0])
+    if image:
+        return await _ff_picture_of(page, frame, msg)
+    value = msg.get("value")
+    # A button named "{{ total }}" is found by that text, as when it is recorded: not worked out as an expression.
+    return literal(value) if function is None else value
+
+
+async def _ff_frame_offset(frame: Any) -> tuple[float, float]:
+    """Where a frame's page area is in the window, in CSS pixels: its frame elements' places, each asked in the
+    sandbox of the frame around it (which reaches a frame from another site's element, where the frame's own script
+    can't)."""
+    x = y = 0.0
+    while frame.parent_frame is not None:
+        el = await frame.frame_element()
+        try:
+            at = await el.evaluate("(f) => { const r = f.getBoundingClientRect(); return [r.left + f.clientLeft, r.top + f.clientTop]; }")
+        finally:
+            try:
+                await el.dispose()
+            except Exception:
+                pass
+        x, y = x + float(at[0]), y + float(at[1])
+        frame = frame.parent_frame
+    return x, y
+
+
+async def _ff_picture_of(page: Any, frame: Any, msg: dict) -> dict:
+    """A picture of an element picked in Firefox, cut from Playwright's capture of the window (as Test looks for
+    pictures there: `_find_picture`)."""
+    import picture
+
+    left, top, width, height = (float(v) for v in msg["box"])
+    off = msg.get("off") or await _ff_frame_offset(frame)
+    box = {"x": left + float(off[0]), "y": top + float(off[1]), "width": width, "height": height}
+    await asyncio.sleep(0.15)               # let the window show the page as it is after the press
+    size = await page.evaluate("[innerWidth, innerHeight]")
+    shot = await picture.capture(page, None)
+    return await asyncio.to_thread(picture.crop, shot, float(size[0]), box)
+
+
+async def _ff_pick_point(page: Any, mode: str, timeout: float) -> dict | None:
+    """`pick_point` in Firefox: POINT_JS in the sandbox of each frame of the tab in front."""
+    reports: asyncio.Queue = asyncio.Queue()
+    picks = _Sandboxes([page], lambda name: f"({POINT_JS})({json.dumps(name)}, {json.dumps(mode)}); "
+                       "ending.push(() => { if (globalThis.__masqPoint) globalThis.__masqPoint.stop(false); })",
+                       lambda _page, _frame, msg: reports.put_nowait(msg))
+    last: dict = {"at": None, "seen": False, "ms": float("-inf")}
+
+    def moved(msg: dict) -> None:
+        # Each frame's reports are read on their own, so the newest place is the one made last, not read last.
+        ms = float(msg.get("ms") or 0)
+        if ms >= last["ms"]:
+            last.update(at=msg.get("at"), seen=True, ms=ms)
+
+    async def chosen() -> Any:
+        while True:
+            msg = await reports.get()
+            if msg.get("t") == "move":
+                moved(msg)
+            elif msg.get("t") == "pick":
+                return msg.get("at")
+            elif msg.get("t") == "key":
+                # The keys may be read in one frame before the last moves in another: those come in a moment.
+                await asyncio.sleep(0.1)
+                while not reports.empty():
+                    m = reports.get_nowait()
+                    if m.get("t") == "move" and float(m.get("ms") or 0) <= float(msg.get("ms") or 0):
+                        moved(m)
+                return last["at"] if last["seen"] else "unmoved"
+
+    try:
+        await picks.open()
+        try:
+            await page.bring_to_front()
+        except Exception:
+            pass
+        try:
+            at = await asyncio.wait_for(chosen(), timeout)
+        except asyncio.TimeoutError:
+            return None
+    finally:
+        await picks.close()
+    x, y = _place(at)
+    return {"x": x, "y": y}

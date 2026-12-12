@@ -872,8 +872,11 @@ dohraata hai: clicks, typing, scrolling, tabs aur addresses. Kai profiles mein e
 
 1. **You act here.** Main window: woh profile jise aap khud chalaoge.
 2. **Opens, follows.** Baaki band hon to khulte hain aur aapki copy karte hain.
-3. Jo profile Masq aise control nahi kar sakta (AliasMode Firefox) woh bahar rehta hai, sheet batati hai.
-4. **Start Sync.** Har follower window main window ke size ki ho jaati hai.
+3. Har engine shaamil ho sakta hai, AliasMode Firefox bhi, main window ya follower dono ban sakta hai.
+4. **Start Sync.** Har follower window main window ke size ki ho jaati hai. Masq AliasMode Firefox window resize nahi
+   kar sakta, isliye Firefox follower apna size rakhta hai: uske clicks phir bhi wahi button ya link dhoondhte hain, aur
+   baaki points (mouse chalana, scroll, frame ke andar click) uski window ke hisaab se scale hote hain. Use main window
+   wala screen size do to woh bilkul sahi jagah padte hain.
 
 ![Sync chal raha hai](images/17-sync-running.png)
 
@@ -1131,8 +1134,9 @@ liye.
 
 ![Browser mein record](images/30-record-sheet.png)
 
-1. Kis **Profile** mein record karna hai. Har engine record karta hai, AliasMode Firefox bhi (element ko click karke
-   pick karna abhi bhi sirf Chromium wale profile mein hota hai).
+1. Kis **Profile** mein record karna hai. Har engine record karta hai, AliasMode Firefox bhi, aur har engine mein
+   element ya jagah click karke pick ho sakti hai (Firefox mein pick karte waqt pointer ke neeche element highlight
+   nahi hota).
 2. **Adaptive** (recommended): jo aapka matlab tha woh rakhta hai, site ne is visit ke liye jo banaya woh nahi.
    Addresses se bot-check tokens aur session ids hat jaate hain, buttons apni row se pehchaane jaate hain,
    one-time code aapke liye Pause ban jaata hai, cookie banner ka Accept *Accept the cookie banner* ban jaata hai.
@@ -1158,6 +1162,11 @@ karte hain:
 - **Drag and drop.** Card ko doosre column mein le jaana, list mein file ki jagah badalna, ya mouse se kuch bhi
   drag karna ek **Drag** step ban jaata hai: jis element par chhoda us par, ya kuch pixels door agar kisi khaas
   cheez par nahi chhoda.
+- **Long press.** Kisi cheez par mouse button 0.6 second ya zyada bina hilaye daba ke rakhna ek **Click and hold**
+  step ban jaata hai, utni der ka jitna aapne dabaya (second ke dasve hisse tak), aur right button dabaya to right
+  button ke saath. Double click jiska doosra press daba ke rakha, woh **Double click and hold** banta hai. Jaldi ka
+  press Click (ya Right click) hi rehta hai, aur hilne wala press Drag. Field, tick box ya dropdown par long press bas
+  us kaam ka step banta hai (Type text, Tick, Select).
 
 ![Recording](images/31-recording.png)
 
@@ -2038,7 +2047,7 @@ Element ya jagah par right click karta hai (page ka apna context menu khulta hai
 
 #### Click and hold
 
-Element ya jagah par mouse button daba ke rakhta hai: ek tay time tak (2-4 jaisa range doge to random time), ya jab tak dekha ja raha element badal na jaye (text, look, size, jagah, ya gayab ho jaye). Agar pehle bot check aa jaye to run aapke liye ruk jaata hai.
+Element ya jagah par left (ya right) mouse button daba ke rakhta hai: ek tay time tak (2-4 jaisa range doge to random time), ya jab tak dekha ja raha element badal na jaye (text, look, size, jagah, ya gayab ho jaye). Agar pehle bot check aa jaye to run aapke liye ruk jaata hai.
 
 **Example:** Click and hold; Element: Text = `Hold to confirm`; Let go: When the element changes
 
@@ -2048,13 +2057,14 @@ Element ya jagah par mouse button daba ke rakhta hai: ek tay time tak (2-4 jaisa
 | Element | Element | haan |  | Hold = An element |
 | From the left (pixels) | Number | haan |  | Hold = A place in the window |
 | From the top (pixels) | Number | haan |  | Hold = A place in the window |
+| Button | Ek option |  | **Left**, Right |  |
 | Let go | Ek option |  | **After a set time**, When the element changes |  |
 | Hold for | Seconds ya range (2-5) |  | e.g. `2` | Let go = After a set time |
 | Watch | Element |  |  | Let go = When the element changes |
 
 #### Double click and hold
 
-Ek click, phir doosra press jo daba hi rehta hai (double click jaisa, par doosra press hold). Options Click and hold jaise hi.
+Ek click, phir doosra press jo daba hi rehta hai (double click jaisa, par doosra press hold). Options Click and hold jaise hi, par button hamesha left.
 
 **Example:** Double click and hold; On: A place in the window; x `480`, y `345`; Hold for: `1-2`
 
@@ -2079,6 +2089,7 @@ Picture par mouse action karta hai: Masq window mein woh picture dhoondhta hai (
 | Picture | Picture | haan |  |  |
 | Do | Ek option |  | **Click**, Double click, Right click, Hover, Move the mouse there, Click and hold, Double click and hold, Drag |  |
 | Stay for | Seconds ya range (2-5) |  | e.g. `0.5-1.5` | Do = Hover |
+| Button | Ek option |  | **Left**, Right | Do = Click and hold |
 | Let go | Ek option |  | **After a set time**, When the element changes | Do = Click and hold / Double click and hold |
 | Hold for | Seconds ya range (2-5) |  | e.g. `2` | Let go = After a set time |
 | Watch | Element |  |  | Let go = When the element changes |
@@ -3231,7 +3242,7 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 | Flow bot check / CAPTCHA par rukta hai | Jaan bujh kar: Masq rukta hai aur kabhi solve nahi karta. Browser mein khud solve karo, phir **Resume**. |
 | Scheduled run nahi hua | Us time Masq khula hona chahiye; schedule on hona chahiye; pichhla run shayad abhi chal raha tha. |
 | Masq kehta hai already open hai | Ek data folder ko ek time par ek hi Masq use kar sakta hai. Doosri window band karo. |
-| Sync ek profile chhod deta hai | AliasMode Firefox mirror nahi hota. |
+| Firefox follower jagah ke bagal mein click karta hai | Uski window apna size rakhti hai (Masq use resize nahi kar sakta): profile ko main window wala screen size do, ya window haath se resize karo, phir **Match Main Window**. |
 | Warm-up ka build khatam ho gaya par profile par *Warmed* tag nahi hai | Tag kamaya jaata hai, din poore hone se nahi milta: Warm-up tab ke *What it has built* mein dikhta hai ki kya kam hai (Part 4.3). Aage chalane ke liye **Upkeep** on karo. |
 | Warm-up kehta hai ki problem proxy ke IP mein hai | Sites us IP ko baar baar mana kar rahi hain ya bot check dikha rahi hain. Warm-up IP ki reputation theek nahi kar sakta: proxy badlo aur naya warm-up shuru karo. |
 | macOS kehta hai app khul nahi sakta | System Settings → Privacy & Security → **Open Anyway** ([INSTALL.md](../INSTALL.md) dekho). |
@@ -3362,7 +3373,7 @@ Device hamesha ek Windows computer hota hai.
 | Field | Range | Kya hota hai |
 |---|---|---|
 | **Ends after** | 1 se 240 minute | Time poora hone par khatam. |
-| **Ends unused** | 1 se 30 minute | Itni der bina kuch kiye pada rahe to khatam. |
+| **Ends unused** | 1 se 30 minute | Itni der bina kuch kiye pada rahe to khatam. Time tabhi ginta hai jab uski live screen band ho aur koi flow us mein na chal raha ho. |
 | **Data limit** | 0.001 se 1000 GB | Itne data par ruk jaata hai. €1 per GB par, euros mein sabse zyada kharch bhi yahi hai. |
 
 Khaali fields Clearcote ki apni setting rakhte hain. **Start Browser** dabao. Ek browser ho to uska page turant khulta

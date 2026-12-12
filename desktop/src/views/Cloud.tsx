@@ -1464,7 +1464,7 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
           </Row>
           <Row label="Ends unused">
             {numberInput(b.idle_minutes, (n) => set("idle_minutes", n), "5", "Minutes unused before it ends")}
-            <span className="cl-hint">minutes with nothing done in it (1–30)</span>
+            <span className="cl-hint">minutes with nothing done in it, its live screen closed and no flow running (1–30)</span>
           </Row>
           <Row label="Data limit">
             {numberInput(b.max_gb, (n) => set("max_gb", n), "No limit", "GB it may use", true)}

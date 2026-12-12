@@ -977,7 +977,7 @@ impl Core {
             let id = created["id"].as_str().unwrap_or("").to_string();
             path_id(&id)?;
             let url = connect_url(&created)?;
-            self.cloud_hold(&id, url, new.keep_running, key.clone(), Some((body, RELAUNCHES)));
+            self.cloud_hold(&id, url, new.keep_running, new.idle_minutes.is_some(), key.clone(), Some((body, RELAUNCHES)));
             made.push(created);
         }
         Ok(made)
@@ -985,7 +985,10 @@ impl Core {
 
     /// Connects to a browser and keeps it awake for as long as Masq is open. `relaunch` is what it was started with,
     /// and how many more times it may be started again if Clearcote's own launch of it fails.
-    fn cloud_hold(self: &std::sync::Arc<Self>, id: &str, connect: String, keep_alive: bool, key: String, relaunch: Option<(Value, u8)>) {
+    /// `idle_limit`: it was started with "Ends unused". Masq then keeps it awake only while it is in use (its live
+    /// screen is open, or a flow drives it), so Clearcote's own idle limit can end it when nobody is; without one, an
+    /// unwatched browser would end at Clearcote's default of 5 minutes, which "Ends after" alone doesn't ask for.
+    fn cloud_hold(self: &std::sync::Arc<Self>, id: &str, connect: String, keep_alive: bool, idle_limit: bool, key: String, relaunch: Option<(Value, u8)>) {
         let (calls, mut incoming) = mpsc::unbounded_channel::<Ask>();
         let core = std::sync::Arc::downgrade(self);
         let sid = id.to_string();
@@ -1015,7 +1018,7 @@ impl Core {
                                 Ok(created) => {
                                     if let (Some(new_id), Ok(url)) = (created["id"].as_str().filter(|i| path_id(i).is_ok()), connect_url(&created)) {
                                         core.cloud.held.lock().unwrap().remove(&sid);
-                                        core.cloud_hold(new_id, url, keep_alive, key.clone(), Some((body, left - 1)));
+                                        core.cloud_hold(new_id, url, keep_alive, idle_limit, key.clone(), Some((body, left - 1)));
                                         (core.notify)("cloud-changed", json!({ "id": sid, "replaced_by": created }));
                                         return;
                                     }
@@ -1054,6 +1057,11 @@ impl Core {
             loop {
                 tokio::select! {
                     _ = awake.tick() => {
+                        // Unused (no flow, no live screen): left to Clearcote's idle limit, which counts from the last
+                        // command it got. Watching the live screen counts as using it, though nothing is pressed.
+                        if idle_limit && runner.is_none() && !core.upgrade().is_some_and(|c| c.cloud.live.lock().unwrap().contains_key(&sid)) {
+                            continue;
+                        }
                         n += 1;
                         if tx.send(Message::text(json!({ "id": n, "method": "Browser.getVersion" }).to_string())).await.is_err() { break }
                     }
@@ -1151,7 +1159,8 @@ impl Core {
         }
         let key = self.cloud_key()?;
         let url = Client { http: &self.http, base: api_base(), key: &key }.reconnect(id).await?;
-        self.cloud_hold(id, url, true, key, None);
+        // How long it may sit unused isn't kept: held awake, as before Masq closed.
+        self.cloud_hold(id, url, true, false, key, None);
         Ok(())
     }
 
@@ -1824,7 +1833,7 @@ mod tests {
         }
         assert!(!ws.is_empty(), "the browser didn't start");
         let id = "bs_e2e";
-        core.cloud_hold(id, ws, true, "cc_live_unused".into(), None);
+        core.cloud_hold(id, ws, true, false, "cc_live_unused".into(), None);
         core.cloud_ready(id).await.unwrap();
 
         let pid = "cloud:bs_e2e";

@@ -133,7 +133,7 @@ Masq runs on **macOS** (Apple silicon or Intel), **Windows 10/11** (64-bit) and 
 | CloakBrowser | yes | yes | yes | yes | Chromium based |
 | Clearcote | yes | yes | yes | yes | Chromium based |
 | AliasMode Chromium | yes | yes | yes | no | Free; can be recorded and mirrored |
-| AliasMode Firefox | yes | yes | yes | no | Free; can be recorded; cannot be mirrored or reached over CDP |
+| AliasMode Firefox | yes | yes | yes | no | Free; can be recorded and mirrored; cannot be reached over CDP |
 
 The free AliasMode engines work as soon as Masq is installed. CloakBrowser and Clearcote need a key in
 **Settings → Licenses**; each open profile on those engines uses one key. Masq downloads each engine it can use

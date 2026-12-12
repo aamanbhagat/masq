@@ -17,7 +17,7 @@ import {
 import { deepEqual, errorText, parseDate, plural } from "../kit/format";
 import { asArray, cloneJSON, jsonText, parseJSON, textOf, type JSONValue } from "../kit/json";
 import {
-  decodeFlowEvent, decodeRecordedEdit, engineHasCDP, runRequest, RunWatch, type ElementTest, type FlowEvent, type FlowProblem, type Profile,
+  decodeFlowEvent, decodeRecordedEdit, canPick, runRequest, RunWatch, type ElementTest, type FlowEvent, type FlowProblem, type Profile,
   type ProfileFlowData, type RecordedEdit, type RecordedEditBody, type RunNews, type RunSummary,
 } from "../kit/models";
 import {
@@ -756,11 +756,11 @@ export class FlowModel {
     return app.profiles.filter((p) => app.statuses[p.id]?.status === "running");
   }
 
-  /** Open Chromium-based profiles: where an element can be picked by clicking it. */
+  /** Open profiles where an element or a place can be picked by clicking it (every engine). */
   get pickers(): Profile[] {
     const app = this.app;
     if (!app) return [];
-    return app.profiles.filter((p) => app.statuses[p.id]?.status === "running" && engineHasCDP(p.engine));
+    return app.profiles.filter((p) => app.statuses[p.id]?.status === "running" && canPick(p.engine));
   }
 
   /** A click on a step: alone it selects that step, with `command` it adds or removes it, with `shift` it selects the range. */

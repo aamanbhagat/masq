@@ -6,7 +6,7 @@ import pytest
 
 import record
 from record import Steps
-from test_actions import ENGINE, QUICK, b, br, ok, st  # noqa: F401  (b is the shared browser fixture)
+from test_actions import QUICK, b, br, ok, st  # noqa: F401  (b is the shared browser fixture)
 from test_actions import pytestmark  # noqa: F401
 
 
@@ -268,8 +268,9 @@ def test_pick_an_element_without_the_page_noticing(b):
         await page.goto(b.base + "/shop")
         task = asyncio.ensure_future(record.pick_any(b.ctx, 20))
         await asyncio.sleep(0.8)
-        run, world = await __import__("actions").run_flow(b.ctx, b.profile, None, ENGINE, {"flow": {"steps": []}}, lambda e: None, persona=QUICK)
+        run, world = await __import__("actions").run_flow(b.ctx, b.profile, None, b.engine, {"flow": {"steps": []}}, lambda e: None, persona=QUICK)
         _page, hands, d = await world.tools()
+        await page.locator("#covered-btn").scroll_into_view_if_needed()     # below the fold in a shorter window
         box = await page.locator("#covered-btn").bounding_box()
         await world.pointer(hands, d)
         await hands.click(box)                       # the person clicks the element they mean
@@ -290,7 +291,7 @@ def test_take_a_picture_of_an_element_by_clicking_it(b):
         await page.goto(b.base + "/pics")
         task = asyncio.ensure_future(record.pick_any(b.ctx, 20, image=True))
         await asyncio.sleep(0.8)
-        run, world = await __import__("actions").run_flow(b.ctx, b.profile, None, ENGINE, {"flow": {"steps": []}}, lambda e: None, persona=QUICK)
+        run, world = await __import__("actions").run_flow(b.ctx, b.profile, None, b.engine, {"flow": {"steps": []}}, lambda e: None, persona=QUICK)
         _page, hands, d = await world.tools()
         await world.pointer(hands, d)
         await hands.click(await page.locator("#b4").bounding_box())
@@ -673,3 +674,56 @@ def test_cards_and_files_moved_by_the_browsers_own_drag_are_drag_steps_that_play
     assert drags[0]["dest"]["by"][-1] == {"css": "#done"} and drags[1]["dest"]["name"] == '"Call Ana"' and drags[2]["dest"]["name"] == '"c.txt"'
     assert values["state"] == "todo=Fix bug|Call Ana doing= done=Write report" and values["order"] == "b.txt c.txt a.txt d.txt"
     assert values["log"].split().count("drop:real") == 3, values["log"]
+
+
+# ---- long presses: Click and hold steps ----
+
+def test_a_long_press_is_a_hold_a_short_one_a_click_and_one_that_moves_a_drag():
+    pad, box, mail = el("#pad", tag="div"), el("#remember", tag="input", type="checkbox", role="checkbox", checked=True), el("#email", tag="input", field=True)
+    steps, _ = record_of([(0.0, {"t": "click", "el": el("#tap")}),
+                          (2.0, {"t": "hold", "el": pad, "ms": 1234, "n": 1, "button": "left"}),
+                          (4.0, {"t": "hold", "el": pad, "ms": 811, "n": 1, "button": "right"}),
+                          (5.0, {"t": "right", "el": pad}),
+                          (6.0, {"t": "drag", "el": pad, "dx": 140, "dy": 3, "to": None}),
+                          (8.0, {"t": "click", "el": pad}), (8.9, {"t": "hold", "el": pad, "ms": 960, "n": 2, "button": "left"}),
+                          (10.0, {"t": "hold", "el": pad, "ms": 700, "n": 2, "button": "right"})])
+    assert steps == [("click", {"target": el("#tap")["target"]}),
+                     ("hold", {"target": pad["target"], "until": "time", "seconds": "1.2"}),
+                     ("hold", {"target": pad["target"], "button": "right", "until": "time", "seconds": "0.8"}),
+                     ("rclick", {"target": pad["target"]}),
+                     ("drag", {"target": pad["target"], "to": "offset", "dx": 140, "dy": 3}),
+                     ("dblhold", {"target": pad["target"], "until": "time", "seconds": "1"}),
+                     ("hold", {"target": pad["target"], "button": "right", "until": "time", "seconds": "0.7"})], steps
+    # What a slow press on a form's control did is its own step: ticking the box, typing in the field. A dropdown
+    # opens on the press, so the choice is the step there too. A hold that loads a page is waited for after.
+    folded, _ = record_of([(0.0, {"t": "hold", "el": box, "ms": 900, "n": 1, "button": "left"}), (0.01, {"t": "change", "el": box}),
+                           (2.0, {"t": "hold", "el": mail, "ms": 700, "n": 1, "button": "left"}), (3.0, {"t": "input", "el": {**mail, "value": "a@b.c"}}),
+                           (5.0, {"t": "hold", "el": el("#country", tag="select"), "ms": 800, "n": 1}),
+                           (6.0, {"t": "change", "el": el("#country", tag="select", option="Spain")}),
+                           (8.0, {"t": "hold", "el": el("#go"), "ms": 650, "n": 1}), (8.5, {"t": "nav", "url": "https://shop.example/next"})])
+    assert [k for k, _p in folded] == ["check", "type", "select", "hold", "wait_load"], folded
+
+
+@pytest.mark.parametrize("kind", ["standard", "adaptive"])
+def test_a_long_press_is_recorded_as_a_hold_and_plays_back(b, kind):
+    # Both buttons held, a quick right click (the page keeps its menu for itself), a double click whose second press
+    # is held, a click and a slow click: each the step that does the same, and none of the long presses also a click.
+    # The slow click comes a while after the click, or the page would take the two for a double click (Firefox does).
+    import adaptive
+
+    steps, values = recorded_then_replayed(b, "/longpress", [
+        st("hold", target="#zone", seconds="1"), st("rclick", target="#zone"), st("hold", target="#zone", button="right", seconds="0.9"),
+        st("dblhold", target="#zone", seconds="0.8"), st("click", target="#tap"), st("wait", seconds="1"), st("hold", target="#tap", seconds="0.25")],
+        [st("read_text", target="#log", into="log"), st("read_text", target="#fired", into="fired")], adaptive.Recorder if kind == "adaptive" else None)
+    acts = [s for s in steps if s["type"] != "goto"]
+    assert [s["type"] for s in acts] == ["hold", "rclick", "hold", "dblhold", "click", "click"], steps
+    assert [s["p"]["target"]["by"][-1] for s in acts] == [{"css": "#zone"}] * 4 + [{"css": "#tap"}] * 2
+    assert [s["p"].get("button") for s in acts[:4]] == [None, None, "right", None] and all(s["p"]["until"] == "time" for s in (acts[0], acts[2], acts[3]))
+    assert 0.9 <= float(acts[0]["p"]["seconds"]) <= 1.6 and 0.8 <= float(acts[2]["p"]["seconds"]) <= 1.5 and 0.7 <= float(acts[3]["p"]["seconds"]) <= 1.4, acts
+    # Played back: the page's long-press handler fires for each hold, with the button held, and the right ones get
+    # their menu as a person's do.
+    assert values["fired"] == "long0 long2 long0", values
+    ups = [(int(w.split(":")[1][2:]), int(w.split(":")[2])) for w in values["log"].split() if w.startswith("zone:up")]
+    assert [u[0] for u in ups] == [0, 2, 2, 0, 0], values["log"]
+    assert ups[0][1] >= 850 and ups[1][1] < 500 and ups[2][1] >= 750 and ups[3][1] < 500 and ups[4][1] >= 650, values["log"]
+    assert values["log"].split().count("zone:menu") == 2 and "zone:dbl" in values["log"], values["log"]

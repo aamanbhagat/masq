@@ -493,6 +493,22 @@ def test_the_pointer_creeps_during_some_presses_and_never_far(monkeypatch):
         assert all(p["buttons"] == 1 and p["button"] == "left" and p["force"] == 0.5 and "timestamp" in p for p in drift)
         return out
 
+    async def right_presses() -> list[dict]:
+        monkeypatch.setattr(H, "HOLD_DRIFT", 1.0)
+        cdp = FakeCdp()
+        h = H.Hands(types.SimpleNamespace(keyboard=object(), mouse=object()), H.persona(3), cdp=cdp, rng=random.Random(5))
+        h.pos, h.clock = (200.0, 200.0), H.FrameClock(time.time() * 1000, 1000 / 60)
+        for _ in range(6):
+            await h.press("right")
+            await h.hold(80.0)
+            await h.release("right")
+        assert h.buttons == 0 and not any(m == "Input.setInterceptDrags" for m, _p in cdp.sent), "only the left button's drags are handed over"
+        return [p for _m, p in cdp.sent]
+
+    sent = asyncio.run(right_presses())
+    assert all(p["button"] == "right" for p in sent if p["type"] in ("mousePressed", "mouseReleased"))
+    drift = [p for p in sent if p["type"] == "mouseMoved"]
+    assert drift and all(p["buttons"] == 2 and p["button"] == "right" for p in drift), "a move while the right button is held names it"
     moved = asyncio.run(presses(0.5))
     assert 8 <= sum(1 for d in moved if d > 0) <= 32 and max(moved) <= 4 * H.POINTER_STEP * 1.5
     assert not any(asyncio.run(presses(0.0)))

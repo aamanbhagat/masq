@@ -34,9 +34,10 @@ export function engineFamily(e: Engine): string {
 export function engineIsAliasMode(e: Engine): boolean {
   return e === "aliasmode-chromium" || e === "aliasmode-firefox";
 }
-/** Sync and element picking drive the browser over CDP, which Firefox doesn't have (recording works in every engine). */
-export function engineHasCDP(e: Engine): boolean {
-  return e !== "aliasmode-firefox";
+/** Picking an element or a place by clicking it works in every engine: in Firefox it runs in Playwright's sandbox of
+ *  each frame, as recording does (runner/record.py), only without the highlight under the pointer. */
+export function canPick(_e: Engine): boolean {
+  return true;
 }
 /** Clearcote takes the screen from the seed, so a profile's own screen size does nothing there. */
 export function engineScreenFromSeed(e: Engine): boolean {

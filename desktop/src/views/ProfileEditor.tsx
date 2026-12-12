@@ -336,7 +336,7 @@ const engineSummary: Record<Engine, string> = {
   cloak: "Chromium. Each open profile uses one of your license keys.",
   "aliasmode-chromium": "Open-source Chromium. Needs no license key, so any number can run at once. Works with sync and the automation API.",
   "aliasmode-firefox":
-    `Open-source Firefox built on Camoufox. Needs no license key. Shows sites Firefox on ${systemName}. Sync, Chrome extensions and the CDP endpoint aren't available.`,
+    `Open-source Firefox built on Camoufox. Needs no license key. Shows sites Firefox on ${systemName}. Chrome extensions and the CDP endpoint aren't available.`,
   clearcote:
     `Clearcote's licensed Chromium 155, with its private stealth patches. Needs your Clearcote key: a free key opens one Clearcote profile at a time, Pro up to 250. Shows sites ${systemName}; the seed also sets the screen.`,
 };

@@ -232,7 +232,8 @@ export class Catalog {
         hold: "Click and hold", dblhold: "Double click and hold", drag: "Drag",
       };
       const pic = new StepPicture(p.image);
-      const out = [part(`${verb[doing] ?? "Click"} `), part(pic.isEmpty ? "…" : "the picture", true)];
+      const said = doing === "hold" && asString(p.button) === "right" ? "Right click and hold" : verb[doing] ?? "Click";
+      const out = [part(`${said} `), part(pic.isEmpty ? "…" : "the picture", true)];
       const n = pic.nth;
       if (n !== undefined) out.push(part(` (number ${n})`));
       out.push(...this.seekParts(p, "scroll"));
@@ -277,7 +278,9 @@ export class Catalog {
       const until = asString(p.until) === "change"
         ? [part(" until "), part((p.watch !== undefined ? targetName(p.watch) : "") || "it", true), part(" changes")]
         : [part(" for "), part(t("seconds") === "" ? "2" : t("seconds"), true), part(" s")];
-      return [part(spec.label), ...at, ...until];
+      // A double click and hold is always the left button (the runner says so too).
+      const label = step.type === "hold" && asString(p.button) === "right" ? "Right click and hold" : spec.label;
+      return [part(label), ...at, ...until];
     }
     if (step.type === "scrape") return this.scrapeSummary(step);
     const scrollMode = step.type === "scroll" ? asString(p.mode) ?? "to" : undefined;
