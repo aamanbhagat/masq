@@ -828,11 +828,8 @@ impl Core {
         if self.sup.sync_state().is_some() {
             bail!("A sync is already running. Stop it first");
         }
+        // Every engine can lead or follow, AliasMode Firefox too (without CDP: the runner's sync.py has a Firefox side).
         let all: Vec<String> = std::iter::once(leader.clone()).chain(followers.iter().cloned()).collect();
-        // Mirroring drives input over CDP, which Firefox doesn't have.
-        if let Some(p) = all.iter().filter_map(|id| self.get(id).ok()).find(|p| p.fields.engine == profiles::ENGINE_FIREFOX) {
-            bail!("{} uses AliasMode Firefox. Sync works with CloakBrowser and AliasMode Chromium profiles", p.fields.name);
-        }
         if let Some((id, what)) = all.iter().find_map(|id| self.busy_with(id).map(|w| (id, w))) {
             bail!("{} is busy with {what} right now", self.get(id).map(|p| p.fields.name).unwrap_or_default());
         }
@@ -1736,9 +1733,15 @@ mod e2e {
         let out = core.cookies(&ids[1], "cookies_export", json!({ "format": "json" })).await.unwrap();
         println!("firefox cookies after stop: {} bytes", out.as_str().map(str::len).unwrap_or(0));
         assert!(out.is_string());
-        // Mirroring needs CDP, which Firefox lacks.
-        let err = core.sync_start(ids[0].clone(), vec![ids[1].clone()]).await.err().unwrap().to_string();
-        assert!(err.contains("AliasMode Firefox"), "{err}");
+        // Sync opens both again, Firefox as the main window and Chromium following it, and ends with both still open.
+        let errors = core.sync_start(ids[1].clone(), vec![ids[0].clone()]).await.unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        let state = core.sup.sync_state().expect("a sync is running");
+        assert_eq!(state.leader, ids[1]);
+        assert_eq!(state.followers.iter().map(|f| f.id.clone()).collect::<Vec<_>>(), vec![ids[0].clone()]);
+        core.sync_stop().await;
+        assert!(core.sup.sync_state().is_none() && core.sup.is_active(&ids[0]) && core.sup.is_active(&ids[1]));
+        core.sup.stop_all().await;
     }
 
     /// A profile check and a pool check through the whole stack, all in hidden browsers and short processes, on this

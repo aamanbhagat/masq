@@ -840,8 +840,11 @@ moment: clicks, typing, scrolling, tabs and addresses. Use it for the same manua
 
 1. **You act here.** The main window: the profile you will use yourself.
 2. **Opens, follows.** The others open if closed and copy you.
-3. A profile Masq can't control this way (AliasMode Firefox) stays out, and the sheet says so.
-4. **Start Sync.** Every follower window is resized to match the main one.
+3. Every engine can take part, AliasMode Firefox too, as the main window or following it.
+4. **Start Sync.** Every follower window is resized to match the main one. Masq can't resize an AliasMode Firefox
+   window, so a Firefox follower keeps its own size: its clicks still find the same button or link, and other points
+   (moves, scrolling, presses inside a frame) are scaled to its window. Giving it the main window's screen size makes
+   them land exactly.
 
 ![A sync running](images/17-sync-running.png)
 
@@ -3192,7 +3195,7 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | A flow stops with a bot check / CAPTCHA | By design: Masq pauses and never solves it. Solve it in the browser, then **Resume**. |
 | A scheduled run didn't happen | Masq must be open at that time; the schedule must be on; the run before it may still have been going. |
 | Masq says it is already open | Only one Masq can use a data folder at a time. Close the other window. |
-| Sync leaves a profile out | AliasMode Firefox can't be mirrored. |
+| A Firefox follower presses beside the spot | Its window keeps its own size (Masq can't resize it): give the profile the main window's screen size, or resize its window by hand, then **Match Main Window**. |
 | A warm-up's build ended but the profile has no *Warmed* tag | The tag is earned, not timed: the Warm-up tab's *What it has built* shows what is short (Part 4.3). Turn on **Upkeep** to carry on. |
 | Warm-up warns that the proxy's IP is the problem | Sites keep refusing that IP or showing it bot checks. Warm-up can't mend an IP's reputation: change the proxy and start a new warm-up. |
 | Warm-up paused on a new IP | Same country: **Resume**. Another country: give the profile a proxy in its own country, then **Resume** (4.5). |

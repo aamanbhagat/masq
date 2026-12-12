@@ -8,7 +8,7 @@ import { useStore } from "../store";
 import { useApp } from "./context";
 import { commitEditing } from "../app/AppModel";
 import { errorText, plural } from "../kit/format";
-import { countryFlag, engineCases, engineFamily, engineHasCDP, engineName, freePoolProxies, tagColors, type BulkSpec, type Engine, type ClearCategory, type Profile, type ProfileGroup, type SyncState } from "../kit/models";
+import { countryFlag, engineCases, engineFamily, engineName, freePoolProxies, tagColors, type BulkSpec, type Engine, type ClearCategory, type Profile, type ProfileGroup, type SyncState } from "../kit/models";
 import {
   Button,
   ControlSize,
@@ -614,8 +614,8 @@ export function GroupSheet({ group }: { group?: ProfileGroup }) {
 export function SyncSheet({ selected }: { selected: Profile[] }) {
   useStore();
   const app = useApp();
-  /** Mirroring drives input over CDP, which Firefox doesn't have. */
-  const profiles = selected.filter((p) => engineHasCDP(p.engine));
+  /** Every engine takes part, AliasMode Firefox too. */
+  const profiles = selected;
   const [leader, setLeader] = useState(() => profiles[0]?.id ?? "");
   const [busy, setBusy] = useState(false);
   const dismiss = useDismiss();
@@ -639,7 +639,8 @@ export function SyncSheet({ selected }: { selected: Profile[] }) {
     })();
   };
 
-  const skipped = selected.filter((p) => !engineHasCDP(p.engine));
+  /** Masq can't resize a Firefox window: a follower on it keeps its own size and the main window's points are scaled to it. */
+  const firefoxFollowing = profiles.some((p) => p.id !== leader && p.engine === "aliasmode-firefox");
   const closed = profiles.filter((p) => !app.isActive(p.id));
   const cloakToOpen = closed.filter((p) => p.engine === "cloak").length;
   const clearcoteToOpen = closed.filter((p) => p.engine === "clearcote").length;
@@ -676,12 +677,6 @@ export function SyncSheet({ selected }: { selected: Profile[] }) {
             />
           ))}
         </div>
-        {skipped.length > 0 && (
-          <InlineNotice
-            tone="caution"
-            text={`${skipped.map((p) => p.name).join(", ")} ${skipped.length === 1 ? "uses" : "use"} AliasMode Firefox, which sync can't control, so ${skipped.length === 1 ? "it stays" : "they stay"} out.${profiles.length < 2 ? " Choose at least two Chromium profiles." : ""}`}
-          />
-        )}
         {cc !== undefined && clearcoteToOpen > cc.free && (
           <InlineNotice
             tone="caution"
@@ -695,7 +690,10 @@ export function SyncSheet({ selected }: { selected: Profile[] }) {
           />
         )}
         <div className="sheets-callout">
-          The other windows are resized to match the main one. Identical actions at the same moment on the same site can link these profiles to each other, so use sync for tasks where that doesn't matter.
+          {firefoxFollowing
+            ? "The other windows are resized to match the main one, except AliasMode Firefox windows, which keep their own size: clicks there still find the same button or link, and other points are scaled to the window. "
+            : "The other windows are resized to match the main one. "}
+          Identical actions at the same moment on the same site can link these profiles to each other, so use sync for tasks where that doesn't matter.
         </div>
       </SheetLayout>
     </Sheet>
