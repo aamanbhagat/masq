@@ -70,7 +70,8 @@ Linux `.AppImage`/`.deb`/`.rpm`). The first time it starts, Masq downloads the b
    **Continue Without** (you can still use the browsers that did download).
 
 Every later start, Masq checks for newer browser builds by itself, verifies each download against its published
-SHA-256, and keeps the previous build.
+SHA-256, and deletes the version a new one replaced. A version a profile is still running from is deleted at the
+next start instead. The notice after an update says how much space was freed.
 
 ### 1.3 A tour of the main window
 
@@ -210,12 +211,14 @@ Keep your proxies in one place instead of pasting them profile by profile: **Pro
 3. **Which profile uses it.** A profile uses a pool proxy by having its address.
 4. **Free to give out**: working proxies no profile uses. **Fill From Pool** in the **Change Proxy…** sheet (2.3)
    hands them to the selected profiles, from any country or from one country; press **Save** there to keep them.
-5. **A mobile proxy** with a change-IP link. **Add Change-IP Link…** in the row's menu stores the link your
-   provider gives for a new IP; then **Change IP** (in the row's menu, and on the Network tab of a profile using
-   that proxy) opens the link, waits for the proxy to come back and checks it again, showing the old and new IP.
-   The link usually carries your provider's key: Masq never shows it in logs.
-6. **The row's menu**: **Check**, **Change IP**, **Add/Edit Change-IP Link…**, **Copy Address** and **Remove from
-   Pool** (takes it out of the pool only; profiles keep their address).
+5. **A mobile proxy** that can get a new IP. **Set Up Change IP…** in the row's menu offers two ways:
+   **Provider's link** stores the link your provider gives for a new IP; **My Android phone** is for a proxy running
+   on your own phone, which Masq switches to airplane mode or mobile data off and on over ADB
+   ([ANDROID_ADB.md Part 10](ANDROID_ADB.md)). Then **Change IP** (in the row's menu, and on the Network tab of a
+   profile using that proxy) does it, waits for the proxy to come back and checks it again, showing the old and new
+   IP. The link usually carries your provider's key: Masq never shows it in logs.
+6. **The row's menu**: **Check**, **Change IP**, **Set Up Change IP…** (**How It Changes IP…** once set),
+   **Copy Address** and **Remove from Pool** (takes it out of the pool only; profiles keep their address).
 
 Before every launch Masq makes sure the profile's proxy answers. If it doesn't, the browser isn't opened, so a
 profile never browses from your own IP by accident.
@@ -538,7 +541,8 @@ choose and puts it here (2.4.1). Press **Save Changes** to keep it.
 1. **Human-like input.** Automated mouse movement, typing and scrolling get natural timing and curves.
 2. **Pace.** *Normal* or *Careful, slower*.
 3. **Open when Masq starts.** Launches this profile each time you open Masq.
-4. **Restore tabs from last time.** Reopens the tabs that were open when the profile last closed.
+4. **Restore tabs from last time.** Reopens the tabs that were open when the profile last closed. Closing the
+   browser window directly is fine: the next launch never shows Chromium's "Restore pages?" message.
 5. **Keep a preview screenshot.** Captures the page every 30 seconds while it is open.
 6. **Start pages.** Opened at launch when there are no tabs to restore. 7. **Add Page** adds one.
 

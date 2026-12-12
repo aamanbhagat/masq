@@ -74,7 +74,9 @@ hai jo woh use kar sakta hai.
    par **Try Again** ya **Continue Without** milta hai (jo browsers download ho gaye woh phir bhi chalenge).
 
 Har baar start hone par Masq khud naye browser builds check karta hai, har download ko uske published SHA-256 se
-verify karta hai, aur pichhla build bhi rakhta hai.
+verify karta hai, aur naye version ne jis purane ko replace kiya use delete kar deta hai. Agar koi profile abhi
+bhi purane version se chal raha hai, to woh agli baar start par delete hota hai. Update ke baad wala notice batata
+hai kitni jagah khali hui.
 
 ### 1.3 Main window ka tour
 
@@ -219,12 +221,14 @@ Proxies ek jagah rakho, har profile mein alag paste karne ki jagah: sidebar mein
 4. **Free to give out**: chalte hue proxies jo kisi profile ke paas nahi. **Change Proxy…** sheet (2.3) mein
    **Fill From Pool** inhe chune hue profiles ko deta hai, kisi bhi country se ya ek country se; rakhne ke liye wahan
    **Save** dabao.
-5. **Mobile proxy** jiska change-IP link hai. Row menu mein **Add Change-IP Link…** provider ka nayi IP wala link
-   save karta hai; phir **Change IP** (row menu mein, aur us proxy wale profile ke Network tab par) link kholta hai,
-   proxy ke wapas aane ka intezaar karta hai aur dobara check karke purani aur nayi IP dikhata hai. Link mein aksar
-   provider ki key hoti hai: Masq use kabhi logs mein nahi dikhata.
-6. **Row ka menu**: **Check**, **Change IP**, **Add/Edit Change-IP Link…**, **Copy Address** aur **Remove from
-   Pool** (sirf pool se hatata hai; profiles mein address rehta hai).
+5. **Mobile proxy** jo nayi IP le sakta hai. Row menu mein **Set Up Change IP…** do tarike deta hai:
+   **Provider's link** provider ka nayi IP wala link save karta hai; **My Android phone** aapke apne phone par chalne
+   wale proxy ke liye hai, jise Masq ADB se airplane mode ya mobile data off aur on karke badalta hai
+   ([ANDROID_ADB Part 10](ANDROID_ADB.hinglish.md)). Phir **Change IP** (row menu mein, aur us proxy wale profile ke
+   Network tab par) ye karta hai, proxy ke wapas aane ka intezaar karta hai aur dobara check karke purani aur nayi IP
+   dikhata hai. Link mein aksar provider ki key hoti hai: Masq use kabhi logs mein nahi dikhata.
+6. **Row ka menu**: **Check**, **Change IP**, **Set Up Change IP…** (set hone ke baad **How It Changes IP…**),
+   **Copy Address** aur **Remove from Pool** (sirf pool se hatata hai; profiles mein address rehta hai).
 
 Har launch se pehle Masq dekhta hai ki profile ka proxy jawab deta hai. Na de to browser nahi khulta, taaki galti
 se bhi profile aapki apni IP se browse na kare.
@@ -560,6 +564,7 @@ maangta hai aur use yahan daal deta hai (2.4.1). Rakhne ke liye **Save Changes**
 2. **Pace.** *Normal* ya *Careful, slower*.
 3. **Open when Masq starts.** Har baar Masq khulne par ye profile launch hota hai.
 4. **Restore tabs from last time.** Profile pichhli baar band hote waqt jo tabs khule the woh wapas kholta hai.
+   Browser window seedha band karna theek hai: agli launch par Chromium ka "Restore pages?" message kabhi nahi aata.
 5. **Keep a preview screenshot.** Khula ho tab har 30 second page ki picture leta hai.
 6. **Start pages.** Restore karne ko tabs na hon to launch par ye khulte hain. 7. **Add Page** ek jodta hai.
 

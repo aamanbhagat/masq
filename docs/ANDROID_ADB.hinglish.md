@@ -15,9 +15,8 @@ aap badal sako.
 | **Aapka apna Android phone** | Aapke haath mein, cable par | ADB se, isi computer se | Haan |
 
 > **Kis Masq mein kya hai.** Part 1 se 9 simple ADB hain aur Masq ke kisi bhi version ke saath (aur bina Masq ke bhi)
-> chalte hain. Masq ka apna **Change IP → My Android phone** button (Part 10) ban chuka hai par **Masq 0.4.17 mein
-> nahi hai**; woh baad wale build mein aayega. Tab tak Part 8 ki commands haath se chalao, ya apne proxy app ka apna
-> change-IP link use karo.
+> chalte hain. Masq ka apna **Change IP → My Android phone** (Part 10) Masq 0.4.19 aur usse naye mein hai. Purane
+> Masq ke saath Part 8 ki commands haath se chalao, ya apne proxy app ka apna change-IP link use karo.
 
 ## Contents
 
@@ -386,10 +385,9 @@ ek phone ek profile ke liye rakho, ya profiles ke beech uska IP badlo.
 
 ### Step 4: IP badlo
 
-- Masq 0.4.17 ke saath: Part 8 ki commands chalao, phir naya IP dekhne ke liye Masq mein proxy ko **Check** karo.
-  Agar aapka proxy app change-IP web link deta hai, to proxy ke row menu mein **Add Change-IP Link…** se save karo
-  aur **Change IP** use karo.
-- Baad wale build ke saath: Part 10 ye aapke liye karta hai.
+- Masq 0.4.19 ya naye ke saath: Part 10 ye aapke liye karta hai.
+- Purane Masq ke saath: Part 8 ki commands chalao, phir naya IP dekhne ke liye Masq mein proxy ko **Check** karo.
+  Agar aapka proxy app change-IP web link deta hai, to use proxy ke row menu mein save karo aur **Change IP** use karo.
 
 Warm-up tab bhi chalta rehta hai jab IP usi country ke andar badle (**Keeps going on a new IP**), par **Gmail**
 warm-up ke liye tick kiya profile kisi bhi naye IP par ruk jaata hai. Dekho
@@ -397,7 +395,7 @@ warm-up ke liye tick kiya profile kisi bhi naye IP par ruk jaata hai. Dekho
 
 ## Part 10. Apne phone ke saath Masq ka Change IP
 
-*Masq 0.4.17 mein nahi hai; baad wale build mein aayega.* Ye aapke phone par chalne wale pool proxy ke liye ADB se
+*Masq 0.4.19 aur usse naye mein.* Ye aapke phone par chalne wale pool proxy ke liye ADB se
 airplane mode ya mobile data off aur on karta hai, phir proxy ko dobara check karta hai.
 
 ### Set up karo

@@ -14,8 +14,8 @@ will actually use, and how to turn your own Android phone into a mobile proxy fo
 | **Your own Android phone** | In your hand, on a cable | ADB, from this computer | Yes |
 
 > **Which Masq has what.** Parts 1 to 9 are plain ADB and work with any Masq version (and without Masq).
-> Masq's own **Change IP → My Android phone** button (Part 10) is built but is **not in Masq 0.4.17**; it arrives
-> in a later build. Until then, use the commands in Part 8 by hand, or your proxy app's own change-IP link.
+> Masq's own **Change IP → My Android phone** (Part 10) is in Masq 0.4.19 and later. With an older Masq, use the
+> commands in Part 8 by hand, or your proxy app's own change-IP link.
 
 ## Contents
 
@@ -376,16 +376,16 @@ for one profile at a time, or change its IP between profiles.
 
 ### Step 4: change the IP
 
-- With Masq 0.4.17: run the Part 8 commands, then **Check** the proxy in Masq to see the new IP. If your proxy app
-  gives a change-IP web link, store it with **Add Change-IP Link…** in the proxy's row menu and use **Change IP**.
-- With the later build: Part 10 does it for you.
+- With Masq 0.4.19 or later: Part 10 does it for you.
+- With an older Masq: run the Part 8 commands, then **Check** the proxy in Masq to see the new IP. If your proxy app
+  gives a change-IP web link, store it in the proxy's row menu and use **Change IP**.
 
 A warm-up keeps going when the IP changes inside the same country (**Keeps going on a new IP**), but a profile
 ticked for **Gmail** warm-up pauses on any new IP. See [HOW_TO_USE.md Part 4](HOW_TO_USE.md#part-4-warm-up).
 
 ## Part 10. Masq's Change IP with your own phone
 
-*Not in Masq 0.4.17; arrives in a later build.* It turns airplane mode or mobile data off and on over ADB for a pool
+*In Masq 0.4.19 and later.* It turns airplane mode or mobile data off and on over ADB for a pool
 proxy that runs on your phone, then checks the proxy again.
 
 ### Set it up
