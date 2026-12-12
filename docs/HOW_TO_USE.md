@@ -1123,6 +1123,11 @@ Passwords you type become **secret variables**, never shown in the steps. Both r
 - **Drag and drop.** Moving a card to another column, a file to another place in a list, or anything else you drag
   with the mouse becomes a **Drag** step: onto the element you dropped it on, or a distance away when you let go
   over nothing in particular.
+- **Long presses.** Keeping the mouse button down on something for 0.6 seconds or more without moving becomes a
+  **Click and hold** step for as long as you held it (to a tenth of a second), with the right button if you held
+  that one. A double click whose second press you held becomes **Double click and hold**. A quick press stays a
+  Click (or a Right click), and a press that moves is a Drag. A long press on a field, a tick box or a dropdown is
+  just the step for what it did there (Type text, Tick, Select).
 
 ![Recording](images/31-recording.png)
 
@@ -2000,7 +2005,7 @@ Right-clicks an element or a place in the window (opens the page's own context m
 
 #### Click and hold
 
-Presses the mouse button on an element or a place and keeps it down: for a set time (a range such as 2-4 picks a random time), or until the watched element changes (its text, look, size, place, or it goes away). If a bot check shows up first, the run pauses for you.
+Presses the left (or the right) mouse button on an element or a place and keeps it down: for a set time (a range such as 2-4 picks a random time), or until the watched element changes (its text, look, size, place, or it goes away). If a bot check shows up first, the run pauses for you.
 
 **Example:** Click and hold; Element: Text = `Hold to confirm`; Let go: When the element changes
 
@@ -2010,13 +2015,14 @@ Presses the mouse button on an element or a place and keeps it down: for a set t
 | Element | Element | yes |  | Hold is An element |  |
 | From the left (pixels) | Number | yes |  | Hold is A place in the window |  |
 | From the top (pixels) | Number | yes |  | Hold is A place in the window | Counted from the top-left corner of the page area, below the address bar. |
+| Button | One choice |  | **Left**, Right |  | A right press may open the page's menu, as it would for a person. |
 | Let go | One choice |  | **After a set time**, When the element changes |  |  |
 | Hold for | Seconds or a range (2-5) |  | e.g. `2` | Let go is After a set time | Seconds, or a range such as 2-4. |
 | Watch | Element |  |  | Let go is When the element changes | Leave empty to watch the element being held. It counts as changed when its text, its look or state, its size or its place changes, or it goes away. The step's time limit ends the wait. |
 
 #### Double click and hold
 
-A click, then a second press that stays down (like a double click whose second press is held). Same choices as Click and hold.
+A click, then a second press that stays down (like a double click whose second press is held). Same choices as Click and hold, always with the left button.
 
 **Example:** Double click and hold; On: A place in the window; x `480`, y `345`; Hold for: `1-2`
 
@@ -2041,6 +2047,7 @@ Does a mouse action on a picture: Masq looks for the picture in the window, wher
 | Picture | Picture | yes |  |  | Found by how it looks in the window, wherever the page puts it. Click the picture to choose where to press. |
 | Do | One choice |  | **Click**, Double click, Right click, Hover, Move the mouse there, Click and hold, Double click and hold, Drag |  |  |
 | Stay for | Seconds or a range (2-5) |  | e.g. `0.5-1.5` | Do is Hover | Seconds, or a range such as 1-3. |
+| Button | One choice |  | **Left**, Right | Do is Click and hold | A right press may open the page's menu, as it would for a person. |
 | Let go | One choice |  | **After a set time**, When the element changes | Do is Click and hold / Double click and hold |  |
 | Hold for | Seconds or a range (2-5) |  | e.g. `2` | Let go is After a set time | Seconds, or a range such as 2-4. |
 | Watch | Element |  |  | Let go is When the element changes | Leave empty to watch the element under the picture's press point. It counts as changed when its text, its look or state, its size or its place changes, or it goes away. |

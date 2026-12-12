@@ -24,6 +24,8 @@ from urllib.parse import urlparse
 
 WORLD = "masq-record"
 BINDING = "masqRecord"
+# A press held still this long (ms) or longer is recorded as Click and hold, not a click (see `capture_js`).
+HOLD_MS = 600
 
 # Names a build tool or the site made up (hashes, counters, framework prefixes): they change with each release or
 # visit, so a way of finding an element never rests on one. Shared by both recorders, Pick and the scraper's picker.
@@ -227,21 +229,57 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
     return [];
   };
 
-  let down = null, dragged = false;
+  // A press held still for HOLD ms or more is a Click and hold step, for as long as it was held: a person's click is
+  // down for about a tenth of a second and a slow one under half a second, while a page that wants a long press
+  // (hold to confirm, a menu that opens on a long press) asks for one. A press that moves more than a few pixels is
+  // a drag, however long. A dropdown opens its list on the press, so a long one there is still the click that opened it.
+  const HOLD = """ + str(HOLD_MS) + r""";
+  const held = (p, e) => e.timeStamp - p.at >= HOLD && Math.hypot(e.clientX - p.x, e.clientY - p.y) <= 8 && p.d.tag !== 'select';
+  const holding = (p, e, button) => send({ t: 'hold', el: p.d, ms: Math.round(e.timeStamp - p.at), n: p.n, button });
+  let down = null, dragged = false, right = null;
   on('mousedown', (e) => {
     if (!e.isTrusted) return;
     settle();
-    if (bar(e)) { barred = true; remember(top(e)); down = null; acted = performance.now(); return; }
+    if (bar(e)) { barred = true; remember(top(e)); down = right = null; acted = performance.now(); return; }
     if (e.button === 0 || e.button === 2) for (const h of shownBy(pressed(top(e)), 0)) send({ t: 'hover', el: describe(h) });
     acted = performance.now();
-    if (e.button === 0) down = { x: e.clientX, y: e.clientY, el: top(e), d: describe(pressed(top(e))) }; });
+    const p = { x: e.clientX, y: e.clientY, at: e.timeStamp, n: e.detail, el: top(e), d: describe(pressed(top(e))) };
+    if (e.button === 0) down = p;
+    else if (e.button === 2) right = p; });
   on('mouseup', (e) => { if (e.isTrusted && barred) { barred = false; dragged = true; setTimeout(() => { dragged = false; }, 0); } });
   on('mouseup', (e) => {
     if (!e.isTrusted || e.button !== 0 || !down) return;
     const dx = e.clientX - down.x, dy = e.clientY - down.y;
     if (Math.hypot(dx, dy) > 8) { const under = document.elementFromPoint(e.clientX, e.clientY); send({ t: 'drag', el: down.d, dx: Math.round(dx), dy: Math.round(dy), to: under && under !== down.el ? describe(pressed(under)) : null });
       dragged = true; setTimeout(() => { dragged = false; }, 0); }     // the click the browser fires after it is part of the drag
+    else if (held(down, e)) { holding(down, e, 'left'); dragged = true; setTimeout(() => { dragged = false; }, 0); }   // and after a hold
     down = null; });
+  // A right press is a right click, or a hold when it was held. Where the browser's menu comes with it decides when
+  // that is known. On Windows the menu comes after the let go, which has said which it was. On a Mac and on Linux
+  // it comes on the press: a page that keeps the menu for itself (its own menu, or none) gets the let go too, and
+  // that says which; the browser's own menu takes the let go, so that press is a right click, said at once.
+  on('mouseup', (e) => {
+    const r = right;
+    if (!e.isTrusted || e.button !== 2 || !r) return;
+    if (r.menu) { right = null; if (held(r, e)) holding(r, e, 'right'); else send({ t: 'right', el: r.d }); return; }
+    r.up = true; r.long = held(r, e);                        // the menu comes next
+    if (r.long) holding(r, e, 'right'); });
+  on('contextmenu', (e) => {
+    if (!e.isTrusted) return;
+    const r = right;
+    if (r && e.button === 2 && r.up) { right = null; if (!r.long) send({ t: 'right', el: r.d }); return; }
+    if (r && e.button === 2) {                               // on the press: the page has had its say once this event is over
+      setTimeout(() => {
+        if (right !== r) return;
+        if (r.up) { right = null; if (!r.long) send({ t: 'right', el: r.d }); }   // a quick press let go already
+        else if (e.defaultPrevented) r.menu = true;
+        else { right = null; send({ t: 'right', el: r.d }); }
+      }, 0);
+      return;
+    }
+    down = null;                                             // Control and a click on a Mac: the menu is the step, not a hold
+    send({ t: 'right', el: describe(pressed(top(e))) });     // that, the menu key, or Shift+F10
+  });
   // A click with no mouse press behind it (detail 0) is a key's doing: Enter on a button, Enter in a form's field.
   // The key is recorded, so the click would happen twice when played back. A double click's second press is the
   // double click; a third press on top of it adds nothing a run can do.
@@ -259,7 +297,6 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
     const dx = end.x - l.x, dy = end.y - l.y;
     if (l.to || Math.hypot(dx, dy) > 8) send({ t: 'drag', el: l.d, dx: Math.round(dx), dy: Math.round(dy), to: l.to && l.to.el !== l.el ? l.to.d : null });
   });
-  on('contextmenu', (e) => { if (e.isTrusted) send({ t: 'right', el: describe(pressed(top(e))) }); });
   // A field's text when it was last reported. One the page has emptied since (a tag or a message it took on Enter or
   // a comma) starts a new entry: what is typed next goes after what the page left, not in place of the last entry.
   const said = new WeakMap();
@@ -532,6 +569,19 @@ class Steps:
                 self.remove(last)
             self.add("dblclick", target=target)
             self.acted_at = now
+        elif kind == "hold":
+            if el.get("tag") == "select":
+                return                       # a dropdown opens on the press: the choice that follows is the step
+            # A double click whose second press was held: the page reported the first press as a click. A right
+            # press is never part of one (a run holds a double click and hold with the left button).
+            right = ev.get("button") == "right"
+            double = not right and ev.get("n") == 2 and bool(last) and last["type"] == "click" and self.same(last, el)
+            if double:
+                self.remove(last)
+            seconds = max(round(float(ev.get("ms") or 0) / 1000, 1), HOLD_MS / 1000)
+            step = self.add("dblhold" if double else "hold", target=target, button="right" if right else None, until="time", seconds=f"{seconds:g}")
+            self.tags[step["id"]] = el.get("tag") or ""
+            self.acted_at = now
         elif kind == "input" and el.get("field"):
             text = el.get("value", "")
             if el.get("secret") or self.secret_of(el):
@@ -547,8 +597,8 @@ class Steps:
             if not fresh and last and last["type"] == "type" and self.same(last, el):
                 self.update(last, text=text)
             else:
-                if last and last["type"] == "click" and self.same(last, el):
-                    self.remove(last)        # Type text clicks the field itself
+                if last and last["type"] in ("click", "hold") and self.same(last, el):
+                    self.remove(last)        # Type text clicks the field itself (a slow press on it was only that)
                 self.add("type", target=target, text=text, clear=not fresh)
             self.acted_at = now
         elif kind == "change":               # a text field's change (on leaving it) is no step: its typing was
@@ -560,12 +610,12 @@ class Steps:
                 # one on the box). A click on anything else just before it is a step of its own.
                 for _ in range(2):
                     c = self.last
-                    if c and c["type"] == "click" and now - self.made.get(c["id"], -1e9) < 0.6 and (self.same(c, el) or self.tags.get(c["id"]) == "label"):
+                    if c and c["type"] in ("click", "hold") and now - self.made.get(c["id"], -1e9) < 0.6 and (self.same(c, el) or self.tags.get(c["id"]) == "label"):
                         self.remove(c)
                 self.add("check", target=target, state="on" if el.get("checked") else "off")
                 self.acted_at = now
             elif el.get("type") == "file":
-                if last and last["type"] == "click":
+                if last and last["type"] in ("click", "hold"):
                     self.remove(last)        # the button that opened the file dialog
                 self.add("upload", target=target, files=el.get("files") or [])
                 self.acted_at = now
@@ -610,7 +660,7 @@ class Steps:
                     self.add("goto", url=url)
             elif caused and last["type"] in ("click", "dblclick"):
                 self.update(last, expects_nav=True)
-            elif caused and last["type"] in ("press", "type", "select", "check"):
+            elif caused and last["type"] in ("press", "type", "select", "check", "hold", "dblhold"):
                 self.add("wait_load", state="load")
             elif not (last and last["type"] == "goto" and last["p"].get("url") == url):
                 self.add("goto", url=url)

@@ -717,8 +717,13 @@ async def look(loc: Any) -> tuple:
 
 async def _hold(run: Run, p: dict, *, count: int = 1) -> None:
     """Presses (after `count - 1` quick clicks, so 2 is a double click whose second press stays down) and lets go
-    after a time, or when an element changes. The button always comes back up, whatever ends the step."""
+    after a time, or when an element changes. The button always comes back up, whatever ends the step.
+    `button` is the left (the default) or the right one; a double click and hold is always the left, as a right
+    double press is nothing a page asks of a person. A right press is a person's: the page may open its menu."""
     w = W(run)
+    if p.get("button") not in (None, "", "left", "right"):
+        raise FlowError("value", "Hold with the left or the right mouse button.")
+    button = "right" if p.get("button") == "right" and count == 1 else "left"
     await w.landed(run, "none")              # a "Press & Hold" bot check is the person's to deal with, never ours
     if (p.get("on") or "element") == "point":
         x, y = await w.spot(run, p)
@@ -736,7 +741,7 @@ async def _hold(run: Run, p: dict, *, count: int = 1) -> None:
         await hands.hold(handslib._lognorm(w.rng, hands.p.hold, 0.24, 46.0, 190.0))
         await hands.release("left", n)
         await asyncio.sleep(max(0.045, w.rng.gauss(hands.p.dbl_gap, 22.0) - hands.p.hold) / 1000)
-    await hands.press("left", count)
+    await hands.press(button, count)
     try:
         await hands.flush()
         if timed:
@@ -760,7 +765,7 @@ async def _hold(run: Run, p: dict, *, count: int = 1) -> None:
             await hands.pause(hands.p.react, 0.3, 90.0, 900.0)   # a person sees the change, then lets go
     finally:
         try:
-            await hands.release("left", count)
+            await hands.release(button, count)
         except Exception as e:                # don't hide why the step ended behind a failed release
             run.emit("log", level="warn", message=f"Couldn't let go of the mouse button: {first_line(e)}")
     await w.breathe(hands)

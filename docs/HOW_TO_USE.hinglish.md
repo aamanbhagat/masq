@@ -1158,6 +1158,11 @@ karte hain:
 - **Drag and drop.** Card ko doosre column mein le jaana, list mein file ki jagah badalna, ya mouse se kuch bhi
   drag karna ek **Drag** step ban jaata hai: jis element par chhoda us par, ya kuch pixels door agar kisi khaas
   cheez par nahi chhoda.
+- **Long press.** Kisi cheez par mouse button 0.6 second ya zyada bina hilaye daba ke rakhna ek **Click and hold**
+  step ban jaata hai, utni der ka jitna aapne dabaya (second ke dasve hisse tak), aur right button dabaya to right
+  button ke saath. Double click jiska doosra press daba ke rakha, woh **Double click and hold** banta hai. Jaldi ka
+  press Click (ya Right click) hi rehta hai, aur hilne wala press Drag. Field, tick box ya dropdown par long press bas
+  us kaam ka step banta hai (Type text, Tick, Select).
 
 ![Recording](images/31-recording.png)
 
@@ -2038,7 +2043,7 @@ Element ya jagah par right click karta hai (page ka apna context menu khulta hai
 
 #### Click and hold
 
-Element ya jagah par mouse button daba ke rakhta hai: ek tay time tak (2-4 jaisa range doge to random time), ya jab tak dekha ja raha element badal na jaye (text, look, size, jagah, ya gayab ho jaye). Agar pehle bot check aa jaye to run aapke liye ruk jaata hai.
+Element ya jagah par left (ya right) mouse button daba ke rakhta hai: ek tay time tak (2-4 jaisa range doge to random time), ya jab tak dekha ja raha element badal na jaye (text, look, size, jagah, ya gayab ho jaye). Agar pehle bot check aa jaye to run aapke liye ruk jaata hai.
 
 **Example:** Click and hold; Element: Text = `Hold to confirm`; Let go: When the element changes
 
@@ -2048,13 +2053,14 @@ Element ya jagah par mouse button daba ke rakhta hai: ek tay time tak (2-4 jaisa
 | Element | Element | haan |  | Hold = An element |
 | From the left (pixels) | Number | haan |  | Hold = A place in the window |
 | From the top (pixels) | Number | haan |  | Hold = A place in the window |
+| Button | Ek option |  | **Left**, Right |  |
 | Let go | Ek option |  | **After a set time**, When the element changes |  |
 | Hold for | Seconds ya range (2-5) |  | e.g. `2` | Let go = After a set time |
 | Watch | Element |  |  | Let go = When the element changes |
 
 #### Double click and hold
 
-Ek click, phir doosra press jo daba hi rehta hai (double click jaisa, par doosra press hold). Options Click and hold jaise hi.
+Ek click, phir doosra press jo daba hi rehta hai (double click jaisa, par doosra press hold). Options Click and hold jaise hi, par button hamesha left.
 
 **Example:** Double click and hold; On: A place in the window; x `480`, y `345`; Hold for: `1-2`
 
@@ -2079,6 +2085,7 @@ Picture par mouse action karta hai: Masq window mein woh picture dhoondhta hai (
 | Picture | Picture | haan |  |  |
 | Do | Ek option |  | **Click**, Double click, Right click, Hover, Move the mouse there, Click and hold, Double click and hold, Drag |  |
 | Stay for | Seconds ya range (2-5) |  | e.g. `0.5-1.5` | Do = Hover |
+| Button | Ek option |  | **Left**, Right | Do = Click and hold |
 | Let go | Ek option |  | **After a set time**, When the element changes | Do = Click and hold / Double click and hold |
 | Hold for | Seconds ya range (2-5) |  | e.g. `2` | Let go = After a set time |
 | Watch | Element |  |  | Let go = When the element changes |
