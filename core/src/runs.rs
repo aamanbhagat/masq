@@ -742,11 +742,9 @@ impl Core {
 
     /// Lets the person point at a place in the window of the profile's browser: `mode` is `keys` (hover, then press
     /// Shift with ⌘ or Ctrl) or `click`. Returns `{x, y}` in CSS pixels of the page area, or null if none was chosen.
+    /// Every engine picks: Firefox's pick runs in Playwright's sandbox there, as recording does (runner/record.py).
     pub async fn pick_point(&self, id: &str, mode: &str) -> Result<Value> {
         let p = self.get(id)?;
-        if p.fields.engine == crate::profiles::ENGINE_FIREFOX {
-            bail!("Choosing a place works in CloakBrowser, Clearcote and AliasMode Chromium profiles. In Firefox, type the numbers.");
-        }
         if !matches!(mode, "keys" | "click") {
             bail!("Unknown way to choose a place {mode:?}");
         }
@@ -760,9 +758,6 @@ impl Core {
     /// (with `image`, a picture of it instead), or null if they didn't pick one in time.
     pub async fn pick_element(&self, id: &str, image: bool) -> Result<Value> {
         let p = self.get(id)?;
-        if p.fields.engine == crate::profiles::ENGINE_FIREFOX {
-            bail!("Picking an element works in CloakBrowser, Clearcote and AliasMode Chromium profiles.");
-        }
         if !self.sup.is_active(id) {
             bail!("Open {} first, and go to the page with the element.", p.fields.name);
         }
@@ -782,9 +777,6 @@ impl Core {
     /// (every element like it), `field` (the element inside an item matching `within`) or `one`.
     pub async fn scrape_pick(&self, id: &str, mode: &str, within: &str, taken: Vec<String>) -> Result<Value> {
         let p = self.get(id)?;
-        if p.fields.engine == crate::profiles::ENGINE_FIREFOX {
-            bail!("Picking on the page works in CloakBrowser, Clearcote and AliasMode Chromium profiles. In Firefox, type the selector.");
-        }
         if !matches!(mode, "items" | "field" | "one") {
             bail!("Unknown way to pick {mode:?}");
         }

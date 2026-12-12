@@ -798,7 +798,7 @@ function SelectorBox({
           kind="icon"
           icon="scope"
           disabled={flows.pickers.length === 0}
-          title={flows.pickers.length === 0 ? "Open a Chromium-based profile on the page to pick by clicking" : `Pick it by clicking on the page in ${flows.lookProfile?.name ?? "the browser"}`}
+          title={flows.pickers.length === 0 ? "Open a profile on the page to pick by clicking" : `Pick it by clicking on the page in ${flows.lookProfile?.name ?? "the browser"}`}
           aria-label="Pick on the page"
           onClick={() => pick(flows)}
         />
