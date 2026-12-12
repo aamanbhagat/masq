@@ -356,6 +356,23 @@ def test_double_click_and_hold_on_a_place_in_the_window(b):
     assert _held(values["log"], "pad", 1) < 300 and 550 <= _held(values["log"], "pad", 2) <= 1200, log
 
 
+def test_click_and_hold_with_the_right_button(b):
+    # The right button is held for the time and let go; the page's menu comes as it would for a person (this page
+    # keeps it for itself). A double click and hold is the left button whatever the step says.
+    def caught(step, into):
+        return st("try", [br("try", [step]), br("catch", [st("set", name=into, value="{{ error }}")])])
+    result, values, _events = b.run([st("goto", url=b.base + "/longpress"), st("hold", target="#zone", button="right", seconds="0.8"),
+                                     st("dblhold", target="#zone", button="right", seconds="0.6"), caught(st("hold", target="#zone", button="middle"), "odd"),
+                                     st("read_text", target="#log", into="log"), st("read_text", target="#fired", into="fired")])
+    ok(result)
+    log = values["log"].split()
+    ups = [(w.split(":")[1], int(w.split(":")[2])) for w in log if w.startswith("zone:up")]
+    assert [u[0] for u in ups] == ["up2", "up0", "up0"] and 750 <= ups[0][1] <= 1400 and 550 <= ups[2][1] <= 1200, log
+    assert "zone:down2:1" in log and "zone:menu" in log and "zone:down0:2" in log and "zone:dbl" in log, log
+    assert values["fired"] == "long2 long0", values
+    assert values["odd"]["type"] == "value" and "left or the right" in values["odd"]["message"]
+
+
 def test_clicks_on_a_place_in_the_window(b):
     result, values, _events = b.run([st("goto", url=b.base + "/hold"), st("click", on="point", x="430", y="320"),
                                      st("rclick", on="point", x="470", y="340"), st("dblclick", on="point", x="500", y="360"),

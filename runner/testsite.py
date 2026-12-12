@@ -404,8 +404,24 @@ files.addEventListener('drop', (e) => { e.preventDefault(); const onto = e.targe
   const all = [...files.children]; files.insertBefore(moving, all.indexOf(moving) < all.indexOf(onto) ? onto.nextSibling : onto); show(); });
 show();</script>"""
 
+# Long presses, for the recorder: a pad with a long-press handler (after 0.5 s held, with either button, it says so
+# in #fired) that keeps the right button's menu for itself, and a plain button. #log lists each press with its button
+# and click count, each release with how long it was held, and each click, right-button menu and double click.
+LONG_PRESS = STYLE + """<title>Long press - Test Site</title><h1>Long press</h1>
+<div id="zone" style="width:220px;height:90px;background:#ddd">Press here</div> <button id="tap">Tap</button>
+<p id="fired"></p><p id="log"></p>
+<script>const log = [], fired = [], put = () => { document.querySelector('#log').textContent = log.join(' '); document.querySelector('#fired').textContent = fired.join(' '); };
+let downAt = 0, timer = null;
+for (const el of document.querySelectorAll('#zone, #tap')) {
+  el.addEventListener('mousedown', (e) => { downAt = performance.now(); log.push(el.id + ':down' + e.button + ':' + e.detail); put();
+    clearTimeout(timer); timer = setTimeout(() => { fired.push('long' + e.button); put(); }, 500); });
+  el.addEventListener('mouseup', (e) => { log.push(el.id + ':up' + e.button + ':' + Math.round(performance.now() - downAt)); clearTimeout(timer); put(); });
+  el.addEventListener('click', (e) => { log.push(el.id + ':click' + e.detail); put(); });
+  el.addEventListener('dblclick', () => { log.push(el.id + ':dbl'); put(); });
+  el.addEventListener('contextmenu', (e) => { if (el.id === 'zone') e.preventDefault(); log.push(el.id + ':menu'); put(); }); }</script>"""
 
-PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL, "/dnd": DND}
+
+PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL, "/dnd": DND, "/longpress": LONG_PRESS}
 
 
 # A social site, signed in: a feed of posts with everything a warm-up must never set off (a like button, a double

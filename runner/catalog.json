@@ -525,6 +525,23 @@
      "hint": "Counted from the top-left corner of the page area, below the address bar."
     },
     {
+     "key": "button",
+     "label": "Button",
+     "kind": "choice",
+     "options": [
+      [
+       "left",
+       "Left"
+      ],
+      [
+       "right",
+       "Right"
+      ]
+     ],
+     "default": "left",
+     "hint": "A right press may open the page's menu, as it would for a person."
+    },
+    {
      "key": "until",
      "label": "Let go",
      "kind": "choice",
@@ -734,6 +751,29 @@
        "hover"
       ]
      }
+    },
+    {
+     "key": "button",
+     "label": "Button",
+     "kind": "choice",
+     "options": [
+      [
+       "left",
+       "Left"
+      ],
+      [
+       "right",
+       "Right"
+      ]
+     ],
+     "default": "left",
+     "when": {
+      "key": "do",
+      "in": [
+       "hold"
+      ]
+     },
+     "hint": "A right press may open the page's menu, as it would for a person."
     },
     {
      "key": "until",

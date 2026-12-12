@@ -287,7 +287,7 @@ class Steps(record.Steps):
         self.clock = now
         self.follow_tab(ev, tab)
         if not self.coding:
-            if self.last and self.last["type"] == "click" and self.same(self.last, ev.get("el") or {}):
+            if self.last and self.last["type"] in ("click", "hold") and self.same(self.last, ev.get("el") or {}):
                 self.remove(self.last)
             self.add("pause", message=CODE_NOTE)
             self.coding = True
@@ -306,7 +306,7 @@ class Steps(record.Steps):
             if last["type"] in ("click", "dblclick"):
                 if not last["p"].get("expects_nav"):
                     self.update(last, expects_nav=True)
-            elif how != "same" and last["type"] in ("press", "type", "select", "check"):
+            elif how != "same" and last["type"] in ("press", "type", "select", "check", "hold", "dblhold"):
                 self.add("wait_load", state="load")
             return
         url = ev.get("url") or ""
