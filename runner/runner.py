@@ -616,7 +616,7 @@ async def read_stdin_lines(session: Session) -> None:
     async def sync_capture(on: bool) -> Any:
         import sync as syncmod
         if on:
-            leader = sync.setdefault("leader", syncmod.Leader(session.ctx, emit))
+            leader = sync.setdefault("leader", syncmod.leader(session.ctx, emit))
             return await leader.start()
         if "leader" in sync:
             await sync.pop("leader").stop()
@@ -625,7 +625,7 @@ async def read_stdin_lines(session: Session) -> None:
     def follower() -> Any:
         import sync as syncmod
         if "follower" not in sync:          # made once: each one starts a task of its own
-            sync["follower"] = syncmod.Follower(session.ctx)
+            sync["follower"] = syncmod.follower(session.ctx)
         return sync["follower"]
 
     async def flow_run(msg: dict) -> dict:

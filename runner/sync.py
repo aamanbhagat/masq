@@ -9,15 +9,29 @@ coordinates match (when a window can't take the size, points are scaled to it). 
 addresses are kept in step. Text from an input method (Chinese, Japanese...) is mirrored
 as the text it commits, not key by key.
 
+AliasMode Firefox has no CDP, and either side can be on it, with Chromium engines on the other (`leader()` and
+`follower()` choose). As a main profile (`FirefoxLeader`) the same capture script runs in Playwright's sandbox of every
+frame, which AliasMode Firefox keeps apart from the page, and its reports are read with a call that waits for them, as
+the recorder's are (record.firefox_js). As a follower (`FirefoxFollower`) actions are replayed through Playwright's
+mouse and keyboard, which Firefox delivers as real input, and clicked elements are found in that sandbox. Masq can't
+size a Firefox window, so a Firefox follower scales points to its own page area when it differs from the main
+window's; clicks in the top page still aim at their element. A Firefox window tells a made-up outer size (its
+device's), so followers of a Firefox main window are sized to match its page area instead.
+
 Not mirrored: input inside cross-site iframes' own processes is mirrored by position only,
 drag-and-drop of files, and the browser's own UI (bookmarks, settings). Typing in the address bar
-is mirrored as the resulting navigation.
+is mirrored as the resulting navigation. In a Firefox main window the script is in cross-site frames too, and Masq
+adds where such a frame is (`FirefoxLeader.place`). A press inside any frame goes by its point, so a frame laid out
+differently in a follower (another engine, another window size) can be missed. A Firefox follower can't press the
+back and forward mouse buttons.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import random
 import re
+import string
 import sys
 from typing import Any, Callable
 from urllib.parse import parse_qsl, urlparse
@@ -33,8 +47,9 @@ BINDING = "masqSync"
 NAV_SETTLE_S = 2.5  # let a mirrored click navigate on its own before forcing the address
 TAB_SETTLE_S = 2.0
 
-CAPTURE_JS = r"""
-(() => {
+# How the capture script reports. In Chromium, through the CDP binding, which a new document's world only gets a moment
+# after the script runs: reports wait until it is there.
+CDP_SEND = r"""
   if (window.__masqSyncInstalled) return;  // isolated-world global: invisible to the page
   window.__masqSyncInstalled = true;
   const q = []; let timer = 0;
@@ -44,6 +59,30 @@ CAPTURE_JS = r"""
     while (q.length) masqSync(q.shift());
   };
   const send = (a) => { q.push(JSON.stringify(a)); if (!timer) flush(); };
+  const placed = false;  // a frame from another site isn't reached here (it has a process of its own)"""
+
+
+def sandbox_send(binding: str) -> str:
+    """How the capture script reports in Firefox: through `binding`, made in the same sandbox just before it
+    (record.firefox_js). A sandbox outlives a sync that stopped (Masq can't take its listeners off), so each sync has a
+    binding of its own and only the newest one's script reports; one stopped (its binding gone) sends nothing, and
+    nothing waits to be sent when a later sync starts."""
+    return r"""
+  const BIND = """ + json.dumps(binding) + r""";
+  if (window.__masqSync === BIND) return;  // sandbox global: invisible to the page
+  window.__masqSync = BIND;
+  const send = (a) => { if (window.__masqSync === BIND && typeof window[BIND] === 'function') window[BIND](JSON.stringify(a)); };
+  const placed = true;   // a frame from another site has the script too, and Masq adds where the frame is"""
+
+
+def capture_js(send: str) -> str:
+    """The capture script, reporting by `send` (CDP_SEND or sandbox_send)."""
+    return CAPTURE_HEAD + send + CAPTURE_BODY
+
+
+CAPTURE_HEAD = r"""
+(() => {"""
+CAPTURE_BODY = r"""
   const top = window === window.top;
   const offset = () => {  // this frame's position in the top-level viewport
     let x = 0, y = 0, w = window;
@@ -72,7 +111,13 @@ CAPTURE_JS = r"""
   };
   const unique = (sel, el) => { try { return document.querySelector(sel) === el; } catch (x) { return false; } };
   const mods = (e) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
-  const at = (e) => { const o = offset(); return o ? { x: Math.round((e.clientX + o[0]) * 10) / 10, y: Math.round((e.clientY + o[1]) * 10) / 10 } : null; };
+  // A frame from another site can't tell where it is in the tab (its frame element is hidden from it). Where Masq
+  // places such a frame itself (`placed`), its points go as the frame's own, marked `fr`.
+  const at = (e) => {
+    const o = offset(), round = (v) => Math.round(v * 10) / 10;
+    if (!o && placed && !top) return { x: round(e.clientX), y: round(e.clientY), fr: 1 };
+    return o ? { x: round(e.clientX + o[0]), y: round(e.clientY + o[1]) } : null;
+  };
   const isSelect = (t) => t instanceof Element && !!t.closest('select');
   let lastMove = 0;
   addEventListener('mousemove', (e) => {
@@ -99,8 +144,10 @@ CAPTURE_JS = r"""
   }
   addEventListener('wheel', (e) => {
     if (!e.isTrusted) return;
-    const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
-    const p = at(e); if (p) send({ t: 'wheel', ...p, dx: e.deltaX * k, dy: e.deltaY * k, m: mods(e) });
+    // The distances first: Firefox gives a wheel's in lines (of its own height) to a script that asks how they're
+    // measured before asking them, and in pixels otherwise.
+    const dx = e.deltaX, dy = e.deltaY, k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+    const p = at(e); if (p) send({ t: 'wheel', ...p, dx: dx * k, dy: dy * k, m: mods(e) });
   }, { capture: true, passive: true });
   // Keys pressed for an input method (Chinese, Japanese...) aren't mirrored one by one: the text it commits is, below.
   // A key whose press went to the input method keeps its release too (Enter that commits comes up after the end).
@@ -119,13 +166,16 @@ CAPTURE_JS = r"""
     const el = e.target;
     if (e.isTrusted && top && el instanceof HTMLSelectElement) { const sel = path(el); if (unique(sel, el)) send({ t: 'select', sel, v: el.value }); }
   }, true);
-  if (top) addEventListener('resize', () => send({ t: 'resize', w: outerWidth, h: outerHeight }));
+  // The window's size, and its page area's: a follower whose window Masq can't size (Firefox) scales points by the page
+  // area, and a Firefox main window's own size is made up (its device's), so followers are sized by its page area.
+  if (top) addEventListener('resize', () => send({ t: 'resize', w: outerWidth, h: outerHeight, vw: innerWidth, vh: innerHeight }));
   // The window went to the back (Cmd+Tab): keys held then come up elsewhere, so the followers let go of theirs.
   // Not when the keyboard only moved into a frame of this page (the window still has it): a press there would lose
   // its button in followers.
   if (top) addEventListener('blur', () => setTimeout(() => { if (!document.hasFocus()) send({ t: 'blur' }); }, 0));
 })();
 """
+CAPTURE_JS = capture_js(CDP_SEND)
 
 # Finds the element a click was aimed at and returns the matching point, or null.
 FIND_JS = r"""
@@ -170,7 +220,12 @@ async def window_size(ctx: Any, page: Any) -> dict | None:
     try:
         cdp = await ctx.new_cdp_session(page)
         b = (await cdp.send("Browser.getWindowForTarget"))["bounds"]
-        return {"w": b["width"], "h": b["height"]}
+        size = {"w": b["width"], "h": b["height"]}
+        try:                            # and its page area, for followers whose windows Masq can't size (Firefox)
+            size.update(page_area(await cdp.send("Page.getLayoutMetrics")))
+        except Exception:
+            pass
+        return size
     except Exception:
         return None
     finally:
@@ -179,6 +234,12 @@ async def window_size(ctx: Any, page: Any) -> dict | None:
                 await cdp.detach()
             except Exception:
                 pass
+
+
+def page_area(metrics: dict) -> dict:
+    """The page area's size from CDP's Page.getLayoutMetrics."""
+    vp = metrics.get("cssLayoutViewport") or metrics.get("layoutViewport") or {}
+    return {"vw": float(vp["clientWidth"]), "vh": float(vp["clientHeight"])}
 
 
 class Leader:
@@ -422,8 +483,17 @@ class Follower:
         if page is None:
             return
         cdp = await self.cdp(page)
-        want_w, want_h = int(size["w"]), int(size["h"])
         win = await cdp.send("Browser.getWindowForTarget")
+        if not size.get("w") or not size.get("h"):
+            # Only the main window's page area is known (a Firefox one's: Firefox tells sites a made-up window size,
+            # so it isn't asked for one). This window is sized so that its page area is the same: its own bars are added.
+            try:
+                area = page_area(await cdp.send("Page.getLayoutMetrics"))
+                bars_w, bars_h = win["bounds"]["width"] - area["vw"], win["bounds"]["height"] - area["vh"]
+                size = {"w": float(size["vw"]) + bars_w, "h": float(size["vh"]) + bars_h}
+            except Exception:
+                return                          # can't tell: the window stays as it is
+        want_w, want_h = int(size["w"]), int(size["h"])
         await cdp.send("Browser.setWindowBounds", {"windowId": win["windowId"], "bounds": {"windowState": "normal"}})
         await cdp.send("Browser.setWindowBounds", {"windowId": win["windowId"], "bounds": {"width": want_w, "height": want_h}})
         self.scale, self.view = (1.0, 1.0), None
@@ -521,14 +591,11 @@ class Follower:
             if data:
                 await page.keyboard.insert_text(data)
             return
-        cdp = await self.cdp(page)
         x, y = self.point(a)
         mods = int(a.get("m") or 0)
         if t == "move":
             dx, dy = self.shift if self.pressed else (0.0, 0.0)
-            await cdp.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x + dx, "y": y + dy, "modifiers": mods,
-                                                       "buttons": sum(self.BUTTON_BITS[b] for b in self.pressed),
-                                                       "button": next(iter(self.pressed), "none")})
+            await self.mouse(page, "mouseMoved", x + dx, y + dy, mods)
         elif t in ("down", "up"):
             button = self.BUTTONS.get(int(a.get("b", 0)), "left")
             if t == "down":
@@ -542,14 +609,32 @@ class Follower:
                 self.pressed.discard(button)    # a release reports the buttons still down, as a real one does
             dx, dy = self.shift
             self.held_at = (page, x + dx, y + dy) if self.pressed else None
-            await cdp.send("Input.dispatchMouseEvent", {"type": "mousePressed" if t == "down" else "mouseReleased",
-                                                       "x": x + dx, "y": y + dy, "button": button,
-                                                       "clickCount": int(a.get("c") or 1), "modifiers": mods,
-                                                       "buttons": sum(self.BUTTON_BITS[b] for b in self.pressed),
-                                                       **({"force": 0.5} if t == "down" else {})})
+            await self.mouse(page, "mousePressed" if t == "down" else "mouseReleased", x + dx, y + dy, mods,
+                             button=button, count=int(a.get("c") or 1))
         elif t == "wheel":
-            await cdp.send("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y, "modifiers": mods,
-                                                       "deltaX": float(a.get("dx", 0)), "deltaY": float(a.get("dy", 0))})
+            await self.wheel(page, x, y, mods, float(a.get("dx", 0)), float(a.get("dy", 0)))
+
+    async def mouse(self, page: Any, kind: str, x: float, y: float, mods: int, *, button: str = "none", count: int = 1) -> None:
+        """A mouse move, press or release at a point of tab `page`, as browser input. The buttons it reports held are
+        the ones held after it, as a real one's are."""
+        cdp = await self.cdp(page)
+        buttons = sum(self.BUTTON_BITS[b] for b in self.pressed)
+        if kind == "mouseMoved":
+            await cdp.send("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "modifiers": mods, "buttons": buttons,
+                                                       "button": next(iter(self.pressed), "none")})
+            return
+        await cdp.send("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": button, "clickCount": count,
+                                                   "modifiers": mods, "buttons": buttons,
+                                                   **({"force": 0.5} if kind == "mousePressed" else {})})
+
+    async def wheel(self, page: Any, x: float, y: float, mods: int, dx: float, dy: float) -> None:
+        cdp = await self.cdp(page)
+        await cdp.send("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y, "modifiers": mods, "deltaX": dx, "deltaY": dy})
+
+    async def lift(self, page: Any, x: float, y: float, button: str) -> None:
+        """A button held when the sync lost the keyboard or ended comes up where it went down."""
+        cdp = await self.cdp(page)
+        await cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": 1})
 
     def holding(self, *names: str) -> bool:
         return any(key in names for key, _page in self.keys.values())
@@ -635,8 +720,7 @@ class Follower:
         page, x, y = self.held_at or (self.page(0), 0.0, 0.0)     # where and in which tab it went down
         for button in list(self.pressed):
             try:
-                cdp = await self.cdp(page)
-                await cdp.send("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": 1})
+                await self.lift(page, x, y, button)
             except Exception:
                 pass
         self.pressed.clear()
@@ -668,3 +752,239 @@ class Follower:
             except Exception:
                 pass
         self.sessions.clear()
+
+
+# ---------------------------------------------------------------------------
+# AliasMode Firefox: no CDP
+# ---------------------------------------------------------------------------
+
+# A window's page area, read in the sandbox (the page's own scripts can't see the call). Not its outer size: AliasMode
+# Firefox tells sites (and Masq) the made-up window of its device there, not the real one.
+SIZE_JS = "(() => ({ vw: innerWidth, vh: innerHeight }))()"
+READ_FRAMES = 60            # the most frames of one tab whose reports are read (a page of ads can have many)
+
+
+def is_firefox(ctx: Any) -> bool:
+    import record
+    return record.is_firefox(ctx)
+
+
+def leader(ctx: Any, emit: Callable[[dict], None]) -> "Leader":
+    """The main profile's side of a sync, for its engine."""
+    return FirefoxLeader(ctx, emit) if is_firefox(ctx) else Leader(ctx, emit)
+
+
+def follower(ctx: Any) -> "Follower":
+    """A follower's side of a sync, for its engine."""
+    return FirefoxFollower(ctx) if is_firefox(ctx) else Follower(ctx)
+
+
+async def sandbox_size(page: Any) -> dict | None:
+    """A Firefox tab's page area: {"vw", "vh"}."""
+    try:
+        got = await asyncio.wait_for(page.main_frame.evaluate(SIZE_JS), 5)
+        return {k: float(got[k]) for k in ("vw", "vh")}
+    except Exception:
+        return None
+
+
+class FirefoxLeader(Leader):
+    """Captures the person's input in a main profile on AliasMode Firefox. The capture script runs in Playwright's
+    sandbox of every frame, which AliasMode Firefox keeps apart from the page (its globals, listeners and calls aren't
+    the page's), as the recorder's does there (record.firefox_js). Its reports wait in a queue there, read by a call
+    that answers as soon as there is something in it: one reader per frame, following it from document to document
+    and putting the script in each."""
+
+    def __init__(self, ctx: Any, emit: Callable[[dict], None]):
+        super().__init__(ctx, emit)
+        import record
+        self.binding = f"{BINDING}_{''.join(random.choices(string.ascii_lowercase + string.digits, k=8))}"
+        self.script = record.firefox_js(self.binding, capture_js(sandbox_send(self.binding)))
+        self.poll_js = "(() => { const p = window[" + json.dumps(self.binding + "_poll") + "]; return typeof p === 'function' ? p() : 'none'; })()"
+        self.polling: set = set()           # the frames whose reports are being read
+        self.tasks: set = set()
+
+    async def state(self) -> dict:
+        live = [p for p in self.pages if not p.is_closed()]
+        return {"urls": [p.url for p in live], "window": await sandbox_size(live[0]) if live else None}
+
+    async def attach(self, page: Any) -> None:
+        if page in self.sessions:
+            return
+        self.sessions[page] = None          # attached (there is no CDP session to keep)
+        self.listen(page, "frameattached", lambda f: self.read(page, f))
+        self.listen(page, "framenavigated", lambda f: self.navigated(page, f))
+        self.listen(page, "close", lambda _p: self.on_close(page))
+        await asyncio.gather(*(self.install(f) for f in page.frames))    # the documents open now, before anything is done
+        for f in page.frames:
+            self.read(page, f)
+
+    def navigated(self, page: Any, frame: Any) -> None:
+        self.read(page, frame)
+        super().navigated(page, frame)
+
+    async def install(self, frame: Any) -> bool:
+        try:
+            await asyncio.wait_for(frame.evaluate(self.script), 5)
+            return True
+        except Exception:
+            return False
+
+    def read(self, page: Any, frame: Any) -> None:
+        if page not in self.sessions or frame in self.polling or page.is_closed() or len(self.polling) >= READ_FRAMES * max(1, len(self.sessions)):
+            return
+        self.polling.add(frame)
+        task = asyncio.ensure_future(self.read_loop(page, frame))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def read_loop(self, page: Any, frame: Any) -> None:
+        """Reads one frame's reports for as long as the sync and the frame last."""
+        misses = 0
+        try:
+            while page in self.sessions and not page.is_closed() and not frame.is_detached():
+                try:
+                    got = await frame.evaluate(self.poll_js)
+                except Exception:
+                    # The document went (a new one comes, and gets the script) or isn't ready yet.
+                    misses += 1
+                    await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                    continue
+                if got == "none":
+                    if not await self.install(frame):
+                        misses += 1
+                        await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                    continue
+                misses = 0
+                if got is None:
+                    break                        # this sync was stopped there
+                place = None
+                for payload in got:
+                    try:
+                        action = json.loads(payload)
+                    except (ValueError, TypeError):
+                        continue
+                    if not isinstance(action, dict):
+                        continue
+                    if action.get("t") == "resize":
+                        action.pop("w", None)    # the made-up window of the device (see SIZE_JS): its page area is real
+                        action.pop("h", None)
+                    if action.pop("fr", None):   # a point in a frame from another site: where that frame is is added
+                        if place is None:
+                            place = await self.place(frame) or ()
+                        if not place:
+                            continue             # can't tell where it is: left out
+                        action["x"], action["y"] = action["x"] + place[0], action["y"] + place[1]
+                    action["p"] = self.index(page)
+                    self.send(action)
+        finally:
+            self.polling.discard(frame)
+
+    async def place(self, frame: Any) -> tuple[float, float] | None:
+        """Where the inside of `frame` starts in its tab, for a frame from another site, which can't tell itself. Read at
+        most once per batch of its reports: it can move (the page scrolls)."""
+        el = None
+        try:
+            el = await frame.frame_element()
+            box = await el.bounding_box()
+            edge = await el.evaluate("(e) => [e.clientLeft, e.clientTop]")     # in the sandbox, as every call here
+            return (box["x"] + edge[0], box["y"] + edge[1]) if box else None
+        except Exception:
+            return None
+        finally:
+            if el is not None:
+                try:
+                    await el.dispose()
+                except Exception:
+                    pass
+
+    async def stop(self) -> None:
+        self.on = False
+        # The script goes quiet in every frame (its binding is taken away) and a waiting read answers.
+        stop = "(() => { const s = window[" + json.dumps(self.binding + "_stop") + "]; if (typeof s === 'function') s(); })()"
+        frames = [f for p in self.sessions if not p.is_closed() for f in p.frames if not f.is_detached()]
+        await asyncio.gather(*(asyncio.wait_for(f.evaluate(stop), 2) for f in frames), return_exceptions=True)
+        for task in list(self.tasks):
+            task.cancel()
+        self.tasks.clear()
+        self.polling.clear()
+        self.sessions.clear()
+        await super().stop()
+
+
+def _raw(name: str) -> Callable[..., Any]:
+    """Playwright's own mouse call `name` ("mouse_move"...), from before an engine SDK could wrap it (hands.RAW), as
+    flows use it."""
+    try:
+        import hands
+        if name in hands.RAW:
+            return hands.RAW[name]
+    except Exception:
+        pass
+    from playwright.async_api import Mouse
+    return Mouse.__dict__[name.split("_", 1)[1]]
+
+
+class FirefoxFollower(Follower):
+    """Replays the main profile's actions in a follower on AliasMode Firefox, through Playwright's mouse and keyboard,
+    which Firefox delivers as real input (no CDP). Elements are found in Playwright's sandbox of the page. Masq can't
+    size a Firefox window, so the main window's points are scaled to this one's page area when the two differ."""
+
+    BUTTONS_SENT = ("left", "right", "middle")   # Playwright's Firefox mouse has no back and forward buttons
+
+    def __init__(self, ctx: Any):
+        super().__init__(ctx)
+        self.at: dict[Any, tuple[float, float]] = {}    # where each tab's mouse is
+
+    async def cdp(self, page: Any) -> Any:
+        raise RuntimeError("AliasMode Firefox has no CDP")
+
+    async def resize(self, size: dict | None) -> None:
+        if not size:
+            return
+        page = self.page(0)
+        if page is None:
+            return
+        own = await sandbox_size(page)
+        if not own or own["vw"] <= 0 or own["vh"] <= 0:
+            return                              # can't tell: points stay as they are
+        self.scale, self.view = (1.0, 1.0), None
+        if not size.get("vw") or not size.get("vh"):
+            return                              # the main window's page area isn't known: points stay as they are
+        main_w, main_h = float(size["vw"]), float(size["vh"])
+        if abs(main_w - own["vw"]) <= 2 and abs(main_h - own["vh"]) <= 2:
+            return
+        self.view = (own["vw"], own["vh"])
+        self.scale = (own["vw"] / main_w if main_w > 0 else 1.0, own["vh"] / main_h if main_h > 0 else 1.0)
+
+    async def to(self, page: Any, x: float, y: float) -> None:
+        if self.at.get(page) != (x, y):
+            await _raw("mouse_move")(page.mouse, x, y)
+            self.at[page] = (x, y)
+
+    async def mouse(self, page: Any, kind: str, x: float, y: float, mods: int, *, button: str = "none", count: int = 1) -> None:
+        # Modifiers come from the keys this tab's keyboard holds, which are the main window's (mirrored as keys).
+        if kind == "mouseMoved":
+            await _raw("mouse_move")(page.mouse, x, y)
+            self.at[page] = (x, y)
+            return
+        if button not in self.BUTTONS_SENT:
+            return
+        await self.to(page, x, y)               # a press goes where the mouse is: it goes to the point first
+        await _raw("mouse_down" if kind == "mousePressed" else "mouse_up")(page.mouse, button=button, click_count=count)
+
+    async def wheel(self, page: Any, x: float, y: float, mods: int, dx: float, dy: float) -> None:
+        await self.to(page, x, y)
+        await _raw("mouse_wheel")(page.mouse, dx, dy)
+
+    async def lift(self, page: Any, x: float, y: float, button: str) -> None:
+        if button in self.BUTTONS_SENT:
+            await self.to(page, x, y)
+            await _raw("mouse_up")(page.mouse, button=button)
+
+    async def find(self, page: Any, sel: str, rx: Any, ry: Any) -> dict | None:
+        """The element the main profile clicked, looked up in Playwright's sandbox (not the page's world)."""
+        try:
+            return await asyncio.wait_for(page.main_frame.evaluate(FIND_JS, [sel, rx, ry]), 5)
+        except Exception:
+            return None

@@ -872,8 +872,11 @@ dohraata hai: clicks, typing, scrolling, tabs aur addresses. Kai profiles mein e
 
 1. **You act here.** Main window: woh profile jise aap khud chalaoge.
 2. **Opens, follows.** Baaki band hon to khulte hain aur aapki copy karte hain.
-3. Jo profile Masq aise control nahi kar sakta (AliasMode Firefox) woh bahar rehta hai, sheet batati hai.
-4. **Start Sync.** Har follower window main window ke size ki ho jaati hai.
+3. Har engine shaamil ho sakta hai, AliasMode Firefox bhi, main window ya follower dono ban sakta hai.
+4. **Start Sync.** Har follower window main window ke size ki ho jaati hai. Masq AliasMode Firefox window resize nahi
+   kar sakta, isliye Firefox follower apna size rakhta hai: uske clicks phir bhi wahi button ya link dhoondhte hain, aur
+   baaki points (mouse chalana, scroll, frame ke andar click) uski window ke hisaab se scale hote hain. Use main window
+   wala screen size do to woh bilkul sahi jagah padte hain.
 
 ![Sync chal raha hai](images/17-sync-running.png)
 
@@ -3231,7 +3234,7 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 | Flow bot check / CAPTCHA par rukta hai | Jaan bujh kar: Masq rukta hai aur kabhi solve nahi karta. Browser mein khud solve karo, phir **Resume**. |
 | Scheduled run nahi hua | Us time Masq khula hona chahiye; schedule on hona chahiye; pichhla run shayad abhi chal raha tha. |
 | Masq kehta hai already open hai | Ek data folder ko ek time par ek hi Masq use kar sakta hai. Doosri window band karo. |
-| Sync ek profile chhod deta hai | AliasMode Firefox mirror nahi hota. |
+| Firefox follower jagah ke bagal mein click karta hai | Uski window apna size rakhti hai (Masq use resize nahi kar sakta): profile ko main window wala screen size do, ya window haath se resize karo, phir **Match Main Window**. |
 | Warm-up ka build khatam ho gaya par profile par *Warmed* tag nahi hai | Tag kamaya jaata hai, din poore hone se nahi milta: Warm-up tab ke *What it has built* mein dikhta hai ki kya kam hai (Part 4.3). Aage chalane ke liye **Upkeep** on karo. |
 | Warm-up kehta hai ki problem proxy ke IP mein hai | Sites us IP ko baar baar mana kar rahi hain ya bot check dikha rahi hain. Warm-up IP ki reputation theek nahi kar sakta: proxy badlo aur naya warm-up shuru karo. |
 | macOS kehta hai app khul nahi sakta | System Settings → Privacy & Security → **Open Anyway** ([INSTALL.md](../INSTALL.md) dekho). |

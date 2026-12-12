@@ -142,7 +142,7 @@ Masq **macOS** (Apple silicon ya Intel), **Windows 10/11** (64-bit) aur **Linux*
 | CloakBrowser | haan | haan | haan | haan | Chromium par based |
 | Clearcote | haan | haan | haan | haan | Chromium par based |
 | AliasMode Chromium | haan | haan | haan | nahi | Free; record aur mirror ho sakta hai |
-| AliasMode Firefox | haan | haan | haan | nahi | Free; record ho sakta hai; mirror ya CDP se connect nahi ho sakta |
+| AliasMode Firefox | haan | haan | haan | nahi | Free; record aur mirror ho sakta hai; CDP se connect nahi ho sakta |
 
 Free AliasMode engines Masq install hote hi chal jaate hain. CloakBrowser aur Clearcote ko **Settings →
 Licenses** mein key chahiye; in engines ka har khula profile ek key leta hai. Masq har usable engine pehli baar

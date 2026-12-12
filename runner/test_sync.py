@@ -264,7 +264,7 @@ def test_window_size_detaches_its_session_when_asking_fails():
     assert asyncio.run(sync.window_size(ctx, ctx.pages[0])) is None
     assert ctx.sessions[0].detached
     ctx = FakeCtx()
-    assert asyncio.run(sync.window_size(ctx, ctx.pages[0])) == {"w": 1400, "h": 900} and ctx.sessions[0].detached
+    assert asyncio.run(sync.window_size(ctx, ctx.pages[0])) == {"w": 1400, "h": 900, "vw": 1400, "vh": 815} and ctx.sessions[0].detached
 
 
 # --- 5. a window that can't take the size ---
@@ -284,6 +284,15 @@ def test_points_are_scaled_and_kept_inside_a_window_smaller_than_the_main_one():
 def test_points_are_left_alone_when_the_window_takes_the_size():
     ctx = FakeCtx()
     f = follow(ctx, [{"t": "resize", "w": 1400, "h": 900}, {"t": "move", "x": 700, "y": 400, "p": 0}])
+    assert f.scale == (1.0, 1.0) and f.view is None
+    assert [(p["x"], p["y"]) for _t, p in ctx.sessions[0].mouse("mouseMoved")] == [(700.0, 400.0)]
+
+
+def test_a_main_window_that_gives_only_its_page_area_is_matched_by_page_area():
+    # A Firefox main window tells a made-up outer size, so it gives its page area: this window gets its own bars added.
+    ctx = FakeCtx()
+    f = follow(ctx, [{"t": "resize", "vw": 1200, "vh": 700}, {"t": "move", "x": 700, "y": 400, "p": 0}])
+    assert (ctx.window.w, ctx.window.h) == (1200, 785)
     assert f.scale == (1.0, 1.0) and f.view is None
     assert [(p["x"], p["y"]) for _t, p in ctx.sessions[0].mouse("mouseMoved")] == [(700.0, 400.0)]
 
