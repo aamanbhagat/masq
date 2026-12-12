@@ -452,6 +452,11 @@ export class API {
   takePhoneLink(id: string, choice: { proxyId?: string; poolId?: string }): Promise<Omit<PoolProxy, "used_by">> {
     return this.get("phone_link_take", { id, proxy_id: choice.proxyId ?? null, pool_id: choice.poolId ?? null });
   }
+  /** For a running phone on Mobilerun's own connection: a new Mobilerun proxy in `country`, the phone put on it, and
+   *  the proxy in the pool marked as the phone's, for a profile to share the phone's IP. */
+  phoneProfileIp(id: string, country: string): Promise<Omit<PoolProxy, "used_by">> {
+    return this.get("phone_profile_ip", { id, country });
+  }
 
   /** Lays out the open windows of `ids` (in that order) in `area` of the screen; the ones it couldn't move, and why. */
   arrangeWindows(ids: string[], layout: WindowLayout, area: ScreenArea): Promise<{ id: string; error: string }[]> {

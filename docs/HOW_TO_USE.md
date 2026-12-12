@@ -410,7 +410,25 @@ When there is no button, the block says why:
   keeps failing).
 - *Masq couldn't find the Mobilerun proxy this phone uses*: the phone's proxy isn't one of your account's usable
   proxies.
-- *This phone uses Mobilerun's own data-centre connection*: put it on a proxy first (below).
+- *This phone uses Mobilerun's own data-centre connection*: use **New Profile on a Shared IP** (below), or put it on
+  a proxy first.
+
+**New Profile on a Shared IP**
+
+For a phone on Mobilerun's own connection. A profile can't share that data-centre IP, so this does it all in one go:
+it gives the phone a home-internet IP and makes a profile on the same IP.
+
+1. **Start** the phone (Mobilerun changes a phone's network only while it runs).
+2. Under **Network**, press **New Profile on a Shared IP…**.
+3. Choose a **Country**: the account's own country. Masq remembers it for next time.
+4. Press **Make Profile**. Masq:
+   - makes a new Mobilerun residential proxy in that country, just for this phone, and puts it into the pool (2.4);
+   - puts the phone on that proxy (its time zone and language follow the new IP);
+   - makes a profile called *(phone name) · PC* on the same proxy, with **Match the exit IP** on, and opens it.
+
+Setting up the proxy can take a minute. The phone and the profile use the one proxy login, so they have one IP and
+move to a new one together. The proxy is billed by the data both of them use. The accounts on the phone see its IP
+change once: let the phone use the new IP for a few days before you sign in to the account in the profile.
 
 **Put This Phone on a Proxy**
 
@@ -3207,7 +3225,7 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | Warm-up warns that the proxy's IP is the problem | Sites keep refusing that IP or showing it bot checks. Warm-up can't mend an IP's reputation: change the proxy and start a new warm-up. |
 | Warm-up paused on a new IP | Same country: **Resume**. Another country: give the profile a proxy in its own country, then **Resume** (4.5). |
 | Gmail is *Held* | Do what Google asks in that profile (or on that phone), then **Try Again** (4.4, 2.7.2). |
-| No **New Profile on This IP** button | Start the phone; press **Try Again** if Masq couldn't read its proxy; a phone on Mobilerun's own connection needs **Put This Phone on a Proxy…** first (2.7.1). |
+| No **New Profile on This IP** button | Start the phone; press **Try Again** if Masq couldn't read its proxy; a phone on Mobilerun's own connection has **New Profile on a Shared IP…** instead (2.7.1). |
 | A cloud browser won't start | It needs €0.50 on your Clearcote balance; a time zone that doesn't fit the IP is refused at no charge (Part 14). |
 | A cloud browser ended when Masq closed | Start it with **Keep running when Masq closes** (14.10). |
 | Your own Android phone isn't seen, or adb says `unauthorized` | See [ANDROID_ADB.md](ANDROID_ADB.md), Part 11. |

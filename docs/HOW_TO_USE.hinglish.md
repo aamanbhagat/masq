@@ -427,7 +427,27 @@ Jab button nahi hota, block wajah batata hai:
   Mobilerun key check karo).
 - *Masq couldn't find the Mobilerun proxy this phone uses*: phone ka proxy aapke account ke use hone wale proxies
   mein se nahi hai.
-- *This phone uses Mobilerun's own data-centre connection*: pehle use proxy par daalo (neeche).
+- *This phone uses Mobilerun's own data-centre connection*: **New Profile on a Shared IP** use karo (neeche), ya
+  pehle use proxy par daalo.
+
+**New Profile on a Shared IP**
+
+Us phone ke liye jo Mobilerun ke apne connection par hai. Profile woh data-centre IP share nahi kar sakta, isliye yeh
+sab ek saath karta hai: phone ko home-internet IP deta hai aur usi IP par ek profile banata hai.
+
+1. Phone **Start** karo (Mobilerun phone ka network sirf chalte waqt badalta hai).
+2. **Network** ke neeche **New Profile on a Shared IP…** dabao.
+3. **Country** chuno: account ki apni country. Masq agli baar ke liye use yaad rakhta hai.
+4. **Make Profile** dabao. Masq:
+   - us country mein ek naya Mobilerun residential proxy banata hai, sirf is phone ke liye, aur use pool (2.4) mein
+     daalta hai;
+   - phone ko us proxy par daalta hai (uska time zone aur language nayi IP ke hisaab se ho jaate hain);
+   - usi proxy par *(phone ka naam) · PC* naam ka profile banata hai, **Match the exit IP** on ke saath, aur use
+     khol deta hai.
+
+Proxy set up hone mein ek minute lag sakta hai. Phone aur profile ek hi proxy login use karte hain, isliye unki IP ek
+hai aur nayi IP par dono saath jaate hain. Proxy ka bill dono ke data se banta hai. Phone ke accounts ko uski IP ek
+baar badalti dikhti hai: profile mein account sign in karne se pehle kuch din phone ko nayi IP par chalne do.
 
 **Put This Phone on a Proxy**
 

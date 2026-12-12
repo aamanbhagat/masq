@@ -42,6 +42,8 @@ export class PhonesModel {
   networking: Set<string> = new Set();
   /** The phone whose "Put This Phone on a Proxy" sheet is open. */
   networkFor: string | undefined = undefined;
+  /** The phone whose "New Profile on a Shared IP" sheet is open (a phone on Mobilerun's own connection). */
+  sameIpFor: string | undefined = undefined;
   /** A recording on the phone page: the steps so far (kept here until saved into a flow), where the next goes, and
    *  whether it is paused. `stopped`: recording ended, the steps wait to be saved or thrown away. */
   recording: { id: string; steps: Step[]; vars: FlowVar[]; at: Loc; paused: boolean; stopped: boolean } | undefined = undefined;
@@ -283,6 +285,7 @@ export class PhonesModel {
     this.linkErrors = {};
     this.warmups = {};
     this.networkFor = undefined;
+    this.sameIpFor = undefined;
     this.autoStopFor = undefined;
     this.countries = undefined;
     this.recording = undefined;
@@ -410,6 +413,30 @@ export class PhonesModel {
       void this.loadLink(id);
     } catch (e) {
       this.notify(errorText(e), true);
+    } finally {
+      const still = new Set(this.linking);
+      still.delete(id);
+      this.linking = still;
+    }
+  }
+
+  /** For a running phone on Mobilerun's own connection, in one go: a new Mobilerun proxy in `country`, the phone
+   *  put on it, and a browser profile on the same proxy, so the phone and the profile share one IP. Throws for the
+   *  sheet to show. */
+  async profileOnNewIp(id: string, country: string): Promise<void> {
+    const app = this.appRef?.();
+    if (!app || this.linking.has(id)) return;
+    this.linking = new Set([...this.linking, id]);
+    try {
+      const proxy = await this.api.phoneProfileIp(id, country);
+      const name = this.phones.find((p) => p.id === id)?.name.trim() || "Phone";
+      // What the phone goes online through now: read again.
+      const links = { ...this.links };
+      delete links[id];
+      this.links = links;
+      app.createProfile({ name: `${name} · PC`, proxy: proxy.address, geoip: true });
+      this.notify(`“${this.name(id)}” and the new profile now share one IP. Their time zone and language follow it.`);
+      void Promise.all([this.loadDetails(id), this.loadLink(id)]);
     } finally {
       const still = new Set(this.linking);
       still.delete(id);

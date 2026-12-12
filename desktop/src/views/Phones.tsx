@@ -201,6 +201,7 @@ export function PhonesArea() {
     <>
       {phone ? <PhonePage key={phone.id} phone={phone} /> : <PhonesPage />}
       {phones.networkFor !== undefined && <PhoneNetworkSheet key={`network-${phones.networkFor}`} id={phones.networkFor} />}
+      {phones.sameIpFor !== undefined && <SameIpSheet key={`sameip-${phones.sameIpFor}`} id={phones.sameIpFor} />}
       {phones.autoStopFor !== undefined && <AutoStopSheet key={`autostop-${phones.autoStopFor}`} id={phones.autoStopFor} />}
       {phones.recordSave && phones.recording !== undefined && <SaveRecordingSheet />}
       <Alert
@@ -672,10 +673,13 @@ function SameIp({ phone, link }: { phone: Phone; link: PhoneLink | undefined }) 
     return (
       <div className="ph-sameip">
         <div className="ph-cost">
-          This phone uses Mobilerun's own data-centre connection, so it has no IP a profile can share. Put it on a proxy first: it then
-          has a home-internet IP, and a profile can share it.
+          This phone uses Mobilerun's own data-centre connection, which a profile can't share. New Profile on a Shared IP puts the phone on
+          a home-internet IP and makes a browser profile on the same IP, in one go.
         </div>
-        <Button icon="network" disabled={phones.networking.has(phone.id)} onClick={() => (phones.networkFor = phone.id)}>
+        <Button icon="plus" disabled={busy || phones.networking.has(phone.id)} onClick={() => (phones.sameIpFor = phone.id)}>
+          {busy ? "Making Profile…" : "New Profile on a Shared IP…"}
+        </Button>
+        <Button icon="network" disabled={busy || phones.networking.has(phone.id)} onClick={() => (phones.networkFor = phone.id)}>
           {phones.networking.has(phone.id) ? "Putting on Proxy…" : "Put This Phone on a Proxy…"}
         </Button>
       </div>
@@ -814,6 +818,82 @@ function GmailWarmup({ phone, warmup }: { phone: Phone; warmup: PhoneWarmup | un
     </>
   );
 }
+
+/** For a running phone on Mobilerun's own connection: a new Mobilerun proxy in a country, the phone put on it, and a
+ *  browser profile on the same proxy, so both share one IP. */
+function SameIpSheet({ id }: { id: string }) {
+  useStore();
+  const phones = useApp().phones;
+  const [country, setCountry] = useState(() => localStorage.getItem(SAME_IP_COUNTRY) ?? "");
+  const [error, setError] = useState<string | undefined>(undefined);
+  const busy = phones.linking.has(id);
+  const close = () => (phones.sameIpFor = undefined);
+
+  useEffect(() => {
+    void phones.loadCountries();
+  }, [phones]);
+
+  const countries = phones.countries ?? [];
+  const countryName = (code: string) => countries.find((c) => c.code === code)?.name ?? code.toUpperCase();
+  const go = () => {
+    if (country === "" || busy) return;
+    setError(undefined);
+    localStorage.setItem(SAME_IP_COUNTRY, country);
+    void (async () => {
+      try {
+        await phones.profileOnNewIp(id, country);
+        close();
+      } catch (e) {
+        setError(errorText(e));
+      }
+    })();
+  };
+
+  return (
+    <Sheet open={true} onCancel={() => !busy && close()}>
+      <SheetLayout
+        title="New Profile on a Shared IP"
+        message={`“${phones.name(id)}” goes online through Mobilerun's own data-centre connection, which a profile can't share. Masq makes a Mobilerun home-internet proxy in the country you choose, puts the phone on it, and makes a browser profile on the same proxy: the phone and the profile then have one IP, and their time zone and language follow it.`}
+        width={540}
+        actions={
+          <>
+            <Spacer />
+            <Button keyboardShortcut="cancelAction" onClick={close} disabled={busy}>
+              Cancel
+            </Button>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={go} disabled={country === "" || busy}>
+              {busy ? "Making Profile…" : "Make Profile"}
+            </Button>
+          </>
+        }
+      >
+        <Row label="Country">
+          <Dropdown<string>
+            title="Country"
+            value={country}
+            onChange={setCountry}
+            disabled={busy}
+            current={country === "" ? "Choose…" : `${countryFlag(country)} ${countryName(country)}`}
+            width={300}
+            options={[{ value: "", label: "Choose…" }, ...countries.map((c) => ({ value: c.code, label: `${countryFlag(c.code)} ${c.name}` }))]}
+          />
+        </Row>
+        <div className="sheets-callout">
+          Each time makes a new Mobilerun proxy just for this phone, billed by the data the phone and the profile use. If Mobilerun moves it to
+          a new IP, the phone and the profile move together. Setting it up can take a minute.
+        </div>
+        <div className="sheets-callout">
+          The accounts on this phone see its IP change once. Choose the account's own country, and let the phone use the new IP for a few days
+          before you sign in to the account in the profile.
+        </div>
+        {error !== undefined && <InlineNotice tone="error" text={error} />}
+      </SheetLayout>
+    </Sheet>
+  );
+}
+
+/** The country last chosen in New Profile on a Shared IP, to choose it again. */
+const SAME_IP_COUNTRY = "masq.sameIpCountry";
 
 /** Puts a running phone that uses Mobilerun's own connection on a proxy: a Mobilerun IP in a country, or a pool proxy. */
 function PhoneNetworkSheet({ id }: { id: string }) {
