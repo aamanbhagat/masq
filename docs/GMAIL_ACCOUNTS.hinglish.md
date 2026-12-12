@@ -200,8 +200,13 @@ hai: jo country ke saath banaya gaya ho, ya Masq ke Proxies page ke proxy ke saa
 ## Bina country ke bana phone
 
 Bina country ke bana phone Mobilerun ke apne data-centre connection se online jaata hai. Uske page par **Proxy:
-Mobilerun's own connection** dikhta hai, aur uske paas koi IP nahi jo PC profile share kar sake. Masq use proxy par
-daal sakta hai:
+Mobilerun's own connection** dikhta hai, aur uske paas koi IP nahi jo PC profile share kar sake.
+
+**Sabse jaldi: New Profile on a Shared IP.** Phone start karo, **Network** ke neeche **New Profile on a Shared IP…**
+dabao, account ki country chuno aur **Make Profile** dabao. Masq sirf is phone ke liye ek naya Mobilerun proxy banata
+hai, phone ko us par daalta hai, aur usi proxy par PC profile banata hai, sab ek saath. Phir neeche step 5 karo.
+
+Ya phone ko khud proxy par daalo:
 
 1. Phone ka page kholo aur **Start** dabao. Chalu hone tak ruko.
 2. **Network** ke neeche **Put This Phone on a Proxy…** dabao.

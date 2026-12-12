@@ -201,7 +201,13 @@ made with a country, or with a proxy from Masq's Proxies page.
 ## A phone made without a country
 
 A phone made without a country goes online through Mobilerun's own data-centre connection. Its page shows **Proxy:
-Mobilerun's own connection**, and it has no IP a PC profile can share. Masq can put it on a proxy:
+Mobilerun's own connection**, and it has no IP a PC profile can share.
+
+**Quickest: New Profile on a Shared IP.** Start the phone, press **New Profile on a Shared IP…** under **Network**,
+choose the account's country and press **Make Profile**. Masq makes a new Mobilerun proxy just for this phone, puts
+the phone on it, and makes the PC profile on the same proxy, all in one go. Then do step 5 below.
+
+Or put the phone on a proxy yourself:
 
 1. Open the phone's page and press **Start**. Wait until it's running.
 2. Under **Network**, press **Put This Phone on a Proxy…**.

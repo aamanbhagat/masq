@@ -1149,6 +1149,21 @@ export class MockBackend implements Backend {
         return { name, connected: name !== "", proxy: m ? { ...m, pool_id: this.pool.find((x) => x.mobilerun_id === m.id)?.id ?? null } : null,
           pool_id: pool?.id ?? null, choices: name !== "" && !m && !pool ? cloneJSON(this.mobilerunProxies) : [] } satisfies PhoneLink;
       }
+      case "phone_profile_ip": {
+        const p = this.phones.find((x) => x.id === a.id);
+        if (!p || p.state !== "ready") throw new Error("Start the phone first: Mobilerun changes a phone's network only while it runs.");
+        if (this.phoneNets.get(p.id)) throw new Error(`This phone already goes online through a proxy (“${this.phoneNets.get(p.id)}”): use New Profile on This IP.`);
+        const country = a.country as string;
+        const id = `mrnew${++this.made}`;
+        const name = `${countryFlag(country)} ${country.toUpperCase()} · Residential · ${id}`;
+        const m: MobilerunProxy = { ...this.mobilerunProxies[0], id, name, country, status: "active", username: `u_${id}` };
+        this.mobilerunProxies.push(m);
+        const kept: MockPoolProxy = { id: `x${++this.made + 100}`, address: `socks5://${m.username}:demo@${m.host}:${m.port}`, change_url: "", created_at: isoString(new Date()), check: null, name, mobilerun_id: id, phone_id: p.id };
+        this.pool.push(kept);
+        this.phoneNets.set(p.id, name);
+        const taken = cloneJSON(kept);
+        return sleep(1500).then(() => taken);
+      }
       case "phone_set_network": {
         const p = this.phones.find((x) => x.id === a.id);
         if (!p || p.state !== "ready") throw new Error("Start the phone first: Mobilerun changes a phone's network only while it runs.");
@@ -1640,6 +1655,7 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.phones.open = "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19";
       return;
     case "phone-own":
+    case "sheet-phonesameip":
     case "sheet-phonenetwork": {
       // Contoso, on and going online through Mobilerun's own connection, with no warm-up yet.
       const contoso = backend.phones.find((p) => p.id === "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19");
@@ -1648,6 +1664,7 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       await app.phones.load();
       app.phones.open = "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19";
       if (name === "sheet-phonenetwork") app.phones.networkFor = "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19";
+      if (name === "sheet-phonesameip") app.phones.sameIpFor = "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19";
       return;
     }
     case "phone-iphone":

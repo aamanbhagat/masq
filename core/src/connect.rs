@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 const READY_LOOK: Duration = Duration::from_secs(3);
 /// The longest anyone waits for one: long enough to pay for a dedicated IP in the browser.
 const MOST_WAIT: u64 = 30 * 60;
+/// How long a phone's own new proxy may take to be set up before Masq gives up on making the profile.
+const PHONE_WAIT: Duration = Duration::from_secs(3 * 60);
 
 /// The kinds Masq asks Mobilerun for. "mobile" proxies are sold by contract, so they are only ever taken, not made.
 pub const KINDS: &[&str] = &["residential", "dedicated_residential"];
@@ -263,6 +265,29 @@ impl Client<'_> {
             tokio::time::sleep(look).await;
         }
     }
+
+    /// A new residential proxy in `country` for phone `id`, once it is usable (with its password). Only for a running
+    /// phone on Mobilerun's own connection: a phone on a proxy already has an IP a profile can share.
+    async fn phone_new_connect(&self, id: &str, country: &str, once: &str, look: Duration, wait: Duration) -> Result<Info> {
+        if self.get(id).await?.state != "ready" {
+            bail!("Start the phone first: Mobilerun changes a phone's network only while it runs.");
+        }
+        let (name, _) = self.device_proxy(id).await?;
+        if !name.trim().is_empty() {
+            bail!("This phone already goes online through a proxy (“{}”): use New Profile on This IP.", name.trim());
+        }
+        let made = self.connect_create(country, "residential", once).await?;
+        self.connect_ready(&made.id, look, wait).await
+    }
+}
+
+/// A country as Mobilerun takes it: two lower-case letters.
+fn country_of(country: &str) -> Result<String> {
+    let country = country.trim().to_lowercase();
+    if country.len() != 2 || !country.chars().all(|c| c.is_ascii_lowercase()) {
+        bail!("Choose a country from the list");
+    }
+    Ok(country)
 }
 
 impl Core {
@@ -285,10 +310,7 @@ impl Core {
     /// with the page that takes it.
     pub async fn mobilerun_proxy_create(&self, country: &str, kind: &str) -> Result<ConnectProxy> {
         let key = self.mobilerun()?;
-        let country = country.trim().to_lowercase();
-        if country.len() != 2 || !country.chars().all(|c| c.is_ascii_lowercase()) {
-            bail!("Choose a country from the list");
-        }
+        let country = country_of(country)?;
         if !KINDS.contains(&kind) {
             bail!("Masq doesn't make Mobilerun proxies of the kind “{kind}”");
         }
@@ -302,9 +324,34 @@ impl Core {
         let key = self.mobilerun()?;
         let wait = Duration::from_secs(wait_seconds.min(MOST_WAIT));
         let info = Client { http: &self.http, base: api_base(), key: &key }.connect_ready(id, READY_LOOK, wait).await?;
-        let address = address_of(&info)?;
+        let p = self.keep_connect(&info)?;
+        (self.notify)("proxies-changed", Value::Null);
+        Ok(p)
+    }
+
+    /// A usable Mobilerun proxy into the pool (or the pool proxy it already is, brought up to date).
+    fn keep_connect(&self, info: &Info) -> Result<PoolProxy> {
+        let address = address_of(info)?;
         let name = if info.name.trim().is_empty() { format!("{} · {}", info.country.to_uppercase(), info.kind) } else { info.name.trim().to_string() };
-        let p = self.with_db(|c| proxies::keep(c, &address, &name, &info.id))?;
+        self.with_db(|c| proxies::keep(c, &address, &name, &info.id))
+    }
+
+    /// For a running phone on Mobilerun's own connection, in one go: a new Mobilerun residential proxy in `country`,
+    /// the phone put on it, and the proxy in the pool marked as the phone's. A profile on that pool proxy then shares
+    /// the phone's IP: both use the one login, and Mobilerun keeps one sticky IP per login. Answers the pool proxy.
+    pub async fn phone_profile_ip(&self, phone_id: &str, country: &str) -> Result<PoolProxy> {
+        let key = self.mobilerun()?;
+        path_id(phone_id)?;
+        let country = country_of(country)?;
+        let client = Client { http: &self.http, base: api_base(), key: &key };
+        let once = uuid::Uuid::new_v4().to_string();
+        let info = client.phone_new_connect(phone_id, &country, &once, READY_LOOK, PHONE_WAIT).await?;
+        let p = self.keep_connect(&info)?;
+        (self.notify)("proxies-changed", Value::Null);
+        client.set_proxy(phone_id, &json!({ "connect": { "id": info.id }, "name": p.name, "smartIp": true })).await.map_err(|e| {
+            anyhow!("Masq made the Mobilerun proxy “{}” and put it in your proxy pool, but Mobilerun didn't put the phone on it: {e:#} Try Put This Phone on a Proxy with that proxy.", p.name)
+        })?;
+        let p = self.with_db(|c| proxies::link_phone(c, &p.id, phone_id))?;
         (self.notify)("proxies-changed", Value::Null);
         Ok(p)
     }
@@ -404,6 +451,12 @@ mod tests {
                     _ => json!({ "connected": false, "protocol": null, "name": null }),
                 })
             }))
+            // "off" is stopped; the others run.
+            .route("/v1/devices/{id}", get(|Path(id): Path<String>| async move {
+                Json(json!({ "id": id, "name": "Phone", "state": if id == "off" { "stopped" } else { "ready" }, "stateMessage": "",
+                             "streamUrl": "", "type": "android_cloud_phone", "platform": "android", "createdAt": "2026-12-05T10:00:00Z",
+                             "updatedAt": "2026-12-05T10:00:00Z", "assignedAt": null, "terminatesAt": null, "taskCount": 0, "activeTaskId": "" }))
+            }))
             .with_state(made.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -461,6 +514,25 @@ mod tests {
         assert_eq!(link_of("ph0", &name, connected, client.connect_proxies().await.unwrap(), &[]), PhoneLink::default(),
                    "Mobilerun's own connection: no IP a profile can share");
         assert!(client.device_proxy("../connect/proxies").await.is_err(), "no other path");
+    }
+
+    #[tokio::test]
+    async fn a_phone_on_mobilerun_s_own_connection_gets_a_new_proxy_of_its_own() {
+        let (base, made) = fake().await;
+        let http = reqwest::Client::new();
+        let client = Client { http: &http, base: &base, key: KEY };
+        let fast = Duration::from_millis(5);
+        let info = client.phone_new_connect("ph0", "in", "once-ph0", fast, Duration::from_secs(5)).await.unwrap();
+        assert_eq!((info.id.as_str(), info.status.as_str()), ("new", "active"));
+        assert_eq!(address_of(&info).unwrap(), "socks5://u_new:s3cr%2Ft%40x@connect.mobilerun.ai:11080", "with its password, for the profile");
+        assert_eq!(made.lock().unwrap().as_slice(), [(Some("once-ph0".into()), json!({ "country": "in", "type": "residential" }))]);
+
+        let on = client.phone_new_connect("ph1", "in", "once-ph1", fast, Duration::from_secs(5)).await.unwrap_err().to_string();
+        assert!(on.contains("already goes online through a proxy") && on.contains("New Profile on This IP"), "{on}");
+        let off = client.phone_new_connect("off", "in", "once-off", fast, Duration::from_secs(5)).await.unwrap_err().to_string();
+        assert!(off.contains("Start the phone first"), "{off}");
+        assert_eq!(made.lock().unwrap().len(), 1, "no proxy made for a phone on a proxy or a stopped one");
+        assert!(country_of("India").is_err() && country_of(" IN ").unwrap() == "in");
     }
 
     #[test]
