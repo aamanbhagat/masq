@@ -129,6 +129,13 @@ value (jaise email mein aaya one-time code) variable mein bhi nikaal sakta hai.
 
 ![Ek scraper](docs/images/41-scrapers.png)
 
+### Telegram
+
+Apne bot se Telegram par Masq chalao: profiles kholo aur band karo, browser mein kya dikh raha hai uska screenshot
+lo, profiles badlo ya delete karo, aur flows chalao, badlo, schedule karo ya delete karo. Sirf aapke link kiye
+Telegram accounts ise use kar sakte hain, aur run khatam hone par Masq batata hai. **Settings → Telegram** mein set
+karo ([guide](docs/HOW_TO_USE.hinglish.md#66-telegram)).
+
 ### Automation API
 
 Ek local HTTP API (default off) se aapke apne scripts profiles list, start aur stop kar sakte hain, Playwright

@@ -11,7 +11,7 @@ import { cloneJSON, asArray, asBool, asNumber, member, type JSONValue } from "..
 import { deepEqual, errorText, hasProxySession, keyUsage, clearcoteUsage, plural, updateNotice, withNewProxySession, type KeyUsage } from "../kit/format";
 import {
   browserStateIsActive, engineName, engineScreenFromSeed, profileFields, seedValid, transparentProxyValid, warmupIsOpen,
-  type AppSettings, type Engine, type EngineInfo, type ExtensionInfo, type Profile, type ProfileFields, type ProfileGroup, type RuntimeInfo,
+  type AppSettings, type TelegramState, type Engine, type EngineInfo, type ExtensionInfo, type Profile, type ProfileFields, type ProfileGroup, type RuntimeInfo,
   type Login, type PoolProxy, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout, type Persona,
 } from "../kit/models";
 import { flowIsScraper } from "../kit/scraper";
@@ -209,6 +209,8 @@ export class AppModel {
   proxiesBusy: Set<string> = new Set();
   sync: SyncState | undefined = undefined;
   info: RuntimeInfo | undefined = undefined;
+  /** The Telegram bot's state, while Settings shows its tab. */
+  telegram: TelegramState | undefined = undefined;
   infoLoaded = false;
   /** Why the browser and key check couldn't be done, if it couldn't. */
   infoError: string | undefined = undefined;
@@ -347,7 +349,10 @@ export class AppModel {
         void this.attempt(() => this.loadWarmups());
         break;
       case "profiles-changed":
-        void this.attempt(() => this.reload()); // the core changed one itself (a warm-up's tag, the Automation API)
+        void this.attempt(() => this.reload()); // the core changed one itself (a warm-up's tag, the Automation API, Telegram)
+        break;
+      case "telegram-changed":
+        if (this.telegram) void this.attempt(() => this.loadTelegram());
         break;
       case "extensions-changed":
         void this.attempt(() => this.loadExtensions()); // the update check found a newer build, or one fewer
@@ -838,6 +843,10 @@ export class AppModel {
     }
   }
 
+  async loadTelegram(): Promise<void> {
+    this.telegram = await this.api.telegramState();
+  }
+
   async saveSettings(): Promise<boolean> {
     commitEditing();
     const s = this.settingsDraft;
@@ -864,6 +873,7 @@ export class AppModel {
       this.settingsSaved = kept;
       this.settingsError = undefined;
       await this.loadInfo();
+      if (this.telegram) void this.attempt(() => this.loadTelegram()); // the bot starts or stops with the save
       this.notify("Settings saved");
       return true;
     } catch (e) {

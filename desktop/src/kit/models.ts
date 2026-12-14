@@ -342,6 +342,33 @@ export interface AppSettings {
   ai_budget: number;
   /** The AI asks before it does anything in a browser. */
   ai_ask_first: boolean;
+  /** The person's own Telegram bot answers the accounts they linked. */
+  telegram_enabled: boolean;
+  /** Its token from @BotFather. Empty: no bot. */
+  telegram_token: string;
+  /** Tell linked accounts how every run ended, not only runs started from Telegram. */
+  telegram_notify: boolean;
+}
+
+/** A Telegram account that may use the bot. */
+export interface TelegramUser {
+  id: number;
+  name: string;
+  username: string;
+  linked_at: string;
+}
+
+/** How the Telegram bot is doing, as the core sees it now. */
+export interface TelegramState {
+  /** On and has a token, as saved. */
+  enabled: boolean;
+  connected: boolean;
+  /** The bot's @name, once Telegram said it. */
+  bot: string | null;
+  error: string | null;
+  users: TelegramUser[];
+  /** The one-time code that links an account, while it lasts. */
+  link: { code: string; seconds_left: number } | null;
 }
 
 /** The Claude models the AI offers, the default first, with what each costs per million tokens (US dollars). */

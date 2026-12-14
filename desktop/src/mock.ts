@@ -16,6 +16,7 @@
 //   sheet-clear, sheet-bulk, sheet-group, sheet-group-new, sheet-warmup, sheet-proxy-one, sheet-proxy-several, sheet-sync
 //   alert-delete, alert-delete-several, alert-reseed, alert-unsaved, alert-settings, alert-core-stopped
 //   settings, settings-licenses, settings-browsers, settings-browsers-unsupported, settings-ai, settings-api, settings-backup, settings-unsaved
+//   settings-telegram, settings-telegram-linked, settings-telegram-code
 //   flow-ai-empty, flow-ai, flow-ai-question   the AI flow maker's chat: empty, at work (an approval waiting), asking
 //   backup-all, backup-all-running, backup-all-locked, restore-all   backing up everything, restoring a whole Masq
 //   restore-quitting, restore-undone   quitting during a restore; a restore undone at the start
@@ -45,7 +46,7 @@ import { isoString, proxyLabel } from "./kit/format";
 import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
-  countryFlag, sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
+  countryFlag, sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type TelegramState, type TelegramUser, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
   type RecordedEditBody, type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy, type Persona,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
@@ -252,6 +253,7 @@ function settings(): AppSettings {
     api_token: "demo-token-7f3a9c1e5b2d4f6a8c0e", global_vars: { site: "https://shop.example.com", team: "growth" },
     mobilerun_key: "dr_sk_demo000000000000000000m7q2", clearcote_api_key: "cc_live_demo0000000000000000k4v8",
     claude_api_key: "", ai_model: "claude-opus-5-5", ai_effort: "high", ai_budget: 5, ai_ask_first: true,
+    telegram_enabled: false, telegram_token: "", telegram_notify: true,
   };
 }
 
@@ -579,6 +581,16 @@ export class MockBackend implements Backend {
   statuses: Record<string, StatusInfo> = statuses();
   info: RuntimeInfo = cloneJSON(runtimeInfo);
   settings: AppSettings = settings();
+  telegramUsers: TelegramUser[] = [];
+  telegramCode: string | undefined = undefined;
+
+  telegramState(): TelegramState {
+    const on = this.settings.telegram_enabled && this.settings.telegram_token !== "";
+    return {
+      enabled: on, connected: on, bot: on ? "my_masq_bot" : null, error: null, users: this.telegramUsers,
+      link: on && this.telegramCode ? { code: this.telegramCode, seconds_left: 587 } : null,
+    };
+  }
   engines: Record<string, EngineInfo> = engines();
   extensions: ExtensionInfo[] = extensionLibrary();
   warmups: Warmup[] = warmups();
@@ -1033,6 +1045,15 @@ export class MockBackend implements Backend {
         return this.settings;
       case "regenerate_token":
         return `demo-token-${Math.random().toString(16).slice(2, 22)}`;
+      case "telegram_state":
+        return this.telegramState();
+      case "telegram_link_code":
+        if (!this.settings.telegram_enabled) throw new Error("Turn on the Telegram bot and save first.");
+        this.telegramCode = String(Math.floor(Math.random() * 1e6)).padStart(6, "0");
+        return this.telegramState();
+      case "telegram_unlink":
+        this.telegramUsers = this.telegramUsers.filter((u) => u.id !== a.id);
+        return null;
 
       // Warm-up
       case "list_warmups":
@@ -1634,6 +1655,17 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     } else {
       pickNth(nth("flow-scraper-") + 1);
     }
+    return;
+  }
+  if (name.startsWith("settings-telegram")) {
+    // settings-telegram: nothing set up; -linked: a bot on with an account linked; -code: and a code waiting.
+    if (name !== "settings-telegram") {
+      Object.assign(backend.settings, { telegram_enabled: true, telegram_token: "7712345678:AAHk3v-demo_token_for_screens_only_x9" });
+      backend.telegramUsers = [{ id: 4242, name: "Aman Bhagat", username: "aman", linked_at: "2026-12-14T10:00:00Z" }];
+      if (name === "settings-telegram-code") backend.telegramCode = "418 302".replace(" ", "");
+    }
+    openSettingsAt("telegram");
+    app.show({ kind: "settings" });
     return;
   }
   if (name.startsWith("settings") && name !== "settings-unsaved") {

@@ -126,6 +126,8 @@ pub struct Core {
     pub(crate) cloud: crate::cloud::CloudState,
     /// The restore going on, if any: one at a time, stopped and undone when Masq quits early enough.
     pub(crate) restore: crate::backup::RestoreGate,
+    /// The Telegram bot, when one is set up.
+    pub(crate) telegram: crate::telegram::Telegram,
 }
 
 impl Core {
@@ -204,6 +206,7 @@ impl Core {
                 .build()?,
             cloud: Default::default(),
             restore,
+            telegram: Default::default(),
         });
         let listener = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -371,6 +374,10 @@ impl Core {
         s.mobilerun_key = crate::phones::check_key(&s.mobilerun_key)?;
         s.clearcote_api_key = crate::cloud::check_key(&s.clearcote_api_key)?;
         profiles::check_ai(&mut s)?;
+        s.telegram_token = crate::telegram::check_token(&s.telegram_token)?;
+        if s.telegram_enabled && s.telegram_token.is_empty() {
+            bail!("Paste your bot's token from @BotFather to turn on Telegram.");
+        }
         let before = self.settings()?;
         self.with_db(|c| profiles::save_settings(c, &s))?;
         if let Err(e) = self.restart_api().await {
@@ -379,6 +386,9 @@ impl Core {
             let _ = self.with_db(|c| profiles::save_settings(c, &before));
             let _ = self.restart_api().await;
             return Err(e);
+        }
+        if (before.telegram_enabled, &before.telegram_token) != (s.telegram_enabled, &s.telegram_token) {
+            self.restart_telegram().await;
         }
         if before.clearcote_api_key != s.clearcote_api_key {
             // Another key may be another account: Masq lets go of the browsers it held with the old one, as when it

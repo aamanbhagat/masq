@@ -120,6 +120,12 @@ email) into a variable.
 
 ![A scraper](docs/images/41-scrapers.png)
 
+### Telegram
+
+Run Masq from Telegram with your own bot: open and close profiles, get a screenshot of what a browser shows,
+change or delete profiles, and run, change, schedule or delete flows. Only the Telegram accounts you link can use
+it, and Masq tells you when runs end. Set it up in **Settings → Telegram** ([guide](docs/HOW_TO_USE.md#66-telegram)).
+
 ### Automation API
 
 A local HTTP API (off by default) lets your own scripts list, start and stop profiles, get a DevTools

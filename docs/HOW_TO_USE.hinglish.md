@@ -34,7 +34,7 @@ wahi dikhte hain.
 - [Part 3. Profile settings, har tab](#part-3-profile-settings-har-tab)
 - [Part 4. Warm-up](#part-4-warm-up)
 - [Part 5. Synchronizer (ek browser ko doosron mein mirror karna)](#part-5-synchronizer)
-- [Part 6. Settings: licenses, browsers, AI, automation API](#part-6-settings)
+- [Part 6. Settings: licenses, browsers, AI, Telegram, automation API](#part-6-settings) (6.6 [Telegram](#66-telegram))
 - [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation) (7.16 [AI flow maker](#716-ai-flow-maker))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, beginner se advanced tak](#part-9-lessons-beginner-se-advanced-tak)
@@ -1073,6 +1073,70 @@ with sync_playwright() as p:
   Khaali chhodo to koi limit nahi. Chat ka ab tak ka kharcha uske upar dikhta hai.
 - **Ask before using a browser** (default on). Kisi profile ka browser kholne ya usme steps try karne se pehle AI
   aapse poochta hai.
+
+### 6.6 Telegram
+
+**Telegram** tab se aap phone par Telegram se Masq chala sakte ho: profiles kholna aur band karna, browser mein
+kya dikh raha hai uska screenshot lena, profiles badalna ya delete karna, aur flows, schedules aur warm-ups
+chalana, badalna ya delete karna. Yeh tab tak kaam karta hai jab tak Masq aapke computer par khula hai. Masq bot
+ke messages khud le aata hai, isliye internet se kisi ko aapke computer tak pahunchna nahi padta.
+
+**Ek baar set karo:**
+
+1. Telegram mein **@BotFather** kholo, `/newbot` bhejo, aur bot ka naam aur username chuno. BotFather
+   `123456789:AAH…` jaisa token deta hai. Sirf Masq ke liye naya bot banao. Jo bot koi aur program pehle se padh
+   raha hai, woh yahan kaam nahi karega.
+2. Masq mein **Settings → Telegram**: token paste karo, **Turn on the bot** on karo, aur **Save Changes** dabao.
+   Tab mein **Connected as @aapkabot** dikhega.
+3. **Link a Telegram Account** dabao. Masq chhe ankon ka code dikhata hai. **Open in Telegram** dabao (ya code
+   khud apne bot ko bhejo). Code ek hi baar, 10 minute tak chalta hai; paanch galat code use cancel kar dete hain.
+   Bot **Linked** jawab deta hai. Doosra account bhi aise hi link karo. **Remove** account ko turant list se hata
+   deta hai.
+
+Sirf linked accounts bot use kar sakte hain. Koi aur bot dhoondh le to use sirf link karne ka tareeka bataya jaata
+hai. Bot sirf private chat mein jawab deta hai, group mein kabhi nahi. Jo aap bhejte ho aur screenshots, Telegram
+ke servers se hokar jaate hain.
+
+**Tell me how every run ends** (default on): Telegram se shuru hue runs hamesha usi chat ko batate hain ki kaise
+khatam hue. Yeh on ho to schedule wale aur Masq mein shuru kiye runs bhi har linked account ko batate hain. Jo run
+bot check par ruk jaaye, woh **Screenshot** button ke saath batata hai. Check computer par solve karo, phir run ki
+details mein **Continue** dabao.
+
+**Use karna.** `/menu` bhejo aur buttons dabao. Command bhi type kar sakte ho:
+
+| Command | Kya karta hai |
+|---|---|
+| `/menu` | Profiles, flows, runs, schedules, warm-ups, har khule browser ke screenshots |
+| `/profiles` (ya `/profiles shop`) | Aapke profiles, ek page par 8, khule walon par hara dot; shabd ke saath sirf milne wale |
+| `/open Shop 1`, `/close Shop 1` | Naam se profile kholo ya band karo (naam ka hissa kaafi hai agar ek hi mile) |
+| `/shot Shop 1`, `/shot all` | Saamne wale tab ka screenshot, title aur address ke saath. Band profile pichhli baar band hote waqt jaisa dikhta tha woh bhejta hai |
+| `/new Shop 9` | Masq ki default settings ke saath naya profile. Proxy dena ho to doosri line mein likho |
+| `/run Login on Shop 1, Shop 2` | Un profiles mein us flow ka run taiyaar karta hai. Shuru karne ke liye **Run now** dabao |
+| `/flows`, `/runs`, `/schedules`, `/warmups` | Woh lists |
+| `/cancel` | Bot ne jo value maangi thi use chhod deta hai |
+| `/unlink` | Is Telegram account ko unlink karta hai |
+
+Koi aur text aapke profiles aur flows ko naam se dhoondhta hai.
+
+- **Ek profile:** Open ya Close, **Screenshot**, **Run a flow**, **Edit**, **Clone**, **Delete**. **Edit** se naam,
+  proxy, notes, tags, start pages, screen size, time zone, language aur group badalte hain, aur human typing, zone
+  from IP, open with Masq aur reopen last tabs on/off hote hain. **Other setting** koi bhi setting us naam se leta
+  hai jo Automation API (6.3) use karta hai, `name = value` ki tarah. Proxy mein sirf host aur port dikhte hain,
+  login kabhi nahi. Khula profile badlaav agli baar khulne par use karta hai. **Delete** pehle poochta hai, aur
+  browser data Trash mein jaata hai.
+- **Ek flow:** **Run…** (profiles chuno, is run ki values do, phir **Run now** ya **Schedule…**), **Edit** (naam,
+  description, values, steps on/off, pace, step fail hone par kya ho), **Schedules**, **Runs**, **Duplicate**,
+  **Delete** (pehle poochta hai). Naye steps Masq ke flow editor mein bante hain. Secret values Telegram se na
+  dikhti hain na set hoti hain. Chalte hue flow ko badla nahi ja sakta.
+- **Schedule…** yeh leta hai: `daily 09:30`, `weekdays 18:00`, `mon,wed,fri 07:15`, `every 90` (minute),
+  `every 2 hours` ya `once 2026-12-24 10:00`, aapke computer ke time mein.
+- **Ek run:** har profile ki state, uski error aur usne kya lautaya (secret values nahi), **Stop run**, bot check
+  par ruke profile ke liye **Continue**, aur **Failure pictures**.
+- **Ek warm-up:** **Pause**, **Resume**, **Run a session now**.
+
+Aap kis cheez ke beech mein the (bot ne jo value maangi, jo run taiyaar kar rahe the) bot sirf tab tak yaad rakhta
+hai jab tak Masq khula hai. Masq restart hone se pehle ka button bhi kaam karta hai, sirf **Yes, delete it** nahi:
+dobara poochho. Masq band hone par bheja message chalaya nahi jaata; bot use dobara bhejne ko kehta hai.
 
 ---
 
