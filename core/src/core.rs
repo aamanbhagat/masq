@@ -370,6 +370,7 @@ impl Core {
         s.clearcote_keys = profiles::normalize_keys(&s.clearcote_keys)?;
         s.mobilerun_key = crate::phones::check_key(&s.mobilerun_key)?;
         s.clearcote_api_key = crate::cloud::check_key(&s.clearcote_api_key)?;
+        profiles::check_ai(&mut s)?;
         let before = self.settings()?;
         self.with_db(|c| profiles::save_settings(c, &s))?;
         if let Err(e) = self.restart_api().await {

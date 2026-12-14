@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { applyEdits, catalogReference, costOf, describeChanges, dollars, EditError, flowForAI, formProblems, Stash } from "./aiFlow.ts";
+import { Catalog } from "./catalog.ts";
+import { findStep, makeStep, newFlow, walk, type Flow, type Step } from "./flowTree.ts";
+
+const cat = Catalog.shared;
+
+function sample(): Flow {
+  const f = newFlow("Sign in");
+  f.id = "f1";
+  f.vars = [{ name: "email", type: "text", default: "a@b.c" }, { name: "password", type: "secret", default: "hunter2" }];
+  f.steps = [
+    makeStep({ id: "go", type: "goto", p: { url: "https://example.com", wait: "load" } }),
+    makeStep({ id: "em", type: "type", p: { target: { by: [{ label: "Email", exact: true }] }, text: "{{ email }}" } }),
+    makeStep({
+      id: "chk", type: "if",
+      branches: [{ k: "then", cond: { rows: [{ op: "exists", target: "#captcha" }] }, steps: [makeStep({ id: "ps", type: "pause", p: { message: "Solve it" } })] }],
+    }),
+  ];
+  return f;
+}
+
+const ids = (steps: Step[]) => walk(steps).map((s) => s.id);
+
+describe("catalogReference", () => {
+  test("names every action the builder offers, with fields and branches", () => {
+    const text = catalogReference(cat);
+    assert.match(text, /- goto: .*url \(text/);
+    assert.match(text, /- if: .*Branches: then \(cond\), elif \(cond, many, optional\), else \(optional\)/);
+    assert.match(text, /- ai: Ask AI/);
+    assert.match(text, /Condition operators/);
+    for (const a of cat.actions) if (a.hidden !== true) assert.ok(text.includes(`- ${a.type}: `), a.type);
+    assert.equal(text, catalogReference(cat), "the same text each time, so it caches");
+  });
+});
+
+describe("Stash", () => {
+  test("pictures and secret values are markers to Claude and come back on apply", () => {
+    const f = sample();
+    const png = "iVBORw0KGgo" + "A".repeat(200);
+    f.steps.push(makeStep({ id: "pic", type: "image", p: { image: { png, threshold: 0.8 } } }));
+    const stash = new Stash();
+    const seen = JSON.stringify(flowForAI(f, stash));
+    assert.ok(!seen.includes(png));
+    assert.ok(!seen.includes("hunter2"));
+    assert.ok(seen.includes("[secret #1]"));
+    assert.ok(seen.includes("[picture #2]"));
+    assert.ok(seen.includes("a@b.c"), "plain defaults stay");
+    // Claude sends the step back with the marker; it is the picture again.
+    const r = applyEdits(f, [{ op: "update", id: "pic", p: { image: { png: "[picture #2]", threshold: 0.9 } } }], cat, stash);
+    const step = findStep(r.flow.steps, "pic");
+    assert.deepEqual(step?.p.image, { png, threshold: 0.9 });
+    const r2 = applyEdits(f, [{ op: "flow", vars: [{ name: "password", type: "secret", default: "[secret #1]" }] }], cat, stash);
+    assert.equal(r2.flow.vars[0].default, "hunter2");
+  });
+
+  test("an unknown marker is left as text", () => {
+    const s = new Stash();
+    assert.equal(s.restore("[picture #9]"), "[picture #9]");
+  });
+});
+
+describe("applyEdits", () => {
+  test("adds after a step, with the action's defaults and a fresh id", () => {
+    const r = applyEdits(sample(), [{ op: "add", after: "go", steps: [{ type: "wait", p: { seconds: "2-4" } }] }], cat);
+    const list = r.flow.steps.map((s) => s.type);
+    assert.deepEqual(list, ["goto", "wait", "type", "if"]);
+    assert.equal(r.added.length, 1);
+    assert.deepEqual(r.changed, []);
+    assert.ok(!["go", "em", "chk", "ps"].includes(r.added[0]));
+  });
+
+  test("values written beside type go into p", () => {
+    const r = applyEdits(sample(), [{ op: "add", steps: [{ type: "goto", url: "https://x.io" }] }], cat);
+    const s = r.flow.steps[r.flow.steps.length - 1];
+    assert.equal(s.p.url, "https://x.io");
+    assert.equal(s.p.wait, "load", "default filled in");
+  });
+
+  test("adds inside a block, making an optional branch it doesn't have yet", () => {
+    const r = applyEdits(sample(), [{ op: "add", inside: "chk", branch: "else", steps: [{ type: "log", p: { message: "fine" } }] }], cat);
+    const chk = findStep(r.flow.steps, "chk");
+    assert.deepEqual(chk?.branches?.map((b) => b.k), ["then", "else"]);
+    assert.equal(chk?.branches?.[1].steps.length, 1);
+    assert.ok(r.changed.includes("chk"));
+  });
+
+  test("a block with its branches and nested steps", () => {
+    const r = applyEdits(sample(), [{
+      op: "add", after: "em", steps: [{
+        type: "loop", p: { mode: "times", count: 3 },
+        branches: [{ k: "body", steps: [{ type: "click", p: { target: { role: "button", name: "Next" } } }] }],
+      }],
+    }], cat);
+    const loop = r.flow.steps[2];
+    assert.equal(loop.type, "loop");
+    const click = loop.branches?.[0].steps[0];
+    assert.deepEqual(click?.p.target, { by: [{ role: "button", name: "Next" }] }, "a single way is put in a list");
+    assert.equal(r.added.length, 2);
+  });
+
+  test("update merges values, null takes one out, and note/disabled/on_error", () => {
+    const r = applyEdits(sample(), [{ op: "update", id: "go", p: { wait: "dom" }, note: "start", on_error: { mode: "retry", attempts: 3 } }], cat);
+    const go = findStep(r.flow.steps, "go");
+    assert.equal(go?.p.url, "https://example.com");
+    assert.equal(go?.p.wait, "dom");
+    assert.equal(go?.note, "start");
+    assert.deepEqual(go?.on_error, { mode: "retry", attempts: 3 });
+    assert.deepEqual(r.changed, ["go"]);
+    const r2 = applyEdits(r.flow, [{ op: "update", id: "go", p: { wait: null }, note: null }], cat);
+    const go2 = findStep(r2.flow.steps, "go");
+    assert.equal(go2?.p.wait, undefined);
+    assert.equal(go2?.note, undefined);
+  });
+
+  test("delete, move and replace", () => {
+    let r = applyEdits(sample(), [{ op: "delete", ids: ["ps"] }], cat);
+    assert.deepEqual(r.removed, ["ps"]);
+    r = applyEdits(sample(), [{ op: "move", ids: ["go"], after: "chk" }], cat);
+    assert.deepEqual(r.flow.steps.map((s) => s.id), ["em", "chk", "go"]);
+    assert.deepEqual(r.changed, ["go"]);
+    r = applyEdits(sample(), [{ op: "replace", id: "chk", step: { type: "if", branches: [{ k: "then", cond: { rows: [{ op: "visible", target: "#x" }] }, steps: [{ id: "ps", type: "pause", p: { message: "Look" } }] }] } }], cat);
+    assert.ok(findStep(r.flow.steps, "ps"), "an inner step can keep its id");
+    assert.deepEqual(r.added, []);
+    assert.deepEqual(r.changed.sort(), ["chk", "ps"]);
+  });
+
+  test("a move into itself is refused", () => {
+    assert.throws(() => applyEdits(sample(), [{ op: "move", ids: ["chk"], inside: "chk" }], cat), EditError);
+  });
+
+  test("branch edits", () => {
+    let r = applyEdits(sample(), [{ op: "add_branch", id: "chk", k: "elif", cond: { rows: [{ left: "{{ email }}", op: "empty" }] } }], cat);
+    assert.deepEqual(findStep(r.flow.steps, "chk")?.branches?.map((b) => b.k), ["then", "elif"]);
+    r = applyEdits(r.flow, [{ op: "set_branch", id: "chk", branch: "elif", cond: { rows: [{ left: "{{ email }}", op: "not_empty" }] } }], cat);
+    assert.equal((findStep(r.flow.steps, "chk")?.branches?.[1].cond as { rows: { op: string }[] }).rows[0].op, "not_empty");
+    r = applyEdits(r.flow, [{ op: "remove_branch", id: "chk", branch: "elif" }], cat);
+    assert.deepEqual(findStep(r.flow.steps, "chk")?.branches?.map((b) => b.k), ["then"]);
+    assert.throws(() => applyEdits(r.flow, [{ op: "remove_branch", id: "chk", branch: "then" }], cat), /always has/);
+    assert.throws(() => applyEdits(sample(), [{ op: "add_branch", id: "chk", k: "else" }, { op: "add_branch", id: "chk", k: "else" }], cat), /only one "else"/);
+  });
+
+  test("flow settings, vars, inputs", () => {
+    const r = applyEdits(sample(), [{ op: "flow", name: "Log in", settings: { pace: "careful" }, inputs: ["email"], vars: [{ name: "email", type: "text" }] }], cat);
+    assert.equal(r.flow.name, "Log in");
+    assert.equal(r.flow.settings.pace, "careful");
+    assert.deepEqual(r.flow.inputs, ["email"]);
+    assert.throws(() => applyEdits(sample(), [{ op: "flow", settings: { pace: "fast" } }], cat), /careful, normal or quick/);
+    assert.throws(() => applyEdits(sample(), [{ op: "flow", vars: [{ name: "1x" }] }], cat), EditError);
+  });
+
+  test("replace_all builds a whole flow", () => {
+    const r = applyEdits(newFlow("x"), [{ op: "replace_all", steps: [{ type: "goto", p: { url: "https://a.b" } }, { type: "wait", p: { seconds: 2 } }] }], cat);
+    assert.equal(r.flow.steps.length, 2);
+    assert.equal(r.added.length, 2);
+  });
+
+  test("all or nothing: a bad edit later in the batch leaves the flow alone, and says which", () => {
+    const f = sample();
+    const before = JSON.stringify(f);
+    assert.throws(() => applyEdits(f, [{ op: "delete", ids: ["go"] }, { op: "update", id: "nope", p: {} }], cat), /Edit 2 \(update\): there is no step "nope"/);
+    assert.equal(JSON.stringify(f), before);
+  });
+
+  test("helpful refusals: unknown action, wrong choice, bad variable name, bad target, bad operator", () => {
+    assert.throws(() => applyEdits(sample(), [{ op: "add", steps: [{ type: "navigate" }] }], cat), /no action "navigate"/);
+    assert.throws(() => applyEdits(sample(), [{ op: "add", steps: [{ type: "clicky" }] }], cat), /Did you mean .*click/);
+    assert.throws(() => applyEdits(sample(), [{ op: "update", id: "go", p: { wait: "forever" } }], cat), /isn't a choice here.*"load"/);
+    assert.throws(() => applyEdits(sample(), [{ op: "add", steps: [{ type: "set", p: { name: "my var", value: "1" } }] }], cat), /isn't a variable name/);
+    assert.throws(() => applyEdits(sample(), [{ op: "add", steps: [{ type: "click", p: { target: { by: [{ nth: 2 }] } } }] }], cat), /each way of finding/);
+    assert.throws(() => applyEdits(sample(), [{ op: "add", steps: [{ type: "if", branches: [{ k: "then", cond: { rows: [{ left: "a", op: "equals", right: "b" }] } }] }] }], cat), /no operator "equals"/);
+    assert.throws(() => applyEdits(sample(), [{ op: "add", steps: [{ type: "goto", branches: [] }] }], cat), /isn't a block/);
+  });
+
+  test("unknown fields are dropped with a warning, and {{ }} around a variable name is taken off", () => {
+    const r = applyEdits(sample(), [{ op: "add", steps: [{ type: "set", p: { name: "{{ count }}", value: "1", colour: "red" } }] }], cat);
+    const s = r.flow.steps[r.flow.steps.length - 1];
+    assert.equal(s.p.name, "count");
+    assert.equal(s.p.colour, undefined);
+    assert.equal(r.warnings.length, 1);
+    assert.match(r.warnings[0], /no "colour"/);
+  });
+
+  test("an element condition takes the element from left too", () => {
+    const r = applyEdits(sample(), [{ op: "set_branch", id: "chk", branch: "then", cond: { rows: [{ op: "visible", left: "#cap" }] } }], cat);
+    const row = (findStep(r.flow.steps, "chk")?.branches?.[0].cond as { rows: Record<string, unknown>[] }).rows[0];
+    assert.equal(row.target, "#cap");
+    assert.equal(row.left, undefined);
+  });
+
+  test("ids Claude gives are kept when free, and replaced when taken", () => {
+    const r = applyEdits(sample(), [{ op: "add", steps: [{ id: "login", type: "wait" }, { id: "go", type: "wait" }] }], cat);
+    assert.ok(ids(r.flow.steps).includes("login"));
+    assert.equal(ids(r.flow.steps).filter((x) => x === "go").length, 1);
+  });
+});
+
+describe("describeChanges", () => {
+  test("inner changes count only on the inner step", () => {
+    const a = sample().steps;
+    const r = applyEdits(sample(), [{ op: "update", id: "ps", p: { message: "Now" } }], cat);
+    assert.deepEqual(describeChanges(a, r.flow.steps), { added: [], changed: ["ps"], removed: [] });
+  });
+});
+
+describe("formProblems", () => {
+  test("finds a choice that isn't one and an unknown action", () => {
+    const f = sample();
+    f.steps[0].p.wait = "slow";
+    f.steps.push(makeStep({ id: "zz", type: "teleport" }));
+    const probs = formProblems(f, cat);
+    assert.deepEqual(probs.map((p) => p.step), ["go", "zz"]);
+    assert.deepEqual(formProblems(sample(), cat), []);
+  });
+});
+
+describe("cost", () => {
+  test("list prices, cache writes at 1.25x, cache reads cheap", () => {
+    const c = costOf("claude-opus-5-5", { input_tokens: 1_000_000, output_tokens: 100_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 });
+    assert.equal(c.toFixed(2), "6.00");
+    assert.equal(costOf("claude-sonnet-5-5", { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 1_000_000 }).toFixed(2), "2.50");
+    assert.equal(costOf("claude-opus-5-5", { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1_000_000 }).toFixed(2), "0.20");
+    assert.equal(costOf("claude-haiku-5-5", { input_tokens: 200_000, output_tokens: 0 }).toFixed(2), "0.10");
+    assert.equal(dollars(0.004), "<$0.01");
+    assert.equal(dollars(1.5), "$1.50");
+  });
+});

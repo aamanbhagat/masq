@@ -508,6 +508,16 @@ pub struct Settings {
     pub mobilerun_key: String,
     /// The person's own Clearcote API key (`cc_live_…`), for cloud browsers. Not a license key. Empty: none.
     pub clearcote_api_key: String,
+    /// The person's own Claude API key (`sk-ant-…`), for the AI flow maker and Ask AI steps. Empty: no AI.
+    pub claude_api_key: String,
+    /// The Claude model the AI uses.
+    pub ai_model: String,
+    /// How much it thinks before it answers: low, medium, high, xhigh or max.
+    pub ai_effort: String,
+    /// The most one AI chat may spend, in US dollars, before it stops to ask. 0: no limit.
+    pub ai_budget: f64,
+    /// The AI asks before it does anything in a browser (presses, types, runs a flow).
+    pub ai_ask_first: bool,
 }
 
 impl Default for Settings {
@@ -525,8 +535,35 @@ impl Default for Settings {
             global_vars: Default::default(),
             mobilerun_key: String::new(),
             clearcote_api_key: String::new(),
+            claude_api_key: String::new(),
+            ai_model: AI_MODELS[0].into(),
+            ai_effort: "high".into(),
+            ai_budget: 5.0,
+            ai_ask_first: true,
         }
     }
+}
+
+/// The Claude models the AI offers, the default first.
+pub const AI_MODELS: [&str; 4] = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-haiku-5-5"];
+const AI_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Checks the AI settings before a save: a Claude key looks like one, the model and effort are ones Masq knows.
+pub fn check_ai(s: &mut Settings) -> Result<()> {
+    s.claude_api_key = s.claude_api_key.trim().to_string();
+    if !s.claude_api_key.is_empty() && (!s.claude_api_key.starts_with("sk-ant-") || s.claude_api_key.chars().any(char::is_whitespace)) {
+        bail!("A Claude API key starts with sk-ant-. Make one at platform.claude.com under API Keys.");
+    }
+    if !AI_MODELS.contains(&s.ai_model.as_str()) {
+        s.ai_model = AI_MODELS[0].into();
+    }
+    if !AI_EFFORTS.contains(&s.ai_effort.as_str()) {
+        s.ai_effort = "high".into();
+    }
+    if !s.ai_budget.is_finite() || s.ai_budget < 0.0 {
+        bail!("The most a chat may spend can't be below 0.");
+    }
+    Ok(())
 }
 
 pub fn new_token() -> String {

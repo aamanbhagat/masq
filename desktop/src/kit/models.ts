@@ -332,7 +332,30 @@ export interface AppSettings {
   mobilerun_key: string;
   /** The person's own Clearcote API key (`cc_live_…`), for cloud browsers. Not a license key. Empty: none. */
   clearcote_api_key: string;
+  /** The person's own Claude API key (`sk-ant-…`), for the AI flow maker and Ask AI steps. Empty: no AI. */
+  claude_api_key: string;
+  /** The Claude model the AI uses (one of `aiModels`). */
+  ai_model: string;
+  /** low, medium, high, xhigh or max. */
+  ai_effort: string;
+  /** The most one AI chat may spend, in US dollars, before it stops to ask. 0: no limit. */
+  ai_budget: number;
+  /** The AI asks before it does anything in a browser. */
+  ai_ask_first: boolean;
 }
+
+/** The Claude models the AI offers, the default first, with what each costs per million tokens (US dollars). */
+export const aiModels: { id: string; name: string; note: string; input: number; output: number; cacheRead: number }[] = [
+  { id: "claude-opus-5-5", name: "Claude Opus 5.5", note: "Best for most flows", input: 4, output: 20, cacheRead: 0.2 },
+  { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", note: "Faster, costs half as much", input: 2, output: 10, cacheRead: 0.1 },
+  { id: "claude-fable-5-2", name: "Claude Fable 5.2", note: "Most capable, costs twice as much", input: 8, output: 40, cacheRead: 0.2 },
+  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", note: "Fastest and cheapest, for simple flows", input: 0.1, output: 0.5, cacheRead: 0.01 },
+];
+
+export const aiEfforts: { value: string; label: string }[] = [
+  { value: "low", label: "Quick" }, { value: "medium", label: "Normal" }, { value: "high", label: "Careful" },
+  { value: "xhigh", label: "Very careful" }, { value: "max", label: "As careful as it can be" },
+];
 
 /** One license key's check. `valid` is null when it couldn't be checked; `used` and `limit` are a Clearcote key's seats. */
 export interface KeyStatus {
@@ -1119,6 +1142,10 @@ export interface RunRequest {
   from_step?: string;
   mode?: string;
   keep_open: boolean;
+  /** Who started it: "ai" for the AI flow maker's test runs. */
+  trigger?: string;
+  /** Flows not saved yet that this one runs (sub-flows the AI made or changed). */
+  extra_flows?: Flow[];
 }
 
 /** Swift `RunRequest(flow:profileIds:concurrency:fromStep:stepMode:keepOpen:)`. */

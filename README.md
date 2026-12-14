@@ -102,6 +102,10 @@ Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
 - **Record** a flow by using the browser: the Standard recorder, or the Adaptive recorder that avoids
   per-visit ids so the flow keeps working tomorrow. Passwords you type become secret variables.
 - **Schedules**: on chosen days at a time, every N minutes, or once.
+- **AI flow maker**: describe a task in your own words and Claude, with your own API key, looks at the real page,
+  builds the flow, tries it and fixes what fails. It also changes, explains and repairs flows you made, makes
+  sub-flows, and finds out why a run failed (**Fix with AI**). Nothing is saved until you press Save. The **Ask
+  AI** step asks Claude a question while a flow runs.
 
 ![Recording a flow](docs/images/31-recording.png)
 

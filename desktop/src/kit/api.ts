@@ -3,7 +3,7 @@
 // core said went wrong (a CoreError from backend.ts); show it with `errorText(e)` from format.ts.
 import type { Backend } from "../backend.ts";
 import { decodeFlow, type Flow } from "./flowTree.ts";
-import { cloneJSON, isJSONObject, member, asInt, type JSONValue } from "./json.ts";
+import { cloneJSON, isJSONObject, member, asInt, type JSONObject, type JSONValue } from "./json.ts";
 import {
   decodeSchedule, profileFields, type AppSettings, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
   type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
@@ -473,8 +473,9 @@ export class API {
   deleteFlow(id: string): Promise<void> {
     return this.run("delete_flow", { id });
   }
-  checkFlow(flow: Flow): Promise<FlowProblem[]> {
-    return this.get("check_flow", { flow: wire(flow) });
+  /** Problems that would stop a run. `extra`: flows not saved yet that it may run (sub-flows the AI made or changed). */
+  checkFlow(flow: Flow, extra: Flow[] = []): Promise<FlowProblem[]> {
+    return this.get("check_flow", extra.length > 0 ? { flow: wire(flow), flows: wire(extra) } : { flow: wire(flow) });
   }
   flowInputs(flowId: string): Promise<Record<string, ProfileFlowData>> {
     return this.get("flow_inputs", { flow_id: flowId });
@@ -552,4 +553,59 @@ export class API {
   testElement(profileId: string, target: JSONValue): Promise<ElementTest> {
     return this.get("test_element", { profile_id: profileId, target: wire(target) });
   }
+
+  // The AI flow maker
+  /** What the tab in front of an open profile shows: address, tabs, usable elements with ways to find them, text, and
+   *  (with `shot`) a JPEG of the window. */
+  aiLook(profileId: string, shot: boolean): Promise<AiLook> {
+    return this.get("ai_look", { profile_id: profileId, shot });
+  }
+  /** Runs a flow in an open profile's front tab now, outside the run history; `runId` names it in the flow events. */
+  aiTry(profileId: string, runId: string, flow: Flow, vars: JSONObject, extra: Flow[]): Promise<AiTryResult> {
+    return this.get("ai_try", { profile_id: profileId, run_id: runId, flow: wire(flow), vars: wire(vars), flows: wire(extra) });
+  }
+  aiStop(profileId: string, runId: string): Promise<void> {
+    return this.run("ai_stop", { profile_id: profileId, run_id: runId });
+  }
+}
+
+/** One element `aiLook` found. `box`: x, y, width, height in the window's CSS pixels. */
+export interface AiLookItem {
+  target: JSONObject;
+  tag: string;
+  role?: string;
+  type?: string;
+  field?: boolean;
+  secret?: boolean;
+  box: number[];
+  value?: string;
+  option?: string;
+  options?: string[];
+  checked?: boolean;
+  disabled?: boolean;
+  href?: string;
+}
+
+export interface AiLook {
+  url: string;
+  title: string;
+  tabs: { number: number; title: string; url: string; front: boolean }[];
+  items: AiLookItem[];
+  more?: number;
+  text: string;
+  view?: number[];
+  scroll?: number[];
+  shot?: string;
+  shot_width?: number;
+  note?: string;
+  shot_note?: string;
+}
+
+export interface AiTryResult {
+  status: string;
+  error?: { type?: string; message: string; step?: string | null } | null;
+  outputs?: JSONObject | null;
+  steps_run?: number;
+  screenshot?: string | null;
+  close?: boolean;
 }

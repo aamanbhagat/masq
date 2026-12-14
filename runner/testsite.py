@@ -129,6 +129,11 @@ ARTICLE = STYLE + f"""<title>How lamps work - Test Blog</title>
 <button class="buy" type="button">Add to cart</button>
 <p>{_WORDS}</p><p>{_WORDS}</p><p>{_WORDS}</p></article></main>
 <script>addEventListener('DOMContentLoaded', () => {{ document.getElementById('more').addEventListener('toggle', () => log('toggle')); }});</script>""" + _WATCH
+# A tool page whose own button (Run browser check) is far down: a Browse step presses it only when told to.
+PROBE = STYLE + f"""<title>Browser check - Test Tools</title><h1>Browser check</h1><p>{_WORDS}</p><p>{_WORDS}</p><div style="height:1500px"></div>
+<div class="row"><button class="buy" type="button">Add to cart</button> <button id="run" type="button">Run browser check</button> <b id="verdict">-</b></div>
+<p>{_WORDS}</p><p>{_WORDS}</p>
+<script>document.getElementById('run').addEventListener('click', (e) => {{ log('run:' + (e.isTrusted ? 'real' : 'fake')); document.getElementById('verdict').textContent = 'done'; }});</script>""" + _WATCH
 # A newspaper's front page and its stories, and a search engine with its results: what warm-up browses.
 PAPER = STYLE + f"""<title>The Daily Lamp</title>
 <header><nav><a href="/long">Sections</a> · <a href="/login">Sign in</a> · <a href="/cart">Shop</a></nav></header>
@@ -421,7 +426,7 @@ for (const el of document.querySelectorAll('#zone, #tap')) {
   el.addEventListener('contextmenu', (e) => { if (el.id === 'zone') e.preventDefault(); log.push(el.id + ':menu'); put(); }); }</script>"""
 
 
-PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL, "/dnd": DND, "/longpress": LONG_PRESS}
+PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/probe": PROBE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL, "/dnd": DND, "/longpress": LONG_PRESS}
 
 
 # A social site, signed in: a feed of posts with everything a warm-up must never set off (a like button, a double

@@ -49,6 +49,14 @@ def plan(kind: str, do: list[str] | None) -> dict[str, Any]:
     return {**{a: preset.get(a) or FALLBACK[a] for a in acts}, "depth": preset["depth"], "stride": preset["stride"]}
 
 
+def names(text: Any) -> list[str]:
+    """Also press, as the step holds it: one name per line, or names separated by commas."""
+    if isinstance(text, list):
+        return [str(n).strip() for n in text if str(n).strip()]
+    text = str(text or "")
+    return [n.strip() for n in (text.splitlines() if "\n" in text else text.split(",")) if n.strip()]
+
+
 def new_number(rng: Any, field: dict) -> str:
     """A value a person might type into a number field: inside its limits, on its step, and round."""
     def num(v: Any) -> float | None:
@@ -141,6 +149,14 @@ const CLOSE_NAME = /(^|[^a-z])[cC]lose|[a-z]Close|dismiss|schlie|fermer|cerrar|c
 const NOT_POPUP = /cookie|consent|gdpr|\bcmp\b|onetrust|didomi|cookiebot|usercentrics|truste|qc-cmp|sp_message|captcha|challenge/i;
 const POPUP_NAME = /modal|pop-?up|overlay|newsletter|subscri|lightbox|interstitial|sign-?up|paywall|offer|promo|exit-?intent|dialog/i;
 const named = (el) => (el.id || '') + ' ' + (el.getAttribute('class') || '');
+// A button or link the step names in Also press ("Run browser check"), found by what it says, its label or its title.
+const PRESSABLE = 'a[href], button, input[type=button], input[type=submit], summary, [role=button], [role=link], [role=tab], [role=menuitem], [onclick]';
+const norm = (t) => (t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+// 2 when what it says is the name, 1 when it says the name among a few other words, 0 not at all.
+const says = (el, name) => { const n = norm(name); if (!n) return 0; let got = 0;
+  for (const t of [el.innerText, el.value, el.getAttribute('aria-label'), el.getAttribute('title')]) { const s = norm(t);
+    if (s === n) return 2; if (s && s.includes(n) && s.length <= n.length + 40) got = 1; }
+  return got; };
 // A link that goes nowhere: a close button made of a link to "#".
 const stays = (a) => { const h = a.getAttribute('href'); if (!h || /^(#|javascript:)/i.test(h)) return true;
   try { const u = new URL(a.href, location.href); return u.origin === location.origin && u.pathname === location.pathname && u.search === location.search; } catch (e) { return false; } };
@@ -192,6 +208,18 @@ POPUP_JS = "() => {" + PRELUDE + r"""
     const b = shown(el, 6); if (b) { best = b; score = s; } }
   return { close: best }; }"""
 
+# The button or link a step named: the one that says it most plainly (the smallest, when several do, so a button rather
+# than the box round it), wherever it is on the page. `box`: the part of it in view, null when it is off screen or under
+# something. `off`: greyed out for now.
+FIND_JS = "(name) => {" + PRELUDE + r"""
+  let best = null, score = 0, area = Infinity;
+  for (const el of document.querySelectorAll(PRESSABLE)) { if (inAd(el)) continue; const s = says(el, name); if (!s) continue;
+    const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) continue;
+    if (s > score || (s === score && r.width * r.height < area)) { best = el; score = s; area = r.width * r.height; } }
+  if (!best) return null;
+  const r = best.getBoundingClientRect();
+  return { box: shown(best, 6), top: r.top, bottom: r.bottom, off: !!(best.disabled || best.getAttribute('aria-disabled') === 'true') }; }"""
+
 # Is the spot under the pointer still something of this kind that may be pressed?
 AT_JS = "([x, y, kind, href]) => {" + PRELUDE + r"""
   const el = document.elementFromPoint(x, y); if (!el || inAd(el)) return false;
@@ -210,6 +238,8 @@ AT_JS = "([x, y, kind, href]) => {" + PRELUDE + r"""
   if (kind === 'expander') return near(EXPANDER, okExpander);
   if (kind === 'number') return near('input', okNumber);
   if (kind === 'calc') return near('button, input', okCalc);
+  // A button the step named (its name comes in place of an address).
+  if (kind === 'named') { for (let e = el.closest(PRESSABLE); e; e = e.parentElement && e.parentElement.closest(PRESSABLE)) if (says(e, href)) return true; return false; }
   if (kind === 'close') { for (let e = el, i = 0; e && i < 5; e = e.parentElement, i++) if (e.matches(CLOSER) && closes(e)) return popups().some((p) => p.contains(e)); return false; }
   return false; }"""
 
@@ -258,6 +288,11 @@ class Visit:
         self.link_ok: Callable[[dict], bool] | None = None
         self.inner: dict[str, Any] = {"read": 5.0, "mouse": 1.2, "hover": 1.0}
         self.stay: tuple[float, float] = (8.0, 25.0)
+        # Also press: the buttons or links the step names, pressed once each, in order, from `press_at` on.
+        self.to_press: list[str] = []
+        self.press_at = 0.0
+        self.press_tries = 0
+        self.missed: list[str] = []
 
     async def tools(self) -> tuple[Any, handslib.Hands, Any, dict]:
         page, hands, d = await self.w.tools()
@@ -336,6 +371,30 @@ class Visit:
                 raise FlowError("navigation", f"Couldn't get back to {self.home}: {first_line(e)}")
         await self.w.landed(self.run, "none")
 
+    async def press_next(self) -> None:
+        """Tries to press the next named button: a page that doesn't have it yet is asked again a few times, a bit
+        later each time (it may still be loading), then it is given up and named in the log at the end."""
+        name = self.to_press[0]
+        try:
+            did = await act_press(self, name)
+        except (FlowError, Stopped, handslib.NotDrawn):
+            raise
+        except Exception:                     # the page changed under the question: the next round looks again
+            did = False
+        if did:
+            self.to_press.pop(0)
+            self.press_tries = 0
+            self.count("press")
+            self.run.log(f'Pressed "{name}".')
+            self.press_at = time.monotonic() + self.rng.uniform(4.0, 12.0)
+            return
+        self.press_tries += 1
+        if (did is None and self.press_tries >= 5) or self.press_tries >= 12:
+            self.missed.append(self.to_press.pop(0))
+            self.press_tries = 0
+        if did is None:
+            self.press_at = time.monotonic() + 3.0
+
     async def spend(self, seconds: float, weights: dict[str, Any]) -> None:
         """Does things from `weights`, one after another, until the time is up."""
         self.ends.append(time.monotonic() + seconds)
@@ -349,6 +408,12 @@ class Visit:
                     raise
                 except Exception:                 # the page changed under the question: the next round looks again
                     pass
+                # A named button is pressed on the visit's own page (not on one a link led to), once the visit has
+                # been going a while, or near the end at the latest.
+                if self.to_press and len(self.ends) == 1 and (time.monotonic() >= self.press_at or self.left() < 8):
+                    await self.press_next()
+                    await self.idle(0.3, 1.4)
+                    continue
                 ready = {a: wt for a, wt in weights.items() if a in ACTS and wt > 0 and not resting.get(a)}
                 resting = {a: n - 1 for a, n in resting.items() if n > 1}
                 if not ready:
@@ -667,6 +732,47 @@ async def _slide(v: Visit, hands: handslib.Hands, d: Any, field: dict) -> bool:
                             check=lambda: d.call(AT_JS, [start[0], start[1], "number"]))
 
 
+async def act_press(v: Visit, name: str) -> bool | None:
+    """Presses the button or link a step named in Also press. True: pressed. False: not yet (it was scrolled to, or
+    something is over it, or it is greyed out). None: the page has nothing that says that.
+    The person chose it, so the visit's own rules on buttons don't apply to it; an ad is still never pressed."""
+    from actions import over_page
+
+    page, hands, d, view = await v.tools()
+    got = await d.call(FIND_JS, name)
+    if not got:
+        return None
+    if got["off"]:
+        return False
+    if not got["box"]:
+        # Up or down the page: scrolled to as a person would, and pressed on a later round, once it is in view.
+        distance = (got["top"] + got["bottom"]) / 2 - view["h"] * v.rng.uniform(0.35, 0.6)
+        if abs(distance) < 8:
+            return False                                      # in view, but something lies over it
+
+        async def arrived() -> bool:
+            return v.left() < 0.3 or v.run.stop_requested
+
+        await over_page(v.w, hands, view)
+        await hands.wheel(distance, arrived)
+        await v.idle(0.4, 1.2)
+        return False
+    x, y, width = _spot(v, hands, got["box"])
+    since, was = time.monotonic(), page.url
+    if not await v.press(x, y, width, "named", href=name):
+        return False
+    for _ in range(12):                                       # a button that answers on a page of its own
+        if page.url != was:
+            await v.w.landed(v.run)
+            if _host(page.url) == _host(v.home):
+                v.home = page.url                             # that page, on this site, is where the visit is now
+            break
+        await asyncio.sleep(0.2)
+    await v.idle(1.0, 3.0)                                    # what it did is looked at
+    await v.settle(since)
+    return True
+
+
 async def act_watch(v: Visit) -> bool:
     """Watches: mostly still, the pointer over the picture now and then. The player itself is never pressed
     (a press during an advertisement is a click on it)."""
@@ -683,15 +789,20 @@ ACTS: dict[str, Callable[[Visit], Awaitable[bool]]] = {
     "read": act_read, "mouse": act_mouse, "hover": act_hover, "select": act_select, "click": act_click, "rclick": act_rclick,
     "links": act_links, "inputs": act_inputs, "watch": act_watch}
 NAMES = {"read": "read and scrolled", "mouse": "moved the mouse", "hover": "hovered", "select": "selected text", "click": "clicked",
-         "rclick": "right-clicked", "links": "opened a link", "inputs": "used the page's fields", "watch": "watched", "close": "closed a pop-up"}
+         "rclick": "right-clicked", "links": "opened a link", "inputs": "used the page's fields", "watch": "watched", "close": "closed a pop-up",
+         "press": "pressed a button you named"}
 
 
-async def browse(run: Run, w: Any, *, kind: str, seconds: float, do: list[str] | None = None) -> dict[str, int]:
-    """The Browse like a person step. Returns how many times it did each thing."""
+async def browse(run: Run, w: Any, *, kind: str, seconds: float, do: list[str] | None = None,
+                 press: list[str] | None = None) -> dict[str, int]:
+    """The Browse like a person step. Returns how many times it did each thing. `press`: buttons or links to press
+    once each (Also press), whatever `do` allows."""
     weights = plan(kind, do)
     v = Visit(run, w, weights)
     page, _hands, _d, _view = await v.tools()
     v.home = page.url
+    v.to_press = [n for n in press or [] if n.strip()]
+    v.press_at = time.monotonic() + max(1.5, seconds * v.rng.uniform(0.15, 0.4))
     try:
         await v.spend(seconds, weights)
     finally:
@@ -699,4 +810,8 @@ async def browse(run: Run, w: Any, *, kind: str, seconds: float, do: list[str] |
             await v.back()
     did = ", ".join(f"{NAMES[a]} {n}×" for a, n in v.done.items()) or "nothing on this page to do"
     run.log(f"Browsed for {seconds:.0f} s: {did}.")
+    for name in v.missed:
+        run.log(f'Didn\'t press "{name}": nothing on the page says that.', "warn")
+    for name in v.to_press:
+        run.log(f'Didn\'t press "{name}": the time ran out first. Give the step more time.', "warn")
     return v.done

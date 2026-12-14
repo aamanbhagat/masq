@@ -750,6 +750,10 @@ async def read_stdin_lines(session: Session) -> None:
             import record
             spawn(reply(rid, record.find(session.ctx, msg.get("target"))))
             continue
+        if cmd == "ai_look":
+            import look
+            spawn(reply(rid, look.look(session.ctx, engine_of(session.profile), bool(msg.get("shot", True)))))
+            continue
         if cmd == "scrape_pick":
             import scrape
             sync["pick"] = asyncio.ensure_future(reply(rid, called_off(scrape.pick(session.ctx, str(msg.get("mode") or "one"), str(msg.get("within") or ""),
