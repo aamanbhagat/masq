@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Masq",
   "mainBinaryName": "Masq",
-  "version": "0.4.25",
+  "version": "0.4.26",
   "identifier": "app.masq.manager",
   "build": {
     "beforeDevCommand": "npm run dev",
