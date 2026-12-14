@@ -14,9 +14,21 @@ from typing import Any
 
 WORLD = "masq-flow"
 
-# Installed in our world in every document: remembers where the person's real pointer last was.
+# Installed in our world in every document: remembers where the person's real pointer last was, and every field that
+# was a password field while Masq looked (record.DESCRIBE_JS's __masqSecrets): one a "show password" button has made
+# a text field since is still a secret, so its value is never read out (look.py, for the AI).
 TRACK_FN = """() => { if (window.__masqTrack) return; window.__masqTrack = { x: null, y: null, t: 0 };
   addEventListener('mousemove', (e) => { if (e.isTrusted) { window.__masqTrack.x = e.clientX; window.__masqTrack.y = e.clientY; window.__masqTrack.t = e.timeStamp; } }, { capture: true, passive: true });
+  const secrets = window.__masqSecrets || (window.__masqSecrets = new WeakSet());
+  const mark = () => { try { for (const el of document.querySelectorAll('input[type=password]')) secrets.add(el); } catch (x) {} };
+  mark();
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', mark, { once: true });
+  // Before a click (the "show" button) or a key does anything, and when a field's type changes: the fields as they were.
+  for (const t of ['pointerdown', 'keydown', 'focusin']) addEventListener(t, mark, { capture: true, passive: true });
+  try {
+    new MutationObserver((list) => { for (const m of list) if (m.oldValue && m.oldValue.toLowerCase() === 'password') secrets.add(m.target); })
+      .observe(document, { attributes: true, attributeFilter: ['type'], attributeOldValue: true, subtree: true });
+  } catch (x) {}
 }"""
 
 # A path from the document root to an element that Playwright's CSS engine resolves to the same node
@@ -86,7 +98,13 @@ class Dom:
         self.world: int | None = None
 
     async def start(self) -> None:
-        if not self.chromium or self.cdp is not None:
+        if not self.chromium:
+            try:
+                await self.call(TRACK_FN)    # the document open now (Playwright's sandbox: a new document starts without it)
+            except Exception:
+                pass
+            return
+        if self.cdp is not None:
             return
         self.cdp = await self.ctx.new_cdp_session(self.page)
         await self.cdp.send("Page.enable")   # needed for the per-document script to apply

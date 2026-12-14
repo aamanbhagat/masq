@@ -1050,28 +1050,46 @@ async def pick(ctx: Any, page: Any, timeout: float = 120.0, *, function: str | N
     """Lets the person click one element in `page` and returns how a flow can find it. The highlight is the
     browser's own inspect mode, drawn outside the page; the click it takes never reaches the page.
     `function` (a `function(arg)` called with the element as `this`, in our world) describes it another way.
-    `image`: a picture of the element instead (picture.py's spec), cut from the browser's own capture of the window."""
+    `image`: a picture of the element instead (picture.py's spec), cut from the browser's own capture of the window.
+    A frame from another site runs in a process of its own, which the tab's session doesn't reach: it gets inspect
+    mode through a session of its own, or a press there would go to the frame and pick nothing."""
     cdp = await ctx.new_cdp_session(page)
     chosen: asyncio.Future = asyncio.get_event_loop().create_future()
-    cdp.on("Overlay.inspectNodeRequested", lambda ev: chosen.done() or chosen.set_result(ev.get("backendNodeId")))
+    sessions: list[tuple[Any, Any]] = [(cdp, None)]
+    for frame in page.frames[1:]:
+        try:
+            sessions.append((await ctx.new_cdp_session(frame), frame))    # one in the tab's own process has none
+        except Exception:
+            pass
+    for s, frame in sessions:
+        s.on("Overlay.inspectNodeRequested", lambda ev, s=s, frame=frame: chosen.done() or chosen.set_result((s, frame, ev.get("backendNodeId"))))
     try:
-        await cdp.send("DOM.enable")
-        await cdp.send("Overlay.enable")
-        await cdp.send("Overlay.setInspectMode", {"mode": "searchForNode", "highlightConfig": HIGHLIGHT})
+        for s, _frame in sessions:
+            try:
+                await s.send("DOM.enable")
+                await s.send("Overlay.enable")
+                await s.send("Overlay.setInspectMode", {"mode": "searchForNode", "highlightConfig": HIGHLIGHT})
+            except Exception:
+                if s is cdp:
+                    raise
         if front:
             await page.bring_to_front()
         try:
-            node = await asyncio.wait_for(chosen, timeout)
+            s, frame, node = await asyncio.wait_for(chosen, timeout)
         except asyncio.TimeoutError:
             return None
-        await cdp.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": HIGHLIGHT})
+        for one, _frame in sessions:
+            try:
+                await one.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": HIGHLIGHT})
+            except Exception:
+                pass
         if image:
-            return await _picture_of(cdp, node)
-        described = await cdp.send("DOM.describeNode", {"backendNodeId": node})
-        frame_id = described["node"].get("frameId") or (await cdp.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
-        world = await cdp.send("Page.createIsolatedWorld", {"frameId": frame_id, "worldName": WORLD})
-        obj = await cdp.send("DOM.resolveNode", {"backendNodeId": node, "executionContextId": world["executionContextId"]})
-        got = await cdp.send("Runtime.callFunctionOn", {
+            return await _picture_of(s, node, cdp, frame)
+        described = await s.send("DOM.describeNode", {"backendNodeId": node})
+        frame_id = described["node"].get("frameId") or (await s.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+        world = await s.send("Page.createIsolatedWorld", {"frameId": frame_id, "worldName": WORLD})
+        obj = await s.send("DOM.resolveNode", {"backendNodeId": node, "executionContextId": world["executionContextId"]})
+        got = await s.send("Runtime.callFunctionOn", {
             "objectId": obj["object"]["objectId"], "returnByValue": True, "arguments": [{"value": arg}],
             "functionDeclaration": function or DESCRIBE_FN})
         if got.get("exceptionDetails"):
@@ -1080,27 +1098,34 @@ async def pick(ctx: Any, page: Any, timeout: float = 120.0, *, function: str | N
         # A button named "{{ total }}" is found by that text, as when it is recorded: not worked out as an expression.
         return literal(value) if function is None else value
     finally:
-        try:
-            await cdp.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": HIGHLIGHT})
-        except Exception:
-            pass
-        try:
-            await cdp.detach()
-        except Exception:
-            pass
+        for s, _frame in sessions:
+            try:
+                await s.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": HIGHLIGHT})
+            except Exception:
+                pass
+            try:
+                await s.detach()
+            except Exception:
+                pass
 
 
-async def _picture_of(cdp: Any, node: int) -> dict:
-    """A picture of a picked element as the window shows it (after the inspect highlight is gone)."""
+async def _picture_of(cdp: Any, node: int, window: Any = None, frame: Any = None) -> dict:
+    """A picture of a picked element as the window shows it (after the inspect highlight is gone). `cdp` is the
+    session the element was picked through; one in a frame from another site (`frame`) measures it within that
+    frame, which is then placed in the window, and the window is captured through the tab's session (`window`)."""
     import picture
 
     model = (await cdp.send("DOM.getBoxModel", {"backendNodeId": node}))["model"]
     xs, ys = model["border"][0::2], model["border"][1::2]
     box = {"x": min(xs), "y": min(ys), "width": max(xs) - min(xs), "height": max(ys) - min(ys)}
+    if frame is not None:
+        dx, dy = await _frame_offset(frame)
+        box["x"], box["y"] = box["x"] + dx, box["y"] + dy
     await cdp.send("Overlay.hideHighlight")
     await asyncio.sleep(0.15)               # let the window repaint without the highlight
-    view_w, _view_h = await _window_size(cdp)
-    shot = await picture.capture(None, cdp)
+    window = window or cdp
+    view_w, _view_h = await _window_size(window)
+    shot = await picture.capture(None, window)
     return await asyncio.to_thread(picture.crop, shot, view_w, box)
 
 
@@ -1651,7 +1676,7 @@ async def _ff_pick(ctx: Any, pages: list, timeout: float, *, function: str | Non
     return literal(value) if function is None else value
 
 
-async def _ff_frame_offset(frame: Any) -> tuple[float, float]:
+async def _frame_offset(frame: Any) -> tuple[float, float]:
     """Where a frame's page area is in the window, in CSS pixels: its frame elements' places, each asked in the
     sandbox of the frame around it (which reaches a frame from another site's element, where the frame's own script
     can't)."""
@@ -1676,7 +1701,7 @@ async def _ff_picture_of(page: Any, frame: Any, msg: dict) -> dict:
     import picture
 
     left, top, width, height = (float(v) for v in msg["box"])
-    off = msg.get("off") or await _ff_frame_offset(frame)
+    off = msg.get("off") or await _frame_offset(frame)
     box = {"x": left + float(off[0]), "y": top + float(off[1]), "width": width, "height": height}
     await asyncio.sleep(0.15)               # let the window show the page as it is after the press
     size = await page.evaluate("[innerWidth, innerHeight]")

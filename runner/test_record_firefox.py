@@ -277,3 +277,28 @@ def test_a_script_step_that_takes_the_page_elsewhere_ends_without_a_result_in_bo
     ok(result)
     assert values.get("here") == ["/recmore", "1"] and values.get("out") is None, "run once, and no result: " + repr(values)
     assert any("changed while the script ran" in str(e.get("message") or e.get("text") or "") for e in events), events
+
+
+# The AI's look at the page, in Firefox (Playwright's sandbox is Masq's world there).
+from test_look import test_a_field_shown_as_text_after_it_was_a_password_stays_secret  # noqa: E402,F401
+
+
+def test_asking_whether_a_tab_is_showing_is_never_the_pages_to_see(b):
+    # record._showing asks Firefox's document.visibilityState with page.evaluate, which AliasMode Firefox runs in
+    # Playwright's sandbox. A page that watches (and lies about) visibilityState in its own world sees no read, and
+    # its lie isn't what Masq is told.
+    async def go():
+        page = b.ctx.pages[-1]
+        await page.goto(b.base + "/rec")
+        await page.add_script_tag(content="Object.defineProperty(document, 'visibilityState', { configurable: true, get() {"
+                                          " document.documentElement.dataset.read = (+(document.documentElement.dataset.read || 0) + 1) + '';"
+                                          " return 'prerender'; } });")
+        await page.bring_to_front()
+        showing = await record._showing(b.ctx, page)
+        read = await page.locator("html").get_attribute("data-read")
+        await page.add_script_tag(content="document.documentElement.dataset.mine = document.visibilityState;")   # the trap works
+        return showing, read, await page.locator("html").get_attribute("data-read"), await page.locator("html").get_attribute("data-mine")
+    showing, read, read_by_page, mine = b.loop.run_until_complete(go())
+    assert showing is True, "the browser's own answer, not the page's"
+    assert read is None, "the page saw Masq ask"
+    assert (read_by_page, mine) == ("1", "prerender"), "the page's own read goes through its trap"
