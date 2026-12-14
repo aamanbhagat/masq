@@ -943,6 +943,9 @@ impl Core {
             let mut paused = 0;
             let mut without_args = 0;
             let names: Vec<String> = self.list()?.into_iter().map(|p| p.fields.name).collect();
+            // Nothing may open one of them until its files are all there: held from before each is made (the
+            // Automation API or the Telegram bot could start one as soon as it is in the list).
+            let _held = journal.profiles.iter().map(|id| self.begin_launch(id, "A profile being restored is starting.")).collect::<Result<Vec<_>>>()?;
             for (id, name, color) in &new_groups {
                 self.save_group(Some(id.clone()), name, color)?;
             }
@@ -994,8 +997,6 @@ impl Core {
                 point("profile")?;
             }
             let made = &journal.profiles;
-            // Nothing may open one of them until its files are all there.
-            let _held = made.iter().map(|id| self.begin_launch(id, "A profile being restored is starting.")).collect::<Result<Vec<_>>>()?;
             let mut files = 0;
             for item in items {
                 self.restore.check()?;

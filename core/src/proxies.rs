@@ -190,11 +190,25 @@ pub fn keep(conn: &Connection, address: &str, name: &str, mobilerun_id: &str) ->
 }
 
 /// Notes that phone `phone_id` goes online through pool proxy `id` (the one a profile shares that phone's IP by).
+/// A phone goes online through one proxy at a time: the one it was marked with before is no longer its own.
 pub fn link_phone(conn: &Connection, id: &str, phone_id: &str) -> Result<PoolProxy> {
     let mut p = get(conn, id)?;
+    unlink_phone(conn, phone_id)?;
     p.phone_id = phone_id.to_string();
     save(conn, &p)?;
     Ok(p)
+}
+
+/// Clears the mark of phone `phone_id` from the pool (the phone was deleted, or put on another network): a proxy
+/// marked as a phone's is offered to no other phone. Answers whether any had it.
+pub fn unlink_phone(conn: &Connection, phone_id: &str) -> Result<bool> {
+    let mut changed = false;
+    for mut p in list(conn)?.into_iter().filter(|p| !phone_id.is_empty() && p.phone_id == phone_id) {
+        p.phone_id.clear();
+        save(conn, &p)?;
+        changed = true;
+    }
+    Ok(changed)
 }
 
 /// Sets or clears the proxy's change-IP link; a link takes the place of a phone.
@@ -441,5 +455,21 @@ mod tests {
         delete(&conn, std::slice::from_ref(&id)).unwrap();
         assert!(get(&conn, &id).unwrap_err().downcast_ref::<Missing>().is_some());
         assert_eq!(profiles::get(&conn, &a.id).unwrap().fields.proxy, "socks5://u:p@h1:1080", "a profile keeps its address");
+    }
+
+    #[test]
+    fn a_phone_is_marked_on_one_proxy_at_a_time_and_its_mark_goes_with_it() {
+        let conn = crate::db::memory();
+        let ids = add(&conn, &["h1:1".into(), "h2:2".into(), "h3:3".into()]).unwrap().added;
+        let phone = |id: &str| get(&conn, id).unwrap().phone_id;
+        link_phone(&conn, &ids[0], "ph1").unwrap();
+        link_phone(&conn, &ids[2], "ph2").unwrap();
+        // Put on another proxy: the first is free for another phone again, and the other phone's stays.
+        link_phone(&conn, &ids[1], "ph1").unwrap();
+        assert_eq!((phone(&ids[0]), phone(&ids[1]), phone(&ids[2])), ("".into(), "ph1".into(), "ph2".into()));
+        // Deleted, or put on a Mobilerun IP in a country: no pool proxy is its own.
+        assert!(unlink_phone(&conn, "ph1").unwrap());
+        assert!(!unlink_phone(&conn, "ph1").unwrap() && !unlink_phone(&conn, "").unwrap());
+        assert_eq!((phone(&ids[1]), phone(&ids[2])), ("".into(), "ph2".into()));
     }
 }
