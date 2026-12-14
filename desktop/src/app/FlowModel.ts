@@ -15,6 +15,7 @@ import {
   type Flow, type Loc, type Row, type Step,
 } from "../kit/flowTree";
 import { deepEqual, errorText, parseDate, plural } from "../kit/format";
+import { newQueue, queued } from "../kit/serial";
 import { asArray, cloneJSON, jsonText, parseJSON, textOf, type JSONValue } from "../kit/json";
 import {
   decodeFlowEvent, decodeRecordedEdit, canPick, runRequest, RunWatch, type ElementTest, type FlowEvent, type FlowProblem, type Profile,
@@ -511,8 +512,16 @@ export class FlowModel {
     this.selected = this.selected.filter((id) => findStep(to.steps, id) !== undefined); // steps the redo took away aren't selected
   }
 
-  async save(): Promise<boolean> {
+  /** Saves wait for one still going: ⌘S pressed twice saves once, and an edit made while it was out is saved by the
+   *  second (the first leaves it marked unsaved). */
+  private saveQueue = ref(newQueue());
+
+  save(): Promise<boolean> {
     commitEditing();
+    return queued(this.saveQueue, () => this.saveNow());
+  }
+
+  private async saveNow(): Promise<boolean> {
     if (!(await this.saveData())) return false;
     if (!(await this.saveGlobals())) return false;
     if (!(await this.savePending())) return false;

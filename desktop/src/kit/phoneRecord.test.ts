@@ -36,7 +36,7 @@ function homeScreen(): JSONObject {
 }
 
 /** A recorder whose edits are applied to a list of steps, as the flow builder applies them. */
-function recording(ios = false) {
+function recording(ios: boolean | (() => boolean) = false) {
   let steps: Step[] = [];
   let at: Loc = { branch: 0, index: 0 };
   const vars: FlowVar[] = [];
@@ -170,6 +170,14 @@ test("aTapThatOpenedAnAppFromTheHomeScreenBecomesOpenApp", () => {
   ios.tap(100, 950, 1000);
   ios.rec.read(signIn("com.google.android.gm"), 1080 + SETTLE_MS);
   assert.equal(ios.steps[0].type, "phone_tap");
+  // Known to be an iPhone only after recording started (the phone list loaded late): still a tap.
+  let known = false;
+  const late = recording(() => known);
+  late.rec.read(homeScreen(), 0);
+  known = true;
+  late.tap(100, 950, 1000);
+  late.rec.read(signIn("com.google.android.gm"), 1080 + SETTLE_MS);
+  assert.equal(late.steps[0].type, "phone_tap");
 });
 
 test("keysNoPhoneStepCanDoAreSaidAndAPasteLeavesANote", () => {

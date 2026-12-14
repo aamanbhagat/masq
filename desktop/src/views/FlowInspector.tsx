@@ -18,6 +18,8 @@ import {
 import { branchLabels, StepIcon, stepSymbol } from "./FlowEditor";
 import { MatchChooser, PictureEditor, TestVerdict } from "./FlowPicture";
 import { formatNames } from "./ScraperEditor";
+import { useLater } from "./later";
+import { StableKeys } from "../kit/keys";
 import "./FlowInspector.css";
 import { ProgressView } from "../ui";
 
@@ -688,6 +690,10 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
   // onto other ways).
   const shownWays = useRef("");
   shownWays.current = `${byKey}\n${frameKey}`;
+  // A pick lands in the target as it is when the click comes, not as it was when the pick started.
+  const later = useLater({ value, onChange });
+  // Each way keeps its key while others are removed, so a picture taken for it lands in it, or nowhere once removed.
+  const wayKeys = useRef(new StableKeys()).current;
 
   if (isText) {
     return (
@@ -713,12 +719,14 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
       by[i] = way;
       t.by = by;
     });
-  const removeWay = (i: number) =>
+  const removeWay = (i: number) => {
+    wayKeys.remove(i);
     set((t) => {
       const by = t.by;
       by.splice(i, 1);
       t.by = by;
     });
+  };
 
   /** Looking for the element in an open browser, before any run: is it there, and is it the only one? */
   const test = () => {
@@ -752,13 +760,15 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
   /** Picking by clicking the element in an open browser. */
   const pick = () => {
     const open = flows.pickers;
-    const kept: JSONObject[] = target.pictures.map((p) => ({ image: p.picture.json }));
     const choose = async (id: string) => {
-      const got = await flows.pickElement(id);
-      if (got === undefined) return;
+      const r = await later.pick(() => flows.pickElement(id));
+      if (r === undefined) return;
+      const { got, now } = r;
+      // A picture the target has now stays as the backup.
+      const kept: JSONObject[] = new Target(now.value).pictures.map((p) => ({ image: p.picture.json }));
       const t = new Target(got);
-      if (isJSONObject(got)) t.by = [...t.by, ...kept]; // a picture taken before stays as the backup
-      onChange(isJSONObject(got) ? t.json : got);
+      if (isJSONObject(got)) t.by = [...t.by, ...kept];
+      now.onChange(isJSONObject(got) ? t.json : got);
     };
     if (flows.picking !== undefined) {
       return (
@@ -793,6 +803,7 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
   };
 
   const by = target.by;
+  const keys = wayKeys.sync(by.length);
   const frame = target.frame;
   return (
     <div className="fi-target">
@@ -800,7 +811,7 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
         const kind = Target.kind(cand);
         if (kind === "image") {
           return (
-            <div key={i} className="fi-target-picture">
+            <div key={keys[i]} className="fi-target-picture">
               <div className="fi-callout fi-medium">{by.length > 1 ? `Way ${i + 1}: its picture on the screen` : "Its picture on the screen"}</div>
               <PictureEditor
                 value={cand.image}
@@ -812,7 +823,7 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
           );
         }
         return (
-          <div key={i} className="fi-hstack fi-gap4">
+          <div key={keys[i]} className="fi-hstack fi-gap4">
             <Dropdown
               title="Find it by"
               value={kind}
@@ -847,7 +858,13 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
       <div className="fi-flow fi-flow-links fi-callout">
         {pick()}
         {test()}
-        <Button kind="textLink" onClick={() => set((t) => void (t.by = [...t.by, { css: "" }]))}>
+        <Button
+          kind="textLink"
+          onClick={() => {
+            wayKeys.add();
+            set((t) => void (t.by = [...t.by, { css: "" }]));
+          }}
+        >
           Add another way
         </Button>
         {target.pictures.length === 0 && (
@@ -904,6 +921,10 @@ export function CondEditor({ value, onChange }: { value: JSONValue | undefined; 
   const app = useApp();
   const flows = app.flows, ops = flows.catalog.operators;
   const cond = new Cond(value);
+  // Each row keeps its key while others are removed, so a pick for a row's element lands in that row, or nowhere
+  // once it is removed.
+  const rowKeys = useRef(new StableKeys()).current;
+  const keys = rowKeys.sync(cond.rows.length);
   const kindOf = (row: CondRow) => (row.op === "expr" ? "expr" : ops.isElement(row.op) ? "element" : ops.isPage(row.op) ? "page" : "value");
   const setRow = (i: number, row: JSONValue) => {
     const c = new Cond(value);
@@ -924,7 +945,7 @@ export function CondEditor({ value, onChange }: { value: JSONValue | undefined; 
           setRow(i, r.json);
         };
         return (
-          <div key={i} className="fi-cond-row">
+          <div key={keys[i]} className="fi-cond-row">
             <div className="fi-hstack fi-gap4">
               <Dropdown
                 title="What to check"
@@ -949,6 +970,7 @@ export function CondEditor({ value, onChange }: { value: JSONValue | undefined; 
                   aria-label="Remove this condition"
                   title="Remove this condition"
                   onClick={() => {
+                    rowKeys.remove(i);
                     const c = new Cond(value);
                     const rows = c.rows;
                     rows.splice(i, 1);
@@ -984,6 +1006,7 @@ export function CondEditor({ value, onChange }: { value: JSONValue | undefined; 
           kind="textLink"
           icon="plus"
           onClick={() => {
+            rowKeys.add();
             const c = new Cond(value);
             c.rows = [...c.rows, CondRow.blank];
             onChange(c.json);
@@ -1160,16 +1183,17 @@ export function Files({ field, value, onChange }: { field: Field; value: JSONVal
   const many = field.kind === "files";
   const one = asString(value);
   const list: string[] = many ? (asArray(value)?.map(asString).filter((s): s is string => s !== undefined) ?? (one !== undefined ? [one] : [])) : [];
-  const choose = async () => {
-    if (field.save === true) {
-      const path = await askSavePath("");
-      if (path) onChange(path);
-    } else {
-      const got = await askOpenPaths({ folders: field.folder === true, many });
-      if (got.length === 0) return;
-      onChange(many ? [...list, ...got] : got[0]);
-    }
-  };
+  const choose = () =>
+    app.run(async () => {
+      if (field.save === true) {
+        const path = await askSavePath("");
+        if (path) onChange(path);
+      } else {
+        const got = await askOpenPaths({ folders: field.folder === true, many });
+        if (got.length === 0) return;
+        onChange(many ? [...list, ...got] : got[0]);
+      }
+    });
   return (
     <div className="fi-field">
       {many ? (

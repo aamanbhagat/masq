@@ -357,7 +357,9 @@ function BrowserRow({ session, last }: { session: CloudSession; last: boolean })
           aria-label={`More for ${name}`}
           items={[
             { label: "Open", icon: "cloud", action: open },
-            ...(sessionLive(session) ? [{ divider: true as const }, { label: "Stop…", icon: "stop.fill", destructive: true, action: () => (cloud.stopping = [session.id]) }] : []),
+            ...(sessionLive(session)
+              ? [{ divider: true as const }, { label: "Stop…", icon: "stop.fill", destructive: true, disabled: cloud.busy.has(session.id), action: () => (cloud.stopping = [session.id]) }]
+              : []),
           ]}
         >
           <Icon name="ellipsis" size={13} weight="semibold" />
@@ -408,7 +410,7 @@ function BrowserPage({ session }: { session: CloudSession }) {
     { label: "Save the Video…", icon: "square.and.arrow.down", disabled: video?.status !== "ready" || cloud.busy.has(`video:${id}`), action: () => void cloud.saveRecording(id) },
     { label: "Share the Video…", icon: "square.and.arrow.up", disabled: video?.status !== "ready", action: () => (app.sheet = { kind: "cloudShare", id, video: true }) },
     ...(live && keeps && !held ? [{ divider: true as const }, { label: "Connect Again", icon: "arrow.triangle.2.circlepath", action: () => void cloud.attach(id) }] : []),
-    ...(live ? [{ divider: true as const }, { label: "Stop…", icon: "stop.fill", destructive: true, action: () => (cloud.stopping = [id]) }] : []),
+    ...(live ? [{ divider: true as const }, { label: "Stop…", icon: "stop.fill", destructive: true, disabled: cloud.busy.has(id), action: () => (cloud.stopping = [id]) }] : []),
   ];
 
   return (
@@ -710,7 +712,7 @@ function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: stri
           aria-label="Address"
         />
         {handBack && (
-          <Button kind="primary" icon="checkmark" onClick={handBack} title="The agent goes on from here">
+          <Button kind="primary" icon="checkmark" onClick={handBack} disabled={cloud.busy.has(`handoff:${id}`)} title="The agent goes on from here">
             I'm Done
           </Button>
         )}

@@ -1091,7 +1091,13 @@ export function DataTab({ profile, fields, active }: { profile: Profile; fields:
   const exportCookies = () => {
     const safe = fields.name.replace(/[^\p{L}\p{N}_.-]+/gu, "_");
     void (async () => {
-      const path = await askSavePath(`${safe}-cookies.json`, ["json", "txt"]);
+      let path: string | null;
+      try {
+        path = await askSavePath(`${safe}-cookies.json`, ["json", "txt"]);
+      } catch (e) {
+        app.notify(errorText(e), true);
+        return;
+      }
       if (!path) return;
       setBusy(true);
       if (await app.attempt(() => app.api.exportCookies(profile.id, path.endsWith(".txt") ? "netscape" : "json", path))) app.notify("Cookies exported");
@@ -1101,7 +1107,13 @@ export function DataTab({ profile, fields, active }: { profile: Profile; fields:
 
   const importCookies = () => {
     void (async () => {
-      const path = (await askOpenPaths({ types: ["json", "txt"] }))[0];
+      let path: string | undefined;
+      try {
+        path = (await askOpenPaths({ types: ["json", "txt"] }))[0];
+      } catch (e) {
+        app.notify(errorText(e), true);
+        return;
+      }
       if (!path) return;
       setBusy(true);
       await app.attempt(async () => {

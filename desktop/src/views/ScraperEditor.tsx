@@ -427,10 +427,13 @@ function ScraperForm({ spec }: { spec: ScraperSpec }) {
           )}
           <Button
             onClick={() =>
-              void askOpenPaths({ types: ["txt", "csv", "tsv"] }).then((paths) => {
-                const path = paths[0];
-                if (path !== undefined) flows.editScraper((s) => void (s.urls_file = path));
-              })
+              void askOpenPaths({ types: ["txt", "csv", "tsv"] }).then(
+                (paths) => {
+                  const path = paths[0];
+                  if (path !== undefined) flows.editScraper((s) => void (s.urls_file = path));
+                },
+                (e) => flows.notify(errorText(e), true),
+              )
             }
           >
             {spec.urls_file === "" ? "Choose File…" : "Change…"}
@@ -622,10 +625,13 @@ function ScraperForm({ spec }: { spec: ScraperSpec }) {
       <Row label={<Explained title="Folder" hint={<span className="se-middle">{o.folder}</span>} />}>
         <Button
           onClick={() =>
-            void askOpenPaths({ folders: true }).then((paths) => {
-              const path = paths[0];
-              if (path !== undefined) flows.editScraper((s) => void (s.output.folder = path));
-            })
+            void askOpenPaths({ folders: true }).then(
+              (paths) => {
+                const path = paths[0];
+                if (path !== undefined) flows.editScraper((s) => void (s.output.folder = path));
+              },
+              (e) => flows.notify(errorText(e), true),
+            )
           }
         >
           Choose…

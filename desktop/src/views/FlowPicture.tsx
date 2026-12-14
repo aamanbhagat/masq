@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, 
 import { isMac } from "../native";
 import { useStore } from "../store";
 import { useApp } from "./context";
+import { useLater } from "./later";
 import { pictureFromFile } from "../app/files";
 import type { FlowModel } from "../app/FlowModel";
 import { errorText } from "../kit/format";
@@ -38,6 +39,9 @@ export function PictureEditor({ value, onChange, onRemove, seekChoice = false }:
     change(p);
     onChange(p.json);
   };
+  // A picture taken or a file chosen goes into the picture as it is when it comes (its look-alike or press point may
+  // have been changed meanwhile), and nowhere when this picture was removed.
+  const later = useLater({ value, onChange });
   const png = pic.png;
   useEffect(() => setTested(undefined), [png]);
   // The picture shown now: a look that answers after the picture was taken again or changed isn't about it.
@@ -57,7 +61,11 @@ export function PictureEditor({ value, onChange, onRemove, seekChoice = false }:
       const path = (await askOpenPaths({ types: ["png", "jpg", "jpeg", ...(isMac ? ["heic", "tiff"] : []), "gif", "bmp", "webp"] }))[0];
       if (path === undefined) return;
       const got = await pictureFromFile(path);
-      set((p) => p.replace(got));
+      const now = later.now();
+      if (now === undefined) return;
+      const p = new StepPicture(now.value);
+      p.replace(got);
+      now.onChange(p.json);
     } catch (e) {
       flows.notify(errorText(e), true);
     }
@@ -81,10 +89,18 @@ export function PictureEditor({ value, onChange, onRemove, seekChoice = false }:
         </>
       )}
       <div className="fp-flow fp-callout">
-        <Take flows={flows} pic={pic} onTaken={(next, id) => {
-          onChange(next.json);
-          void look(next, id);
-        }} />
+        <Take
+          flows={flows}
+          pic={pic}
+          take={async (id) => {
+            const r = await later.pick(() => flows.pickElement(id, true));
+            if (r === undefined) return;
+            const next = new StepPicture(r.now.value);
+            next.replace(r.got);
+            r.now.onChange(next.json);
+            void look(next, id);
+          }}
+        />
         <Button kind="textLink" onClick={() => void chooseFile()}>
           {pic.isEmpty ? "Choose File…" : "Choose Another File…"}
         </Button>
@@ -151,15 +167,9 @@ export function PictureEditor({ value, onChange, onRemove, seekChoice = false }:
 
 /** Taking the picture by clicking the element in an open browser; then it is looked for on that page at once, so
  *  several look-alikes are found (and the choice of which one asked for) before any run. (Swift's `take`.) */
-function Take({ flows, pic, onTaken }: { flows: FlowModel; pic: StepPicture; onTaken: (next: StepPicture, id: string) => void }) {
+function Take({ flows, pic, take }: { flows: FlowModel; pic: StepPicture; take: (id: string) => Promise<void> }) {
   const open = flows.pickers;
-  const choose = async (id: string) => {
-    const got = await flows.pickElement(id, true);
-    if (got === undefined) return;
-    const next = new StepPicture(pic.json);
-    next.replace(got);
-    onTaken(next, id);
-  };
+  const choose = take;
   const label = pic.isEmpty ? "Take in" : "Take Again in";
   if (flows.picking !== undefined) {
     return (

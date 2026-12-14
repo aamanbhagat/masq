@@ -9,6 +9,7 @@ import { ref, observable } from "../store";
 import { API } from "../kit/api";
 import { cloneJSON, asArray, asBool, asNumber, member, type JSONValue } from "../kit/json";
 import { deepEqual, errorText, hasProxySession, keyUsage, clearcoteUsage, plural, updateNotice, withNewProxySession, type KeyUsage } from "../kit/format";
+import { newQueue, queued } from "../kit/serial";
 import {
   browserStateIsActive, engineName, engineScreenFromSeed, profileFields, seedValid, transparentProxyValid, warmupIsOpen,
   type AppSettings, type TelegramState, type Engine, type EngineInfo, type ExtensionInfo, type Profile, type ProfileFields, type ProfileGroup, type RuntimeInfo,
@@ -1093,8 +1094,16 @@ export class AppModel {
     this.saveError = undefined;
   }
 
-  async save(): Promise<boolean> {
+  /** Saves wait for one still going: ⌘S pressed twice saves once, and an edit made while it was out is saved by the
+   *  second (the first leaves it marked unsaved). */
+  private saveQueue = ref(newQueue());
+
+  save(): Promise<boolean> {
     commitEditing();
+    return queued(this.saveQueue, () => this.saveNow());
+  }
+
+  private async saveNow(): Promise<boolean> {
     const d = this.draft;
     if (!d || !d.isDirty) return true;
     if (!seedValid(d.fields)) {

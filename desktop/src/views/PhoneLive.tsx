@@ -305,14 +305,17 @@ export function PhoneRecordPanel() {
   const phone = phones.phones.find((p) => p.id === id);
   const [skipped, setSkipped] = useState<Skipped[]>([]);
   const [readTrouble, setReadTrouble] = useState<string | undefined>(undefined);
-  const ios = phone !== undefined && !phoneCanStop(phone);
   const recorder = useMemo(
     () =>
       id === undefined
         ? undefined
         : new PhoneRecorder({
             emit: (e) => flows.phoneRecorded(id, e),
-            ios,
+            // Asked when a tap is named, so a phone list read after recording started still counts.
+            ios: () => {
+              const now = phones.phones.find((p) => p.id === id);
+              return now !== undefined && !phoneCanStop(now);
+            },
             taken: flows.varNames,
             skipped: (w) => setSkipped((all) => (all.includes(w) ? all : [...all, w])),
           }),
