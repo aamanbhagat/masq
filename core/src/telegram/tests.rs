@@ -13,6 +13,9 @@ struct Fake {
     /// Every call the bot made but getUpdates: (method, body; a photo's body is left out).
     calls: Mutex<Vec<(String, Value)>>,
     next: Mutex<i64>,
+    /// getUpdates asks in progress now, and the most there were at once since `most` was last reset.
+    polling: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
 }
 
 async fn fake(Ax(f): Ax<Arc<Fake>>, UrlPath((bot, method)): UrlPath<(String, String)>, body: axum::body::Bytes) -> axum::Json<Value> {
@@ -21,6 +24,17 @@ async fn fake(Ax(f): Ax<Arc<Fake>>, UrlPath((bot, method)): UrlPath<(String, Str
     match method.as_str() {
         "getMe" => axum::Json(json!({ "ok": true, "result": { "id": 1, "is_bot": true, "username": "masq_test_bot" } })),
         "getUpdates" => {
+            use std::sync::atomic::Ordering::SeqCst;
+            /// Counts the ask out however it ends: the server drops it when a bot that asked is stopped.
+            struct Asking<'a>(&'a Fake);
+            impl Drop for Asking<'_> {
+                fn drop(&mut self) {
+                    self.0.polling.fetch_sub(1, SeqCst);
+                }
+            }
+            let now = f.polling.fetch_add(1, SeqCst) + 1;
+            let _asking = Asking(&f);
+            f.most.fetch_max(now, SeqCst);
             let got: Vec<Value> = f.updates.lock().unwrap().drain(..).collect();
             if got.is_empty() {
                 tokio::time::sleep(Duration::from_millis(40)).await;
@@ -340,4 +354,246 @@ async fn linked_chats_hear_when_a_run_waits_on_a_bot_check_and_when_it_ends() {
     }
     let said = w.answer_after(0, "ended").await;
     assert!(said.contains("0 of 1 done, 1 failed") && said.contains("No button called Pay") && said.contains("by schedule"), "{said}");
+}
+
+fn bare() -> (Arc<Core>, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+        Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+    (core, tmp)
+}
+
+/// A bot that is never started: for its screens and who it tells, without Telegram.
+fn idle_bot(core: &Arc<Core>) -> Bot {
+    Bot { core: core.clone(), url: "http://127.0.0.1:9/botX".into(), started: Utc::now() }
+}
+
+fn link(core: &Core, id: i64) {
+    core.with_db(|c| save_linked(c, &[Linked { id, name: "A".into(), username: String::new(), linked_at: Utc::now() }])).unwrap();
+}
+
+async fn linked_world() -> World {
+    let w = World::new().await;
+    w.core.telegram_link_code().unwrap();
+    let code = w.core.telegram_state().unwrap()["link"]["code"].as_str().unwrap().to_string();
+    w.say(ME, &code, "Linked").await;
+    w
+}
+
+/// Telegram's rules for an HTML text: every tag closed, no `&` without its `;`, at most `max` UTF-16 units.
+fn telegram_takes(s: &str, max: usize) -> bool {
+    let mut open: Vec<String> = Vec::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('<') {
+        let Some(j) = rest[i..].find('>') else { return false };
+        let tag = &rest[i + 1..i + j];
+        match tag.strip_prefix('/') {
+            Some(name) if open.last().map(String::as_str) == Some(name) => { open.pop(); }
+            Some(_) => return false,
+            None => open.push(tag.split(' ').next().unwrap().to_string()),
+        }
+        rest = &rest[i + j + 1..];
+    }
+    let amps_ok = s.match_indices('&').all(|(i, _)| s[i..].find(';').is_some_and(|k| !s[i + 1..i + k].contains('&')));
+    // Telegram counts what shows: no tags, an entity as one character.
+    let mut shown = String::new();
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => shown.push(ch),
+            _ => {}
+        }
+    }
+    let shown = shown.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
+    open.is_empty() && amps_ok && shown.encode_utf16().count() <= max
+}
+
+#[test]
+fn long_texts_are_cut_where_telegram_still_takes_them() {
+    // One long line (a search for a pasted text, values of a run): no line to cut at, entities and a tag open.
+    let one_line = format!("<b>{}</b>", esc(&"a&b<c ".repeat(1200)));
+    let cut = fit(&one_line);
+    assert!(telegram_takes(&cut, 4096) && cut.ends_with('…'), "{}", &cut[cut.len() - 40..]);
+    // Emoji count twice for Telegram.
+    let emoji = "😀".repeat(3000);
+    assert!(telegram_takes(&fit(&emoji), 4096) && fit(&emoji).chars().count() < 2100);
+    // A caption with a long name in bold.
+    let caption = format!("<b>{}</b>\nhttps://example.com", esc(&"Shop & co ".repeat(150)));
+    assert!(telegram_takes(&fit_caption(&caption), 1024));
+    // Lines: cut at one, as before.
+    let lines = "<code>x = 1</code>\n".repeat(400);
+    let cut = fit(&lines);
+    assert!(telegram_takes(&cut, 4096) && cut.ends_with("</code>\n…"), "{}", &cut[cut.len() - 40..]);
+    assert_eq!(fit("short <b>one</b>"), "short <b>one</b>");
+    assert_eq!(fit(""), "…");
+}
+
+#[test]
+fn a_keyboard_never_has_what_telegram_refuses() {
+    let long = format!("f:{}", "x".repeat(70));
+    let kb: Kb = vec![vec![b("A", "a")], pager("pl", 0, 1), vec![b("", "e"), b("Too long", long)], vec![b("Gone", "")]];
+    let m = markup(&kb);
+    assert_eq!(m, json!({ "inline_keyboard": [[{ "text": "A", "callback_data": "a" }], [{ "text": "(no name)", "callback_data": "e" }]] }));
+    assert_eq!(shot_button("p1"), Some(b("Screenshot", "pv:p1")));
+    assert_eq!((shot_button("phone:abc"), shot_button("cloud:x")), (None, None));
+}
+
+#[tokio::test]
+async fn values_and_rules_sent_in_a_chat_are_read_right() {
+    // A password with a ':' in it is still left out.
+    assert_eq!(proxy_label("1.2.3.4:80:user:pa:ss"), "1.2.3.4:80");
+    assert_eq!(proxy_label("[2001:db8::1]:8080"), "[2001:db8::1]:8080");
+    // Hours that don't fit in minutes: refused, not a panic or a wrapped number.
+    assert!(parse_rule("every 99999999 hours").is_err());
+    assert_eq!(parse_rule("mon-fri 07:15").unwrap(), Rule::Daily { time: "07:15".into(), days: vec![0, 1, 2, 3, 4] });
+    assert_eq!(parse_rule("fri-mon 07:15").unwrap(), Rule::Daily { time: "07:15".into(), days: vec![0, 4, 5, 6] });
+    assert_eq!(parse_rule("Tuesday,thurs 08:00").unwrap(), Rule::Daily { time: "08:00".into(), days: vec![1, 3] });
+    assert!(parse_rule("monkey 08:00").is_err() && parse_rule("m 08:00").is_err() && parse_rule(", 08:00").is_err());
+    assert!(typed("number", "inf").is_err() && typed("number", "NaN").is_err());
+
+    let (core, _tmp) = bare();
+    let p = core.create(ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+    let f = set_field(&p, "other", "notes = 2024").unwrap();
+    assert_eq!(f.notes, "2024", "a text setting keeps a number as text");
+    assert_eq!(set_field(&p, "other", "search_engine = \"bing\"").unwrap().search_engine, "bing");
+    assert!(!set_field(&p, "other", "capture_preview = false").unwrap().capture_preview);
+    for k in ["launch_args", "extension_paths"] {
+        let e = set_field(&p, "other", &format!("{k} = [\"--renderer-cmd-prefix=/bin/sh\"]")).unwrap_err();
+        assert!(e.to_string().contains("in Masq"), "{e}");
+    }
+}
+
+fn summary(id: &str, status: &str, started: DateTime<Utc>, items: Value) -> Value {
+    json!({ "id": id, "flow_name": "Checkout", "status": status, "trigger": "schedule", "started_at": started, "items": items })
+}
+
+#[test]
+fn runs_are_told_once_each_including_quick_ones_and_ones_going_when_the_bot_started() {
+    let since = Utc::now();
+    let started: Mutex<HashMap<String, i64>> = Default::default();
+    let old = since - chrono::Duration::hours(1);
+    let mut w = Watcher::default();
+    let ok = json!([{ "profile_id": "p1", "profile_name": "Shop", "status": "ok" }]);
+    // At the first look: one ended long ago (never told), one going (told when it ends).
+    let first = vec![summary("old", "done", old, ok.clone()), summary("going", "running", old, json!([]))];
+    assert!(w.scan(&first, since, &started).is_empty());
+    // A scheduled run that started and failed between two looks, and the one going ended.
+    let failed = json!([{ "profile_id": "p1", "profile_name": "Shop", "status": "failed", "error": "Proxy refused" }]);
+    let second = vec![summary("quick", "done", since + chrono::Duration::seconds(1), failed), summary("going", "done", old, ok.clone()), summary("old", "done", old, ok.clone())];
+    let told = w.scan(&second, since, &started);
+    let texts: Vec<&str> = told.iter().map(|(_, v)| v.text.as_str()).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("Proxy refused") && texts.iter().all(|t| t.contains("ended")));
+    assert!(w.scan(&second, since, &started).is_empty(), "told once");
+    // An old run that shows up only now (a restore put it back) is not news.
+    let mut third = second.clone();
+    third.push(summary("restored", "done", old, ok.clone()));
+    assert!(w.scan(&third, since, &started).is_empty());
+    // A run started from a chat is told to that chat; a phone waiting on a bot check has no Screenshot button.
+    started.lock().unwrap().insert("mine".into(), ME);
+    let check = json!([{ "profile_id": "phone:abc", "profile_name": "Pixel", "status": "paused", "note": "A bot check needs you" }]);
+    let told = w.scan(&[summary("mine", "running", since, check)], since, &started);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].0, Some(ME));
+    assert!(told[0].1.kb.iter().flatten().all(|(_, d)| !d.starts_with("pv:")), "{:?}", told[0].1.kb);
+    let told = w.scan(&[summary("mine", "stopped", since, json!([]))], since, &started);
+    assert_eq!((told.len(), told[0].0), (1, Some(ME)));
+    assert!(started.lock().unwrap().is_empty());
+    // Runs gone from the newest are forgotten.
+    assert!(w.told.iter().all(|k| k.starts_with("mine")) && w.last.len() == 1);
+}
+
+#[tokio::test]
+async fn a_chat_unlinked_since_it_started_a_run_hears_nothing_more() {
+    let (core, _tmp) = bare();
+    link(&core, ME);
+    let bot = idle_bot(&core);
+    assert_eq!(bot.recipients(Some(ME)), vec![ME]);
+    assert_eq!(bot.recipients(None), vec![ME], "notify is on by default");
+    core.telegram_unlink(ME).unwrap();
+    assert!(bot.recipients(Some(ME)).is_empty() && bot.recipients(None).is_empty());
+    link(&core, STRANGER);
+    let mut s = core.settings().unwrap();
+    s.telegram_notify = false;
+    core.with_db(|c| crate::profiles::save_settings(c, &s)).unwrap();
+    assert!(bot.recipients(None).is_empty());
+    assert_eq!(bot.recipients(Some(STRANGER)), vec![STRANGER]);
+}
+
+#[tokio::test]
+async fn a_flows_runs_page_and_a_phone_in_a_run_has_no_screenshot_button() {
+    let (core, _tmp) = bare();
+    let bot = idle_bot(&core);
+    let flow = core.save_flow(json!({ "name": "Login", "steps": [] })).unwrap();
+    let fid = flow["id"].as_str().unwrap();
+    for n in 0..10 {
+        let mut item = automation::RunItem::new("phone:abc", "Pixel");
+        item.status = automation::ItemStatus::Paused;
+        let run = automation::Run {
+            id: format!("run-{n}"), flow_id: fid.into(), flow_name: "Login".into(), trigger: "manual".into(), started_at: Utc::now() - chrono::Duration::minutes(n),
+            ended_at: None, concurrency: 1, status: "running".into(), items: vec![item], flow: json!({}), schedule_id: None,
+        };
+        core.with_db(|c| automation::save_run(c, &run)).unwrap();
+    }
+    let datas = |v: &View| v.kb.iter().flatten().map(|(_, d)| d.clone()).collect::<Vec<_>>();
+    let page = bot.runs_of(Some(fid), 0).unwrap();
+    assert!(datas(&page).contains(&format!("fR:{fid}:1")), "{:?}", datas(&page));
+    let page2 = bot.runs_of(Some(fid), 1).unwrap();
+    assert_eq!(page2.kb.iter().flatten().filter(|(_, d)| d.starts_with("r:")).count(), 2);
+    assert!(datas(&page2).contains(&format!("fR:{fid}:0")));
+    let run = bot.run_view("run-0").unwrap();
+    assert!(datas(&run).iter().any(|d| d.starts_with("rk:")) && !datas(&run).iter().any(|d| d.starts_with("pv:")), "{:?}", datas(&run));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closing_masq_takes_no_more_messages() {
+    let w = linked_world().await;
+    w.core.begin_quit();
+    tokio::time::sleep(Duration::from_millis(200)).await; // the ask in progress ends
+    let before = w.fake.calls.lock().unwrap().len();
+    w.fake.updates.lock().unwrap().push_back(json!({ "update_id": w.next_id(), "message": { "message_id": 1, "date": Utc::now().timestamp(), "text": "/new Late",
+        "chat": { "id": ME, "type": "private" }, "from": { "id": ME } } }));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(w.fake.updates.lock().unwrap().len(), 1, "left at Telegram for the next start");
+    assert_eq!(w.fake.calls.lock().unwrap().len(), before);
+    assert!(w.core.list().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_restarts_at_once_leave_one_bot_reading() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let w = World::new().await;
+    tokio::join!(w.core.restart_telegram(), w.core.restart_telegram());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    w.fake.most.store(w.fake.polling.load(SeqCst), SeqCst);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(w.fake.most.load(SeqCst), 1, "only one bot asks Telegram for messages");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_asked_for_a_profile_deleted_meanwhile_doesnt_keep_the_chat_stuck() {
+    let w = linked_world().await;
+    let p = w.core.create(ProfileFields { name: "Shop 4".into(), ..Default::default() }).unwrap();
+    w.press(ME, &format!("pf:{}:notes", p.id), "Send the notes").await;
+    w.core.delete(std::slice::from_ref(&p.id)).await.unwrap();
+    w.say(ME, "remember the milk", "not found").await;
+    w.say(ME, "zebra", "Nothing is called").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_button_picks_its_own_group_after_the_list_changed() {
+    let w = linked_world().await;
+    let p = w.core.create(ProfileFields { name: "Shop 5".into(), ..Default::default() }).unwrap();
+    let (a, b) = (w.core.save_group(None, "Ads", "#fff").unwrap(), w.core.save_group(None, "Buyers", "#fff").unwrap());
+    w.press(ME, &format!("pg:{}", p.id), "Group for").await;
+    let pick = w.buttons().into_iter().find(|d| d.starts_with("pG:") && b.id.starts_with(d.rsplit(':').next().unwrap())).unwrap();
+    assert!(w.buttons().iter().all(|d| d.len() <= 64));
+    w.core.delete_group(&a.id).unwrap();
+    w.core.save_group(None, "Aardvarks", "#fff").unwrap();
+    w.press(ME, &pick, "Edit <b>Shop 5</b>").await;
+    assert_eq!(w.core.get(&p.id).unwrap().fields.group_id, Some(b.id.clone()));
+    w.press(ME, &format!("pG:{}:n", p.id), "Edit <b>Shop 5</b>").await;
+    assert_eq!(w.core.get(&p.id).unwrap().fields.group_id, None);
 }
