@@ -182,8 +182,9 @@ interface Tap {
 
 export interface PhoneRecorderOptions {
   emit: (e: RecordedEditBody) => void;
-  /** An iPhone: Mobilerun can't open its apps, so a tap that opens one stays a tap. */
-  ios?: boolean;
+  /** An iPhone: Mobilerun can't open its apps, so a tap that opens one stays a tap. A function is asked each time it
+   *  matters, so a phone list that loads after recording starts is still seen. */
+  ios?: boolean | (() => boolean);
   /** Variable names the flow has, so a typed password gets one of its own. */
   taken?: string[];
   /** Told when the person did something that can't become a step, to say so. */
@@ -207,6 +208,8 @@ export class PhoneRecorder {
   private button: { step: string; button: string; count: number } | undefined = undefined;
   private wheel: { step: string; dx: number; dy: number; t: number } | undefined = undefined;
   private taken: Set<string>;
+  /** A secret variable whose Type step was taken back with Backspace: the next password typed uses it again. */
+  private freeSecret: string | undefined = undefined;
 
   constructor(o: PhoneRecorderOptions) {
     this.o = o;
@@ -306,6 +309,11 @@ export class PhoneRecorder {
     else this.unnamed.push(tap);
   }
 
+  private isIos(): boolean {
+    const ios = this.o.ios;
+    return typeof ios === "function" ? ios() : ios === true;
+  }
+
   private name(tap: Tap, screen: JSONValue): void {
     const at = this.toPhone(tap.video, tap.size, screen);
     const hit = targetAt(screen, at);
@@ -322,7 +330,7 @@ export class PhoneRecorder {
       // Typed into a password field before the name came: hidden now.
       if (hit.password && this.typing !== undefined && this.typing.afterTap === tap.step && this.typing.secret === undefined) this.hide(this.typing);
     }
-    if (!tap.long && !this.o.ios && isLauncher(tap.app)) this.launches.push(tap);
+    if (!tap.long && !this.isIos() && isLauncher(tap.app)) this.launches.push(tap);
   }
 
   /** A turn of the mouse wheel (or a two-finger trackpad scroll) over the picture: the live view scrolls the phone
@@ -399,7 +407,13 @@ export class PhoneRecorder {
     if (k.key === "Backspace") {
       if (this.typing && this.typing.text.length > 0) {
         this.typing.text = [...this.typing.text].slice(0, -1).join("");
-        this.updateTyping();
+        if (this.typing.text === "") {
+          // Everything typed was taken back: a Type step with no text would type nothing, so it goes. A password's
+          // variable name is kept for the next text typed into the same field.
+          this.o.emit({ op: "remove", id: this.typing.step });
+          this.freeSecret = this.typing.secret;
+          this.typing = undefined;
+        } else this.updateTyping();
       } else {
         this.endTyping();
         this.press1("delete");
@@ -432,9 +446,13 @@ export class PhoneRecorder {
 
   /** Typing into a password field: the text goes into a secret variable, never into the step. */
   private hide(typing: NonNullable<PhoneRecorder["typing"]>): void {
-    let name = "phone_password";
-    for (let i = 2; this.taken.has(name); i++) name = `phone_password_${i}`;
-    this.taken.add(name);
+    let name = this.freeSecret ?? "";
+    this.freeSecret = undefined;
+    if (name === "") {
+      name = "phone_password";
+      for (let i = 2; this.taken.has(name); i++) name = `phone_password_${i}`;
+      this.taken.add(name);
+    }
     typing.secret = name;
     this.updateTyping();
   }

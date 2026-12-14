@@ -933,7 +933,7 @@ function PhoneNetworkSheet({ id }: { id: string }) {
   };
 
   return (
-    <Sheet open={true} onCancel={close}>
+    <Sheet open={true} onCancel={() => !busy && close()}>
       <SheetLayout
         title="Put This Phone on a Proxy"
         message={`“${phones.name(id)}” goes online through Mobilerun's own data-centre connection now. On a proxy it has a home-internet IP, its time zone and language follow that IP, and a browser profile can share it (New Profile on This IP).`}
@@ -941,7 +941,7 @@ function PhoneNetworkSheet({ id }: { id: string }) {
         actions={
           <>
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={close}>
+            <Button keyboardShortcut="cancelAction" onClick={close} disabled={busy}>
               Cancel
             </Button>
             <Button kind="primary" keyboardShortcut="defaultAction" onClick={go} disabled={!chosen || busy}>
@@ -1159,7 +1159,7 @@ export function NewPhoneSheet() {
   };
 
   return (
-    <Sheet open={true} onCancel={dismiss}>
+    <Sheet open={true} onCancel={() => !busy && dismiss()}>
       <SheetLayout
         title="New Phone"
         message="A cloud phone, Android or iPhone, on your Mobilerun account. It's ready in a minute or two, and you use it here in Masq."
@@ -1167,7 +1167,7 @@ export function NewPhoneSheet() {
         actions={
           <>
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
             <Button kind="primary" keyboardShortcut="defaultAction" onClick={create} disabled={busy || (stops && autoStopProblem(autoStop) !== null)}>

@@ -75,8 +75,9 @@ function described(live: GoogleLive, now: Date): GoogleView {
   };
 }
 
-/** The notice after checking several profiles: how many came out each way. */
-export function googleSummary(states: GoogleState[], failed: number): string {
+/** The notice after checking several profiles: how many came out each way. `open`: profiles left out because their
+ *  browser is open (a check needs it closed). */
+export function googleSummary(states: GoogleState[], failed: number, open = 0): string {
   const order: GoogleState[] = ["working", "verify", "disabled", "signed_out", "none"];
   const words: Record<GoogleState, string> = {
     working: "working",
@@ -87,5 +88,18 @@ export function googleSummary(states: GoogleState[], failed: number): string {
   };
   const parts = order.map((s) => [s, states.filter((x) => x === s).length] as const).filter(([, n]) => n > 0).map(([s, n]) => `${n} ${words[s]}`);
   if (failed > 0) parts.push(`${failed} couldn't be checked`);
-  return `Google: ${parts.join(", ")}.`;
+  if (open > 0) parts.push(`${open} ${open === 1 ? "is" : "are"} open (close ${open === 1 ? "it" : "them"} to check)`);
+  return parts.length === 0 ? "Nothing to check." : `Google: ${parts.join(", ")}.`;
+}
+
+/** The sign-ins a `google_status` read answered (`got`), put into what is shown (`shown`): all of them (`full`), or
+ *  only those asked for. A read is numbered `asked` when it is sent; `stamps` says when each profile's entry was last
+ *  set by something newer than a read (a live check's answer), and a read sent before that doesn't overwrite it. */
+export function mergeGoogle(shown: Record<string, GoogleInfo>, got: GoogleInfo[], full: boolean, asked: number, stamps: Record<string, number>): Record<string, GoogleInfo> {
+  const next: Record<string, GoogleInfo> = full ? {} : { ...shown };
+  const listed = new Set(got.map((g) => g.id));
+  for (const g of got) next[g.id] = (stamps[g.id] ?? 0) > asked && shown[g.id] !== undefined ? shown[g.id] : g;
+  // A full read drops profiles it didn't list (deleted), but not one set after it was sent (made meanwhile).
+  if (full) for (const [id, g] of Object.entries(shown)) if (!listed.has(id) && (stamps[id] ?? 0) > asked) next[id] = g;
+  return next;
 }

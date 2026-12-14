@@ -169,19 +169,36 @@ function LiveCode({ login, onCopy }: { login: Login; onCopy: (code: string) => v
   useEffect(() => {
     let gone = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const fetch = () =>
+    let asking = false;
+    /** When the code shown runs out. */
+    let ends = 0;
+    const fetch = () => {
+      clearTimeout(timer);
+      asking = true;
       app.api
         .loginCode(login.id)
         .then((c) => {
           if (gone) return;
           got.current = Date.now();
+          ends = got.current + c.left * 1000;
           setCode(c);
           setFailed(undefined);
           timer = setTimeout(fetch, c.left * 1000 + 150);
         })
-        .catch((e) => !gone && setFailed(errorText(e)));
-    void fetch();
-    const tick = setInterval(() => setNow(Date.now()), 1000);
+        .catch((e) => {
+          if (gone) return;
+          ends = 0;
+          setFailed(errorText(e));
+          timer = setTimeout(fetch, 10_000); // the keychain question dismissed, the core busy: asked again
+        })
+        .finally(() => (asking = false));
+    };
+    fetch();
+    const tick = setInterval(() => {
+      setNow(Date.now());
+      // A timer stands still while the computer sleeps: a code that ran out meanwhile is replaced now.
+      if (!asking && ends > 0 && Date.now() > ends + 1000) fetch();
+    }, 1000);
     return () => {
       gone = true;
       clearTimeout(timer);

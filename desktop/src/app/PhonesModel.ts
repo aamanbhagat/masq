@@ -289,7 +289,15 @@ export class PhonesModel {
     this.autoStopFor = undefined;
     this.countries = undefined;
     this.recording = undefined;
+    this.skipped = [];
     this.recordSave = false;
+    // Work on the old account's phones: its spinners would stay on phones that aren't listed any more.
+    this.busy = new Set();
+    this.warmupBusy = new Set();
+    this.linking = new Set();
+    this.networking = new Set();
+    this.deleting = undefined;
+    this.lastTicked = undefined;
   }
 
   /** Makes a phone. Throws for the sheet to show; the new phone's page opens. */

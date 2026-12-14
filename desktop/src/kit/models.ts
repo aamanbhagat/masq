@@ -1129,6 +1129,18 @@ export function scheduleTargets(s: Schedule): string {
   return parts.filter((x) => x !== "").join(" and ") || "nothing";
 }
 
+/** What a run ran in, by its items' ids ("phone:…" a phone, "cloud:…" a cloud browser, else a profile):
+ *  "3 profiles", "1 phone", "2 profiles and 1 cloud browser". */
+export function runTargets(items: { profile_id: string }[]): string {
+  const phones = items.filter((i) => i.profile_id.startsWith("phone:")).length;
+  const clouds = items.filter((i) => i.profile_id.startsWith("cloud:")).length;
+  const profiles = items.length - phones - clouds;
+  const n = (k: number, one: string, many: string) => (k > 0 ? `${k} ${k === 1 ? one : many}` : "");
+  const parts = [n(profiles, "profile", "profiles"), n(phones, "phone", "phones"), n(clouds, "cloud browser", "cloud browsers")].filter((x) => x !== "");
+  if (parts.length === 0) return "0 profiles";
+  return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
 /** Swift `FlowEvent.Body`. */
 export interface FlowEventBody {
   t: string;

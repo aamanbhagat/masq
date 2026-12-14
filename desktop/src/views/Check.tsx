@@ -54,6 +54,10 @@ export function CheckSheet({ profile }: { profile: Profile | undefined }) {
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(run, [profile?.id]);
+  // The profile was deleted meanwhile (by a bulk delete, the API, Telegram): the sheet goes, rather than staying open
+  // unseen and keeping the pages behind it waiting.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => void (profile === undefined && dismiss()), [profile === undefined]);
   if (!profile) return null;
 
   const problems = result?.checks.filter((c) => c.state === "bad").length ?? 0;

@@ -3,12 +3,12 @@
 // The edits live in the app's model, so the Save shortcut and Revert reach them, and leaving the page, closing the
 // window or quitting asks (MainWindow shows that question).
 import { useEffect, useState } from "react";
-import { aiEfforts, aiModels, browserStateIsActive, engineName, type AppSettings, type Engine, type KeyStatus } from "../kit/models";
+import { aiEfforts, aiModels, browserStateIsActive, engineName, type AppSettings, type Engine, type KeyStatus, type TelegramUser } from "../kit/models";
 import { maskKey, plural } from "../kit/format";
 import { openUrl, platform } from "../native";
 import { useStore } from "../store";
 import {
-  Button, CopyButton, Disabled, Dropdown, Explained, FormPage, InlineNotice, Input, Panel, PanelRow, Paint, Pill, Row, SaveBar,
+  Alert, Button, CopyButton, Disabled, Dropdown, Explained, FormPage, InlineNotice, Input, Panel, PanelRow, Paint, Pill, Row, SaveBar,
   Segmented, Spacer, StackedField, Switch, TopBar,
 } from "../ui";
 import { useApp } from "./context";
@@ -370,11 +370,15 @@ function NumberField({ value, onChange, width, label, min, max }: { value: numbe
 /** The AI flow maker: the person's own Claude API key, the model, how careful it is, what a chat may spend. */
 function AISettings({ settings }: { settings: AppSettings }) {
   const model = aiModels.find((m) => m.id === settings.ai_model) ?? aiModels[0];
-  const [budget, setBudget] = useState(settings.ai_budget === 0 ? "" : String(settings.ai_budget));
-  useEffect(() => setBudget(settings.ai_budget === 0 ? "" : String(settings.ai_budget)), [settings.ai_budget]);
+  const shown = (n: number) => (n === 0 ? "" : String(n));
+  const read = (t: string) => (t.trim() === "" ? 0 : Number(t.trim().replace(/^\$/, "")));
+  const [budget, setBudget] = useState(shown(settings.ai_budget));
+  // Follows a change from elsewhere (Revert, a load), but not one this field made: "0." or "0.5" being typed over $5
+  // isn't put back to "" under the cursor when it passes through 0.
+  useEffect(() => setBudget((t) => (Math.round(read(t) * 100) / 100 === settings.ai_budget ? t : shown(settings.ai_budget))), [settings.ai_budget]);
   const takeBudget = (t: string) => {
     setBudget(t);
-    const n = t.trim() === "" ? 0 : Number(t.trim().replace(/^\$/, ""));
+    const n = read(t);
     if (Number.isFinite(n) && n >= 0) settings.ai_budget = Math.round(n * 100) / 100;
   };
   return (
@@ -407,7 +411,7 @@ function AISettings({ settings }: { settings: AppSettings }) {
           />
         </Row>
         <Row label={<Explained title="Spend limit per chat" hint="In US dollars, at Anthropic's prices." />}>
-          <Input aria-label="Spend limit per chat, in US dollars" value={budget} onChange={takeBudget} width={100} prompt="No limit" onBlur={() => setBudget(settings.ai_budget === 0 ? "" : String(settings.ai_budget))} />
+          <Input aria-label="Spend limit per chat, in US dollars" value={budget} onChange={takeBudget} width={100} prompt="No limit" onBlur={() => setBudget(shown(settings.ai_budget))} />
         </Row>
       </Panel>
       <Panel>
@@ -424,6 +428,8 @@ function TelegramSettings({ settings, saved }: { settings: AppSettings; saved?: 
   useStore();
   const model = useApp();
   const state = model.telegram;
+  /** The linked account being asked about removing. */
+  const [removing, setRemoving] = useState<TelegramUser | undefined>(undefined);
   useEffect(() => {
     void model.attempt(() => model.loadTelegram());
     return () => {
@@ -478,11 +484,8 @@ function TelegramSettings({ settings, saved }: { settings: AppSettings; saved?: 
             <span className="m-tg-name">{u.name || `Account ${u.id}`}</span>
             {u.username && <span className="m-tg-handle">@{u.username}</span>}
             <Spacer />
-            <Button kind="textLink" onClick={() => model.run(async () => {
-              await model.api.telegramUnlink(u.id);
-              await model.loadTelegram();
-            })}>
-              Remove
+            <Button kind="textLink" onClick={() => setRemoving(u)}>
+              Remove…
             </Button>
           </PanelRow>
         ))}
@@ -507,6 +510,27 @@ function TelegramSettings({ settings, saved }: { settings: AppSettings; saved?: 
           </Row>
         )}
       </Panel>
+      <Alert
+        open={removing !== undefined}
+        title={`Remove ${removing?.username ? `@${removing.username}` : removing?.name || "this account"}?`}
+        message="It can't use the bot any more until it is linked again with a new code."
+        buttons={[
+          { label: "Cancel", role: "cancel" },
+          {
+            label: "Remove",
+            role: "destructive",
+            action: () => {
+              const u = removing;
+              if (!u) return;
+              model.run(async () => {
+                await model.api.telegramUnlink(u.id);
+                await model.loadTelegram();
+              });
+            },
+          },
+        ]}
+        onClose={() => setRemoving(undefined)}
+      />
     </>
   );
 }

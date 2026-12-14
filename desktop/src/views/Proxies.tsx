@@ -309,6 +309,9 @@ export function ChangeIpSheet({ proxy }: { proxy: PoolProxy | undefined }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const phones = useAdbPhones(by === "phone");
+  // Taken out of the pool meanwhile: the sheet goes, rather than staying open unseen.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => void (proxy === undefined && dismiss()), [proxy === undefined]);
   if (!proxy) return null;
   const label = proxyLabel(proxy.address);
   const had = canChangeIp(proxy);

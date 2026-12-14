@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { googleSummary, googleView, type GoogleInfo } from "./google.ts";
+import { googleSummary, googleView, mergeGoogle, type GoogleInfo } from "./google.ts";
 
 const now = new Date("2026-12-14T12:00:00Z");
 const info = (over: Partial<GoogleInfo>): GoogleInfo => ({ id: "p", signed_in: true, since: "2026-12-10T09:00:00Z", live: null, ...over });
@@ -43,5 +43,25 @@ describe("GoogleTests", () => {
 
   test("several checked: counted by outcome", () => {
     assert.equal(googleSummary(["working", "disabled", "working", "verify"], 1), "Google: 2 working, 1 want verification, 1 disabled, 1 couldn't be checked.");
+  });
+
+  test("open profiles are said as open, and nothing checked says so", () => {
+    assert.equal(googleSummary(["working"], 0, 2), "Google: 1 working, 2 are open (close them to check).");
+    assert.equal(googleSummary([], 0, 0), "Nothing to check.");
+  });
+
+  test("a read sent before a live answer doesn't put back what it found", () => {
+    const checked = info({ id: "a", live: live("verify") });
+    const shown = { a: checked, b: info({ id: "b" }) };
+    // The read was sent as number 3; the live answer about "a" came as number 4.
+    const got = [info({ id: "a" }), info({ id: "b", signed_in: false, since: null })];
+    const full = mergeGoogle(shown, got, true, 3, { a: 4 });
+    assert.equal(full.a, checked);
+    assert.equal(full.b.signed_in, false);
+    // Sent after it: the read wins. A full read drops profiles no longer there, but not one set after it was sent.
+    assert.equal(mergeGoogle(shown, got, true, 5, { a: 4 }).a, got[0]);
+    assert.deepEqual(Object.keys(mergeGoogle({ ...shown, c: info({ id: "c" }), d: info({ id: "d" }) }, got, true, 3, { d: 9 })).sort(), ["a", "b", "d"]);
+    // A read of some profiles keeps the others.
+    assert.deepEqual(Object.keys(mergeGoogle(shown, [got[1]], false, 3, {})).sort(), ["a", "b"]);
   });
 });

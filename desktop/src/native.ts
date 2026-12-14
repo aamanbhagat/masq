@@ -94,16 +94,20 @@ export async function copyText(text: string): Promise<void> {
   }
 }
 
+/** The clipboard's text ("" when it holds none). Throws when it can't be read, for the caller to say so. */
 export async function readClipboard(): Promise<string> {
-  try {
-    if (inTauri) {
-      const { readText } = await import("@tauri-apps/plugin-clipboard-manager");
+  if (inTauri) {
+    const { readText } = await import("@tauri-apps/plugin-clipboard-manager");
+    try {
       return (await readText()) ?? "";
+    } catch (e) {
+      // The plugin says so when the clipboard holds no text (a picture, nothing): that's no failure.
+      if (/empty|not available|no text|format/i.test(String(e))) return "";
+      throw e;
     }
-    return (await navigator.clipboard?.readText()) ?? "";
-  } catch {
-    return "";
   }
+  if (!navigator.clipboard) throw new Error("The clipboard can't be used here.");
+  return (await navigator.clipboard.readText()) ?? "";
 }
 
 /** Whether Masq's window is the one in front. */

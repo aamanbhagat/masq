@@ -1,9 +1,10 @@
 // Port of MasqUI/FlowPicture.swift: a step's picture (taken in a browser or chosen from a file), where a press lands on
 // it, how closely it must match, and what a Test found: the verdict and, for a picture, every look-alike to choose from.
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { isMac } from "../native";
 import { useStore } from "../store";
 import { useApp } from "./context";
+import { useLater } from "./later";
 import { pictureFromFile } from "../app/files";
 import type { FlowModel } from "../app/FlowModel";
 import { errorText } from "../kit/format";
@@ -29,28 +30,42 @@ export function PictureEditor({ value, onChange, onRemove, seekChoice = false }:
   const flows = app.flows;
   const [tested, setTested] = useState<ElementTest | undefined>(undefined);
   const [testing, setTesting] = useState(false);
+  // The look-alike number as typed: 1 is stored as nothing (the first), so showing the stored value would wipe the
+  // "1" of "12" under the cursor.
+  const [nthTyped, setNthTyped] = useState<string | undefined>(undefined);
   const pic = new StepPicture(value);
   const set = (change: (p: StepPicture) => void) => {
     const p = new StepPicture(value);
     change(p);
     onChange(p.json);
   };
+  // A picture taken or a file chosen goes into the picture as it is when it comes (its look-alike or press point may
+  // have been changed meanwhile), and nowhere when this picture was removed.
+  const later = useLater({ value, onChange });
   const png = pic.png;
   useEffect(() => setTested(undefined), [png]);
+  // The picture shown now: a look that answers after the picture was taken again or changed isn't about it.
+  const shownPng = useRef(png);
+  shownPng.current = png;
 
   const look = async (p: StepPicture, id: string) => {
     setTesting(true);
-    setTested(await flows.testElement({ by: [{ image: p.json }] }, id));
+    const got = await flows.testElement({ by: [{ image: p.json }] }, id);
+    if (shownPng.current === p.png) setTested(got);
     setTesting(false);
   };
 
   const chooseFile = async () => {
-    // HEIC and TIFF are pictures only a Mac's webview can read.
-    const path = (await askOpenPaths({ types: ["png", "jpg", "jpeg", ...(isMac ? ["heic", "tiff"] : []), "gif", "bmp", "webp"] }))[0];
-    if (path === undefined) return;
     try {
+      // HEIC and TIFF are pictures only a Mac's webview can read.
+      const path = (await askOpenPaths({ types: ["png", "jpg", "jpeg", ...(isMac ? ["heic", "tiff"] : []), "gif", "bmp", "webp"] }))[0];
+      if (path === undefined) return;
       const got = await pictureFromFile(path);
-      set((p) => p.replace(got));
+      const now = later.now();
+      if (now === undefined) return;
+      const p = new StepPicture(now.value);
+      p.replace(got);
+      now.onChange(p.json);
     } catch (e) {
       flows.notify(errorText(e), true);
     }
@@ -74,10 +89,18 @@ export function PictureEditor({ value, onChange, onRemove, seekChoice = false }:
         </>
       )}
       <div className="fp-flow fp-callout">
-        <Take flows={flows} pic={pic} onTaken={(next, id) => {
-          onChange(next.json);
-          void look(next, id);
-        }} />
+        <Take
+          flows={flows}
+          pic={pic}
+          take={async (id) => {
+            const r = await later.pick(() => flows.pickElement(id, true));
+            if (r === undefined) return;
+            const next = new StepPicture(r.now.value);
+            next.replace(r.got);
+            r.now.onChange(next.json);
+            void look(next, id);
+          }}
+        />
         <Button kind="textLink" onClick={() => void chooseFile()}>
           {pic.isEmpty ? "Choose File…" : "Choose Another File…"}
         </Button>
@@ -101,13 +124,15 @@ export function PictureEditor({ value, onChange, onRemove, seekChoice = false }:
           <span className="fp-callout fp-text2">If several look alike, use number</span>
           <Input
             aria-label="Number"
-            value={pic.nth !== undefined ? String(pic.nth) : ""}
+            value={nthTyped ?? (pic.nth !== undefined ? String(pic.nth) : "")}
             prompt="1"
             width={44}
             onChange={(t) => {
               const digits = t.replace(/\D/g, "");
+              setNthTyped(digits);
               set((p) => void (p.nth = digits === "" ? undefined : Number(digits)));
             }}
+            onBlur={() => setNthTyped(undefined)}
           />
         </div>
       )}
@@ -142,15 +167,9 @@ export function PictureEditor({ value, onChange, onRemove, seekChoice = false }:
 
 /** Taking the picture by clicking the element in an open browser; then it is looked for on that page at once, so
  *  several look-alikes are found (and the choice of which one asked for) before any run. (Swift's `take`.) */
-function Take({ flows, pic, onTaken }: { flows: FlowModel; pic: StepPicture; onTaken: (next: StepPicture, id: string) => void }) {
+function Take({ flows, pic, take }: { flows: FlowModel; pic: StepPicture; take: (id: string) => Promise<void> }) {
   const open = flows.pickers;
-  const choose = async (id: string) => {
-    const got = await flows.pickElement(id, true);
-    if (got === undefined) return;
-    const next = new StepPicture(pic.json);
-    next.replace(got);
-    onTaken(next, id);
-  };
+  const choose = take;
   const label = pic.isEmpty ? "Take in" : "Take Again in";
   if (flows.picking !== undefined) {
     return (

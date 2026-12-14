@@ -15,6 +15,7 @@ import {
   type Flow, type Loc, type Row, type Step,
 } from "../kit/flowTree";
 import { deepEqual, errorText, parseDate, plural } from "../kit/format";
+import { newQueue, queued } from "../kit/serial";
 import { asArray, cloneJSON, jsonText, parseJSON, textOf, type JSONValue } from "../kit/json";
 import {
   decodeFlowEvent, decodeRecordedEdit, canPick, runRequest, RunWatch, type ElementTest, type FlowEvent, type FlowProblem, type Profile,
@@ -228,7 +229,15 @@ export class FlowModel {
       const got = (await this.api.listFlows()).map((flow) => ({ ...flow, steps: uniqueIDs(flow.steps) }));
       if (mine !== this.flowsAsked) return;
       this.flows = got;
-      if (!this.flows.some((f) => f.id === this.selectedID)) this.selectedID = undefined;
+      if (!this.flows.some((f) => f.id === this.selectedID)) {
+        // The open flow was deleted (here, or from Telegram or the Automation API): a recording or a pick still going
+        // in a browser would have nowhere to go and no Stop button left to end it.
+        if (this.selectedID !== undefined) {
+          this.cancelPick();
+          this.stopRecording();
+        }
+        this.selectedID = undefined;
+      }
       this.syncDraft();
       await this.loadRuns();
       await this.announce(); // the first look: runs already over are not news
@@ -503,8 +512,16 @@ export class FlowModel {
     this.selected = this.selected.filter((id) => findStep(to.steps, id) !== undefined); // steps the redo took away aren't selected
   }
 
-  async save(): Promise<boolean> {
+  /** Saves wait for one still going: ⌘S pressed twice saves once, and an edit made while it was out is saved by the
+   *  second (the first leaves it marked unsaved). */
+  private saveQueue = ref(newQueue());
+
+  save(): Promise<boolean> {
     commitEditing();
+    return queued(this.saveQueue, () => this.saveNow());
+  }
+
+  private async saveNow(): Promise<boolean> {
     if (!(await this.saveData())) return false;
     if (!(await this.saveGlobals())) return false;
     if (!(await this.savePending())) return false;
@@ -520,6 +537,7 @@ export class FlowModel {
     this.saving = true;
     try {
       const saved = await this.api.saveFlow(d);
+      this.flowsAsked += 1; // a look at the list sent before the save would put the flow back as it was
       this.flows = this.flows.map((f) => (f.id === saved.id ? saved : f)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "accent" }));
       this.base = saved;
       // An edit made while the save was out (a recorded step) stays, as an unsaved change.
@@ -555,6 +573,7 @@ export class FlowModel {
       for (const f of [...this.pendingFlows]) {
         if (f.name.trim() === "") throw new Error("A flow the AI made has no name.");
         const saved = await this.api.saveFlow(f);
+        this.flowsAsked += 1;
         this.flows = [...this.flows.filter((x) => x.id !== saved.id), saved].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "accent" }));
         this.pendingFlows = this.pendingFlows.filter((x) => x.id !== f.id);
       }
@@ -627,6 +646,7 @@ export class FlowModel {
       void (async () => {
         try {
           const made = await this.api.saveFlow(newFlow(this.freeName("Flow")));
+          this.flowsAsked += 1; // a look at the list sent before it was made would close it again
           this.flows = [...this.flows, made];
           this.cancelPick(); // a pick or a recording still going would land in the new flow
           this.stopRecording();
@@ -649,6 +669,7 @@ export class FlowModel {
       void (async () => {
         try {
           const made = await this.api.saveFlow(newScraperFlow(this.freeName("Scraper")));
+          this.flowsAsked += 1;
           this.flows = [...this.flows, made];
           this.cancelPick();
           this.stopRecording();
@@ -948,7 +969,14 @@ export class FlowModel {
   /** Pastes copied steps after the selected one. */
   async pasteSteps(): Promise<void> {
     if (!this.stepsEditable) return;
-    const list = asArray(parseJSON(await readClipboard()));
+    let text: string;
+    try {
+      text = await readClipboard();
+    } catch {
+      this.notify("Couldn't read the clipboard.", true);
+      return;
+    }
+    const list = asArray(parseJSON(text));
     if (!this.stepsEditable) return; // another flow opened meanwhile
     if (!list || list.length === 0) return;
     let copied: Step[];
