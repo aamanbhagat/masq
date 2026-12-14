@@ -373,8 +373,8 @@ export interface TelegramState {
 
 /** The Claude models the AI offers, the default first, with what each costs per million tokens (US dollars). */
 export const aiModels: { id: string; name: string; note: string; input: number; output: number; cacheRead: number }[] = [
-  { id: "claude-opus-5-5", name: "Claude Opus 5.5", note: "Best for most flows", input: 4, output: 20, cacheRead: 0.2 },
-  { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", note: "Faster, costs half as much", input: 2, output: 10, cacheRead: 0.1 },
+  { id: "claude-opus-5-5", name: "Claude Opus 5.5", note: "Best for most flows, and for hard sites", input: 4, output: 20, cacheRead: 0.2 },
+  { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", note: "As good as Opus on everyday flows in our tests, for about a third of the cost", input: 2, output: 10, cacheRead: 0.1 },
   { id: "claude-fable-5-2", name: "Claude Fable 5.2", note: "Most capable, costs twice as much", input: 8, output: 40, cacheRead: 0.2 },
   { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", note: "Cheapest: fine for Ask AI steps and simple flows, misses things on harder ones", input: 0.1, output: 0.5, cacheRead: 0.01 },
 ];

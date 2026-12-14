@@ -1055,9 +1055,11 @@ API key**: Anthropic bills your account for what they use.
   `sk-ant-`). **Save** asks Claude whether it takes the key (this costs nothing): an expired or deleted key, or a
   model the key can't use, is caught then. Masq keeps it on this computer and sends it only to Anthropic. It never goes into a log or a run's
   history. A **Back Up Everything** file carries it with your other settings, inside that password-locked file.
-- **Model.** Claude Opus 5.5 (the default) suits most flows. Claude Sonnet 5.5 is faster and costs half as much.
-  Claude Fable 5.2 is the most capable and costs twice as much. Claude Haiku 5.5 is the fastest and cheapest, for
-  simple flows.
+- **Model.** Claude Opus 5.5 (the default) suits most flows and is the safest on hard sites. Claude Sonnet 5.5
+  built everyday flows (forms, sign-ins, lists, pages that load more) as well as Opus in Masq's tests, for about a
+  third of the cost: a good choice to save money. Claude Fable 5.2 is the most capable and costs twice as much.
+  Claude Haiku 5.5 is the cheapest: fine for **Ask AI** steps and simple flows, but it often misses things when it
+  builds harder ones.
 - **How careful.** More careful thinks longer before each part of its work: slower and dearer, but better on hard
   sites.
 - **Spend limit per chat** (US dollars, default 5). A chat stops when it reaches it and shows **Keep Going**.

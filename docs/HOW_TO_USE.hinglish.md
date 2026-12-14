@@ -1096,9 +1096,11 @@ with sync_playwright() as p:
   computer par rakhta hai aur sirf Anthropic ko bhejta hai. Yeh kabhi log ya run ki
   history mein nahi jaati. **Back Up Everything** wali file baaki settings ke saath ise bhi rakhti hai, us
   password-locked file ke andar.
-- **Model.** Claude Opus 5.5 (default) zyada tar flows ke liye theek hai. Claude Sonnet 5.5 tez hai aur aadhe
-  daam ka. Claude Fable 5.2 sabse capable hai aur double daam ka. Claude Haiku 5.5 sabse tez aur sasta, simple
-  flows ke liye.
+- **Model.** Claude Opus 5.5 (default) zyada tar flows ke liye theek hai aur mushkil sites par sabse bharosemand.
+  Masq ke tests mein Claude Sonnet 5.5 ne roz ke flows (forms, sign-in, lists, scroll par load hone wale pages)
+  Opus jitne hi achhe banaye, lagbhag ek tihai daam mein: paise bachane ke liye achha choice. Claude Fable 5.2
+  sabse capable hai aur double daam ka. Claude Haiku 5.5 sabse sasta: **Ask AI** steps aur simple flows ke liye
+  theek, lekin mushkil flows banate waqt aksar cheezein chhod deta hai.
 - **How careful.** Jitna careful, utna zyada sochta hai har kaam se pehle: dheema aur mehenga, par mushkil sites
   par behtar.
 - **Spend limit per chat** (US dollars, default 5). Chat is limit par ruk jaati hai aur **Keep Going** dikhati hai.
