@@ -125,14 +125,18 @@ impl Core {
     /// The live answer: a hidden browser on the profile's own folder and proxy goes to Gmail and says what it found.
     /// The profile must be closed (its own browser holds the folder).
     pub async fn google_check(&self, id: &str) -> Result<GoogleInfo> {
-        if self.sup.is_active(id) {
-            bail!("This profile is open. Close it to check its Google sign-in, or look at Gmail in its window.");
+        if self.quitting() {
+            bail!("Masq is closing."); // a hidden browser started now would be left running when the core ends
         }
         let p = self.get(id)?;
         self.dirs(&p)?;
         let s = self.settings()?;
-        // The hidden browser opens the profile's own folder: nothing else may start on it meanwhile.
+        // The hidden browser opens the profile's own folder: nothing else may start on it meanwhile. Held before it
+        // is asked whether the profile is open: a launch holds the same place until its browser is up.
         let _done = self.begin_launch(id, "This profile is starting. Try again once it is closed.")?;
+        if self.sup.is_active(id) {
+            bail!("This profile is open. Close it to check its Google sign-in, or look at Gmail in its window.");
+        }
         let clearcote = p.fields.engine == profiles::ENGINE_CLEARCOTE;
         if clearcote && s.clearcote_keys.is_empty() {
             bail!("Add a Clearcote license key in Settings to check this profile.");
@@ -214,6 +218,25 @@ mod tests {
         assert!(t.path().join("cookies.sqlite-wal").is_file());
         assert_eq!(signin_since(t.path(), now).unwrap(), Some(now - 30));
         drop(c);
+    }
+
+    #[tokio::test]
+    async fn no_hidden_browser_starts_once_masq_is_closing_or_while_the_profile_is_starting() {
+        use crate::paths::Paths;
+        use crate::runner::StatusInfo;
+        use std::sync::Arc;
+        let t = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(t.path().join("data"), t.path().join("cache")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}),
+                              Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let p = core.create(profiles::ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+        // Starting: refused before anything is launched (the hold is taken before the look at whether it is open).
+        let held = core.begin_launch(&p.id, "x").unwrap();
+        assert!(core.google_check(&p.id).await.unwrap_err().to_string().contains("starting"));
+        assert!(core.cookies(&p.id, "cookies_export", json!({})).await.unwrap_err().to_string().contains("starting"));
+        drop(held);
+        core.begin_quit();
+        assert!(core.google_check(&p.id).await.unwrap_err().to_string().contains("closing"));
+        assert!(core.cookies(&p.id, "cookies_export", json!({})).await.unwrap_err().to_string().contains("closing"));
     }
 
     #[test]

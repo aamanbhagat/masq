@@ -158,6 +158,7 @@ impl Core {
                     Some(format!("A restore was stopped part-way, and Masq couldn't undo all of it yet ({e:#}). It tries again at the next start."));
             }
         }
+        crate::backup::sweep(&paths);
         profiles::rehome(&db, &paths)?;
         automation::interrupt_stale(&db)?;
         let engines = paths.engines();
@@ -439,9 +440,10 @@ impl Core {
         self.quitting.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Resolves once no restore is going on: at quit, one that was stopped has undone itself by then.
+    /// Resolves once no restore and no backup is going on: at quit, a restore that was stopped has undone itself by
+    /// then, and a backup that was stopped has taken its unfinished file away.
     pub async fn restore_ended(&self) {
-        while self.restore.running() {
+        while self.restore.running() || self.restore.backing_up() {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }
@@ -575,11 +577,12 @@ impl Core {
     // ----- data -----------------------------------------------------------
 
     pub fn clear_data(&self, id: &str, cats: &[Category]) -> Result<usize> {
+        // Starting, or its cookies are being read by the hidden browser: its files are in use. Taken before it is
+        // asked whether it is open: a launch holds the same place until its browser is up.
+        let _idle = self.begin_launch(id, "This profile is starting. Clear its data once it is stopped.")?;
         if self.sup.is_active(id) {
             bail!("Stop the profile before clearing its data");
         }
-        // Starting, or its cookies are being read by the hidden browser: its files are in use.
-        let _idle = self.begin_launch(id, "This profile is starting. Clear its data once it is stopped.")?;
         let p = self.get(id)?;
         let (udd, cache, state) = self.dirs(&p)?;
         let dirs = ProfileDirs { udd: &udd, cache: cache.as_deref(), state: &state, firefox: p.fields.engine == profiles::ENGINE_FIREFOX };
@@ -594,11 +597,17 @@ impl Core {
         if self.sup.is_active(id) {
             return self.sup.command(id, msg).await;
         }
+        if self.quitting() {
+            bail!("Masq is closing."); // a hidden browser started now would be left running when the core ends
+        }
         let p = self.get(id)?;
         self.dirs(&p)?;
         let s = self.settings()?;
         // The hidden browser below opens the profile's own folder: nothing else may start on it meanwhile.
         let _done = self.begin_launch(id, "This profile is starting. Try again once it is open.")?;
+        if self.sup.is_active(id) {
+            bail!("This profile has just opened. Try again."); // between the look above and the hold
+        }
         // A stopped profile's cookies are read by a short headless browser; CloakBrowser and Clearcote need a key.
         let clearcote = p.fields.engine == profiles::ENGINE_CLEARCOTE;
         if clearcote && s.clearcote_keys.is_empty() {

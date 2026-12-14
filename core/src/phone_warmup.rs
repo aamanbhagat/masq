@@ -42,6 +42,8 @@ const KEEP: usize = 30;
 const SESSION_LIMIT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 /// How long a session waits for a stopped phone to be ready.
 const START_WAIT: std::time::Duration = std::time::Duration::from_secs(8 * 60);
+/// The longest the quit waits for Mobilerun to stop the phones warm-up sessions woke (the app ends the core at 18 s).
+const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -591,13 +593,16 @@ impl Core {
     }
 
     /// At quit: stops the phones sessions started, also those in the middle of a session (its runner ends with Masq).
+    /// Waits at most `QUIT_WAIT`: Mobilerun slow to answer (each request may take a minute) mustn't hold the quit up
+    /// past the moment the app ends the core, before runs have written themselves to the history. A phone left
+    /// woken is stopped at the next start's tick, as one is after a crash.
     pub async fn phone_warmup_quit(&self) {
         let Ok(all) = self.with_db(list) else { return };
         let woke = all.into_iter().filter(|w| w.woke).map(|w| w.phone_id);
-        futures_util::future::join_all(woke.map(|id| async move {
+        let all = futures_util::future::join_all(woke.map(|id| async move {
             self.phone_warmup_put_away(&id, "Masq stopped the phone when it quit, in the middle of a session.").await;
-        }))
-        .await;
+        }));
+        let _ = tokio::time::timeout(QUIT_WAIT, all).await;
     }
 
     /// Starts a stopped phone and waits until Mobilerun has it ready.

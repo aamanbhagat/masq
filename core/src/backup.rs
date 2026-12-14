@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const MAGIC: &[u8; 8] = b"MASQBK01";
@@ -42,6 +42,8 @@ const TAG: usize = 16;
 // Argon2id: 64 MiB and 3 passes, about half a second; tests use less so they stay quick. The file says which.
 const MEMORY_KIB: u32 = if cfg!(test) { 1024 } else { 64 * 1024 };
 const PASSES: u32 = 3;
+/// The most memory a backup may ask for to be unlocked: 1 GiB, sixteen times what Masq uses.
+const MOST_MEMORY_KIB: u32 = 1024 * 1024;
 /// A backup carries sign-ins: its password has to be more than a word.
 pub const MIN_PASSWORD: usize = 8;
 
@@ -145,7 +147,9 @@ impl Opener {
         }
         let n = |i: usize| u32::from_be_bytes(head[8 + i * 4..12 + i * 4].try_into().unwrap());
         let (memory, passes, lanes) = (n(0), n(1), n(2));
-        if memory > 4 * 1024 * 1024 || passes > 64 || lanes > 64 {
+        // Masq writes 64 MiB and 3 passes. A file asking for far more (4 GiB would stall or end Masq on a computer
+        // with 8 GB) is refused before any of it is spent.
+        if memory > MOST_MEMORY_KIB || passes > 16 || lanes > 16 {
             bail!("This backup asks for more memory or time to unlock than Masq gives it.");
         }
         let key = derive(password, &head[20..36], memory, passes, lanes)?;
@@ -299,9 +303,11 @@ fn add_bytes<W: Write>(tar: &mut tar::Builder<W>, name: &str, data: &[u8]) -> Re
 }
 
 /// `whole`: every file goes in. Otherwise the caches and locks of a browser's folder are left out (`skipped`).
-fn add_tree<W: Write>(tar: &mut tar::Builder<W>, dir: &Path, name: &str, whole: bool) -> Result<()> {
+/// `go_on` is asked before each folder: it ends the backup when Masq is closing.
+fn add_tree<W: Write>(tar: &mut tar::Builder<W>, dir: &Path, name: &str, whole: bool, go_on: &dyn Fn() -> Result<()>) -> Result<()> {
     let mut stack = vec![(dir.to_path_buf(), PathBuf::from(name))];
     while let Some((from, to)) = stack.pop() {
+        go_on()?;
         let list = match std::fs::read_dir(&from) {
             Ok(l) => l,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -325,6 +331,7 @@ fn add_tree<W: Write>(tar: &mut tar::Builder<W>, dir: &Path, name: &str, whole: 
                 tar.append_dir(&inside, &path)?;
                 stack.push((path, inside));
             } else if meta.is_file() {
+                go_on()?;
                 let mut f = match File::open(&path) {
                     Ok(f) => f,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
@@ -593,6 +600,21 @@ pub(crate) fn recover(c: &Connection, paths: &Paths) -> Result<Option<String>> {
     Ok(told)
 }
 
+/// At start: removes the copies of the database a whole-app backup makes (`.backup-<id>.db`) that an earlier Masq
+/// left behind, ended in the middle of one. Each holds the profiles, the proxies with their logins and the license
+/// keys, and nothing would ever take it away.
+pub(crate) fn sweep(paths: &Paths) {
+    let Ok(list) = std::fs::read_dir(&paths.root) else { return };
+    for item in list.flatten() {
+        let name = item.file_name();
+        let name = name.to_string_lossy();
+        let ours = name.strip_prefix(".backup-").is_some_and(|rest| ["", "-wal", "-shm", "-journal"].iter().any(|side| rest.ends_with(&format!(".db{side}"))));
+        if ours && item.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(item.path());
+        }
+    }
+}
+
 /// One restore at a time, and a way to stop it when Masq quits.
 #[derive(Default)]
 pub(crate) struct RestoreGate {
@@ -600,6 +622,8 @@ pub(crate) struct RestoreGate {
     stop: AtomicBool,
     /// What the start told about a restore it undid, for the window to say once.
     pub(crate) undone: Mutex<Option<String>>,
+    /// Backups being written: at quit, Masq waits for them to stop and take their unfinished files away.
+    backups: AtomicUsize,
 }
 
 /// Held while a restore runs.
@@ -611,7 +635,26 @@ impl Drop for Running<'_> {
     }
 }
 
+/// Held while a backup is written.
+struct Backing<'a>(&'a RestoreGate);
+
+impl Drop for Backing<'_> {
+    fn drop(&mut self) {
+        self.0.backups.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl RestoreGate {
+    fn backing(&self) -> Backing<'_> {
+        self.backups.fetch_add(1, Ordering::SeqCst);
+        Backing(self)
+    }
+
+    /// A backup is being written.
+    pub(crate) fn backing_up(&self) -> bool {
+        self.backups.load(Ordering::SeqCst) > 0
+    }
+
     fn begin(&self, quitting: impl Fn() -> bool) -> Result<Running<'_>> {
         if self.running.swap(true, Ordering::SeqCst) {
             bail!("A restore is already going on. Wait for it to finish.");
@@ -695,8 +738,19 @@ impl Core {
     /// won't carry over to another computer.
     pub fn backup(&self, ids: &[String], path: &str, password: &str, carried: &Carried) -> Result<Value> {
         check_password(password)?;
-        if ids.is_empty() {
+        // Each profile once: named twice it would be restored twice, and its second hold below would be refused.
+        let mut unique: Vec<&String> = Vec::new();
+        for id in ids {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        if unique.is_empty() {
             bail!("Choose the profiles to back up.");
+        }
+        let _writing = self.restore.backing();
+        if self.quitting() {
+            bail!("Masq is closing.");
         }
         let library = self.extensions().unwrap_or_default();
         let groups = self.groups()?;
@@ -704,13 +758,14 @@ impl Core {
         let mut entries = Vec::new();
         let mut dirs = Vec::new();
         let mut locked_cookies = Vec::new();
-        for id in ids {
+        for &id in &unique {
             let p = self.get(id)?;
+            // Nothing may open it until its files are in the backup. Taken before it is asked whether it is open: a
+            // launch holds the same place until its browser is up, so one can't slip in between.
+            held.push(self.begin_launch(id, "A profile being backed up is starting. Back it up once it is closed.")?);
             if self.sup.is_active(id) {
                 bail!("Close {} first: its files change while it is open.", p.fields.name);
             }
-            // Nothing may open it until its files are in the backup.
-            held.push(self.begin_launch(id, "A profile being backed up is starting. Back it up once it is closed.")?);
             let (udd, _, state) = self.dirs(&p)?;
             if locks_cookies(&p) && has_cookies(&udd) && !carried.cookies.contains_key(id) {
                 locked_cookies.push(p.fields.name.clone());
@@ -734,10 +789,11 @@ impl Core {
             dirs.push((id, udd, state));
         }
         let manifest = serde_json::to_vec(&Manifest { version: 1, made_at: chrono::Utc::now().to_rfc3339(), masq: env!("CARGO_PKG_VERSION").into(), profiles: entries, app: None })?;
+        let go_on = || self.backup_goes_on();
         let bytes = write_sealed(path, password, &manifest, |tar| {
             for (i, (id, udd, state)) in dirs.iter().enumerate() {
-                add_tree(tar, udd, &format!("p{i}/udd"), false)?;
-                add_tree(tar, state, &format!("p{i}/state"), false)?;
+                add_tree(tar, udd, &format!("p{i}/udd"), false, &go_on)?;
+                add_tree(tar, state, &format!("p{i}/state"), false, &go_on)?;
                 if let Some(cookies) = carried.cookies.get(*id) {
                     add_bytes(tar, &format!("p{i}/state/{CARRIED_COOKIES}"), cookies.as_bytes())?;
                 }
@@ -745,7 +801,16 @@ impl Core {
             Ok(())
         })?;
         drop(held);
-        Ok(json!({ "profiles": ids.len(), "bytes": bytes, "locked_cookies": locked_cookies }))
+        Ok(json!({ "profiles": unique.len(), "bytes": bytes, "locked_cookies": locked_cookies }))
+    }
+
+    /// Whether a backup being written may go on: not once Masq is closing. Stopped, it takes its unfinished file
+    /// and its copy of the database away; left to the end of the process, both would stay behind.
+    fn backup_goes_on(&self) -> Result<()> {
+        if self.quitting() {
+            bail!("Masq is closing, so the backup was stopped. Make it again.");
+        }
+        Ok(())
     }
 
     /// Reads the cookies of the profiles whose browser locks them to this computer, each with a short hidden browser
@@ -769,16 +834,21 @@ impl Core {
     /// must be closed. Answers what was written and whose cookies won't carry over.
     pub fn backup_app(&self, path: &str, password: &str, carried: &Carried) -> Result<Value> {
         check_password(password)?;
+        let _writing = self.restore.backing();
+        if self.quitting() {
+            bail!("Masq is closing.");
+        }
         let all = self.list()?;
         let mut held = Vec::new();
         let mut dirs = Vec::new();
         let mut logins = Vec::new();
         let mut locked_cookies = Vec::new();
         for p in &all {
+            // Held first, then asked whether it is open (as in `backup`).
+            held.push(self.begin_launch(&p.id, "A profile is starting. Back up once every profile is closed.")?);
             if self.sup.is_active(&p.id) {
                 bail!("Close every profile first ({} is open): a browser changes its files while it is open.", p.fields.name);
             }
-            held.push(self.begin_launch(&p.id, "A profile is starting. Back up once every profile is closed.")?);
             let (udd, _, _) = self.dirs(p)?;
             if locks_cookies(p) && has_cookies(&udd) && !carried.cookies.contains_key(&p.id) {
                 locked_cookies.push(p.fields.name.clone());
@@ -795,17 +865,22 @@ impl Core {
 
         let app = AppPart { root: self.paths.root.to_string_lossy().into_owned(), logins };
         let manifest = serde_json::to_vec(&Manifest { version: 2, made_at: chrono::Utc::now().to_rfc3339(), masq: env!("CARGO_PKG_VERSION").into(), profiles: Vec::new(), app: Some(app) })?;
+        let go_on = || self.backup_goes_on();
         let bytes = write_sealed(path, password, &manifest, |tar| {
             tar.append_file("masq.db", &mut File::open(&copy)?)?;
             for (id, udd) in &dirs {
-                add_tree(tar, udd, &format!("profiles/{id}"), false)?;
+                add_tree(tar, udd, &format!("profiles/{id}"), false, &go_on)?;
+            }
+            add_tree(tar, &self.paths.state, "state", false, &go_on)?;
+            // After the state folders: a restore unpacks in order, and what comes last stays. The cookies just read
+            // out of the browser win over an older file of carried cookies still waiting in a state folder.
+            for (id, _) in &dirs {
                 if let Some(cookies) = carried.cookies.get(*id) {
                     add_bytes(tar, &format!("state/{id}/{CARRIED_COOKIES}"), cookies.as_bytes())?;
                 }
             }
-            add_tree(tar, &self.paths.state, "state", false)?;
             // An extension's own files, whatever they are called (one may well have a folder named "Cache").
-            add_tree(tar, &self.paths.extensions(), "extensions", true)
+            add_tree(tar, &self.paths.extensions(), "extensions", true, &go_on)
         })?;
         drop(held);
         Ok(json!({ "profiles": all.len(), "bytes": bytes, "locked_cookies": locked_cookies }))
@@ -1106,6 +1181,16 @@ impl Core {
         if s.claude_api_key.is_empty() {
             s.claude_api_key = ours.claude_api_key;
         }
+        // Their Telegram bot comes over turned off, with its token and linked accounts, as their schedules do: the
+        // old computer may still answer with it, and two Masqs asking for one bot's messages make Telegram refuse
+        // both. A bot this Masq already runs stays as it is.
+        let telegram_off = s.telegram_enabled && !ours.telegram_enabled;
+        if ours.telegram_enabled {
+            (s.telegram_enabled, s.telegram_token, s.telegram_notify) = (true, ours.telegram_token, ours.telegram_notify);
+        } else {
+            s.telegram_enabled = false;
+            tx.execute("INSERT OR REPLACE INTO main.settings (key, value) SELECT key, value FROM backup.settings WHERE key = 'telegram_users'", [])?;
+        }
         profiles::save_settings(&tx, &s)?;
 
         // A profile's id names its folders: one that isn't an id Masq makes would be a path of the backup's choosing.
@@ -1163,7 +1248,7 @@ impl Core {
         point("adopting")?; // the transaction is dropped unfinished, as a death leaves it
         tx.commit()?;
         Ok(json!({ "app": true, "profiles": profiles, "flows": flows, "missing_extensions": missing, "paused_warmups": paused_warmups,
-            "paused_schedules": paused_schedules }))
+            "paused_schedules": paused_schedules, "telegram_off": telegram_off }))
     }
 }
 
@@ -1308,7 +1393,9 @@ mod tests {
         s.license_keys = vec!["cloak-old".into()];
         s.python_path = "/old/python".into();
         s.global_vars.insert("shop".into(), "contoso".into());
+        (s.telegram_enabled, s.telegram_token) = (true, "123456:bot-token".into());
         here.with_db(|c| profiles::save_settings(c, &s)).unwrap();
+        here.with_db(|c| Ok(c.execute("INSERT INTO settings (key, value) VALUES ('telegram_users', '[{\"id\": 42}]')", [])?)).unwrap();
 
         // An extension from the library, and an unpacked folder that is only on this computer.
         let ext_id = "a".repeat(32);
@@ -1332,6 +1419,9 @@ mod tests {
         here.proxies_add(&["socks5://u:p@gr.example:1080".into()]).unwrap();
         here.with_db(|c| Ok(c.execute("INSERT INTO runs (id, flow_id, started_at, data) VALUES ('r1', ?1, '2026-12-01T00:00:00Z', '{}')", [flow["id"].as_str().unwrap()])?)).unwrap();
 
+        // Cookies carried by an earlier restore, still waiting: the ones read out of the browser now must win.
+        std::fs::create_dir_all(here.paths.state_dir(&p.id)).unwrap();
+        std::fs::write(here.paths.state_dir(&p.id).join(CARRIED_COOKIES), "stale").unwrap();
         let file = a.path().join("all.masqbackup");
         let mut carried = Carried::default();
         carried.cookies.insert(p.id.clone(), r#"[{"name": "sid", "value": "s3cret-session", "domain": ".shop.example"}]"#.into());
@@ -1358,7 +1448,7 @@ mod tests {
         assert_eq!(PathBuf::from(&q.user_data_dir), there.paths.profile_dir(&p.id));
         assert_eq!(std::fs::read(there.paths.profile_dir(&p.id).join("Default/History")).unwrap(), b"history rows");
         let waiting = std::fs::read_to_string(there.paths.state_dir(&p.id).join(CARRIED_COOKIES)).unwrap();
-        assert!(waiting.contains("s3cret-session"), "the cookies wait for the profile's next launch");
+        assert!(waiting.contains("s3cret-session"), "the cookies wait for the profile's next launch: {waiting}");
         assert_eq!(q.fields.extension_paths, vec![there.paths.extensions().join(&ext_id).to_string_lossy().into_owned()]);
         assert_eq!(there.extensions().unwrap()[0].name, "Helper");
         assert_eq!(there.login_reveal(&there.logins(&p.id).unwrap()[0].id).unwrap()["password"], "pa55word");
@@ -1370,6 +1460,10 @@ mod tests {
         assert_eq!(s.license_keys, vec!["cloak-old".to_string(), "cloak-new".to_string()]);
         assert_eq!((s.python_path.as_str(), s.global_vars.get("shop").map(String::as_str)), ("/new/python", Some("contoso")));
         assert!(!there.paths.root.join(".restoring").exists());
+        // The bot comes over turned off, with its token and linked accounts: two Masqs on one bot make Telegram refuse both.
+        assert_eq!((s.telegram_enabled, s.telegram_token.as_str(), got["telegram_off"].as_bool()), (false, "123456:bot-token", Some(true)));
+        let users: String = there.with_db(|c| Ok(c.query_row("SELECT value FROM settings WHERE key = 'telegram_users'", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(users, "[{\"id\": 42}]");
 
         // Only into a Masq with nothing in it.
         assert!(there.restore(file.to_str().unwrap(), "correct horse").unwrap_err().to_string().contains("nothing in it yet"));
@@ -1553,6 +1647,64 @@ mod tests {
         // Once Masq is closing, no restore begins.
         other.begin_quit();
         assert!(other.restore(one.to_str().unwrap(), "correct horse").unwrap_err().to_string().contains("closing"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_backup_stopped_by_quitting_leaves_nothing_behind_and_a_left_database_copy_is_swept() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let here = open(a.path());
+        let p = here.create(ProfileFields { name: "Shop A".into(), ..Default::default() }).unwrap();
+        std::fs::create_dir_all(PathBuf::from(&p.user_data_dir).join("Default")).unwrap();
+        std::fs::write(PathBuf::from(&p.user_data_dir).join("Default/History"), b"rows").unwrap();
+        // Named twice, it goes in once.
+        let file = b.path().join("one.masqbackup");
+        assert_eq!(here.backup(&[p.id.clone(), p.id.clone()], file.to_str().unwrap(), "correct horse", &Carried::default()).unwrap()["profiles"], 1);
+        let there = open(&b.path().join("there"));
+        assert_eq!(there.restore(file.to_str().unwrap(), "correct horse").unwrap()["ids"].as_array().unwrap().len(), 1);
+        std::fs::remove_file(&file).unwrap();
+
+        here.begin_quit();
+        let all = b.path().join("all.masqbackup");
+        for said in [
+            here.backup(std::slice::from_ref(&p.id), file.to_str().unwrap(), "correct horse", &Carried::default()).unwrap_err(),
+            here.backup_app(all.to_str().unwrap(), "correct horse", &Carried::default()).unwrap_err(),
+        ] {
+            assert!(said.to_string().contains("closing"), "{said:#}");
+        }
+        // Stopped part-way too: the unfinished file and the database copy are taken away.
+        {
+            let go_on = || here.backup_goes_on();
+            let err = write_sealed(all.to_str().unwrap(), "correct horse", b"{}", |tar| add_tree(tar, &here.paths.profiles, "profiles", false, &go_on)).unwrap_err();
+            assert!(err.to_string().contains("backup was stopped"), "{err:#}");
+        }
+        assert_eq!(names(b.path()), std::collections::BTreeSet::from(["there".to_string()]), "no backup, whole or partial");
+        assert!(!here.restore.backing_up());
+        assert!(names(&here.paths.root).iter().all(|n| !n.starts_with(".backup-")));
+
+        // A copy an earlier Masq left (it ended in the middle of a backup) is removed at the next start; nothing else.
+        drop(here);
+        let root = a.path().join("data").join("Masq");
+        for n in [".backup-1f2e.db", ".backup-1f2e.db-wal", ".backup-notes.txt"] {
+            std::fs::write(root.join(n), b"x").unwrap();
+        }
+        let again = open(a.path());
+        let left = names(&again.paths.root);
+        assert!(!left.contains(".backup-1f2e.db") && !left.contains(".backup-1f2e.db-wal"), "{left:?}");
+        assert!(left.contains(".backup-notes.txt") && left.contains("masq.db"), "{left:?}");
+    }
+
+    #[test]
+    fn a_backup_asking_for_too_much_memory_to_unlock_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("greedy");
+        let mut raw = MAGIC.to_vec();
+        for n in [4 * 1024 * 1024u32, 3, 1] {
+            raw.extend_from_slice(&n.to_be_bytes());
+        }
+        raw.extend_from_slice(&[0u8; 16 + 19 + 64]);
+        std::fs::write(&path, &raw).unwrap();
+        let Err(e) = Opener::new(File::open(&path).unwrap(), "correct horse") else { panic!("opened") };
+        assert!(e.to_string().contains("more memory"), "{e:#}");
     }
 
     #[test]

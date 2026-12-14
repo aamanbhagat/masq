@@ -131,7 +131,11 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         }
         "test_proxy" => core.test_proxy(&arg::<String>(&p, "proxy")?).await?,
         "check_profile" => core.profile_check(&arg::<String>(&p, "id")?).await?,
-        "google_status" => json!(core.google_status(arg::<Option<Vec<String>>>(&p, "ids")?)?),
+        // Copies every profile's cookie file (the app asks at each change to the list): off the async threads.
+        "google_status" => {
+            let (core, ids) = (core.clone(), arg::<Option<Vec<String>>>(&p, "ids")?);
+            json!(tokio::task::spawn_blocking(move || core.google_status(ids)).await??)
+        }
         "google_check" => json!(core.google_check(&arg::<String>(&p, "id")?).await?),
         "runtime_info" => core.info().await?,
         "browser_updates" => json!(core.browser_updates()),
