@@ -1,6 +1,7 @@
 //! Google sign-in, per profile. Two answers:
 //! - at once, for every profile: whether its cookie file holds a Google sign-in. Only cookie names and dates are read
-//!   (they aren't locked; the values are), from a copy of the file, so an open browser isn't disturbed;
+//!   (they aren't encrypted; the values are), from a copy of the file, so an open browser isn't disturbed (where it
+//!   holds the file shut, as Chromium does on Windows, the last answer read stands);
 //! - on asking (`google_check`): a hidden browser opens the profile, on its own proxy, and goes to Gmail
 //!   (runner/googlecheck.py). Whether the account works, wants verification or is disabled is only known that way.
 //!   The last answer is kept in the profile's state folder and shown with its time.
@@ -93,6 +94,22 @@ pub fn signin_since(udd: &Path, now: i64) -> Result<Option<i64>> {
     got
 }
 
+/// `signin_since`, or, when the cookie file can't be read now, what it said the last time it could. On Windows a
+/// running Chromium holds its cookie file shut to every other program, so an open profile would otherwise show as
+/// signed out for as long as it is open.
+fn signin_or_last(udd: &Path, now: i64) -> Option<i64> {
+    static LAST: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Option<i64>>>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let last = last.get_or_insert_with(Default::default);
+    match signin_since(udd, now) {
+        Ok(since) => {
+            last.insert(udd.to_path_buf(), since);
+            since
+        }
+        Err(_) => last.get(udd).copied().flatten(),
+    }
+}
+
 fn rfc3339(secs: i64) -> Option<String> {
     chrono::DateTime::from_timestamp(secs, 0).map(|t| t.to_rfc3339())
 }
@@ -111,7 +128,7 @@ impl Core {
             .into_iter()
             .filter(|p| ids.as_ref().is_none_or(|ids| ids.contains(&p.id)))
             .map(|p| {
-                let since = self.dirs(&p).ok().and_then(|(udd, _, _)| signin_since(&udd, now).ok().flatten());
+                let since = self.dirs(&p).ok().and_then(|(udd, _, _)| signin_or_last(&udd, now));
                 GoogleInfo {
                     signed_in: since.is_some(),
                     since: since.and_then(rfc3339),
@@ -166,7 +183,7 @@ impl Core {
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join(LIVE_FILE), serde_json::to_vec_pretty(&live)?)?;
         let now = chrono::Utc::now().timestamp();
-        let since = signin_since(&PathBuf::from(&p.user_data_dir), now).ok().flatten();
+        let since = signin_or_last(&PathBuf::from(&p.user_data_dir), now);
         let info = GoogleInfo { id: id.to_string(), signed_in: since.is_some(), since: since.and_then(rfc3339), live: Some(live) };
         (self.notify)("google-changed", serde_json::to_value(&info)?);
         Ok(info)
@@ -204,6 +221,25 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         chromium(t.path(), &[(".google.com", "__Secure-3PSID", now - 7, 0, 0)]);
         assert_eq!(signin_since(t.path(), now).unwrap(), Some(now - 7), "a session cookie counts");
+    }
+
+    #[test]
+    fn a_cookie_file_that_can_t_be_read_now_keeps_the_last_answer() {
+        let t = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000;
+        chromium(t.path(), &[(".google.com", "SID", now - 50, now + 999, 1)]);
+        assert_eq!(signin_or_last(t.path(), now), Some(now - 50));
+        // Held shut by the running browser (as on Windows), here a file that isn't a database: the last answer.
+        let db = t.path().join("Default").join("Cookies");
+        std::fs::write(&db, b"not a database").unwrap();
+        assert!(signin_since(t.path(), now).is_err());
+        assert_eq!(signin_or_last(t.path(), now), Some(now - 50));
+        // Read again once it can be: what it says now.
+        std::fs::remove_file(&db).unwrap();
+        chromium(t.path(), &[(".google.com", "NID", now - 5, now + 999, 1)]);
+        assert_eq!(signin_or_last(t.path(), now), None);
+        std::fs::write(&db, b"not a database").unwrap();
+        assert_eq!(signin_or_last(t.path(), now), None);
     }
 
     #[test]
