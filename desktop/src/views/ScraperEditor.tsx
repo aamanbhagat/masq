@@ -138,13 +138,13 @@ function ScraperRow({ flow, last }: { flow: Flow; last: boolean }) {
       <div className="se-col-name se-row-name">
         <StepIcon symbol="tablecells" group="read" size={30} />
         <div className="se-row-words">
-          <span className="se-row-title">{flow.name === "" ? "Untitled scraper" : flow.name}</span>
+          <span className="se-row-title" title={flow.name || undefined}>{flow.name === "" ? "Untitled scraper" : flow.name}</span>
           <span className="se-row-address" title={first}>{first ?? "No address yet"}</span>
         </div>
       </div>
       <span style={{ width: 110, color: count === 0 ? Paint.text3 : Paint.text }}>{addresses}</span>
       <span style={{ width: 150 }}>{spec.collect === "page" ? "Whole pages" : plural(spec.fields.length, "field")}</span>
-      <span className="se-oneline" style={{ width: 170 }}>
+      <span className="se-oneline" style={{ width: 170 }} title={formatNames(spec.output.formats)}>
         {formatNames(spec.output.formats)}
       </span>
       <div className="se-row-actions" style={{ width: actionsWidth - 14 }}>

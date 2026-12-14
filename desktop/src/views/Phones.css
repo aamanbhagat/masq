@@ -178,6 +178,7 @@
 }
 .ph-device .mobilerun-device-stream {
   background: transparent;
+  overflow: visible;
 }
 .ph-device .mobilerun-phone-box {
   border-radius: 18px;

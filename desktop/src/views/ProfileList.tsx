@@ -49,7 +49,7 @@ export function MiddleText({ text, className, style, title }: { text: string; cl
 }
 
 /** Which columns fit, and how wide the fixed ones are. The name takes what is left: each column shows only when
- *  the name keeps about 150 px beside it. */
+ *  the name keeps about 150 px beside it (120 for Google's, so it shows in the smallest window, scroll bar and all). */
 export class Columns {
   static tick = 46;
   static status = 138;
@@ -64,7 +64,7 @@ export class Columns {
   showLaunched: boolean;
   showRun: boolean;
   constructor(width: number) {
-    this.showGoogle = width >= 815;
+    this.showGoogle = width >= 790;
     this.showLaunched = width >= 920;
     this.showTags = width >= 1090;
     this.showRun = width >= 1240;
