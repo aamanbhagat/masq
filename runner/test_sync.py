@@ -363,3 +363,101 @@ def test_back_and_forward_buttons_are_not_mirrored_as_left_clicks():
     ctx = FakeCtx()
     follow(ctx, [{"t": "down", "x": 1, "y": 1, "b": 3, "p": 0}, {"t": "up", "x": 1, "y": 1, "b": 3, "p": 0}])
     assert [p["button"] for _t, p in ctx.sessions[0].mouse()] == ["back", "back"]
+
+
+# --- Firefox: the readers of each frame's sandbox (record.read_frame), with a fake frame ---
+
+class FakeSandboxFrame:
+    """A Firefox frame's sandbox as the readers see it: a read (poll) waits for reports while the script is there and
+    answers 'none' when it isn't; the document going (`navigate`) fails a waiting read and takes the script away; a
+    stop takes it away and answers a waiting read. Each call takes the time a browser's answer does."""
+
+    def __init__(self, poll_delay=0.0, stop_delay=0.0):
+        self.log: list[str] = []
+        self.has = False
+        self.waiting: asyncio.Future | None = None
+        self.poll_delay, self.stop_delay = poll_delay, stop_delay
+
+    def is_detached(self):
+        return False
+
+    async def evaluate(self, js, *_args):
+        if js.startswith("(() => { const p = "):          # a read
+            if not self.has:
+                await asyncio.sleep(self.poll_delay)
+                return "none"
+            self.waiting = asyncio.get_event_loop().create_future()
+            return await self.waiting
+        if js.startswith("(() => { const s = "):          # a stop
+            self.log.append("stop")
+            self.has = False
+            if self.waiting is not None and not self.waiting.done():
+                self.waiting.set_result(None)
+            await asyncio.sleep(self.stop_delay)
+            return None
+        self.log.append("install")
+        self.has = True
+        return None
+
+    def navigate(self):
+        self.has = False
+        if self.waiting is not None and not self.waiting.done():
+            self.waiting.set_exception(RuntimeError("Execution context was destroyed, most likely because of a navigation"))
+
+
+class FakeFirefoxPage(FakePage):
+    def __init__(self, log, name, frame):
+        super().__init__(log, name)
+        self.frames = [frame]
+
+
+class FakeFirefoxCtx(FakeCtx):
+    """A context whose browser is Firefox (sync.is_firefox), with one tab of one frame."""
+
+    def __init__(self, frame):
+        super().__init__(0)
+        self.pages = [FakeFirefoxPage(self.log, 0, frame)]
+        self.browser = type("B", (), {"browser_type": type("T", (), {"name": "firefox"})()})()
+
+
+async def reinstalled(frame, within):
+    """Waits until the frame has the script again."""
+    end = asyncio.get_event_loop().time() + within
+    while not frame.has:
+        if asyncio.get_event_loop().time() > end:
+            return False
+        await asyncio.sleep(0.005)
+    return True
+
+
+def test_a_firefox_main_window_puts_its_script_in_each_new_page_at_once_however_many_there_are():
+    # 25 pages in a row with nothing pressed on them (addresses typed in the bar): each gets the script at once. A page
+    # going is no failure: counted as one, the 20th on would wait half a second, and a press made then would be lost.
+    async def go():
+        frame = FakeSandboxFrame()
+        leader = sync.leader(FakeFirefoxCtx(frame), lambda ev: None)
+        assert isinstance(leader, sync.FirefoxLeader)
+        await leader.start()
+        assert await reinstalled(frame, 0.3)
+        for n in range(25):
+            frame.navigate()
+            assert await reinstalled(frame, 0.25), f"page {n + 1} got no script in time"
+        await leader.stop()
+    asyncio.run(go())
+
+
+def test_a_firefox_main_window_stopped_as_a_page_goes_leaves_no_script_in_the_next_page():
+    # The page goes to another address just as the sync stops: the read of the new document answers 'none' while the
+    # stop is under way. The script must not be put in after the stop has taken it out (its listeners would stay).
+    async def go():
+        frame = FakeSandboxFrame(poll_delay=0.05, stop_delay=0.1)
+        leader = sync.leader(FakeFirefoxCtx(frame), lambda ev: None)
+        await leader.start()
+        assert await reinstalled(frame, 0.3)
+        frame.navigate()
+        await asyncio.sleep(0.04)              # the reader is reading the new document, which has no script yet
+        await leader.stop()
+        await asyncio.sleep(0.2)
+        assert "install" not in frame.log[frame.log.index("stop"):], frame.log
+        assert not leader.tasks and not leader.polling
+    asyncio.run(go())

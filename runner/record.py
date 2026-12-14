@@ -19,7 +19,7 @@ import asyncio
 import json
 import random
 import string
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
 
 WORLD = "masq-record"
@@ -367,6 +367,47 @@ def is_firefox(ctx: Any) -> bool:
         return False
 
 
+async def read_frame(frame: Any, poll_js: str, install: Callable[[], Awaitable[bool]], going: Callable[[], bool],
+                     take: Callable[[list], Awaitable[None]]) -> None:
+    """Firefox: reads one frame's reports (`poll_js`, see `firefox_js`) for as long as `going()` says and the frame
+    lasts, handing each batch to `take`. The frame's next document gets the script (`install`) as soon as the last
+    one goes. Only calls that fail before there was a script to read slow the reading down: a document that goes is
+    no failure, however many the frame has (a tab the person takes to 30 addresses typed in a row still gets the
+    script in each new page at once)."""
+    misses, live = 0, False
+
+    async def missed() -> None:
+        nonlocal misses
+        misses += 1
+        await asyncio.sleep(0.03 if misses < 20 else 0.5)
+
+    while going() and not frame.is_detached():
+        try:
+            got = await frame.evaluate(poll_js)
+        except Exception:
+            if live:
+                misses = 0                       # the document being read went: a new one comes, and gets the script
+            live = False
+            await missed()                       # or it isn't ready yet
+            continue
+        if got == "none":
+            if live:
+                await missed()                   # put in a moment ago and gone already
+            # Never put in once this reading is over: Stop may have taken it out of the document a moment ago.
+            live = going() and await install()
+            if not live:
+                await missed()
+            continue
+        if got is None:
+            break                                # this reading was stopped there
+        misses = 0
+        try:
+            await take(got)
+        except Exception as e:                   # one odd report never ends the reading of the frame
+            import sys
+            print(f"firefox reader: a report failed ({type(e).__name__})", file=sys.stderr)
+
+
 # ---------------------------------------------------------------------------
 # Reports -> steps (pure)
 # ---------------------------------------------------------------------------
@@ -388,10 +429,12 @@ def literal(v: Any) -> Any:
 
 
 # The browser's own shortcuts, and what each does. The page hears them, but a run's key presses never reach the
-# browser itself, so the step that does the same is recorded in their place.
+# browser itself, so the step that does the same is recorded in their place. ⌘← and ⌘→ go back and forward on a Mac
+# (in a text field they move the caret instead, and then no page loads after them: they stay keys).
 BROWSER_KEYS = {"Meta+R": "reload", "Control+R": "reload", "Meta+Shift+R": "reload", "Control+Shift+R": "reload", "F5": "reload",
-                "Shift+F5": "reload", "Control+F5": "reload", "Meta+[": "back", "Alt+ArrowLeft": "back", "Meta+]": "forward",
-                "Alt+ArrowRight": "forward", "Meta+L": "goto", "Control+L": "goto", "Alt+D": "goto", "F6": "goto"}
+                "Shift+F5": "reload", "Control+F5": "reload", "Meta+[": "back", "Alt+ArrowLeft": "back", "Meta+ArrowLeft": "back",
+                "Meta+]": "forward", "Alt+ArrowRight": "forward", "Meta+ArrowRight": "forward", "Meta+L": "goto", "Control+L": "goto",
+                "Alt+D": "goto", "F6": "goto"}
 
 
 def browser_key(step: dict | None) -> str | None:
@@ -881,6 +924,8 @@ class Recorder:
             self.ff_read(page, f)
 
     async def ff_install(self, frame: Any) -> bool:
+        if self.ended:
+            return False                     # stopped: a document Stop has cleared stays clear
         try:
             await asyncio.wait_for(frame.evaluate(firefox_js(self.binding, self.script)), 5)
             return True
@@ -897,36 +942,25 @@ class Recorder:
 
     async def ff_loop(self, page: Any, frame: Any) -> None:
         """Reads one frame's reports for as long as the recording and the frame last."""
-        misses = 0
+        async def take(got: list) -> None:
+            for payload in got:
+                if self.on:
+                    self.take(page, payload)
         try:
-            while not self.ended and not page.is_closed() and not frame.is_detached():
-                try:
-                    got = await frame.evaluate(self.poll_js)
-                except Exception:
-                    # The document went (a new one comes, and gets the script) or isn't ready yet.
-                    misses += 1
-                    await asyncio.sleep(0.03 if misses < 20 else 0.5)
-                    continue
-                if got == "none":
-                    if not await self.ff_install(frame):
-                        misses += 1
-                        await asyncio.sleep(0.03 if misses < 20 else 0.5)
-                    continue
-                misses = 0
-                if got is None:
-                    break                        # this recording was stopped there
-                for payload in got:
-                    if self.on:
-                        self.take(page, payload)
+            await read_frame(frame, self.poll_js, lambda: self.ff_install(frame), lambda: not self.ended and not page.is_closed(), take)
         finally:
             self.polling.discard(frame)
 
     async def ff_stop(self) -> None:
         stop = "(() => { const s = window[" + json.dumps(self.binding + "_stop") + "]; if (typeof s === 'function') s(); })()"
         frames = [f for p in self.pages if not p.is_closed() for f in p.frames if not f.is_detached()]
-        await asyncio.gather(*(asyncio.wait_for(f.evaluate(stop), 2) for f in frames), return_exceptions=True)
-        for task in list(self.tasks):
+        # The readers end first, so none puts the script in a document after Stop took it out (a page that was
+        # going to another address as Stop came). A read still waiting in the page is answered by the stop.
+        tasks = list(self.tasks)
+        for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*(asyncio.wait_for(f.evaluate(stop), 2) for f in frames), return_exceptions=True)
         self.polling.clear()
 
     def report(self, ev: dict, tab: int) -> None:
@@ -1556,30 +1590,16 @@ class _Sandboxes:
 
     async def loop(self, page: Any, frame: Any) -> None:
         """Reads one frame's reports for as long as the pick and the frame last (as `Recorder.ff_loop`)."""
-        misses = 0
-        try:
-            while not self.ended and not page.is_closed() and not frame.is_detached():
+        async def take(got: list) -> None:
+            for payload in got:
                 try:
-                    got = await frame.evaluate(self.poll_js)
-                except Exception:
-                    misses += 1                  # the document went (the next one gets the script) or isn't ready yet
-                    await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                    msg = json.loads(payload)
+                except (ValueError, TypeError):
                     continue
-                if got == "none":
-                    if not await self.install(frame):
-                        misses += 1
-                        await asyncio.sleep(0.03 if misses < 20 else 0.5)
-                    continue
-                misses = 0
-                if got is None:
-                    break                        # this pick was stopped there
-                for payload in got:
-                    try:
-                        msg = json.loads(payload)
-                    except (ValueError, TypeError):
-                        continue
-                    if isinstance(msg, dict) and not self.ended:
-                        self.report(page, frame, msg)
+                if isinstance(msg, dict) and not self.ended:
+                    self.report(page, frame, msg)
+        try:
+            await read_frame(frame, self.poll_js, lambda: self.install(frame), lambda: not self.ended and not page.is_closed(), take)
         finally:
             self.reading.discard(frame)
 

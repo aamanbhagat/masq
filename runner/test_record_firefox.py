@@ -256,3 +256,24 @@ def test_pick_a_place_over_a_frame_from_another_site_in_firefox(b):
     assert keyed == clicked == {"x": at[0], "y": at[1]}, (keyed, clicked, at)
     assert during == "" and styled is None, "the picking click never reached the frame, and its style is put back"
     assert after.startswith("paid real") and left == ["", ""], (after, left)
+
+
+# ---- dom.Dom in Firefox: our world is Playwright's sandbox there ----
+
+@pytest.mark.parametrize("engine", ["chromium", "firefox"])
+def test_a_script_step_that_takes_the_page_elsewhere_ends_without_a_result_in_both_engines(b, engine):
+    # The script sends the tab to another address and waits: its document goes, and with it the script. The run says
+    # so (dom.PageChanged) and the run goes on, Firefox too: neither fails the step ("Execution context was destroyed",
+    # "Inspected target navigated or closed") nor runs the script again in the next page.
+    from test_actions import Browser as Chromium
+    br = b if engine == "firefox" else Chromium()
+    try:
+        result, values, events = br.run([st("goto", url=br.base + "/rec"),
+                                         st("js", code="sessionStorage.ran = +(sessionStorage.ran || 0) + 1; location.href = '/recmore'; await new Promise((r) => setTimeout(r, 4000)); return 1", into="out"),
+                                         st("wait_url", op="contains", value="/recmore"), st("js", code="return [location.pathname, sessionStorage.ran]", into="here")])
+    finally:
+        if br is not b:
+            br.close()
+    ok(result)
+    assert values.get("here") == ["/recmore", "1"] and values.get("out") is None, "run once, and no result: " + repr(values)
+    assert any("changed while the script ran" in str(e.get("message") or e.get("text") or "") for e in events), events

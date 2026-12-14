@@ -840,43 +840,31 @@ class FirefoxLeader(Leader):
 
     async def read_loop(self, page: Any, frame: Any) -> None:
         """Reads one frame's reports for as long as the sync and the frame last."""
-        misses = 0
-        try:
-            while page in self.sessions and not page.is_closed() and not frame.is_detached():
+        import record
+
+        async def take(got: list) -> None:
+            place = None
+            for payload in got:
                 try:
-                    got = await frame.evaluate(self.poll_js)
-                except Exception:
-                    # The document went (a new one comes, and gets the script) or isn't ready yet.
-                    misses += 1
-                    await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                    action = json.loads(payload)
+                except (ValueError, TypeError):
                     continue
-                if got == "none":
-                    if not await self.install(frame):
-                        misses += 1
-                        await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                if not isinstance(action, dict):
                     continue
-                misses = 0
-                if got is None:
-                    break                        # this sync was stopped there
-                place = None
-                for payload in got:
-                    try:
-                        action = json.loads(payload)
-                    except (ValueError, TypeError):
-                        continue
-                    if not isinstance(action, dict):
-                        continue
-                    if action.get("t") == "resize":
-                        action.pop("w", None)    # the made-up window of the device (see SIZE_JS): its page area is real
-                        action.pop("h", None)
-                    if action.pop("fr", None):   # a point in a frame from another site: where that frame is is added
-                        if place is None:
-                            place = await self.place(frame) or ()
-                        if not place:
-                            continue             # can't tell where it is: left out
-                        action["x"], action["y"] = action["x"] + place[0], action["y"] + place[1]
-                    action["p"] = self.index(page)
-                    self.send(action)
+                if action.get("t") == "resize":
+                    action.pop("w", None)        # the made-up window of the device (see SIZE_JS): its page area is real
+                    action.pop("h", None)
+                if action.pop("fr", None):       # a point in a frame from another site: where that frame is is added
+                    if place is None:
+                        place = await self.place(frame) or ()
+                    if not place:
+                        continue                 # can't tell where it is: left out
+                    action["x"], action["y"] = action["x"] + place[0], action["y"] + place[1]
+                action["p"] = self.index(page)
+                self.send(action)
+        try:
+            await record.read_frame(frame, self.poll_js, lambda: self.install(frame),
+                                    lambda: page in self.sessions and not page.is_closed(), take)
         finally:
             self.polling.discard(frame)
 
@@ -903,12 +891,16 @@ class FirefoxLeader(Leader):
         # The script goes quiet in every frame (its binding is taken away) and a waiting read answers.
         stop = "(() => { const s = window[" + json.dumps(self.binding + "_stop") + "]; if (typeof s === 'function') s(); })()"
         frames = [f for p in self.sessions if not p.is_closed() for f in p.frames if not f.is_detached()]
-        await asyncio.gather(*(asyncio.wait_for(f.evaluate(stop), 2) for f in frames), return_exceptions=True)
-        for task in list(self.tasks):
+        # The readers end first, so none puts the script in a document after the stop took it out (a page that was
+        # going to another address as the sync stopped).
+        self.sessions.clear()
+        tasks = list(self.tasks)
+        for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*(asyncio.wait_for(f.evaluate(stop), 2) for f in frames), return_exceptions=True)
         self.tasks.clear()
         self.polling.clear()
-        self.sessions.clear()
         await super().stop()
 
 

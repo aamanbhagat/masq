@@ -62,6 +62,12 @@ class PageChanged(Exception):
     """The document went away while a script ran in it (it navigated). The script ran; it just has no result."""
 
 
+def _went(error: str) -> bool:
+    """The browser's word that the document a script ran in went away meanwhile (it navigated or closed)."""
+    e = error.lower()
+    return "context was destroyed" in e or "inspected target navigated or closed" in e
+
+
 class Covered(Exception):
     """Something else is on top of the element at the point about to be pressed."""
 
@@ -101,7 +107,19 @@ class Dom:
         JavaScript step) passes `again=False`: changed while running, it isn't run twice; PageChanged says so."""
         expression = f"({function})({json.dumps(arg)})"
         if not self.chromium:
-            return await asyncio.wait_for(self.page.evaluate(expression), timeout)   # this engine keeps evaluate apart from the page
+            for attempt in (1, 2):
+                try:
+                    return await asyncio.wait_for(self.page.evaluate(expression), timeout)   # this engine keeps evaluate apart from the page
+                except asyncio.TimeoutError:
+                    raise
+                except Exception as e:
+                    if not _went(str(e)):
+                        raise
+                    if not again:
+                        raise PageChanged() from e
+                    if attempt == 2:
+                        raise
+            raise RuntimeError("The page kept changing, so the script couldn't run in it.")
         for attempt in (1, 2):
             if self.world is None:
                 self.world = await self._context()
@@ -112,7 +130,9 @@ class Dom:
                 raise
             except Exception as e:
                 self.world = None            # the document changed: a new world, once
-                if not again and "destroyed" in str(e).lower():
+                # A world from a document that had gone already: the script never ran, so it runs in the new one. One
+                # that went while the script ran (Chromium: "Inspected target navigated or closed") did run it.
+                if not again and _went(str(e)):
                     raise PageChanged() from e
                 if attempt == 2:
                     raise
@@ -120,10 +140,9 @@ class Dom:
             if got.get("exceptionDetails"):
                 detail = got["exceptionDetails"]
                 text = (detail.get("exception") or {}).get("description") or detail.get("text") or "script error"
-                destroyed = "context was destroyed" in text.lower()
-                if destroyed or "Cannot find context" in text:
+                if _went(text) or "cannot find context" in text.lower():
                     self.world = None
-                    if destroyed and not again:
+                    if _went(text) and not again:
                         raise PageChanged()
                     continue
                 raise RuntimeError(text.splitlines()[0])

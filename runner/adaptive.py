@@ -357,7 +357,20 @@ class Tab:
     at: int = -1                   # the one it is on
     asks: list = field(default_factory=list)       # (when, report) the page asked to go somewhere, not yet matched
     origin: float | None = None    # the document's performance.timeOrigin: the same after a move = the same document
-    first: str = ""                # the address the latest navigation request asked for, before any redirect
+    request: Any = None            # the latest navigation request (the first of its redirects)
+
+    def first_for(self, url: str) -> str:
+        """The address the navigation that landed on `url` asked for, before any redirect: the latest navigation
+        request's, if its redirects end there. A move with no request of its own (Back to a page the browser kept)
+        gets none, not the address of the request before it."""
+        r = self.request
+        try:
+            end, n = r, 0
+            while end is not None and end.redirected_to is not None and n < 50:
+                end, n = end.redirected_to, n + 1
+            return r.url if end is not None and _bare(end.url) == _bare(url) else ""
+        except Exception:
+            return ""
 
     def ask_for(self, url: str, first: str, now: float) -> dict | None:
         """The page's request that led to `url` (directly, or through redirects from `first`), taken from the
@@ -402,6 +415,7 @@ class Tab:
         return "reload" if kind == "reload" else "goto"
 
 
+FF_LOOK_S = 3.0             # the longest a Firefox move's document is waited for (`Recorder.ff_look`)
 FF_DOC_JS = "[performance.timeOrigin, (performance.getEntriesByType('navigation')[0] || {}).type || '', location.href]"
 
 
@@ -521,7 +535,7 @@ class Recorder(record.Recorder):
         def requested(r: Any) -> None:
             try:
                 if r.is_navigation_request() and r.frame == page.main_frame and r.redirected_from is None:
-                    tab.first = r.url
+                    tab.request = r
             except Exception:
                 pass
         self.listen(page, "request", requested)
@@ -546,16 +560,18 @@ class Recorder(record.Recorder):
             return
         tab = self.tabs[page]
         look = asyncio.ensure_future(self.ff_look(page, url))     # started now: the tab may move on
-        self.report({"t": "commit", "page": page, "url": url, "ff": look, "first": tab.first}, self.index(page))
+        self.report({"t": "commit", "page": page, "url": url, "ff": look, "first": tab.first_for(url)}, self.index(page))
 
     async def ff_look(self, page: Any, url: str) -> tuple[float | None, str]:
         """The document a move left in the tab: its timeOrigin and navigation type, read at once in Playwright's
         sandbox (Firefox keeps it apart from the page). None if the tab has moved on already. Then a moment, for the
         page's own request to move (sent as the old document went) to arrive."""
         began, got = self.now(), None
-        for _ in range(20):
+        # A few seconds at most in all: every report after this one waits for it (a page that doesn't answer, busy
+        # in a script of its own, would hold the recording up for good).
+        while self.now() - began < FF_LOOK_S:
             try:
-                got = await asyncio.wait_for(page.evaluate(FF_DOC_JS), 2)
+                got = await asyncio.wait_for(page.evaluate(FF_DOC_JS), max(0.1, began + FF_LOOK_S - self.now()))
                 break
             except Exception:
                 if page.is_closed():
