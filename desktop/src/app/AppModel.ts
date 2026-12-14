@@ -15,7 +15,7 @@ import {
   type Login, type PoolProxy, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout, type Persona,
 } from "../kit/models";
 import { flowIsScraper } from "../kit/scraper";
-import { googleSummary, type GoogleInfo, type GoogleState } from "../kit/google";
+import { googleSummary, mergeGoogle, type GoogleInfo, type GoogleState } from "../kit/google";
 import { FlowModel } from "./FlowModel";
 import { PhonesModel } from "./PhonesModel";
 import { CloudModel } from "./CloudModel";
@@ -357,13 +357,17 @@ export class AppModel {
       case "warmup-changed":
         void this.attempt(() => this.loadWarmups());
         break;
-      case "profiles-changed":
+      case "profiles-changed": {
         void this.attempt(() => this.reload()); // the core changed one itself (a warm-up's tag, the Automation API, Telegram)
-        void this.loadGoogle();
+        // Only the profile the core names (a run or a warm-up starting in it says so each time): reading every
+        // profile's cookie file for each would be slow with many. None named: all of them.
+        const ids = typeof payload === "string" ? [payload] : Array.isArray(payload) ? payload.filter((x): x is string => typeof x === "string") : undefined;
+        this.googleSoon(ids);
         break;
+      }
       case "google-changed": {
         const g = payload as unknown as GoogleInfo;
-        if (g && typeof g.id === "string") this.google = { ...this.google, [g.id]: g };
+        if (g && typeof g.id === "string") this.setGoogle(g);
         break;
       }
       case "telegram-changed":
@@ -511,14 +515,43 @@ export class AppModel {
   /** Reads whether profiles' cookies hold a Google sign-in (all of them, or those given). Quietly: a failure leaves
    *  what was shown. */
   async loadGoogle(ids?: string[]): Promise<void> {
+    const asked = ++this.googleSeq;
     try {
       const got = await this.api.googleStatus(ids);
-      const next = ids ? { ...this.google } : {};
-      for (const g of got) next[g.id] = g;
-      this.google = next;
+      // A live check that answered while this read was out isn't put back to what the read found before it.
+      this.google = mergeGoogle(this.google, got, ids === undefined, asked, this.googleStamps);
     } catch {
       // Only a hint on each row: the next load tries again.
     }
+  }
+
+  /** Numbers the Google reads and live answers in the order they happen (see `mergeGoogle`). Not shown: kept out of
+   *  the observable tree. */
+  private googleSeq = 0;
+  private googleStamps = ref({} as Record<string, number>) as Record<string, number>;
+
+  /** Profiles whose sign-in is to be read again in a moment ("all" for every one): a burst of changes is one read. */
+  private googleDue: Set<string> | "all" | undefined = undefined;
+
+  /** Reads the Google sign-in of these profiles (all when undefined) half a second from now, with any others asked
+   *  for meanwhile. */
+  private googleSoon(ids: string[] | undefined): void {
+    const first = this.googleDue === undefined;
+    if (ids === undefined || this.googleDue === "all") this.googleDue = "all";
+    else this.googleDue = ref(new Set([...(this.googleDue ?? []), ...ids]));
+    if (!first) return;
+    setTimeout(() => {
+      const due = this.googleDue;
+      this.googleDue = undefined;
+      if (due === "all") void this.loadGoogle();
+      else if (due && due.size > 0) void this.loadGoogle([...due]);
+    }, 500);
+  }
+
+  /** A live answer about one profile's Google sign-in. */
+  private setGoogle(g: GoogleInfo): void {
+    this.googleStamps[g.id] = ++this.googleSeq;
+    this.google = { ...this.google, [g.id]: g };
   }
 
   private googleWorking(id: string, on: boolean): void {
@@ -537,16 +570,18 @@ export class AppModel {
       this.notify(open.length === 1 ? "This profile is open. Close it to check its Google sign-in." : "These profiles are open. Close them to check their Google sign-in.", true);
       return;
     }
+    // Asked again for profiles already being checked: those checks say how they went.
+    if (todo.length === 0) return;
     for (const id of todo) this.googleWorking(id, true);
     const states: GoogleState[] = [];
-    let failed = open.length;
+    let failed = 0;
     let lastError = "";
     const queue = [...todo];
     const worker = async () => {
       for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
         try {
           const g = await this.api.googleCheck(id);
-          this.google = { ...this.google, [id]: g };
+          this.setGoogle(g);
           if (g.live) states.push(g.live.state);
         } catch (e) {
           failed += 1;
@@ -563,7 +598,7 @@ export class AppModel {
         if (lastError) this.notify(`${name}: ${lastError}`, true);
         else if (live) this.notify(`${name}: ${live.title}${live.email ? ` (${live.email})` : ""}`, live.state !== "working" && live.state !== "none");
       } else {
-        this.notify(googleSummary(states, failed) + (lastError && failed === 1 ? ` ${lastError}` : ""), failed > 0);
+        this.notify(googleSummary(states, failed, open.length) + (lastError && failed === 1 ? ` ${lastError}` : ""), failed > 0 || open.length > 0);
       }
     })();
   }

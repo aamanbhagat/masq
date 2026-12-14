@@ -684,6 +684,10 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
   const byKey = isText ? "" : jsonText(target.by.map((way) => (isJSONObject(way.image) ? { ...way, image: { ...way.image, nth: undefined } } : way)));
   const frameKey = isText ? undefined : target.frame;
   useEffect(() => setTested(undefined), [byKey, frameKey]);
+  // The ways shown now: a test that answers after they were edited isn't about them (its matches would be numbered
+  // onto other ways).
+  const shownWays = useRef("");
+  shownWays.current = `${byKey}\n${frameKey}`;
 
   if (isText) {
     return (
@@ -721,8 +725,9 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
     const open = flows.openProfiles;
     const look = (id: string) => {
       setTesting(true);
+      const asked = shownWays.current;
       void flows.testElement(target.json, id).then((got) => {
-        setTested(got);
+        if (shownWays.current === asked) setTested(got);
         setTesting(false);
       });
     };
@@ -1026,6 +1031,9 @@ export function Pairs({
   const app = useApp();
   /** A name typed that another row already has (two rows can't share one). */
   const [clash, setClash] = useState<string | undefined>(undefined);
+  /** A clashing name, kept in its row as typed (not stored) so typing can go on through it: "Accept" on the way to
+   *  "Accept-Language" when an Accept row is there. Leaving the field puts back what is stored. */
+  const [typing, setTyping] = useState<{ row: number; key: string } | undefined>(undefined);
   const have = asObject(value) ?? {};
   type Pair = { key: string; value: JSONValue };
   const entries = (o: JSONObject): Pair[] => Object.entries(o).map(([key, v]) => ({ key, value: v }));
@@ -1059,16 +1067,19 @@ export function Pairs({
                 aria-label={keyLabel}
                 mono
                 width={104}
-                value={pair.key}
+                value={typing?.row === i ? typing.key : pair.key}
                 prompt={keyLabel}
                 onChange={(k) => {
                   if (k !== "" && all.some((p, j) => j !== i && p.key === k)) {
                     setClash(k);
+                    setTyping({ row: i, key: k });
                     return;
                   }
                   setClash(undefined);
+                  setTyping(undefined);
                   write(all.map((p, j) => (j === i ? { key: k, value: p.value } : p)));
                 }}
+                onBlur={() => setTyping(undefined)}
               />
             )}
             {plain ? (
@@ -1078,7 +1089,19 @@ export function Pairs({
                 <VarText text={textOf(pair.value)} onChange={setText} vars={app.flows.vars} placeholder={valueLabel} />
               </div>
             )}
-            {fixed === undefined && <Button kind="icon" icon="minus.circle" aria-label="Remove" title="Remove" onClick={() => write(all.filter((_, j) => j !== i))} />}
+            {fixed === undefined && (
+              <Button
+                kind="icon"
+                icon="minus.circle"
+                aria-label="Remove"
+                title="Remove"
+                onClick={() => {
+                  setTyping(undefined);
+                  setClash(undefined);
+                  write(all.filter((_, j) => j !== i));
+                }}
+              />
+            )}
           </div>
         );
       })}

@@ -207,6 +207,8 @@ export class PhoneRecorder {
   private button: { step: string; button: string; count: number } | undefined = undefined;
   private wheel: { step: string; dx: number; dy: number; t: number } | undefined = undefined;
   private taken: Set<string>;
+  /** A secret variable whose Type step was taken back with Backspace: the next password typed uses it again. */
+  private freeSecret: string | undefined = undefined;
 
   constructor(o: PhoneRecorderOptions) {
     this.o = o;
@@ -399,7 +401,13 @@ export class PhoneRecorder {
     if (k.key === "Backspace") {
       if (this.typing && this.typing.text.length > 0) {
         this.typing.text = [...this.typing.text].slice(0, -1).join("");
-        this.updateTyping();
+        if (this.typing.text === "") {
+          // Everything typed was taken back: a Type step with no text would type nothing, so it goes. A password's
+          // variable name is kept for the next text typed into the same field.
+          this.o.emit({ op: "remove", id: this.typing.step });
+          this.freeSecret = this.typing.secret;
+          this.typing = undefined;
+        } else this.updateTyping();
       } else {
         this.endTyping();
         this.press1("delete");
@@ -432,9 +440,13 @@ export class PhoneRecorder {
 
   /** Typing into a password field: the text goes into a secret variable, never into the step. */
   private hide(typing: NonNullable<PhoneRecorder["typing"]>): void {
-    let name = "phone_password";
-    for (let i = 2; this.taken.has(name); i++) name = `phone_password_${i}`;
-    this.taken.add(name);
+    let name = this.freeSecret ?? "";
+    this.freeSecret = undefined;
+    if (name === "") {
+      name = "phone_password";
+      for (let i = 2; this.taken.has(name); i++) name = `phone_password_${i}`;
+      this.taken.add(name);
+    }
     typing.secret = name;
     this.updateTyping();
   }

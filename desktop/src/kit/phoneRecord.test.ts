@@ -189,3 +189,23 @@ test("aTurnedScreenIsScaledTheRightWayRound", () => {
   r.rec.up({ x: 600, y: 270 }, { w: 1200, h: 540 }, 5050);
   assert.deepEqual([r.steps[0].p.x, r.steps[0].p.y], [1200, 540]);
 });
+
+test("textAllTakenBackWithBackspaceLeavesNoEmptyTypeStep", () => {
+  const r = recording();
+  r.rec.read(signIn(), 0);
+  r.tap(270, 335, 1000); // Email
+  r.type("a", 2000);
+  r.key("Backspace", 2100);
+  assert.deepEqual(r.steps.map((s) => s.type), ["phone_tap"], "no Type step that types nothing");
+  r.type("ana", 2200);
+  assert.deepEqual(r.steps.map((s) => s.p), [{ on: "either", text: "Email", x: 540, y: 670 }, { text: "ana" }]);
+  // A password taken back and typed again keeps one secret variable.
+  r.rec.read(signIn(), 2400 + SETTLE_MS);
+  r.tap(270, 435, 5000); // Password
+  r.type("x", 6000);
+  r.key("Backspace", 6100);
+  r.type("hunter2", 6200);
+  assert.deepEqual(r.steps[3].p, { text: "{{ phone_password_2 }}" });
+  assert.equal(r.steps.length, 4);
+  assert.deepEqual(r.vars, [{ name: "phone_password_2", type: "secret", default: "hunter2" }]);
+});

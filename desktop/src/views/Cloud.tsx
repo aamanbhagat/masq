@@ -405,7 +405,7 @@ function BrowserPage({ session }: { session: CloudSession }) {
     { label: "Share a Link…", icon: "link", disabled: !live, action: () => (app.sheet = { kind: "cloudShare", id }) },
     { label: "Copy Cookies to a Profile…", icon: "doc.on.doc", disabled: !held, action: () => (app.sheet = { kind: "cloudCookies", id }) },
     { divider: true as const },
-    { label: "Save the Video…", icon: "square.and.arrow.down", disabled: video?.status !== "ready", action: () => void cloud.saveRecording(id) },
+    { label: "Save the Video…", icon: "square.and.arrow.down", disabled: video?.status !== "ready" || cloud.busy.has(`video:${id}`), action: () => void cloud.saveRecording(id) },
     { label: "Share the Video…", icon: "square.and.arrow.up", disabled: video?.status !== "ready", action: () => (app.sheet = { kind: "cloudShare", id, video: true }) },
     ...(live && keeps && !held ? [{ divider: true as const }, { label: "Connect Again", icon: "arrow.triangle.2.circlepath", action: () => void cloud.attach(id) }] : []),
     ...(live ? [{ divider: true as const }, { label: "Stop…", icon: "stop.fill", destructive: true, action: () => (cloud.stopping = [id]) }] : []),
@@ -486,7 +486,7 @@ function BrowserPage({ session }: { session: CloudSession }) {
           {video && (
             <Block title="Video">
               <Fact label="Status" value={video.status === "ready" ? "Ready" : video.status === "recording" ? "Recording" : video.status === "processing" ? "Being made" : video.status} />
-              {video.seconds !== undefined && <Fact label="Length" value={`${Math.round(video.seconds / 60)} min`} />}
+              {video.seconds !== undefined && <Fact label="Length" value={video.seconds < 60 ? `${Math.max(1, Math.round(video.seconds))} s` : `${Math.round(video.seconds / 60)} min`} />}
               {video.status === "ready" && (
                 <div className="cl-block-buttons">
                   <Button small icon="square.and.arrow.down" disabled={cloud.busy.has(`video:${id}`)} onClick={() => void cloud.saveRecording(id)}>
@@ -792,12 +792,15 @@ function LiveScreen({ id, starting, controlFirst = false, handBack }: { id: stri
             e.stopPropagation();
             // Paste: this computer's clipboard, typed into the browser (its own clipboard is on the server).
             if ((isMac ? e.metaKey : e.ctrlKey) && e.key.toLowerCase() === "v") {
-              void readClipboard().then((text) => {
-                if (!text) return;
-                // Counted as Masq counts it (characters, not halves of one), and never cut: a cut paste goes unseen.
-                if ([...text].length > 5000) app.notify("Paste up to 5,000 characters at a time.", true);
-                else send([{ t: "text", text }]);
-              });
+              void readClipboard().then(
+                (text) => {
+                  if (!text) return;
+                  // Counted as Masq counts it (characters, not halves of one), and never cut: a cut paste goes unseen.
+                  if ([...text].length > 5000) app.notify("Paste up to 5,000 characters at a time.", true);
+                  else send([{ t: "text", text }]);
+                },
+                () => app.notify("Couldn't read this computer's clipboard, so nothing was pasted.", true),
+              );
               return;
             }
             const m = keyMessage(e.nativeEvent, isMac);
@@ -1065,6 +1068,8 @@ function RunPage({ run }: { run: CloudRun }) {
                 cloud.openRun = undefined;
                 cloud.tab = "browsers";
                 cloud.open = browser;
+                // Not in the list (an agent's own browser, or past the first page of it): its page is read for itself.
+                void cloud.loadDetail(browser);
               }}>
                 Open Its Browser
               </Button>
@@ -1313,7 +1318,7 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
           <>
             <span className="cl-sheet-cost">€1 per GB used · needs €0.50 to start</span>
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
             <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || noProxy || (newLogin && b.login.trim() === "")}>
@@ -1330,7 +1335,8 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
             <Input value={b.url} onChange={(v) => set("url", v)} prompt="https://example.com (optional)" aria-label="First page" width={300} />
           </Row>
           <Row label="How many">
-            {numberInput(b.count, (n) => set("count", n ?? 1), "1", "How many")}
+            {/* Emptied while typing stays empty (it counts as 1), so "3" typed over "1" isn't "13". */}
+            {numberInput(b.count || null, (n) => set("count", n ?? 0), "1", "How many")}
             <span className="cl-hint">Each its own IP and device</span>
           </Row>
         </SheetGroup>
@@ -1415,7 +1421,9 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
               value={loginChoice}
               onChange={(v) => {
                 setLoginChoice(v);
-                if (v !== NEW_LOGIN) setB((x) => ({ ...x, login: v, save_login: v === "" ? false : x.save_login }));
+                // A new cloud login is made by saving into it: its name starts empty, not as the one chosen before.
+                if (v === NEW_LOGIN) setB((x) => ({ ...x, login: x.login !== "" && loginChoice !== NEW_LOGIN ? "" : x.login, save_login: true }));
+                else setB((x) => ({ ...x, login: v, save_login: v === "" ? false : x.save_login }));
               }}
               current={loginChoice === "" ? "None: a fresh browser" : newLogin ? "A new cloud login" : loginChoice}
               width={300}
@@ -1432,7 +1440,7 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
               <Input value={b.login} onChange={(v) => set("login", v.replace(/[^A-Za-z0-9._-]/g, "-"))} prompt="shop-a" aria-label="New cloud login's name" width={300} />
             </Row>
           )}
-          <Switch checked={b.save_login} onChange={(v) => set("save_login", v)} disabled={loginChoice === ""}>
+          <Switch checked={b.save_login} onChange={(v) => set("save_login", v)} disabled={loginChoice === "" || newLogin}>
             Save the sign-ins when it ends
             <span>Its cookies and site storage go back to the cloud login, for the next browser.</span>
           </Switch>
@@ -1492,7 +1500,11 @@ export function CloudRenameSheet({ id }: { id: string }) {
   const dismiss = useDismiss();
   const s = cloud.selected ?? cloud.sessions.find((x) => x.id === id);
   const [name, setName] = useState(typeof s?.note === "string" ? s.note : "");
+  // Return in the field and the button both save: one rename, not two.
+  const [busy, setBusy] = useState(false);
   const save = () => {
+    if (busy) return;
+    setBusy(true);
     void cloud.rename(id, name).then(dismiss);
   };
   return (
@@ -1504,10 +1516,10 @@ export function CloudRenameSheet({ id }: { id: string }) {
         actions={
           <>
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
-            <Button kind="primary" keyboardShortcut="defaultAction" onClick={save}>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={save} disabled={busy}>
               Rename
             </Button>
           </>
@@ -1543,7 +1555,7 @@ export function CloudShareSheet({ id, video = false }: { id: string; video?: boo
         actions={
           <>
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               {link ? "Done" : "Cancel"}
             </Button>
             {!link && (
@@ -1610,7 +1622,7 @@ export function CloudCookiesSheet({ id }: { id: string }) {
         actions={
           <>
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
             <Button kind="primary" keyboardShortcut="defaultAction" onClick={copy} disabled={!chosen || busy}>
@@ -1668,7 +1680,7 @@ export function CloudLoginSheet({ name: existing }: { name?: string }) {
         actions={
           <>
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
             <Button kind="primary" keyboardShortcut="defaultAction" onClick={copy} disabled={!ready || busy}>
@@ -1784,7 +1796,7 @@ export function NewCloudRunSheet() {
           <>
             <span className="cl-sheet-cost">Billed for data and the AI's work</span>
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
             <Button kind="primary" onClick={start} disabled={busy || task.trim() === ""}>

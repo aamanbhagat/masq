@@ -27,6 +27,8 @@ test("trafficAndMoneyReadAsAPersonWouldSayThem", () => {
   assert.equal(bytesText(1_240_000_000), "1.24 GB");
   assert.equal(euro(4.6), "€4.60");
   assert.equal(euro(0.0031), "€0.0031");
+  assert.equal(euro(0.003), "€0.003");
+  assert.equal(euro(0.00001), "<€0.0001", "a few kilobytes isn't shown as “€0.”");
 });
 
 test("aRunsAnswerAndStepsAreFoundWhereverTheyAre", () => {
@@ -76,6 +78,10 @@ test("theLiveScreenGetsKeysAsTheCloudBrowsersWindowsWouldMeanThem", () => {
   // A Mac's Option letter is its own character: no Alt, or Windows would take it as a menu shortcut.
   assert.deepEqual(keyMessage(ev("keydown", "é", "KeyE", 69, { altKey: true }), true), { t: "key", e: "down", key: "é", code: "KeyE", kc: 69, m: 0, text: "é" });
   assert.equal(keyMessage(ev("keydown", "f", "KeyF", 70, { altKey: true }), false)?.m, 1, "Alt+F off a Mac is Alt+F");
+  // AltGr on Windows holds Ctrl and Alt: the character is typed, without them.
+  const altGr = { ...ev("keydown", "@", "KeyQ", 81, { ctrlKey: true, altKey: true }), getModifierState: (k: string) => k === "AltGraph" };
+  assert.deepEqual(keyMessage(altGr, false), { t: "key", e: "down", key: "@", code: "KeyQ", kc: 81, m: 0, text: "@" });
+  assert.equal(keyMessage({ ...ev("keydown", "c", "KeyC", 67, { ctrlKey: true }), getModifierState: () => false }, false)?.text, undefined, "Ctrl+C stays a shortcut");
   assert.equal(keyMessage(ev("keyup", "a", "KeyA", 65), true)?.text, undefined);
   assert.equal(keyMessage(ev("keydown", "Dead", "Quote", 0), true), undefined);
   assert.equal(modifierBits({ altKey: false, ctrlKey: false, metaKey: true, shiftKey: true }, true), 2 | 8);

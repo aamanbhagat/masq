@@ -1009,7 +1009,7 @@ export function ExtensionsTab({ fields }: { fields: ProfileFields }) {
                 align="end"
                 title="More"
                 aria-label={`More for ${e.name}`}
-                disabled={working !== undefined || updatingAll}
+                disabled={busy}
                 items={[
                   e.newer !== undefined
                     ? { label: `Update to ${e.newer}`, icon: "arrow.clockwise", action: () => update(e), help: "Downloads the store's newest version" }

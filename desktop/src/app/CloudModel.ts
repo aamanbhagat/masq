@@ -2,7 +2,7 @@
 // logins and the agent runs; this reads them through the core (which holds the API key), starts and stops browsers,
 // and runs the live screen of the one whose page shows. Sets are replaced, never changed in place (store.ts).
 import type { API } from "../kit/api";
-import { errorText } from "../kit/format";
+import { errorText, plural } from "../kit/format";
 import {
   liveInfo, runActive, sessionLive, sessionName, type CloudList, type CloudLogin, type CloudObject, type CloudRun, type CloudSession, type LiveInfo,
   type LiveMessage, type NewCloudBrowser, type NewCloudRun,
@@ -266,7 +266,7 @@ export class CloudModel {
     };
     await Promise.all(Array.from({ length: Math.min(4, some.length) }, worker));
     const worked = some.length - failed.length;
-    if (worked > 0) this.notify(worked === 1 && some.length === 1 ? `Stopped “${first}”` : `Stopped ${worked} cloud browsers`);
+    if (worked > 0) this.notify(worked === 1 && some.length === 1 ? `Stopped “${first}”` : `Stopped ${plural(worked, "cloud browser")}`);
     if (failed.length > 0) this.notify(errorText(failed[0][1]), true);
     await this.load();
     if (this.open !== undefined) void this.loadDetail(this.open);
@@ -303,7 +303,12 @@ export class CloudModel {
       await liveClosing;
       if (this.liveAsk !== ask || this.live?.id !== id) return; // left, or opened again, meanwhile
       const got = await this.api.cloudLiveStart(id, control);
-      if (this.liveAsk !== ask || this.live?.id !== id) return;
+      if (this.liveAsk !== ask || this.live?.id !== id) {
+        // Left while it opened: the core may have taken the stop before this start, so the screen it opened has no
+        // one to show it and would keep the browser in use (and billed). It is closed again.
+        if (this.live?.id !== id) void this.api.cloudLiveStop(id).catch(() => undefined);
+        return;
+      }
       this.live = { ...this.live, generation: got.generation, interactive: got.interactive, connecting: false, ended: undefined };
       if (control && !got.interactive) this.notify("Clearcote let Masq watch this browser, but not drive it.", true);
     } catch (e) {
@@ -401,9 +406,17 @@ export class CloudModel {
   }
 
   async saveRecording(id: string): Promise<void> {
-    const path = await chooseSaveFile({ title: "Save the Video", defaultPath: `${sessionName(this.selected ?? { id }).replace(/[\\/:*?"<>|]/g, "-")}.mp4`,
-      filters: [{ name: "Video", extensions: ["mp4"] }] });
-    if (!path) return;
+    // One save at a time: two would write the same file at once.
+    if (this.busy.has(`video:${id}`)) return;
+    let path: string | null;
+    try {
+      path = await chooseSaveFile({ title: "Save the Video", defaultPath: `${sessionName(this.selected ?? { id }).replace(/[\\/:*?"<>|]/g, "-")}.mp4`,
+        filters: [{ name: "Video", extensions: ["mp4"] }] });
+    } catch (e) {
+      this.notify(errorText(e), true);
+      return;
+    }
+    if (!path || this.busy.has(`video:${id}`)) return;
     this.busy = new Set([...this.busy, `video:${id}`]);
     try {
       await this.api.cloudSaveRecording(id, path);
@@ -429,9 +442,16 @@ export class CloudModel {
 
   // ── cloud logins ────────────────────────────────────────────────────────────────────────────────
 
+  /** Numbers the reads of the logins and the runs: an older answer that comes last doesn't undo a change made since
+   *  (a login deleted, a run just started). */
+  private loginsAsked = 0;
+  private runsAsked = 0;
+
   async loadLogins(): Promise<void> {
+    const mine = ++this.loginsAsked;
     try {
       const all = await this.api.cloudLogins();
+      if (mine !== this.loginsAsked) return;
       this.logins = Array.isArray(all) ? all.filter((l) => typeof l?.name === "string") : [];
       this.loginsError = undefined;
     } catch (e) {
@@ -443,6 +463,7 @@ export class CloudModel {
   async deleteLogin(name: string): Promise<void> {
     try {
       await this.api.cloudLoginDelete(name);
+      this.loginsAsked += 1;
       this.logins = (this.logins ?? []).filter((l) => l.name !== name);
       this.notify(`Deleted the cloud login “${name}”`);
     } catch (e) {
@@ -468,8 +489,10 @@ export class CloudModel {
   }
 
   async loadRuns(): Promise<void> {
+    const mine = ++this.runsAsked;
     try {
       const all = await this.api.cloudRuns();
+      if (mine !== this.runsAsked) return;
       this.runs = Array.isArray(all) ? all.filter((r) => typeof r?.id === "string") : [];
       this.runsError = undefined;
     } catch (e) {
@@ -491,6 +514,7 @@ export class CloudModel {
   /** Starts an agent run; throws for the sheet. Its page opens. */
   async createRun(spec: NewCloudRun): Promise<void> {
     const r = await this.api.cloudRunCreate(spec);
+    this.runsAsked += 1;
     this.runs = [{ task: spec.task, ...r }, ...(this.runs ?? []).filter((x) => x.id !== r.id)];
     this.tab = "runs";
     this.openRun = r.id;

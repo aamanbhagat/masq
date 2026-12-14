@@ -11,7 +11,7 @@ import {
   Menu, Paint, Panel, Pill, Row, SaveBar, Segmented, Spacer, Switch, TabStrip, TextArea, TopBar, askOpenPaths, useContextMenu,
   type MenuEntry,
 } from "../ui";
-import { plural } from "../kit/format";
+import { errorText, plural } from "../kit/format";
 import { textOf } from "../kit/json";
 import {
   flowIsScraper, flowScraper, newScrapeField, scrapeFieldTakes, scrapeOutputAll, scraperAddressCount, scraperCaptures, scraperMaxAddresses, scraperPageFiles,
@@ -112,7 +112,7 @@ function ScraperRow({ flow, last }: { flow: Flow; last: boolean }) {
   const actions = (): MenuEntry[] => [
     { label: "Run…", icon: "play", action: () => flows.run(flow.id) },
     { label: "Open", icon: "arrow.right", action: () => flows.select(flow.id) },
-    { label: "Show Output Folder", icon: "folder", action: () => revealFolder(spec.output.folder) },
+    { label: "Show Output Folder", icon: "folder", action: () => revealFolder(spec.output.folder, (t, e) => flows.notify(t, e)) },
     { label: "Export…", icon: "square.and.arrow.up", action: () => void flows.exportFlow(flow.id) },
     { divider: true },
     {
@@ -163,13 +163,14 @@ function ScraperRow({ flow, last }: { flow: Flow; last: boolean }) {
   );
 }
 
-/** Opens a folder in the file manager, making it first if it isn't there yet (`~` is the home folder). */
-function revealFolder(path: string): void {
+/** Opens a folder in the file manager, making it first if it isn't there yet (`~` is the home folder). One that
+ *  can't be made or opened (a drive unplugged, no permission) is told through `tell`. */
+function revealFolder(path: string, tell: (text: string, error: boolean) => void): void {
   void (async () => {
     try {
       await openFile(await makeFolder(path));
-    } catch {
-      // As in Swift: a folder that can't be made or opened opens nothing.
+    } catch (e) {
+      tell(`Couldn't open the folder: ${errorText(e)}`, true);
     }
   })();
 }
@@ -216,7 +217,7 @@ export function ScraperEditor() {
         }
         trailing={
           <>
-            <Button icon="folder" title="Open the folder the files go into" onClick={() => revealFolder(draft ? flowScraper(draft).output.folder : "")}>
+            <Button icon="folder" title="Open the folder the files go into" onClick={() => revealFolder(draft ? flowScraper(draft).output.folder : "", (t, e) => flows.notify(t, e))}>
               Output Folder
             </Button>
             <Button kind="primary" icon="play.fill" disabled={busy} title={`Choose profiles and run this scraper (${shortcut("R")})`} onClick={() => flows.openRun()}>
@@ -339,7 +340,8 @@ function intText(v: number, empty = 0): string {
   return v === empty ? "" : String(v);
 }
 function readInt(text: string, empty = 0): number {
-  const digits = text.replace(/\D/g, "");
+  // The whole number at the start: "1.5" is 1, not 15 (every digit run together), and a minus sign reads as empty.
+  const digits = /^\s*(\d+)/.exec(text)?.[1] ?? "";
   const n = digits === "" ? NaN : Number(digits);
   return Number.isSafeInteger(n) ? n : empty;
 }
@@ -628,7 +630,7 @@ function ScraperForm({ spec }: { spec: ScraperSpec }) {
         >
           Choose…
         </Button>
-        <Button kind="icon" icon="folder" title={`Open it in ${fileManager}`} aria-label="Open the folder" onClick={() => revealFolder(o.folder)} />
+        <Button kind="icon" icon="folder" title={`Open it in ${fileManager}`} aria-label="Open the folder" onClick={() => revealFolder(o.folder, (t, e) => flows.notify(t, e))} />
       </Row>
       <Row label="File name">
         <Input width={260} aria-label="File name" prompt="{scraper} {date} {time}" value={o.name} onChange={(v) => set("output.name", (s) => void (s.output.name = v))} />
@@ -1168,6 +1170,8 @@ function PreviewTable({ preview, spec }: { preview: ScrapePreview; spec: Scraper
 
 /** What a scrape saved, with buttons to open the files. */
 export function ScrapeFiles({ summary, title }: { summary: ScrapeSummary; title: string }) {
+  const app = useApp();
+  const tell = (text: string, error: boolean) => app.notify(text, error);
   // Which of the files are still there: one that was moved or deleted can't be opened.
   const [there, setThere] = useState<boolean[]>([]);
   const files = summary.files.join("\n");
@@ -1182,10 +1186,10 @@ export function ScrapeFiles({ summary, title }: { summary: ScrapeSummary; title:
     // The file manager shows the first file still there selected (Swift selected all of them); with none, the folder.
     const first = summary.files.find((_, i) => there[i]);
     if (first === undefined) {
-      revealFolder(summary.folder);
+      revealFolder(summary.folder, tell);
       return;
     }
-    revealFile(first).catch(() => revealFolder(summary.folder));
+    revealFile(first).catch(() => revealFolder(summary.folder, tell));
   };
   return (
     <div className="se-vstack se-full" style={{ gap: 6 }}>

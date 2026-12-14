@@ -1,6 +1,6 @@
 // Port of MasqUI/FlowPicture.swift: a step's picture (taken in a browser or chosen from a file), where a press lands on
 // it, how closely it must match, and what a Test found: the verdict and, for a picture, every look-alike to choose from.
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { isMac } from "../native";
 import { useStore } from "../store";
 import { useApp } from "./context";
@@ -29,6 +29,9 @@ export function PictureEditor({ value, onChange, onRemove, seekChoice = false }:
   const flows = app.flows;
   const [tested, setTested] = useState<ElementTest | undefined>(undefined);
   const [testing, setTesting] = useState(false);
+  // The look-alike number as typed: 1 is stored as nothing (the first), so showing the stored value would wipe the
+  // "1" of "12" under the cursor.
+  const [nthTyped, setNthTyped] = useState<string | undefined>(undefined);
   const pic = new StepPicture(value);
   const set = (change: (p: StepPicture) => void) => {
     const p = new StepPicture(value);
@@ -37,18 +40,22 @@ export function PictureEditor({ value, onChange, onRemove, seekChoice = false }:
   };
   const png = pic.png;
   useEffect(() => setTested(undefined), [png]);
+  // The picture shown now: a look that answers after the picture was taken again or changed isn't about it.
+  const shownPng = useRef(png);
+  shownPng.current = png;
 
   const look = async (p: StepPicture, id: string) => {
     setTesting(true);
-    setTested(await flows.testElement({ by: [{ image: p.json }] }, id));
+    const got = await flows.testElement({ by: [{ image: p.json }] }, id);
+    if (shownPng.current === p.png) setTested(got);
     setTesting(false);
   };
 
   const chooseFile = async () => {
-    // HEIC and TIFF are pictures only a Mac's webview can read.
-    const path = (await askOpenPaths({ types: ["png", "jpg", "jpeg", ...(isMac ? ["heic", "tiff"] : []), "gif", "bmp", "webp"] }))[0];
-    if (path === undefined) return;
     try {
+      // HEIC and TIFF are pictures only a Mac's webview can read.
+      const path = (await askOpenPaths({ types: ["png", "jpg", "jpeg", ...(isMac ? ["heic", "tiff"] : []), "gif", "bmp", "webp"] }))[0];
+      if (path === undefined) return;
       const got = await pictureFromFile(path);
       set((p) => p.replace(got));
     } catch (e) {
@@ -101,13 +108,15 @@ export function PictureEditor({ value, onChange, onRemove, seekChoice = false }:
           <span className="fp-callout fp-text2">If several look alike, use number</span>
           <Input
             aria-label="Number"
-            value={pic.nth !== undefined ? String(pic.nth) : ""}
+            value={nthTyped ?? (pic.nth !== undefined ? String(pic.nth) : "")}
             prompt="1"
             width={44}
             onChange={(t) => {
               const digits = t.replace(/\D/g, "");
+              setNthTyped(digits);
               set((p) => void (p.nth = digits === "" ? undefined : Number(digits)));
             }}
+            onBlur={() => setNthTyped(undefined)}
           />
         </div>
       )}
