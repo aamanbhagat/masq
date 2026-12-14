@@ -81,6 +81,19 @@ def test_in_firefox_who_moved_the_tab_comes_from_the_pages_own_requests_and_the_
     assert w.ask_for("/x", "/x", 30.0) is None, "a request that led nowhere for a while is forgotten"
 
 
+def test_in_firefox_a_move_with_no_request_of_its_own_is_not_given_the_address_of_the_one_before():
+    # An address typed (http://a.test/start, redirected to /home), then Back to a page the browser kept from before
+    # the recording: that move sends no request. Its Go to is the page it went to, not the address typed earlier.
+    class Req:
+        def __init__(self, url, to=None):
+            self.url, self.redirected_to = url, to
+    t = adaptive.Tab()
+    assert t.first_for("http://a.test/x") == "", "no request yet"
+    t.request = Req("http://a.test/start", Req("https://a.test/start", Req("https://a.test/home")))
+    assert t.first_for("https://a.test/home#top") == "http://a.test/start", "the address asked for, before its redirects"
+    assert t.first_for("https://b.test/before") == "", "a move the request didn't lead to"
+
+
 # ---- reports -> steps --------------------------------------------------------------------------------
 
 def el(css, key=None, **kw):
@@ -304,3 +317,28 @@ def test_a_password_shown_as_text_keeps_its_variable():
     steps, ops = steps_of([(0.0, {"t": "input", "el": {**pw, "value": "hunt"}}),
                            (1.0, {"t": "input", "el": {**pw, "secret": False, "target": {"by": [{"css": "input[type=text]"}], "name": "pw"}, "value": "hunter2"}})])
     assert steps == [("type", {"text": "{{ password }}", "clear": True})] and "hunter2" not in str(steps)
+
+
+def test_in_firefox_a_page_that_doesnt_answer_holds_the_recording_up_a_few_seconds_at_most():
+    # Every report waits for the move before it to be told apart. A page busy in a script of its own never answers
+    # the look at its document: the move is then judged without it, in a few seconds, not after 20 tries of 2 s each.
+    from test_sync import FakeFirefoxCtx, FakeSandboxFrame
+
+    async def go():
+        ctx = FakeFirefoxCtx(FakeSandboxFrame())
+        page = ctx.pages[0]
+
+        async def evaluate(_js, *_a):
+            await asyncio.sleep(3600)
+        page.evaluate = evaluate
+        page.url = "https://a.test/"
+        rec = adaptive.Recorder(ctx, lambda ev: None)
+        rec.on = True
+        rec.tabs[page] = adaptive.Tab(entries=[page.url], at=0)
+        loop = asyncio.get_event_loop()
+        began = loop.time()
+        origin, kind = await rec.ff_look(page, "https://a.test/next")
+        return loop.time() - began, origin, kind
+    took, origin, kind = asyncio.run(go())
+    assert (origin, kind) == (None, "")
+    assert took < adaptive.FF_LOOK_S + 0.5, took
