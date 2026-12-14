@@ -897,7 +897,9 @@ does.
 6. Press **Save**. Masq looks each site up. If a name doesn't exist (AI sometimes makes one up), it says so: press
    **Remove It** / **Remove Them**, or **Keep**.
 
-No API key? Press **Fill In Myself** and type the interests yourself.
+No API key? Press **Ready-made** and pick a country, then a person (160 ordinary people in 32 countries, made
+with Claude for Masq). It fills in everything, with no API key and no request. Change anything, then **Save**. Or
+press **Fill In Myself** and type the interests yourself.
 
 **Use one:** choose it in the **Persona** menu before you press **Start Warm-ups**. **Edit** changes the chosen one.
 For a warm-up already running, the tab's **Persona** panel shows it: who it is, its interests, and any sites left
@@ -1050,7 +1052,8 @@ The **AI** tab sets up the AI flow maker (7.16) and the **Ask AI** step (Part 10
 API key**: Anthropic bills your account for what they use.
 
 - **Claude API key.** Make one at platform.claude.com, under **API Keys**, and paste it here (it starts with
-  `sk-ant-`). Masq keeps it on this computer and sends it only to Anthropic. It never goes into a log or a run's
+  `sk-ant-`). **Save** asks Claude whether it takes the key (this costs nothing): an expired or deleted key, or a
+  model the key can't use, is caught then. Masq keeps it on this computer and sends it only to Anthropic. It never goes into a log or a run's
   history. A **Back Up Everything** file carries it with your other settings, inside that password-locked file.
 - **Model.** Claude Opus 5.5 (the default) suits most flows. Claude Sonnet 5.5 is faster and costs half as much.
   Claude Fable 5.2 is the most capable and costs twice as much. Claude Haiku 5.5 is the fastest and cheapest, for

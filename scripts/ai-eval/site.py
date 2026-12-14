@@ -26,8 +26,26 @@ PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{tit
 </head><body>{body}</body></html>"""
 
 
+DEAL = """<h1>Deal of the day</h1>
+<div class="item"><span class="name">Blue Kettle</span> - <span class="price">$29.99</span> <button id="add">Add to cart</button></div>
+<p>Cart: <span id="cart">0</span> items</p>
+{popup}
+<script>
+  document.getElementById("add").onclick = () => {{ const c = document.getElementById("cart"); c.textContent = String(Number(c.textContent) + 1); }};
+  const pop = document.getElementById("pop");
+  if (pop) {{
+    setTimeout(() => (pop.style.display = "flex"), 700);
+    document.getElementById("close").onclick = () => pop.remove();
+  }}
+</script>"""
+POPUP = """<div id="pop" style="position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center">
+  <div style="background:#fff;padding:24px;max-width:340px"><h2>Get 10% off</h2><p>Join our newsletter for a discount.</p>
+  <input placeholder="Your email"> <button>Join</button> <button id="close" aria-label="Close">No thanks</button></div></div>"""
+
+
 class Handler(SimpleHTTPRequestHandler):
     posts: Path
+    deal_visits = 0
 
     def __init__(self, *a, **k):
         super().__init__(*a, directory=str(ROOT), **k)
@@ -74,6 +92,10 @@ class Handler(SimpleHTTPRequestHandler):
             nav = f"<p>Page {page} of {last} " + (f'<a href="/shop/products?page={page - 1}">Previous</a> ' if page > 1 else "") + \
                 (f'<a id="next" href="/shop/products?page={page + 1}">Next</a>' if page < last else "") + "</p>"
             return self.send_page(f"Tiny Shop - Products (page {page})", f"<h1>Products</h1><p>Signed in as demo</p>{rows}{nav}")
+        if url.path == "/deal.html":
+            # The newsletter pop-up shows on every other visit, as such pop-ups do: a flow has to cope with both.
+            Handler.deal_visits += 1
+            return self.send_page("Tiny Shop - Deal of the day", DEAL.format(popup=POPUP if Handler.deal_visits % 2 == 0 else ""))
         if url.path == "/api/search":
             time.sleep(1.2)
             found = SEARCH.get(((q.get("q") or [""])[0]).strip().lower(), [])

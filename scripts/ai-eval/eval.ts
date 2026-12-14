@@ -38,6 +38,10 @@ interface Grade {
   text?: string;
   number?: number;
   bool?: boolean;
+  /** Run the saved flow this many times; every run must pass (a site that differs between visits). */
+  runs?: number;
+  /** Then run it once more with this text swapped (a password made wrong): that run must fail. */
+  guard?: { replace: string; with: string };
 }
 interface Result {
   task: string; model: string; effort: string; rep: number;
@@ -197,6 +201,7 @@ async function one(app: AppModel, job: (typeof jobs)[number], port: number, post
   app.flows.createFlowWithAI(ask);
   const shown = new Map<string, string>();
   let started = false;
+  let pausedSince: number | undefined;
   const limit = Date.now() + Number(opt.minutes) * 60_000;
   while (Date.now() < limit) {
     await sleep(500);
@@ -217,6 +222,13 @@ async function one(app: AppModel, job: (typeof jobs)[number], port: number, post
       if (w?.kind === "approval") ai.approve(w.id, "always");
       else if (w?.kind === "question") ai.answer(w.id, "Yes, go ahead. It's my own test site: you may send, sign in and test anything there, as often as you need.");
     }
+    // A pause step (Claude adds one before a send) or a bot check stops a try until someone presses Resume: as a
+    // person watching would, after a moment.
+    if (ai.paused && Date.now() - (pausedSince ??= Date.now()) > 3000) {
+      say("RESUME (as the person would)");
+      ai.resume();
+      pausedSince = undefined;
+    } else if (!ai.paused) pausedSince = undefined;
     if (ai.busy) started = true;
     if (started && !ai.busy && !ai.waiting) break;
   }
@@ -229,38 +241,64 @@ async function one(app: AppModel, job: (typeof jobs)[number], port: number, post
   say(`chat done: $${cost.toFixed(4)}`);
 
   let runStatus = "not run", runError: string | undefined, outputs: Record<string, unknown> = {};
-  let posts: { form: string; fields: Record<string, string> }[] = [];
+  let pass = false, why = "";
   try {
     const saved = await app.flows.save();
     const draft = app.flows.draft!;
     fs.writeFileSync(path.join(opt.out!, `${name}.flow.json`), hide(JSON.stringify(draft, null, 1)));
     if (!saved) throw new Error("the flow didn't save");
-    try { await app.api.stopAll(); } catch { /* none open */ }
-    fs.writeFileSync(postsLog, "");
-    const runId = await app.api.runFlow({ flow: draft, profile_ids: [app.profiles[0].id], phone_ids: [], cloud_ids: [], concurrency: 1, keep_open: false });
-    let run: { status: string; items: { status: string; error?: { message?: string } | null; outputs?: Record<string, unknown> }[] } | undefined;
-    for (let i = 0; i < 300; i++) {
-      await sleep(1000);
-      run = (await app.api.getRun(runId)) as unknown as typeof run;
-      if (!["running", "queued", "starting"].includes(String(run!.status))) break;
+    [pass, why] = [true, ""];
+    // The saved flow, run for real (more than once when the site changes between visits).
+    for (let n = 1; n <= (task.grade.runs ?? 1) && pass; n++) {
+      const got = await realRun(app, draft, postsLog, say);
+      ({ status: runStatus, error: runError, outputs } = got);
+      [pass, why] = grade(task.grade, got.status, got.outputs, got.posts);
+      if (!pass && n > 1) why = `run ${n}: ${why}`;
     }
-    const item = run?.items[0];
-    runStatus = item?.status ?? String(run?.status);
-    runError = item?.error?.message ?? undefined;
-    outputs = item?.outputs ?? {};
-    posts = fs.readFileSync(postsLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    say(`REAL RUN ${runStatus} ${runError ?? ""} outputs=${short(JSON.stringify(outputs), 600)} posts=${short(JSON.stringify(posts), 600)}`);
+    // The same flow with a wrong value (a password) must fail, not carry on as if it worked.
+    if (pass && task.grade.guard) {
+      const g = task.grade.guard;
+      const wrong = JSON.parse(JSON.stringify(draft).split(g.replace).join(g.with));
+      const got = await realRun(app, wrong, postsLog, say);
+      if (got.status !== "failed") [pass, why] = [false, `with ${g.replace} changed to ${g.with} the run was ${got.status}, not failed`];
+    }
   } catch (e) {
     runError = (e as Error).message;
+    [pass, why] = [false, `run error: ${runError}`];
     say(`RUN ERROR ${runError}`);
   }
-  const [pass, why] = grade(task.grade, runStatus, outputs, posts);
   say(`GRADE ${pass ? "PASS" : "FAIL"} ${why}`);
   log.end();
   ai.reset();
   const r: Result = { task: task.id, model, effort, rep, pass, why, claimed, cost, secs, tools: tools.length, toolErrors: tools.filter((t) => t.kind === "tool" && t.state === "error").length, runStatus, runError, outputs };
   console.log(`${pass ? "PASS" : "FAIL"} ${name.padEnd(36)} $${cost.toFixed(3).padStart(6)} ${secs.toFixed(0).padStart(4)}s ${String(tools.length).padStart(3)} tools${pass ? "" : `  ${short(why, 160)}`}`);
   return r;
+}
+
+/** Runs a flow for real, as the Run button does, pressing Resume when it pauses, and reads what the site received. */
+async function realRun(app: AppModel, flow: unknown, postsLog: string, say: (s: string) => void) {
+  try { await app.api.stopAll(); } catch { /* none open */ }
+  fs.writeFileSync(postsLog, "");
+  let resumes = 0;
+  const runId = await app.api.runFlow({ flow: flow as never, profile_ids: [app.profiles[0].id], phone_ids: [], cloud_ids: [], concurrency: 1, keep_open: false });
+  let run: { status: string; items: { status: string; error?: { message?: string } | null; outputs?: Record<string, unknown> }[] } | undefined;
+  for (let i = 0; i < 300; i++) {
+    await sleep(1000);
+    run = (await app.api.getRun(runId)) as unknown as typeof run;
+    if (!["running", "queued", "starting"].includes(String(run!.status))) break;
+    if (run!.items[0]?.status === "paused") {
+      say("RESUME the real run (as the person would)");
+      resumes++;
+      await app.api.controlRun(runId, app.profiles[0].id, "resume");
+    }
+  }
+  const item = run?.items[0];
+  const status = item?.status ?? String(run?.status);
+  const error = item?.error?.message ?? undefined;
+  const outputs = item?.outputs ?? {};
+  const posts: { form: string; fields: Record<string, string> }[] = fs.readFileSync(postsLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  say(`REAL RUN ${status}${resumes ? ` (resumed ${resumes}x)` : ""} ${error ?? ""} outputs=${short(JSON.stringify(outputs), 600)} posts=${short(JSON.stringify(posts), 600)}`);
+  return { status, error, outputs, posts };
 }
 
 // MARK: Main

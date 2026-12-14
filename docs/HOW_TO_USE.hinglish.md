@@ -934,7 +934,9 @@ Warm-up chalte waqt koi AI nahi chalta.
 6. **Save** dabao. Masq har site dhoondhta hai. Agar koi naam exist nahi karta (AI kabhi kabhi bana deta hai), woh
    batata hai: **Remove It** / **Remove Them** dabao, ya **Keep**.
 
-API key nahi hai? **Fill In Myself** dabao aur interests khud likho.
+API key nahi hai? **Ready-made** dabao, ek desh chuno, phir ek insaan (32 deshon ke 160 aam log, Masq ke
+liye Claude se banaye gaye). Yeh sab kuch bhar deta hai, bina API key aur bina request ke. Kuch bhi badlo, phir
+**Save**. Ya **Fill In Myself** dabao aur interests khud likho.
 
 **Use karo:** **Start Warm-ups** dabane se pehle **Persona** menu mein use chuno. **Edit** chune hue persona ko
 badalta hai. Jo warm-up pehle se chal raha hai, uske tab par **Persona** panel use dikhata hai: kaun hai, uske interests,
@@ -1089,7 +1091,9 @@ with sync_playwright() as p:
 **aapki apni API key** se: jitna use hota hai, Anthropic aapke account ko bill karta hai.
 
 - **Claude API key.** platform.claude.com par **API Keys** mein key banao aur yahan paste karo (yeh `sk-ant-` se
-  shuru hoti hai). Masq ise isi computer par rakhta hai aur sirf Anthropic ko bhejta hai. Yeh kabhi log ya run ki
+  shuru hoti hai). **Save** dabane par Masq Claude se poochta hai ki key chalti hai ya nahi (isme koi kharcha nahi):
+  expire ya delete hui key, ya aisa model jo key use nahi kar sakti, wahin pakad mein aa jaata hai. Masq ise isi
+  computer par rakhta hai aur sirf Anthropic ko bhejta hai. Yeh kabhi log ya run ki
   history mein nahi jaati. **Back Up Everything** wali file baaki settings ke saath ise bhi rakhti hai, us
   password-locked file ke andar.
 - **Model.** Claude Opus 5.5 (default) zyada tar flows ke liye theek hai. Claude Sonnet 5.5 tez hai aur aadhe
