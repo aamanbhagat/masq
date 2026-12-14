@@ -9,6 +9,7 @@
 //   profiles-nomatch          a search that finds nothing
 //   profiles-none             no profiles, groups or flows at all
 //   profiles-sync             a sync running, and an error notice
+//   profiles-google-checking  three profiles' Google sign-in being checked
 //   profile-<tab>             a profile's settings on a tab: identity, network, hardware, behavior, compatibility,
 //                             extensions, warmup, data
 //   profile-hardware-firefox, profile-hardware-clearcote   a screen size the browser can't show / the seed decides
@@ -39,6 +40,18 @@
 //   phone-recording, sheet-saverecording   recording on the phone page, and saving what was recorded
 //   flow-record-phone, flow-recording-phone   the Record sheet with a phone, and the builder recording on one
 //   flow-schedule-phones      the Schedule sheet with phones chosen
+//   flow-run-cloud            the Run sheet with cloud browsers to choose
+//   profile-warmup-new, profile-mobilerun-proxy, profile-check, profile-check-running
+//   persona-new, persona-edit                 the persona editor over the warm-up sheet
+//   logins, logins-none, logins-add, logins-edit                  a profile's saved logins
+//   backup, backup-several, restore           backing up profiles, restoring a backup (backup-running and
+//                                             backup-all-running/-locked need a save dialog, so draw as their start)
+//   proxies, proxies-none, proxies-add, proxies-link, proxies-phone, proxies-phone-looking, proxies-phone-none,
+//   proxies-mobilerun, proxies-mobilerun-nokey, proxies-mobilerun-new, proxy-sheet-pool
+//   phones, phones-nokey, phone, phone-stopped, phone-own, phone-iphone, sheet-newphone, sheet-phonesameip,
+//   sheet-phonenetwork
+//   cloud, cloud-nokey, cloud-browser, cloud-control, cloud-ended, cloud-runs, cloud-run, cloud-run-waiting,
+//   cloud-logins, sheet-newcloud, sheet-newrun, sheet-cloudlogin, sheet-cloudshare
 import type { AppModel } from "./app/AppModel";
 import type { Backend, CoreEvent } from "./backend";
 import { Catalog } from "./kit/catalog";
@@ -64,6 +77,16 @@ export function screenName(): string {
 
 const ago = (seconds: number) => isoString(new Date(Date.now() - seconds * 1000));
 const at = (seconds: number) => isoString(new Date(Date.now() + seconds * 1000));
+/** The next time a daily rule ("HH:MM", on weekdays 0 = Monday … 6, or every day) comes round, here. */
+function nextDaily(time: string, days: number[]): string {
+  const [h, m] = time.split(":").map(Number);
+  const now = new Date();
+  for (let i = 0; i < 8; i++) {
+    const c = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i, h, m);
+    if (c > now && (days.length === 0 || days.includes((c.getDay() + 6) % 7))) return isoString(c);
+  }
+  return at(86400);
+}
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 // MARK: Profiles and the rest of the core's state
@@ -122,7 +145,7 @@ function proxyPool(): MockPoolProxy[] {
   ];
   return [
     ...pasted.map((x) => ({ ...x, name: "", mobilerun_id: "" })),
-    { id: "x8", address: "socks5://u_35f05bb26103ded3:demo@connect.mobilerun.ai:11080", change_url: "", created_at: ago(120), check: ok("106.51.218.98", "IN", "Asia/Kolkata", 820, 60),
+    { id: "x9", address: "socks5://u_35f05bb26103ded3:demo@connect.mobilerun.ai:11080", change_url: "", created_at: ago(120), check: ok("106.51.218.98", "IN", "Asia/Kolkata", 820, 60),
       name: "🇮🇳 India · Residential · 1d639ab6", mobilerun_id: "1d639ab6-8420-4832-89d7-9f91dc2eab26" },
   ];
 }
@@ -488,7 +511,11 @@ function restockRuns(): MockRun[] {
       },
       run: {
         id: "r2", status: "running",
-        items: [{ profile_id: "p1", profile_name: "Shop A", status: "running", note: null, error: null, started_at: ago(90), step: "sRead", steps_run: 6, log: [], outputs: null, screenshot: null }],
+        items: [
+          { profile_id: "p1", profile_name: "Shop A", status: "running", note: null, error: null, started_at: ago(90), step: "sRead", steps_run: 6, log: [], outputs: null, screenshot: null },
+          { profile_id: "p2", profile_name: "Shop B", status: "paused", note: "A bot check is showing", error: null, started_at: ago(80), step: "sOpen", steps_run: 3, log: [], outputs: null, screenshot: null },
+          { profile_id: "p6", profile_name: "Scratch", status: "queued", note: null, error: null, started_at: null, step: null, steps_run: 0, log: [], outputs: null, screenshot: null },
+        ],
       },
     },
     {
@@ -534,9 +561,9 @@ function scraperRuns(): MockRun[] {
 
 function schedules(): Schedule[] {
   return [
-    { id: "s1", flow_id: "f1", profile_ids: ["p1", "p2", "p5"], phone_ids: [], rule: { kind: "daily", time: "09:00", days: [0, 1, 2, 3, 4] }, enabled: true, concurrency: 2, last_run: ago(86400), next: at(40000), note: null },
+    { id: "s1", flow_id: "f1", profile_ids: ["p1", "p2", "p5"], phone_ids: [], rule: { kind: "daily", time: "09:00", days: [0, 1, 2, 3, 4] }, enabled: true, concurrency: 2, last_run: ago(86400), next: nextDaily("09:00", [0, 1, 2, 3, 4]), note: null },
     { id: "s2", flow_id: "f1", profile_ids: ["p1"], phone_ids: [], rule: { kind: "every", minutes: 180 }, enabled: false, concurrency: 3, last_run: null, next: null, note: null },
-    { id: "s3", flow_id: "f1", profile_ids: ["p2"], phone_ids: ["7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19"], rule: { kind: "daily", time: "20:30", days: [] }, enabled: true, concurrency: 3, last_run: ago(3600 * 15), next: at(3600 * 9), note: null },
+    { id: "s3", flow_id: "f1", profile_ids: ["p2"], phone_ids: ["7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19"], rule: { kind: "daily", time: "20:30", days: [] }, enabled: true, concurrency: 3, last_run: ago(3600 * 15), next: nextDaily("20:30", []), note: null },
   ];
 }
 
@@ -1720,6 +1747,10 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     case "profiles-nomatch":
       app.search = "zzz";
       return;
+    case "profiles-google-checking":
+      // Three closed profiles' Google sign-in being checked (the check never ends here).
+      app.checkGoogle(["p2", "p3", "p6"]);
+      return;
     case "phones":
       app.show({ kind: "phones" });
       return;
@@ -1822,7 +1853,10 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.phones.startRecording(id);
       for (const e of recordedPhoneSteps()) app.phones.recorded(e);
       app.phones.noteSkipped("keys");
-      if (name === "sheet-saverecording") app.phones.stopRecording();
+      if (name === "sheet-saverecording") {
+        app.phones.stopRecording();
+        app.notice = undefined; // the "Recording…" notice, long out of date by the time steps are saved
+      }
       return;
     }
     case "sheet-autostop":

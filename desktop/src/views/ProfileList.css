@@ -216,6 +216,16 @@
   border-radius: 50%;
   flex: none;
 }
+/* A narrow name column keeps the browser's name and shows the group by its dot alone (the line's tooltip names
+   both), rather than cutting both to a few letters. */
+.pl-namecell {
+  container-type: inline-size;
+}
+@container (max-width: 230px) {
+  .pl-group > .pl-ellipsis {
+    display: none;
+  }
+}
 
 .pl-statuscell {
   display: flex;

@@ -168,6 +168,7 @@ function ApiKey({ value, onChange, prompt, name }: { value: string; onChange: (v
         aria-label={name}
         autoComplete="off"
         spellCheck={false}
+        style={{ flex: "1 1 auto", minWidth: 0 }}
       />
       {value !== "" && (
         <>
@@ -180,6 +181,7 @@ function ApiKey({ value, onChange, prompt, name }: { value: string; onChange: (v
     </PanelRow>
   );
 }
+ApiKey.panelRows = true;
 
 /** A pool of license keys: each admits one browser at a time (or its plan's seats, for Clearcote). Each key is a row
  *  of the panel it is in, and the field to add more is the last. */

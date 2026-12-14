@@ -111,8 +111,18 @@
   flex: none;
 }
 .se-col-name {
-  flex: 1 1 auto !important;
+  flex: 1 0 0 !important;
+  min-width: 170px;
+}
+/* A narrow window takes room from the middle columns (cut short, the same in the heading and the rows), so the
+   name keeps its 170 px. */
+.se-head > span:not(.se-col-name):not(:last-child),
+.se-row > span {
+  flex: 0 1 auto;
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .se-row {
   position: relative;

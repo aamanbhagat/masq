@@ -548,7 +548,7 @@ function ActivityBlock({ id }: { id: string }) {
       ) : (
         shown.map((e, i) => (
           <div key={`${String(e.seq ?? i)}`} className="cl-event">
-            <span className="cl-event-what">{eventText(e)}</span>
+            <span className="cl-event-what" title={eventText(e)}>{eventText(e)}</span>
             <span className="cl-event-when">{timeAgo(typeof e.at === "string" ? e.at : undefined) ?? ""}</span>
           </div>
         ))

@@ -115,8 +115,8 @@ function LoginRow({ login, onEdit, onRemove }: { login: Login; onEdit: () => voi
           {login.site.charAt(0).toUpperCase()}
         </span>
         <div className="lg-lines">
-          <span className="lg-sitename">{login.site}</span>
-          <span className="lg-user selectable" title={login.note || undefined}>
+          <span className="lg-sitename" title={login.site}>{login.site}</span>
+          <span className="lg-user selectable" title={[login.username, login.note].filter((x) => x !== "").join(" · ") || undefined}>
             {login.username || <span className="lg-none">No username</span>}
             {login.note !== "" && <span className="lg-note"> · {login.note}</span>}
           </span>
@@ -125,7 +125,7 @@ function LoginRow({ login, onEdit, onRemove }: { login: Login; onEdit: () => voi
       <div className="lg-password">
         {login.has_password ? (
           <>
-            <span className={password === undefined ? "lg-dots" : "mono selectable"}>{password ?? "••••••••"}</span>
+            <span className={password === undefined ? "lg-dots" : "mono selectable"} title={password}>{password ?? "••••••••"}</span>
             <Button
               kind="icon"
               icon={password === undefined ? "eye" : "eye.slash"}

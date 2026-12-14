@@ -17,9 +17,17 @@
   overflow: hidden;
 }
 
+/* In a panel's row the list is the row: one frame, not a card inside a card. */
+.m-panel-row > .lg-list {
+  margin: -10px -14px;
+  border: none;
+  border-radius: 10px 10px 0 0;
+}
+
 .lg-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 190px 128px 28px;
+  /* The password gives way before the site does, so a narrow window still shows the site's name. */
+  grid-template-columns: minmax(140px, 1fr) minmax(124px, 0.6fr) 128px 28px;
   align-items: center;
   gap: 12px;
   padding: 9px 10px 9px 12px;
