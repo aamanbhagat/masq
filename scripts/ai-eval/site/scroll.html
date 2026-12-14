@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Recipe wall</title>
+<style>body{font-family:sans-serif;max-width:680px;margin:40px auto}.recipe{height:90px;border:1px solid #ccc;margin:6px 0;padding:8px}</style></head>
+<body>
+<h1>Recipe wall</h1>
+<div id="wall"></div>
+<p id="end"></p>
+<script>
+  const names = ["Lemon Cake","Tomato Soup","Pad Thai","Chili","Pancakes","Risotto","Falafel","Ramen","Paella","Tacos",
+                 "Goulash","Lasagne","Curry","Shakshuka","Pho","Gazpacho","Biryani","Moussaka","Pierogi","Ceviche",
+                 "Bibimbap","Couscous","Dal","Quiche","Burrito","Gnocchi","Satay","Borscht","Tagine","Crumble"];
+  let shown = 0, loading = false;
+  function load() {
+    const wall = document.getElementById("wall");
+    for (let i = 0; i < 10 && shown < names.length; i++) {
+      const d = document.createElement("div");
+      d.className = "recipe";
+      d.textContent = names[shown++];
+      wall.appendChild(d);
+    }
+    if (shown >= names.length) document.getElementById("end").textContent = "That's every recipe.";
+  }
+  load();
+  window.addEventListener("scroll", () => {
+    if (loading || shown >= names.length) return;
+    if (window.innerHeight + window.scrollY >= document.body.scrollHeight - 200) {
+      loading = true;
+      setTimeout(() => { load(); loading = false; }, 700);
+    }
+  });
+</script>
+</body></html>

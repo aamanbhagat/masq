@@ -6,7 +6,7 @@ import { useApp } from "./context";
 import { errorText, plural } from "../kit/format";
 import { aiModels, personaFocus, type Persona, type PersonaInterest, type Warmup } from "../kit/models";
 import { dollars } from "../kit/aiFlow";
-import { choiceGone, emptyInterest, emptyPersona, MAX_INTERESTS, packTemplate, personaCounts, personaProblem, tidySites, tidyWords } from "../kit/persona";
+import { choiceGone, emptyInterest, emptyPersona, fromReady, MAX_INTERESTS, packTemplate, personaCounts, personaProblem, readyByCountry, tidySites, tidyWords, type ReadyPersona } from "../kit/persona";
 import { makePersona, PersonaAIError } from "../app/personaAI";
 import { openSettingsAt } from "./SettingsView";
 import {
@@ -16,6 +16,7 @@ import {
   Explained,
   InlineNotice,
   Input,
+  Menu,
   Panel,
   Pill,
   ProgressView,
@@ -181,6 +182,10 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
   const [unknown, setUnknown] = useState<string[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [model, setModel] = useState<string | undefined>(undefined);
+  /** The packs Masq ships, read when a new pack is described (they are a file of their own, loaded only then). */
+  const [ready, setReady] = useState<ReadyPersona[]>([]);
+  /** The ready-made pack this one started from. */
+  const [readyFrom, setReadyFrom] = useState<ReadyPersona | undefined>(undefined);
   const stop = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
@@ -190,6 +195,32 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
     );
     return () => stop.current?.abort();
   }, [app.api]);
+
+  useEffect(() => {
+    if (!isNew) return;
+    let gone = false;
+    void import("../kit/personaLibrary.json").then(
+      (m) => !gone && setReady(m.default as ReadyPersona[]),
+      () => undefined, // no ready-made packs: Make with AI and Fill In Myself still work
+    );
+    return () => {
+      gone = true;
+    };
+  }, [isNew]);
+
+  const takeReady = (r: ReadyPersona) => {
+    const p = fromReady(r, focus);
+    setName(p.name);
+    setAbout(p.about);
+    setLang(p.lang);
+    setBrief(p.brief);
+    setInterests(p.interests.map(draftOf));
+    setReadyFrom(r);
+    setCost(undefined);
+    setUnknown([]);
+    setError(undefined);
+    setStage("edit");
+  };
 
   const persona = (): Persona => ({ id, name: name.trim(), brief: brief.trim(), about: about.trim(), lang, focus, interests: interests.map(interestOf) });
 
@@ -204,6 +235,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
         const baseURL = (app.api.backend as { aiBaseURL?: string }).aiBaseURL;
         const got = await makePersona(s, brief, focus, ctl.signal, baseURL);
         setCost((c) => (c ?? 0) + got.cost);
+        setReadyFrom(undefined);
         // Making it again keeps the name the person gave a pack that was saved already.
         if (id === "" || name.trim() === "") setName(got.persona.name);
         setAbout(got.persona.about);
@@ -302,7 +334,11 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
       <Sheet open={true} onCancel={busy ? undefined : leave}>
         <SheetLayout
           title={again ? "Make the persona again" : "New persona"}
-          message="Describe who this profile is. Claude writes what they search for, watch and read; you can change all of it before you save."
+          message={
+            ready.length > 0 && !again
+              ? `Describe who this profile is, and Claude writes what they search for, watch and read. Or start from one of ${ready.length} ready-made people, with no API key needed. You can change all of it before you save.`
+              : "Describe who this profile is. Claude writes what they search for, watch and read; you can change all of it before you save."
+          }
           width={560}
           actions={
             <>
@@ -310,6 +346,17 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
                 <Button disabled={busy} onClick={() => setStage("edit")}>
                   Fill In Myself
                 </Button>
+              )}
+              {!again && ready.length > 0 && (
+                <Menu
+                  kind="secondary"
+                  icon="person.2"
+                  disabled={busy}
+                  title="A persona Masq ships, by country"
+                  items={readyByCountry(ready).map((c) => ({ label: c.country, items: c.packs.map((r) => ({ label: r.label, action: () => takeReady(r) })) }))}
+                >
+                  Ready-made
+                </Menu>
               )}
               <Spacer />
               {busy ? (
@@ -366,7 +413,13 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
     <Sheet open={true} onCancel={busy ? undefined : () => onDone()}>
       <SheetLayout
         title={isNew && id === "" ? "New persona" : "Edit persona"}
-        message={cost !== undefined ? `Made by ${modelName} for ${dollars(cost)}. Change anything you like, then save.` : "One search, video or site per line."}
+        message={
+          cost !== undefined
+            ? `Made by ${modelName} for ${dollars(cost)}. Change anything you like, then save.`
+            : readyFrom !== undefined
+              ? `Ready-made: ${readyFrom.label} (${readyFrom.country}). Change anything you like, then save.`
+              : "One search, video or site per line."
+        }
         width={680}
         actions={
           <>

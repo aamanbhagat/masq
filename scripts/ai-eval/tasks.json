@@ -1,0 +1,52 @@
+[
+  {
+    "id": "contact",
+    "ask": "Make a flow that opens {SITE}/contact.html and sends the contact form with the name Test Person, email test.person@example.com, topic Returns and the message \"Where is my refund?\". Make sure the flow works.",
+    "grade": { "posts": [{ "form": "contact", "fields": { "name": "Test Person", "email": "test.person@example.com", "topic": "Returns", "message": "Where is my refund?" } }] }
+  },
+  {
+    "id": "signup",
+    "ask": "On {SITE}/signup.html, create an account with the email ana@example.com on the Pro plan, country Germany, agreeing to the terms. Build a flow for it and check it works.",
+    "grade": { "posts": [{ "form": "signup", "fields": { "email": "ana@example.com", "plan": "Pro", "country": "Germany", "agree": "on" } }] }
+  },
+  {
+    "id": "newsletter",
+    "ask": "Sign up each of these emails to the newsletter on {SITE}/frame.html, one after another: a@example.com, b@example.com, c@example.com. Build the flow and make sure it works.",
+    "grade": { "posts": [{ "form": "newsletter", "fields": { "email": "a@example.com" } }, { "form": "newsletter", "fields": { "email": "b@example.com" } }, { "form": "newsletter", "fields": { "email": "c@example.com" } }], "exact_posts": true }
+  },
+  {
+    "id": "shop",
+    "ask": "Open {SITE}/login.html, sign in with user name demo and password demo123, then collect the name and price of every product on all the product pages (keep pressing Next until there is no Next) and give them back as a list. Make sure the flow works.",
+    "grade": { "list": { "count": 7, "contains": ["Blue Kettle", "$34.99", "Salt Mill", "$12.30", "Bread Knife"] } }
+  },
+  {
+    "id": "orders",
+    "ask": "On {SITE}/orders.html, give back the order numbers of all orders whose status is Shipped, as a list.",
+    "grade": { "list": { "count": 3, "contains": ["A-1002", "A-1005", "A-1007"], "lacks": ["A-1001", "A-1004"] } }
+  },
+  {
+    "id": "search",
+    "ask": "On {SITE}/search.html, search for kettle and give back the title of the first result.",
+    "grade": { "text": "Kettle Pro 2000" }
+  },
+  {
+    "id": "feed",
+    "ask": "Open {SITE}/feed.html, deal with the cookie notice, press Load more until there's nothing more to load, then give back how many ideas the page shows.",
+    "grade": { "number": 17 }
+  },
+  {
+    "id": "scroll",
+    "ask": "{SITE}/scroll.html loads more recipes as you scroll down. Collect the names of all the recipes into a list and give it back.",
+    "grade": { "list": { "count": 30, "contains": ["Lemon Cake", "Crumble", "Pho"] } }
+  },
+  {
+    "id": "reviews",
+    "ask": "Open {SITE}/review.html and use an Ask AI step to decide whether most of the reviews are positive. Give back the answer as yes or no.",
+    "grade": { "bool": true }
+  },
+  {
+    "id": "report",
+    "ask": "On {SITE}/report.html, open the report and give back the total due as a number.",
+    "grade": { "number": 1284.5 }
+  }
+]

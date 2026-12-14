@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { choiceGone, emptyPersona, MAX_INTERESTS, packTemplate, PERSONA_SCHEMA, personaCounts, personaFromClaude, personaMaxTokens, personaProblem, personaRequest, siteHost, tidySites, tidyWords } from "./persona.ts";
+import type { ReadyPersona } from "./persona.ts";
+import { choiceGone, emptyPersona, MAX_INTERESTS, packTemplate, PERSONA_SCHEMA, personaCounts, personaFromClaude, personaMaxTokens, personaProblem, personaRequest, readyByCountry, fromReady, siteHost, tidySites, tidyWords } from "./persona.ts";
 
 describe("PersonaTests", () => {
   test("Claude's answer becomes a tidy pack", () => {
@@ -110,5 +111,26 @@ describe("personaRequest", () => {
     assert.match(r, /^Today is 15 December 2026\./);
     assert.match(r, /\(2026, or 2027 for what's coming\)/);
     assert.ok(r.endsWith("Make a persona pack for this person:\n\nA fisher in Texas"));
+  });
+});
+
+describe("ready-made packs", () => {
+  const ready = (country: string, label: string): ReadyPersona => ({
+    id: `ready-${label}`, country, label, name: label, brief: `${label} in ${country}`, about: "", lang: "en", focus: 0.55,
+    interests: [{ name: "Fishing", weight: 2, searches: ["bass lures"], videos: ["bass fishing"], sites: ["bassmaster.com"] }],
+  });
+  test("grouped by country, both in alphabetical order", () => {
+    const g = readyByCountry([ready("Spain", "b"), ready("India", "z"), ready("Spain", "a")]);
+    assert.deepEqual(g.map((c) => [c.country, c.packs.map((p) => p.label)]), [["India", ["z"]], ["Spain", ["a", "b"]]]);
+  });
+  test("a copy that is new, at the chosen focus", () => {
+    const r = ready("India", "x");
+    const p = fromReady(r, 0.8);
+    assert.equal(p.id, "");
+    assert.equal(p.focus, 0.8);
+    assert.equal(p.brief, "x in India");
+    assert.ok(!("country" in p) && !("label" in p));
+    p.interests[0].sites.push("more.com");
+    assert.deepEqual(r.interests[0].sites, ["bassmaster.com"]);
   });
 });
