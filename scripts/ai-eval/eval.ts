@@ -27,6 +27,7 @@ const { values: opt } = parseArgs({
     engines: { type: "string", default: path.join(os.homedir(), "Library/Application Support/Masq/engines") },
     budget: { type: "string", default: "3" },
     minutes: { type: "string", default: "15" },
+    show: { type: "boolean", default: false },
   },
 });
 
@@ -166,11 +167,16 @@ async function worker(n: number, queue: typeof jobs, results: Result[]): Promise
   try {
     await sleep(1000);
     await app.start().catch(() => undefined);
+    // Headless unless --show: no windows popping up on the screen while it works (as Masq's own e2e tests do).
+    const args = opt.show ? [] : ["--headless=new"];
     if (app.profiles.length === 0) {
       const f = await app.api.defaultProfile();
-      await app.api.createProfile({ ...f, name: `Eval ${n}`, engine: "aliasmode-chromium" });
-      await app.loadProfiles();
+      await app.api.createProfile({ ...f, name: `Eval ${n}`, engine: "aliasmode-chromium", launch_args: args });
+    } else if (JSON.stringify(app.profiles[0].launch_args) !== JSON.stringify(args)) {
+      const { id, ...fields } = app.profiles[0];
+      await app.api.updateProfile(id, { ...fields, launch_args: args });
     }
+    await app.loadProfiles();
     for (let job = queue.shift(); job; job = queue.shift()) {
       results.push(await one(app, job, port, postsLog));
       fs.writeFileSync(path.join(opt.out!, "results.json"), JSON.stringify(results, null, 1));

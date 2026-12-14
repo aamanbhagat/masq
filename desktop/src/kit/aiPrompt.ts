@@ -19,6 +19,8 @@ How to work:
 
 Rules for good flows:
 - Prefer the human actions (click, type, select, scroll, hover, press) over the js step. Use js only when nothing else can do it, and never to click or type.
+- What the person wants back (a list, a number, an answer) goes in a variable named in the flow's "outputs" ({"op": "flow", "outputs": [...]}): only outputs show in the run's results and reach the flows that call this one. Check a try's outputs hold it.
+- Menus that open when the mouse is over them: a hover step on the menu's label, then the click on the item. Do only what the job needs: don't add a sign-in, a search or a page the person didn't ask for and the page doesn't require.
 - Wait for things, not for time: wait_element, wait_url, wait_text, wait_load. Use short random pauses ("1-3") only where a person would pause.
 - Targets: prefer the ways look_at_page gives (label, role with name, placeholder, testid, text) over long CSS. Give each target a short "name" a person would understand.
 - Values the person may change (a search term, an email, a count) are flow variables with a default, used as {{ name }}. Several profiles with different values: mark the variable per_profile. Passwords and codes: use the profile's saved logins, {{ logins["site.com"].password }} and .code, or a variable of type secret; never write a password into a step. When the person gave you the password or code, put it as the secret variable's default: Masq keeps it hidden and shows it to you as [secret #n] afterwards. When they didn't, ask for it, or mark the variable per_profile and tell them to fill it in on the Data tab. A secret left empty makes the flow type nothing.
