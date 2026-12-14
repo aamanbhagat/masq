@@ -110,6 +110,21 @@ fn signin_or_last(udd: &Path, now: i64) -> Option<i64> {
     }
 }
 
+/// What a live check found, timed so that it wins over every sign-in cookie in the profile when it ended (`since`,
+/// read right after it): the app shows the cookies' "Signed in" instead only for a sign-in made after the check
+/// (since > checked_at). The check's end is its time, and never earlier than those cookies, should the clock have
+/// been set back meanwhile.
+fn live_of(got: &Value, since: Option<i64>, now: chrono::DateTime<chrono::Utc>) -> Live {
+    let at = since.and_then(|s| chrono::DateTime::from_timestamp(s, 0)).map_or(now, |s| s.max(now));
+    Live {
+        state: got["state"].as_str().unwrap_or("none").to_string(),
+        title: got["title"].as_str().unwrap_or_default().to_string(),
+        detail: got["detail"].as_str().unwrap_or_default().to_string(),
+        email: got["email"].as_str().unwrap_or_default().to_string(),
+        checked_at: at.to_rfc3339(),
+    }
+}
+
 fn rfc3339(secs: i64) -> Option<String> {
     chrono::DateTime::from_timestamp(secs, 0).map(|t| t.to_rfc3339())
 }
@@ -172,18 +187,14 @@ impl Core {
             "settings": runner::settings_payload(&s, lease.as_ref().map(|l| l.key()), clearcote),
         });
         let got: Value = runner::oneshot(&s, &self.paths.engines(), "google_check", msg, &self.paths.state_dir(id)).await?;
-        let live = Live {
-            state: got["state"].as_str().unwrap_or("none").to_string(),
-            title: got["title"].as_str().unwrap_or_default().to_string(),
-            detail: got["detail"].as_str().unwrap_or_default().to_string(),
-            email: got["email"].as_str().unwrap_or_default().to_string(),
-            checked_at: chrono::Utc::now().to_rfc3339(),
-        };
+        // The cookies as the check left them (its browser has closed): Google may have set its sign-in cookies again
+        // while it looked, and those are no sign-in made after the check.
+        let now = chrono::Utc::now();
+        let since = signin_or_last(&PathBuf::from(&p.user_data_dir), now.timestamp());
+        let live = live_of(&got, since, now);
         let dir = self.paths.state_dir(id);
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join(LIVE_FILE), serde_json::to_vec_pretty(&live)?)?;
-        let now = chrono::Utc::now().timestamp();
-        let since = signin_or_last(&PathBuf::from(&p.user_data_dir), now);
         let info = GoogleInfo { id: id.to_string(), signed_in: since.is_some(), since: since.and_then(rfc3339), live: Some(live) };
         (self.notify)("google-changed", serde_json::to_value(&info)?);
         Ok(info)
@@ -221,6 +232,19 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         chromium(t.path(), &[(".google.com", "__Secure-3PSID", now - 7, 0, 0)]);
         assert_eq!(signin_since(t.path(), now).unwrap(), Some(now - 7), "a session cookie counts");
+    }
+
+    #[test]
+    fn a_live_check_wins_over_the_sign_in_cookies_it_left_behind() {
+        let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 500_000_000).unwrap();
+        let got = json!({ "state": "working", "title": "Signed in and working", "email": "a@example.com" });
+        // Set again by Google during the check: older than its end, so the check stands.
+        let live = live_of(&got, Some(now.timestamp()), now);
+        assert!(parse(&live.checked_at) >= now.timestamp() && live.state == "working" && live.email == "a@example.com");
+        // The clock set back meanwhile: the check is still no older than the cookies.
+        assert_eq!(parse(&live_of(&got, Some(now.timestamp() + 90), now).checked_at), now.timestamp() + 90);
+        assert_eq!(live_of(&json!({}), None, now).state, "none");
     }
 
     #[test]

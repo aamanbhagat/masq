@@ -43,7 +43,7 @@ const SESSION_LIMIT: std::time::Duration = std::time::Duration::from_secs(20 * 6
 /// How long a session waits for a stopped phone to be ready.
 const START_WAIT: std::time::Duration = std::time::Duration::from_secs(8 * 60);
 /// The longest the quit waits for Mobilerun to stop the phones warm-up sessions woke (the app ends the core at 18 s).
-const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+pub(crate) const QUIT_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]

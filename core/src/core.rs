@@ -488,13 +488,26 @@ impl Core {
             return Ok(info);
         }
         let _done = self.begin_launch(id, "This profile is already starting")?;
+        self.launch_held(&p, &s, warmup).await
+    }
+
+    /// Launches a profile whose place in `launching` the caller holds already. Never answers with a browser that is
+    /// open: one opened before the hold was taken is refused (a warm-up must not drive the person's own window).
+    async fn launch_held(&self, p: &Profile, s: &Settings, warmup: Purpose) -> Result<StatusInfo> {
+        if self.quitting() {
+            bail!("Masq is closing.");
+        }
+        let id = p.id.as_str();
+        if self.sup.open_or_busy(id)?.is_some() {
+            bail!("This profile was opened meanwhile.");
+        }
         let info = if p.fields.engine == profiles::ENGINE_CLEARCOTE {
-            self.launch_clearcote(&p, &s, warmup).await?
+            self.launch_clearcote(p, s, warmup).await?
         } else {
             // One key per running CloakBrowser; refused when every key is taken. AliasMode engines need none.
             let lease = if p.fields.needs_license() { self.keys.lease(&s.license_keys, id)? } else { None };
             // CDP is only exposed while the Automation API is on.
-            self.sup.start(&p, &s, lease, self.paths.state_dir(id), s.api_enabled, warmup).await?
+            self.sup.start(p, s, lease, self.paths.state_dir(id), s.api_enabled, warmup).await?
         };
         self.with_db(|c| profiles::mark_launched(c, id))?;
         Ok(info)
@@ -1297,8 +1310,12 @@ impl Core {
             self.warmup_changed(id);
         };
         // The warm-up as it is now, not as the tick saw it: paused, stopped or replaced since, the session isn't run.
-        // Nor is it when the person has opened the profile since: their browser would be driven, then closed.
-        let open = self.sup.is_active(id) || self.launching.lock().unwrap().contains(id);
+        // Nor is it when the person has opened the profile since: their browser would be driven, then closed. The
+        // profile's place in `launching` is taken first, then it is asked whether it is open: a launch holds the same
+        // place until its browser is up, so the person can't open it in between, and the hold is kept until this
+        // session's browser is up.
+        let hold = self.begin_launch(id, "starting");
+        let open = hold.is_err() || self.sup.is_active(id);
         let ready = self.with_db(|c| {
             let Some(mut w) = warmup::get(c, id)? else { return Ok(None) };
             if w.state != warmup::State::Active || w.sessions.get(i).is_none_or(|s| s.state != SessionState::Pending) {
@@ -1318,7 +1335,12 @@ impl Core {
         let Ok(Some((plan, minutes))) = ready else { return };
         self.warmup_changed(id);
 
-        if let Err(e) = self.launch(id, Purpose::Warmup).await {
+        let launched = match self.get(id).and_then(|p| Ok((p, self.settings()?))) {
+            Ok((p, s)) => self.launch_held(&p, &s, Purpose::Warmup).await,
+            Err(e) => Err(e),
+        };
+        drop(hold);
+        if let Err(e) = launched {
             let msg = format!("{e:#}");
             let wait = no_free_key(&e);
             set(&|w| {
@@ -1408,6 +1430,43 @@ mod e2e {
         }
         drop(first);
         open().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_warm_up_session_never_starts_on_a_profile_that_is_starting_or_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+                              Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let p = core.create(ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+        let plan = json!({"timezone": "Europe/Athens", "locale": "el-GR", "lang": "el", "country": "GR", "persona": {}, "sessions": [{"at": "2026-12-06T10:00:00Z", "minutes": 10}]});
+        core.with_db(|c| warmup::save(c, &Warmup::from_plan(&p.id, 3, false, vec![], &[], &plan).unwrap())).unwrap();
+        // The person's own launch holds the profile: the session is put off, and its hold is left alone.
+        let held = core.begin_launch(&p.id, "x").unwrap();
+        core.warmup_session(&p.id, 0).await;
+        let w = core.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap();
+        assert_eq!((w.sessions[0].state, w.sessions[0].note.as_deref()), (SessionState::Pending, Some("postponed: the profile was open")));
+        assert!(w.sessions[0].retry_at.is_some() && core.launching.lock().unwrap().contains(&p.id));
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn a_stored_schedule_every_0_minutes_is_turned_off_at_its_next_tick() {
+        use crate::automation::{self, Rule, Schedule};
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+                              Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let flow = core.with_db(|c| automation::save_flow(c, json!({ "name": "Check", "steps": [] }))).unwrap();
+        let fid = flow["id"].as_str().unwrap().to_string();
+        let mk = |minutes| Schedule { id: String::new(), flow_id: fid.clone(), profile_ids: vec!["gone".into()], phone_ids: vec![], rule: Rule::Every { minutes },
+                                      enabled: true, concurrency: 1, last_run: None, next: None, note: None };
+        assert!(core.save_schedule(mk(0)).unwrap_err().to_string().contains("1 minute or more"));
+        // As an older Masq could save it: written as it is, and due.
+        let mut old = core.save_schedule(mk(5)).unwrap();
+        (old.rule, old.next) = (Rule::Every { minutes: 0 }, Some(chrono::Utc::now() - chrono::Duration::seconds(5)));
+        core.with_db(|c| Ok(c.execute("UPDATE schedules SET data = ?2 WHERE id = ?1", rusqlite::params![old.id, serde_json::to_string(&old)?])?)).unwrap();
+        core.automation_tick().await;
+        let after = core.schedules().unwrap().remove(0);
+        assert!(!after.enabled && after.next.is_none() && after.note.as_deref().unwrap_or("").contains("1 minute or more"), "{after:?}");
     }
 
     #[tokio::test]

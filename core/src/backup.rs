@@ -341,11 +341,44 @@ fn add_tree<W: Write>(tar: &mut tar::Builder<W>, dir: &Path, name: &str, whole: 
                     Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                     Err(e) => return Err(e).with_context(|| format!("{} couldn't be read", path.display())),
                 };
-                tar.append_file(&inside, &mut f).with_context(|| format!("{} couldn't be added", path.display()))?;
+                let added = f.metadata().and_then(|meta| {
+                    let mut head = tar::Header::new_gnu();
+                    head.set_metadata_in_mode(&meta, tar::HeaderMode::Deterministic);
+                    tar.append_data(&mut head, &inside, Piecewise { inner: &mut f, left: meta.len(), go_on })
+                });
+                added.with_context(|| format!("{} couldn't be added", path.display()))?;
             }
         }
     }
     Ok(())
+}
+
+/// A file as it goes into a backup: exactly as long as its header says (one that grew or shrank since would
+/// otherwise break the archive from there on: what it lost is made up with zeros), and `go_on` asked before each
+/// piece, so a quit stops the backup in the middle of a big file too.
+struct Piecewise<'a, R> {
+    inner: R,
+    left: u64,
+    go_on: &'a dyn Fn() -> Result<()>,
+}
+
+impl<R: Read> Read for Piecewise<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.left == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        (self.go_on)().map_err(|e| io::Error::other(format!("{e:#}")))?;
+        let want = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let n = match self.inner.read(&mut buf[..want])? {
+            0 => {
+                buf[..want].fill(0);
+                want
+            }
+            n => n,
+        };
+        self.left -= n as u64;
+        Ok(n)
+    }
 }
 
 /// The part of an archive path under `p<N>/udd/` or `p<N>/state/`, only if every part of it is a plain name.
@@ -1703,6 +1736,45 @@ mod tests {
         let left = names(&again.paths.root);
         assert!(!left.contains(".backup-1f2e.db") && !left.contains(".backup-1f2e.db-wal"), "{left:?}");
         assert!(left.contains(".backup-notes.txt") && left.contains("masq.db"), "{left:?}");
+    }
+
+    #[test]
+    fn a_quit_stops_a_backup_in_the_middle_of_a_big_file_and_a_file_that_changed_size_keeps_the_archive_whole() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("udd");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("History"), vec![7u8; 1 << 20]).unwrap();
+        // The quit comes once the file is a few pieces in.
+        let asked = std::cell::Cell::new(0);
+        let go_on = || {
+            asked.set(asked.get() + 1);
+            if asked.get() > 5 { bail!("Masq is closing, so the backup was stopped. Make it again.") }
+            Ok(())
+        };
+        let file = t.path().join("big.masqbackup");
+        let err = write_sealed(file.to_str().unwrap(), "correct horse", b"{}", |tar| add_tree(tar, &dir, "udd", false, &go_on)).unwrap_err();
+        assert!(format!("{err:#}").contains("backup was stopped"), "{err:#}");
+        assert!(asked.get() > 2, "stopped inside the file, after its own check");
+        assert_eq!(names(t.path()), std::collections::BTreeSet::from(["udd".to_string()]), "no backup, whole or partial");
+
+        // Shorter or longer than its header says: the entry is as long as the header, and the next one reads.
+        let mut out = tar::Builder::new(Vec::new());
+        let never = || Ok(());
+        let mut head = tar::Header::new_gnu();
+        head.set_size(10);
+        out.append_data(&mut head, "short", Piecewise { inner: &b"abc"[..], left: 10, go_on: &never }).unwrap();
+        let mut head = tar::Header::new_gnu();
+        head.set_size(2);
+        out.append_data(&mut head, "long", Piecewise { inner: &b"grown"[..], left: 2, go_on: &never }).unwrap();
+        let raw = out.into_inner().unwrap();
+        let mut back = tar::Archive::new(&raw[..]);
+        let got: Vec<(String, Vec<u8>)> = back.entries().unwrap().map(|e| {
+            let mut e = e.unwrap();
+            let mut data = Vec::new();
+            e.read_to_end(&mut data).unwrap();
+            (e.path().unwrap().to_string_lossy().into_owned(), data)
+        }).collect();
+        assert_eq!(got, vec![("short".into(), b"abc\0\0\0\0\0\0\0".to_vec()), ("long".into(), b"gr".to_vec())]);
     }
 
     #[test]
