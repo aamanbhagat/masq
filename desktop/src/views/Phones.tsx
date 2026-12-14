@@ -161,7 +161,7 @@ function AutoStopSheet({ id }: { id: string }) {
   return (
     <Sheet open={true} onCancel={() => !busy && close()}>
       <SheetLayout
-        title="Auto-Stop"
+        title="Auto-stop"
         message={`How long “${phones.name(id)}” may sit unused before Mobilerun stops it. A stopped phone keeps its apps and data and uses no minutes. Using it (its live screen here, a flow, a warm-up) counts as use.`}
         width={540}
         actions={
@@ -852,7 +852,7 @@ function SameIpSheet({ id }: { id: string }) {
   return (
     <Sheet open={true} onCancel={() => !busy && close()}>
       <SheetLayout
-        title="New Profile on a Shared IP"
+        title="New profile on a shared IP"
         message={`“${phones.name(id)}” goes online through Mobilerun's own data-centre connection, which a profile can't share. Masq makes a Mobilerun home-internet proxy in the country you choose, puts the phone on it, and makes a browser profile on the same proxy: the phone and the profile then have one IP, and their time zone and language follow it.`}
         width={540}
         actions={
@@ -935,7 +935,7 @@ function PhoneNetworkSheet({ id }: { id: string }) {
   return (
     <Sheet open={true} onCancel={() => !busy && close()}>
       <SheetLayout
-        title="Put This Phone on a Proxy"
+        title="Put this phone on a proxy"
         message={`“${phones.name(id)}” goes online through Mobilerun's own data-centre connection now. On a proxy it has a home-internet IP, its time zone and language follow that IP, and a browser profile can share it (New Profile on This IP).`}
         width={540}
         actions={
@@ -1025,7 +1025,7 @@ function SaveRecordingSheet() {
   return (
     <Sheet open={true} onCancel={() => !busy && close()}>
       <SheetLayout
-        title="Save Recorded Steps"
+        title="Save recorded steps"
         message={`${plural(rec.steps.length, "step")} recorded on “${phones.name(rec.id)}”. Save them into a flow to run on phones, alone or on a schedule.`}
         width={520}
         actions={
@@ -1161,7 +1161,7 @@ export function NewPhoneSheet() {
   return (
     <Sheet open={true} onCancel={() => !busy && dismiss()}>
       <SheetLayout
-        title="New Phone"
+        title="New phone"
         message="A cloud phone, Android or iPhone, on your Mobilerun account. It's ready in a minute or two, and you use it here in Masq."
         width={520}
         actions={

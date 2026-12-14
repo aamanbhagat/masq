@@ -560,7 +560,7 @@ export function GroupSheet({ group }: { group?: ProfileGroup }) {
   return (
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
-        title={group === undefined ? "New Group" : "Edit Group"}
+        title={group === undefined ? "New group" : "Edit group"}
         width={400}
         actions={
           <>

@@ -9,6 +9,8 @@ import { applyRecorded, newFlow, type Flow, type FlowVar, type Loc, type Step } 
 import type { RecordedEditBody } from "../kit/models";
 import type { Skipped } from "../kit/phoneRecord";
 
+const PHONE_RECORDING_NOTICE = "Recording. Use the phone, then press Stop Recording to save the steps into a flow.";
+
 export class PhonesModel {
   private readonly api: API;
   private appRef: (() => AppModel) | undefined = undefined;
@@ -204,7 +206,7 @@ export class PhonesModel {
     if (this.recording && !this.recording.stopped) return;
     this.recording = { id, steps: [], vars: [], at: { branch: 0, index: 0 }, paused: false, stopped: false };
     this.skipped = [];
-    this.notify("Recording. Use the phone, then press Stop Recording to save the steps into a flow.");
+    this.notify(PHONE_RECORDING_NOTICE);
   }
 
   /** An edit from the phone recorder (kit/phoneRecord.ts). */
@@ -232,6 +234,7 @@ export class PhonesModel {
   stopRecording(): void {
     const rec = this.recording;
     if (!rec) return;
+    this.appRef?.().unnotify(PHONE_RECORDING_NOTICE);
     if (rec.steps.length === 0) {
       this.recording = undefined;
       this.notify("Nothing was recorded.");

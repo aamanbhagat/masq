@@ -402,6 +402,12 @@
   opacity: 0.5;
 }
 
+/* A unit written in a field's box before or after the number: "$". */
+.m-field-unit {
+  flex: none;
+  color: var(--text2);
+}
+
 .m-field {
   flex: 1 1 auto;
   min-width: 0;

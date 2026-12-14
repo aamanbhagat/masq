@@ -54,9 +54,13 @@ export async function chooseFiles(opts: { title?: string; filters?: FileFilter[]
   return Array.isArray(got) ? got : typeof got === "string" ? [got] : [];
 }
 
+/** Stand-in answers for the screens drawn in a plain browser (mock.ts sets them, to draw what comes after a
+ *  dialog). Never set in the app, where Tauri's dialogs answer. */
+export const browserDialogs: { savePath?: (defaultPath?: string) => string | null } = {};
+
 /** Asks where to save. Null when cancelled. */
 export async function chooseSaveFile(opts: { title?: string; defaultPath?: string; filters?: FileFilter[] } = {}): Promise<string | null> {
-  if (!inTauri) return null;
+  if (!inTauri) return browserDialogs.savePath?.(opts.defaultPath) ?? null;
   const { save } = await import("@tauri-apps/plugin-dialog");
   return (await save({ title: opts.title, defaultPath: opts.defaultPath, filters: opts.filters })) ?? null;
 }

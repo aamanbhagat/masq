@@ -1313,7 +1313,7 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
   return (
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
-        title="New Cloud Browser"
+        title="New cloud browser"
         message="A browser on Clearcote's servers, with its own home-internet IP and device. It's ready in a few seconds; watch it or take control of it in Masq."
         width={600}
         actions={
@@ -1551,7 +1551,7 @@ export function CloudShareSheet({ id, video = false }: { id: string; video?: boo
   return (
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
-        title={video ? "Share the Video" : "Share a Link"}
+        title={video ? "Share the video" : "Share a link"}
         message={video ? "A link anyone can open to watch the video, with no account." : "A link anyone can open to watch this browser live, with no account."}
         width={520}
         actions={
@@ -1618,7 +1618,7 @@ export function CloudCookiesSheet({ id }: { id: string }) {
   return (
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
-        title="Copy Cookies to a Profile"
+        title="Copy cookies to a profile"
         message="The cloud browser's cookies go into a Masq profile, beside the ones it has: its sign-ins carry over to this computer."
         width={480}
         actions={
@@ -1676,7 +1676,7 @@ export function CloudLoginSheet({ name: existing }: { name?: string }) {
   return (
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
-        title={existing ? `Copy Cookies into “${existing}”` : "New Cloud Login"}
+        title={existing ? `Copy cookies into “${existing}”` : "New cloud login"}
         message="Copy sign-ins to Clearcote, so a cloud browser that uses this login starts signed in."
         width={540}
         actions={
@@ -1791,7 +1791,7 @@ export function NewCloudRunSheet() {
   return (
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
-        title="New Agent Run"
+        title="New agent run"
         message="An AI agent does this in a cloud browser and brings back the answer."
         width={620}
         actions={
