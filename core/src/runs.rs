@@ -215,6 +215,9 @@ impl Core {
                     cur.last_run = Some(now);
                 }
                 cur.note = note;
+                if let Err(e) = automation::check_rule(&cur.rule) {
+                    return automation::turn_off(c, cur, &format!("{e:#}"));
+                }
                 if cur.next == s.next {
                     cur.next = automation::next_due(&cur.rule, Local::now());
                     if matches!(cur.rule, Rule::Once { .. }) {

@@ -20,6 +20,11 @@ const READY_TIMEOUT: Duration = Duration::from_secs(300);
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long every browser together gets to close when Masq quits.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the ones that didn't close in that time get to end once they are told to.
+const QUIT_LATE: Duration = Duration::from_secs(5);
+/// The longest closing every browser takes at quit.
+#[cfg(test)]
+pub(crate) const QUIT_WORST: Duration = Duration::from_secs(QUIT_TIMEOUT.as_secs() + QUIT_LATE.as_secs());
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 const ONESHOT_TIMEOUT: Duration = Duration::from_secs(180);
 /// Downloading an engine (~150 MB) on a slow connection.
@@ -559,7 +564,7 @@ impl Supervisor {
                 late.push(a);
             }
         }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + QUIT_LATE;
         for mut a in late {
             let _ = tokio::time::timeout_at(deadline, a.wait_for(|v| !*v)).await;
         }

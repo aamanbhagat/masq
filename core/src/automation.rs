@@ -284,6 +284,9 @@ pub fn list_schedules(conn: &Connection) -> Result<Vec<Schedule>> {
 
 /// What is wrong with a rule as the person wrote it, if anything.
 pub fn check_rule(rule: &Rule) -> Result<()> {
+    if let Rule::Every { minutes: 0 } = rule {
+        bail!("Run it every 1 minute or more.");
+    }
     if let Rule::Daily { time, days } = rule {
         if NaiveTime::parse_from_str(time.trim(), "%H:%M").is_err() {
             bail!("Give the time as HH:MM, for example 09:30.");
@@ -292,6 +295,17 @@ pub fn check_rule(rule: &Rule) -> Result<()> {
             bail!("Weekdays go from 0 (Monday) to 6 (Sunday).");
         }
     }
+    Ok(())
+}
+
+/// Turns off a stored schedule whose rule is refused today (saved before that rule was checked), saying why. It is
+/// written as it is: `save_schedule` would refuse it, and a schedule that can't be moved on to its next time would
+/// come due again at every tick.
+pub fn turn_off(conn: &Connection, mut s: Schedule, why: &str) -> Result<()> {
+    s.enabled = false;
+    s.next = None;
+    s.note = Some(format!("Turned off: {why}"));
+    conn.execute("UPDATE schedules SET data = ?2 WHERE id = ?1", params![s.id, serde_json::to_string(&s)?])?;
     Ok(())
 }
 
@@ -722,6 +736,9 @@ mod tests {
         let sooner = save_schedule(&conn, mk(5, Some("2026-12-01T00:00:00Z"))).unwrap();
         assert_eq!(later.concurrency, 20);
         assert_eq!(list_schedules(&conn).unwrap().iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [sooner.id.clone(), later.id.clone()]);
+        // Every 0 minutes would run at every tick: refused, as a 409, not a "not found".
+        let said = save_schedule(&conn, mk(0, None)).unwrap_err();
+        assert!(said.to_string().contains("1 minute or more") && said.downcast_ref::<crate::db::Missing>().is_none(), "{said}");
         let mut none = mk(5, None);
         none.profile_ids.clear();
         assert!(save_schedule(&conn, none).is_err());
