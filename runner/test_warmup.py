@@ -797,3 +797,35 @@ def test_a_whole_session_reports_what_it_did_and_keeps_to_the_tab_in_front(b, mo
         assert not NEVER & set(b.server.hits), b.server.hits
     finally:
         finish(b, s, page)
+
+
+def test_a_persona_site_that_answers_only_at_www_is_tried_there_before_it_counts_as_failing():
+    tried = []
+
+    def make(answers):
+        s = warmup.Session(None, {"seed": 7, "country": "GR", "lang": "el", "pack": {**PACK, "interests": [PACK["interests"][1]]}})
+
+        async def goto(url, kind):
+            tried.append(url)
+            ok, detail = answers[len(tried) - 1]
+            if not ok:
+                s.note("error", url, detail=detail)
+            return ok
+
+        async def look_around(*_a):
+            return False
+        s.goto, s.look_around = goto, look_around
+        return s
+
+    s = make([(False, "Page.goto: net::ERR_NAME_NOT_RESOLVED at https://formula1.com/"), (True, "")])
+    run(s.interest_site())
+    assert tried == ["https://formula1.com/", "https://www.formula1.com/"] and s.hobby_failed == []
+    tried.clear()
+    s = make([(False, "Page.goto: net::ERR_NAME_NOT_RESOLVED at https://formula1.com/"),
+              (False, "Page.goto: net::ERR_NAME_NOT_RESOLVED at https://www.formula1.com/")])
+    run(s.interest_site())
+    assert len(tried) == 2 and len(s.hobby_failed) == 1 and "www.formula1.com" in s.hobby_failed[0]["why"], "one miss, not two"
+    tried.clear()
+    s = make([(False, "the site refused this proxy IP (HTTP 403)")])
+    run(s.interest_site())
+    assert tried == ["https://formula1.com/"] and s.hobby_failed[0]["why"].endswith("(HTTP 403)"), "a refusal isn't a missing name"

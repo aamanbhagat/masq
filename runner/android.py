@@ -6,6 +6,7 @@ Masq downloads Google's platform-tools once into the engines folder."""
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,9 @@ from typing import Callable
 
 PLATFORM_TOOLS = "https://dl.google.com/android/repository/platform-tools-latest-{os}.zip"
 EXE = "adb.exe" if sys.platform == "win32" else "adb"
-NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW: the runner has no console to lend adb
+# CREATE_NO_WINDOW: adb gets no console window of its own (the runner's console is a hidden one, but an adb started
+# without this flag could still flash one up on Windows).
+NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
 AIRPLANE = "airplane"
 DATA = "data"
@@ -112,6 +115,23 @@ def _run(adb: Path, *args: str, timeout: float = 20) -> str:
     return done.stdout
 
 
+def _start_server(adb: Path) -> None:
+    """Starts adb's server, if it isn't running, with nothing of ours to hold on to. The server lives on after the
+    command that started it, and on Windows it inherits that command's output pipes: started by a `devices` whose
+    output we read, it kept those pipes open, so the read waited the whole time limit and failed ("adb didn't answer").
+    A server that can't start is left for the command after this one to report."""
+    try:
+        subprocess.run([str(adb), "start-server"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=20, creationflags=NO_WINDOW)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
+def _devices(adb: Path) -> list[dict]:
+    _start_server(adb)
+    return parse_devices(_run(adb, "devices", "-l"))
+
+
 def parse_devices(text: str) -> list[dict]:
     """`adb devices -l`, as phones: serial, state (device, unauthorized, offline, …), model and whether adb reaches
     it over Wi-Fi. Emulators have no SIM, so they are left out."""
@@ -133,7 +153,7 @@ def parse_devices(text: str) -> list[dict]:
 
 def phones(engines_dir: str | Path) -> dict:
     adb = adb_path(engines_dir)
-    return {"phones": parse_devices(_run(adb, "devices", "-l")), "steps": USB_STEPS}
+    return {"phones": _devices(adb), "steps": USB_STEPS}
 
 
 def _shell(adb: Path, serial: str, command: str, timeout: float = 20) -> str:
@@ -149,7 +169,30 @@ def _airplane_state(adb: Path, serial: str) -> str | None:
     return said if said in ("enabled", "disabled") else None
 
 
+def _mobile_data(adb: Path, serial: str) -> bool | None:
+    """Whether the phone's mobile data is connected: Android's own record of each SIM's data connection
+    (mDataConnectionState 2 = connected), or else a cellular network among those it has up. None when neither can be
+    read (an Android that words them otherwise)."""
+    try:
+        states = re.findall(r"mDataConnectionState=(-?\d+)", _shell(adb, serial, "dumpsys telephony.registry", timeout=10))
+    except RuntimeError:
+        states = []
+    if states:
+        return "2" in states
+    try:
+        nets = _shell(adb, serial, "dumpsys connectivity", timeout=10)
+    except RuntimeError:
+        return None
+    if re.search(r"Transports:\s*CELLULAR|ni\{MOBILE\b[^}]*\bCONNECTED", nets):
+        return True
+    return None
+
+
 def _online(adb: Path, serial: str) -> bool:
+    """Back on mobile data: the data connection is up and the internet answers through it. A ping alone isn't
+    enough: the phone may be on Wi-Fi too, which answers while its mobile data is still coming back."""
+    if _mobile_data(adb, serial) is False:
+        return False
     try:
         return _run(adb, "-s", serial, "shell", "ping -c 1 -W 3 8.8.8.8 >/dev/null 2>&1 && echo up", timeout=10).strip() == "up"
     except RuntimeError:
@@ -163,7 +206,7 @@ def new_ip(engines_dir: str | Path, serial: str, way: str, sleep: Callable[[floa
     if way not in (AIRPLANE, DATA):
         raise RuntimeError(f"Unknown way to change a phone's IP: {way}.")
     adb = adb_path(engines_dir)
-    phone = next((p for p in parse_devices(_run(adb, "devices", "-l")) if p["serial"] == serial), None)
+    phone = next((p for p in _devices(adb) if p["serial"] == serial), None)
     if phone is None:
         raise RuntimeError(f"The phone ({serial}) isn't connected to this computer. Plug it in with its cable and try again.")
     name = phone["model"] or serial

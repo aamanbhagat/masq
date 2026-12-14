@@ -90,9 +90,12 @@ def emit(obj: dict) -> None:
 
 
 # The password runs to the last @ before the host: one may have an @ in it, and its tail must not be left showing.
-_LOGIN_IN_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/]*@")
+# It may hold a / too, when the host after it has a port (a proxy always has): without one, a / ends it, so an
+# address with an @ in its path (https://example.com:8080/@name) isn't taken for a login.
+_LOGIN_IN_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:(?:[^\s'\"]*@(?=[\w.-]+:\d)|[^\s/]*@)")
 # A proxy written without a scheme (`user:pass@host:port`), which Masq accepts too.
-_LOGIN_BARE = re.compile(r"(?<![\w/@:.-])[^\s/@:'\"(]+:[^\s/'\"]*@(?=[\w.-]+:\d+)")
+# (Never a scheme's "//": that is an address, which the line above has dealt with.)
+_LOGIN_BARE = re.compile(r"(?<![\w/@:.-])[^\s/@:'\"(]+:(?!//)[^\s'\"]*@(?=[\w.-]+:\d+)")
 # Clearcote's engine is given a proxy's login in a switch of its own.
 _LOGIN_SWITCH = re.compile(r"(--(?:socks5-credentials|proxy-auth)=)[^\s'\"]+")
 

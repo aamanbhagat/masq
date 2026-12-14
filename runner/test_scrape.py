@@ -587,3 +587,34 @@ def test_a_quick_flow_never_shortens_the_crawl_delay_and_a_half_saved_image_isnt
     net.client = client
     with pytest.raises(RuntimeError, match="fetched again"):
         asyncio.run(net.download(url, tmp_path, url))
+
+
+def test_the_tab_in_front_is_read_on_firefox_too(monkeypatch):
+    import asyncio
+    import sys
+    import types
+
+    import record
+
+    class Page:
+        def __init__(self, name):
+            self.name = name
+
+        def is_closed(self):
+            return False
+    first, second = Page("first"), Page("second")
+    ctx = types.SimpleNamespace(pages=[first, second])
+
+    async def showing(_ctx, page):
+        return page is first                  # the person went back to the first tab
+
+    class Dom:
+        def __init__(self, _ctx, page, engine):
+            self.page = page
+
+        async def start(self):
+            pass
+    monkeypatch.setattr(record, "_showing", showing)
+    monkeypatch.setitem(sys.modules, "dom", types.SimpleNamespace(Dom=Dom))
+    page, d = asyncio.run(scrape._front_dom(ctx, "aliasmode-firefox"))
+    assert page is first and d.page is first

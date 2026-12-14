@@ -739,8 +739,10 @@ async def _hold(run: Run, p: dict, *, count: int = 1) -> None:
     await hands.rest(hands.p.dwell, 0.38, 48.0, 700.0)
     for n in range(1, count):                 # the clicks before the held press, timed as click_at times a double click
         await hands.press("left", n)
-        await hands.hold(handslib._lognorm(w.rng, hands.p.hold, 0.24, 46.0, 190.0))
-        await hands.release("left", n)
+        try:
+            await hands.hold(handslib._lognorm(w.rng, hands.p.hold, 0.24, 46.0, 190.0))
+        finally:                              # a Stop during this click mustn't leave the button down
+            await hands.let_go("left", n)
         await asyncio.sleep(max(0.045, w.rng.gauss(hands.p.dbl_gap, 22.0) - hands.p.hold) / 1000)
     await hands.press(button, count)
     try:

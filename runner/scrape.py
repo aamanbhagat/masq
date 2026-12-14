@@ -1886,7 +1886,9 @@ async def _front_dom(ctx: Any, engine: str) -> tuple[Any, Any]:
     pages = [p for p in ctx.pages if not p.is_closed()]
     if not pages:
         raise ScrapeError("The browser has no tab open.")
-    page = await record._front(ctx, pages) if engine != "aliasmode-firefox" else pages[-1]
+    # The tab the person has in front, on every engine: Firefox too says which page is showing, and with two tabs the
+    # newest wasn't always it (the person back on the first got the other one read).
+    page = await record._front(ctx, pages)
     d = domlib.Dom(ctx, page, engine)
     await d.start()
     return page, d
