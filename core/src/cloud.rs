@@ -40,6 +40,8 @@ pub fn api_base() -> &'static str {
 pub static TEST_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// A held browser closes after this long without a CDP command (Clearcote's default idle limit is 5 minutes).
+/// The longest the quit waits for Clearcote to stop the cloud browsers Masq started.
+pub(crate) const QUIT_WAIT: Duration = Duration::from_secs(5);
 const KEEP_AWAKE: Duration = Duration::from_secs(60);
 /// How long the hold waits for the browser to answer its connection: a browser with a country can take over 30 s.
 const CONNECT_PATIENCE: Duration = Duration::from_secs(120);
@@ -1551,7 +1553,7 @@ impl Core {
             l.task.abort();
         }
         let stops = ending.iter().map(|(id, key)| async move { Client { http: &self.http, base: api_base(), key }.stop(id).await });
-        let _ = tokio::time::timeout(Duration::from_secs(5), futures_util::future::join_all(stops)).await;
+        let _ = tokio::time::timeout(QUIT_WAIT, futures_util::future::join_all(stops)).await;
     }
 }
 

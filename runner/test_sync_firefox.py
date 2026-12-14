@@ -33,11 +33,11 @@ class Browsers:
                     for name, engine, seed, screen in (("cr", CHROMIUM, 43210, (0, 0)), ("ff", FIREFOX, 43211, (1512, 982)),
                                                        ("ff2", FIREFOX, 43212, (1512, 982)))}
 
-    async def launch(self, engine, seed, screen):
+    async def launch(self, engine, seed, screen, humanize=False):
         udd = tempfile.mkdtemp(prefix="masq-synctest-")
         self.dirs.append(udd)
         profile = {"id": f"p{seed}", "name": "Test profile", "engine": engine, "fingerprint_seed": seed, "user_data_dir": udd, "proxy": "",
-                   "geoip": False, "timezone": "", "locale": "", "screen_w": screen[0], "screen_h": screen[1], "humanize": False, "launch_args": [],
+                   "geoip": False, "timezone": "", "locale": "", "screen_w": screen[0], "screen_h": screen[1], "humanize": humanize, "launch_args": [],
                    "extension_paths": [], "tags": []}
         return await engines.launch(profile, ENGINES, Path(udd), headless=True, offline=True)
 
@@ -315,3 +315,60 @@ def test_a_firefox_main_window_reports_its_page_area(b):
     # Only its page area: the outer size Firefox tells is its device's, not the window's.
     w = state["window"]
     assert set(w) == {"vw", "vh"} and w["vw"] > 0 and w["vh"] > 0, w
+
+
+@pytest.mark.parametrize("follow", ["cr", "ff"])
+def test_followers_press_keys_with_playwrights_own_calls_not_an_engine_sdks(b, follow, monkeypatch):
+    # An engine's SDK may wrap Playwright's keyboard (CloakBrowser's human input): a follower presses what the main window
+    # pressed as it is, through the calls taken before any SDK loaded (hands.RAW).
+    from playwright.async_api import Keyboard
+    wrapped = []
+    for name in ("down", "up", "insert_text"):
+        async def wrapper(self, *_a, _name=name, **_k):
+            wrapped.append(_name)
+            raise RuntimeError("an SDK's wrapper")
+        monkeypatch.setattr(Keyboard, name, wrapper)
+
+    async def go():
+        page = await first_tab(b.ctx[follow], b.base + "/rec")
+        await page.locator("#city").focus()
+        f = sync.follower(b.ctx[follow])
+        try:
+            for a in ({"t": "key", "d": "down", "key": "a", "code": "KeyA", "p": 0}, {"t": "key", "d": "up", "key": "a", "code": "KeyA", "p": 0},
+                      {"t": "text", "data": "é", "p": 0}):
+                f.push(a)
+            await settle(f, 0.2)
+            return await page.evaluate("document.getElementById('city').value")
+        finally:
+            f.close()
+            await f.ending
+    assert b.run(go()) == "aé" and wrapped == []
+
+
+def test_a_firefox_followers_mirrored_moves_land_at_once_with_humanize_on(b):
+    # A profile with human-like input on: the engine may move the cursor along a human path itself. A mirrored move
+    # must not be drawn out into one (the follower would fall behind the main window): one move, at once, where it was sent.
+    async def go():
+        ctx = await b.launch(FIREFOX, 43213, (1512, 982), humanize=True)
+        try:
+            page = await first_tab(ctx, b.base + "/rec")
+            await page.evaluate("window.__moves = []; addEventListener('mousemove', (e) => __moves.push([e.clientX, e.clientY]), true)")
+            f = sync.follower(ctx)
+            loop = asyncio.get_event_loop()
+            took = []
+            try:
+                for x, y in ((10, 10), (600, 400), (20, 300)):
+                    began = loop.time()
+                    f.push({"t": "move", "x": x, "y": y, "m": 0, "p": 0})
+                    await settle(f, 0)
+                    took.append(loop.time() - began)
+                await asyncio.sleep(0.5)               # anything drawn out would still be arriving
+                return took, await page.evaluate("__moves")
+            finally:
+                f.close()
+                await f.ending
+        finally:
+            await ctx.close()
+    took, moves = b.run(go())
+    assert moves == [[10, 10], [600, 400], [20, 300]], moves
+    assert max(took) < 0.3, took

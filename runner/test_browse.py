@@ -137,6 +137,25 @@ def test_also_press_names_are_split_by_line_or_comma():
     assert browse.names(None) == [] and browse.names(["A", " "]) == ["A"]
 
 
+def test_a_named_button_that_stays_greyed_out_is_not_reported_as_missing(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    answers = {"Gone": None, "Greyed": False}
+
+    async def act_press(_v, name):
+        return answers[name]
+    monkeypatch.setattr(browse, "act_press", act_press)
+    v = browse.Visit(SimpleNamespace(), SimpleNamespace(rng=random.Random(1)), {})
+    v.to_press = ["Gone", "Greyed"]
+
+    async def go():
+        while v.to_press:
+            await v.press_next()
+    asyncio.run(go())
+    assert v.missed == [("Gone", "nothing on the page says that"), ("Greyed", "it stayed greyed out, covered or out of reach")]
+
+
 def test_browse_presses_the_button_it_was_told_to_and_nothing_else(b):
     # Clicking is off (scroll, mouse and hover only), as on a tool site: the named button is still scrolled to and pressed.
     _took, log, _moves, far, where, hits, events = visit(b, "/probe", site="tool", seconds="16", do=["scroll", "mouse", "hover"], press="Run browser check")

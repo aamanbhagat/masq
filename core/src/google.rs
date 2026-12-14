@@ -1,6 +1,7 @@
 //! Google sign-in, per profile. Two answers:
 //! - at once, for every profile: whether its cookie file holds a Google sign-in. Only cookie names and dates are read
-//!   (they aren't locked; the values are), from a copy of the file, so an open browser isn't disturbed;
+//!   (they aren't encrypted; the values are), from a copy of the file, so an open browser isn't disturbed (where it
+//!   holds the file shut, as Chromium does on Windows, the last answer read stands);
 //! - on asking (`google_check`): a hidden browser opens the profile, on its own proxy, and goes to Gmail
 //!   (runner/googlecheck.py). Whether the account works, wants verification or is disabled is only known that way.
 //!   The last answer is kept in the profile's state folder and shown with its time.
@@ -93,6 +94,37 @@ pub fn signin_since(udd: &Path, now: i64) -> Result<Option<i64>> {
     got
 }
 
+/// `signin_since`, or, when the cookie file can't be read now, what it said the last time it could. On Windows a
+/// running Chromium holds its cookie file shut to every other program, so an open profile would otherwise show as
+/// signed out for as long as it is open.
+fn signin_or_last(udd: &Path, now: i64) -> Option<i64> {
+    static LAST: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, Option<i64>>>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let last = last.get_or_insert_with(Default::default);
+    match signin_since(udd, now) {
+        Ok(since) => {
+            last.insert(udd.to_path_buf(), since);
+            since
+        }
+        Err(_) => last.get(udd).copied().flatten(),
+    }
+}
+
+/// What a live check found, timed so that it wins over every sign-in cookie in the profile when it ended (`since`,
+/// read right after it): the app shows the cookies' "Signed in" instead only for a sign-in made after the check
+/// (since > checked_at). The check's end is its time, and never earlier than those cookies, should the clock have
+/// been set back meanwhile.
+fn live_of(got: &Value, since: Option<i64>, now: chrono::DateTime<chrono::Utc>) -> Live {
+    let at = since.and_then(|s| chrono::DateTime::from_timestamp(s, 0)).map_or(now, |s| s.max(now));
+    Live {
+        state: got["state"].as_str().unwrap_or("none").to_string(),
+        title: got["title"].as_str().unwrap_or_default().to_string(),
+        detail: got["detail"].as_str().unwrap_or_default().to_string(),
+        email: got["email"].as_str().unwrap_or_default().to_string(),
+        checked_at: at.to_rfc3339(),
+    }
+}
+
 fn rfc3339(secs: i64) -> Option<String> {
     chrono::DateTime::from_timestamp(secs, 0).map(|t| t.to_rfc3339())
 }
@@ -111,7 +143,7 @@ impl Core {
             .into_iter()
             .filter(|p| ids.as_ref().is_none_or(|ids| ids.contains(&p.id)))
             .map(|p| {
-                let since = self.dirs(&p).ok().and_then(|(udd, _, _)| signin_since(&udd, now).ok().flatten());
+                let since = self.dirs(&p).ok().and_then(|(udd, _, _)| signin_or_last(&udd, now));
                 GoogleInfo {
                     signed_in: since.is_some(),
                     since: since.and_then(rfc3339),
@@ -125,14 +157,18 @@ impl Core {
     /// The live answer: a hidden browser on the profile's own folder and proxy goes to Gmail and says what it found.
     /// The profile must be closed (its own browser holds the folder).
     pub async fn google_check(&self, id: &str) -> Result<GoogleInfo> {
-        if self.sup.is_active(id) {
-            bail!("This profile is open. Close it to check its Google sign-in, or look at Gmail in its window.");
+        if self.quitting() {
+            bail!("Masq is closing."); // a hidden browser started now would be left running when the core ends
         }
         let p = self.get(id)?;
         self.dirs(&p)?;
         let s = self.settings()?;
-        // The hidden browser opens the profile's own folder: nothing else may start on it meanwhile.
+        // The hidden browser opens the profile's own folder: nothing else may start on it meanwhile. Held before it
+        // is asked whether the profile is open: a launch holds the same place until its browser is up.
         let _done = self.begin_launch(id, "This profile is starting. Try again once it is closed.")?;
+        if self.sup.is_active(id) {
+            bail!("This profile is open. Close it to check its Google sign-in, or look at Gmail in its window.");
+        }
         let clearcote = p.fields.engine == profiles::ENGINE_CLEARCOTE;
         if clearcote && s.clearcote_keys.is_empty() {
             bail!("Add a Clearcote license key in Settings to check this profile.");
@@ -151,18 +187,14 @@ impl Core {
             "settings": runner::settings_payload(&s, lease.as_ref().map(|l| l.key()), clearcote),
         });
         let got: Value = runner::oneshot(&s, &self.paths.engines(), "google_check", msg, &self.paths.state_dir(id)).await?;
-        let live = Live {
-            state: got["state"].as_str().unwrap_or("none").to_string(),
-            title: got["title"].as_str().unwrap_or_default().to_string(),
-            detail: got["detail"].as_str().unwrap_or_default().to_string(),
-            email: got["email"].as_str().unwrap_or_default().to_string(),
-            checked_at: chrono::Utc::now().to_rfc3339(),
-        };
+        // The cookies as the check left them (its browser has closed): Google may have set its sign-in cookies again
+        // while it looked, and those are no sign-in made after the check.
+        let now = chrono::Utc::now();
+        let since = signin_or_last(&PathBuf::from(&p.user_data_dir), now.timestamp());
+        let live = live_of(&got, since, now);
         let dir = self.paths.state_dir(id);
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join(LIVE_FILE), serde_json::to_vec_pretty(&live)?)?;
-        let now = chrono::Utc::now().timestamp();
-        let since = signin_since(&PathBuf::from(&p.user_data_dir), now).ok().flatten();
         let info = GoogleInfo { id: id.to_string(), signed_in: since.is_some(), since: since.and_then(rfc3339), live: Some(live) };
         (self.notify)("google-changed", serde_json::to_value(&info)?);
         Ok(info)
@@ -203,6 +235,38 @@ mod tests {
     }
 
     #[test]
+    fn a_live_check_wins_over_the_sign_in_cookies_it_left_behind() {
+        let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 500_000_000).unwrap();
+        let got = json!({ "state": "working", "title": "Signed in and working", "email": "a@example.com" });
+        // Set again by Google during the check: older than its end, so the check stands.
+        let live = live_of(&got, Some(now.timestamp()), now);
+        assert!(parse(&live.checked_at) >= now.timestamp() && live.state == "working" && live.email == "a@example.com");
+        // The clock set back meanwhile: the check is still no older than the cookies.
+        assert_eq!(parse(&live_of(&got, Some(now.timestamp() + 90), now).checked_at), now.timestamp() + 90);
+        assert_eq!(live_of(&json!({}), None, now).state, "none");
+    }
+
+    #[test]
+    fn a_cookie_file_that_can_t_be_read_now_keeps_the_last_answer() {
+        let t = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000;
+        chromium(t.path(), &[(".google.com", "SID", now - 50, now + 999, 1)]);
+        assert_eq!(signin_or_last(t.path(), now), Some(now - 50));
+        // Held shut by the running browser (as on Windows), here a file that isn't a database: the last answer.
+        let db = t.path().join("Default").join("Cookies");
+        std::fs::write(&db, b"not a database").unwrap();
+        assert!(signin_since(t.path(), now).is_err());
+        assert_eq!(signin_or_last(t.path(), now), Some(now - 50));
+        // Read again once it can be: what it says now.
+        std::fs::remove_file(&db).unwrap();
+        chromium(t.path(), &[(".google.com", "NID", now - 5, now + 999, 1)]);
+        assert_eq!(signin_or_last(t.path(), now), None);
+        std::fs::write(&db, b"not a database").unwrap();
+        assert_eq!(signin_or_last(t.path(), now), None);
+    }
+
+    #[test]
     fn firefox_s_cookie_file_is_read_too_with_its_journal() {
         let t = tempfile::tempdir().unwrap();
         let now = 1_800_000_000;
@@ -214,6 +278,25 @@ mod tests {
         assert!(t.path().join("cookies.sqlite-wal").is_file());
         assert_eq!(signin_since(t.path(), now).unwrap(), Some(now - 30));
         drop(c);
+    }
+
+    #[tokio::test]
+    async fn no_hidden_browser_starts_once_masq_is_closing_or_while_the_profile_is_starting() {
+        use crate::paths::Paths;
+        use crate::runner::StatusInfo;
+        use std::sync::Arc;
+        let t = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(t.path().join("data"), t.path().join("cache")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}),
+                              Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let p = core.create(profiles::ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+        // Starting: refused before anything is launched (the hold is taken before the look at whether it is open).
+        let held = core.begin_launch(&p.id, "x").unwrap();
+        assert!(core.google_check(&p.id).await.unwrap_err().to_string().contains("starting"));
+        assert!(core.cookies(&p.id, "cookies_export", json!({})).await.unwrap_err().to_string().contains("starting"));
+        drop(held);
+        core.begin_quit();
+        assert!(core.google_check(&p.id).await.unwrap_err().to_string().contains("closing"));
+        assert!(core.cookies(&p.id, "cookies_export", json!({})).await.unwrap_err().to_string().contains("closing"));
     }
 
     #[test]

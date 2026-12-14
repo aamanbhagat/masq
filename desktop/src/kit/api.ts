@@ -40,6 +40,8 @@ export interface RestoreResult {
   without_launch_args?: number;
   /** A whole-app restore turned the Automation API on, and it couldn't start (its port is taken). */
   api_error?: string;
+  /** A whole-app restore brought a Telegram bot and left it turned off (two computers can't read one bot). */
+  telegram_off?: boolean;
 }
 
 export class API {

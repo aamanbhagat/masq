@@ -257,6 +257,13 @@ export function RestoreSheet({ file }: { file?: string }) {
               done.paused_warmups > 0 && <InlineNotice tone="info" text="The warm-up is paused. Resume it from the Warm-up tab once the proxy works on this computer." />
             )}
             {done.app && <InlineNotice tone="info" text="Masq downloads each profile's browser the first time it opens here. Sites stay signed in: each profile's cookies go back in when it first opens." />}
+            {done.telegram_off && (
+              <InlineNotice
+                tone="info"
+                title="The Telegram bot is turned off."
+                text="The backup's bot came over turned off, with its token and linked accounts, because two computers can't read one bot. Turn it on in Settings → Telegram once the old computer no longer runs it."
+              />
+            )}
             {done.api_error && <InlineNotice tone="caution" title="The Automation API couldn't start." text={`${done.api_error} Choose another port in Settings.`} />}
             {(done.without_launch_args ?? 0) > 0 && (
               <InlineNotice

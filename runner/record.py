@@ -19,7 +19,7 @@ import asyncio
 import json
 import random
 import string
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
 
 WORLD = "masq-record"
@@ -367,6 +367,47 @@ def is_firefox(ctx: Any) -> bool:
         return False
 
 
+async def read_frame(frame: Any, poll_js: str, install: Callable[[], Awaitable[bool]], going: Callable[[], bool],
+                     take: Callable[[list], Awaitable[None]]) -> None:
+    """Firefox: reads one frame's reports (`poll_js`, see `firefox_js`) for as long as `going()` says and the frame
+    lasts, handing each batch to `take`. The frame's next document gets the script (`install`) as soon as the last
+    one goes. Only calls that fail before there was a script to read slow the reading down: a document that goes is
+    no failure, however many the frame has (a tab the person takes to 30 addresses typed in a row still gets the
+    script in each new page at once)."""
+    misses, live = 0, False
+
+    async def missed() -> None:
+        nonlocal misses
+        misses += 1
+        await asyncio.sleep(0.03 if misses < 20 else 0.5)
+
+    while going() and not frame.is_detached():
+        try:
+            got = await frame.evaluate(poll_js)
+        except Exception:
+            if live:
+                misses = 0                       # the document being read went: a new one comes, and gets the script
+            live = False
+            await missed()                       # or it isn't ready yet
+            continue
+        if got == "none":
+            if live:
+                await missed()                   # put in a moment ago and gone already
+            # Never put in once this reading is over: Stop may have taken it out of the document a moment ago.
+            live = going() and await install()
+            if not live:
+                await missed()
+            continue
+        if got is None:
+            break                                # this reading was stopped there
+        misses = 0
+        try:
+            await take(got)
+        except Exception as e:                   # one odd report never ends the reading of the frame
+            import sys
+            print(f"firefox reader: a report failed ({type(e).__name__})", file=sys.stderr)
+
+
 # ---------------------------------------------------------------------------
 # Reports -> steps (pure)
 # ---------------------------------------------------------------------------
@@ -388,10 +429,12 @@ def literal(v: Any) -> Any:
 
 
 # The browser's own shortcuts, and what each does. The page hears them, but a run's key presses never reach the
-# browser itself, so the step that does the same is recorded in their place.
+# browser itself, so the step that does the same is recorded in their place. ⌘← and ⌘→ go back and forward on a Mac
+# (in a text field they move the caret instead, and then no page loads after them: they stay keys).
 BROWSER_KEYS = {"Meta+R": "reload", "Control+R": "reload", "Meta+Shift+R": "reload", "Control+Shift+R": "reload", "F5": "reload",
-                "Shift+F5": "reload", "Control+F5": "reload", "Meta+[": "back", "Alt+ArrowLeft": "back", "Meta+]": "forward",
-                "Alt+ArrowRight": "forward", "Meta+L": "goto", "Control+L": "goto", "Alt+D": "goto", "F6": "goto"}
+                "Shift+F5": "reload", "Control+F5": "reload", "Meta+[": "back", "Alt+ArrowLeft": "back", "Meta+ArrowLeft": "back",
+                "Meta+]": "forward", "Alt+ArrowRight": "forward", "Meta+ArrowRight": "forward", "Meta+L": "goto", "Control+L": "goto",
+                "Alt+D": "goto", "F6": "goto"}
 
 
 def browser_key(step: dict | None) -> str | None:
@@ -881,6 +924,8 @@ class Recorder:
             self.ff_read(page, f)
 
     async def ff_install(self, frame: Any) -> bool:
+        if self.ended:
+            return False                     # stopped: a document Stop has cleared stays clear
         try:
             await asyncio.wait_for(frame.evaluate(firefox_js(self.binding, self.script)), 5)
             return True
@@ -897,36 +942,25 @@ class Recorder:
 
     async def ff_loop(self, page: Any, frame: Any) -> None:
         """Reads one frame's reports for as long as the recording and the frame last."""
-        misses = 0
+        async def take(got: list) -> None:
+            for payload in got:
+                if self.on:
+                    self.take(page, payload)
         try:
-            while not self.ended and not page.is_closed() and not frame.is_detached():
-                try:
-                    got = await frame.evaluate(self.poll_js)
-                except Exception:
-                    # The document went (a new one comes, and gets the script) or isn't ready yet.
-                    misses += 1
-                    await asyncio.sleep(0.03 if misses < 20 else 0.5)
-                    continue
-                if got == "none":
-                    if not await self.ff_install(frame):
-                        misses += 1
-                        await asyncio.sleep(0.03 if misses < 20 else 0.5)
-                    continue
-                misses = 0
-                if got is None:
-                    break                        # this recording was stopped there
-                for payload in got:
-                    if self.on:
-                        self.take(page, payload)
+            await read_frame(frame, self.poll_js, lambda: self.ff_install(frame), lambda: not self.ended and not page.is_closed(), take)
         finally:
             self.polling.discard(frame)
 
     async def ff_stop(self) -> None:
         stop = "(() => { const s = window[" + json.dumps(self.binding + "_stop") + "]; if (typeof s === 'function') s(); })()"
         frames = [f for p in self.pages if not p.is_closed() for f in p.frames if not f.is_detached()]
-        await asyncio.gather(*(asyncio.wait_for(f.evaluate(stop), 2) for f in frames), return_exceptions=True)
-        for task in list(self.tasks):
+        # The readers end first, so none puts the script in a document after Stop took it out (a page that was
+        # going to another address as Stop came). A read still waiting in the page is answered by the stop.
+        tasks = list(self.tasks)
+        for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*(asyncio.wait_for(f.evaluate(stop), 2) for f in frames), return_exceptions=True)
         self.polling.clear()
 
     def report(self, ev: dict, tab: int) -> None:
@@ -1016,28 +1050,46 @@ async def pick(ctx: Any, page: Any, timeout: float = 120.0, *, function: str | N
     """Lets the person click one element in `page` and returns how a flow can find it. The highlight is the
     browser's own inspect mode, drawn outside the page; the click it takes never reaches the page.
     `function` (a `function(arg)` called with the element as `this`, in our world) describes it another way.
-    `image`: a picture of the element instead (picture.py's spec), cut from the browser's own capture of the window."""
+    `image`: a picture of the element instead (picture.py's spec), cut from the browser's own capture of the window.
+    A frame from another site runs in a process of its own, which the tab's session doesn't reach: it gets inspect
+    mode through a session of its own, or a press there would go to the frame and pick nothing."""
     cdp = await ctx.new_cdp_session(page)
     chosen: asyncio.Future = asyncio.get_event_loop().create_future()
-    cdp.on("Overlay.inspectNodeRequested", lambda ev: chosen.done() or chosen.set_result(ev.get("backendNodeId")))
+    sessions: list[tuple[Any, Any]] = [(cdp, None)]
+    for frame in page.frames[1:]:
+        try:
+            sessions.append((await ctx.new_cdp_session(frame), frame))    # one in the tab's own process has none
+        except Exception:
+            pass
+    for s, frame in sessions:
+        s.on("Overlay.inspectNodeRequested", lambda ev, s=s, frame=frame: chosen.done() or chosen.set_result((s, frame, ev.get("backendNodeId"))))
     try:
-        await cdp.send("DOM.enable")
-        await cdp.send("Overlay.enable")
-        await cdp.send("Overlay.setInspectMode", {"mode": "searchForNode", "highlightConfig": HIGHLIGHT})
+        for s, _frame in sessions:
+            try:
+                await s.send("DOM.enable")
+                await s.send("Overlay.enable")
+                await s.send("Overlay.setInspectMode", {"mode": "searchForNode", "highlightConfig": HIGHLIGHT})
+            except Exception:
+                if s is cdp:
+                    raise
         if front:
             await page.bring_to_front()
         try:
-            node = await asyncio.wait_for(chosen, timeout)
+            s, frame, node = await asyncio.wait_for(chosen, timeout)
         except asyncio.TimeoutError:
             return None
-        await cdp.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": HIGHLIGHT})
+        for one, _frame in sessions:
+            try:
+                await one.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": HIGHLIGHT})
+            except Exception:
+                pass
         if image:
-            return await _picture_of(cdp, node)
-        described = await cdp.send("DOM.describeNode", {"backendNodeId": node})
-        frame_id = described["node"].get("frameId") or (await cdp.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
-        world = await cdp.send("Page.createIsolatedWorld", {"frameId": frame_id, "worldName": WORLD})
-        obj = await cdp.send("DOM.resolveNode", {"backendNodeId": node, "executionContextId": world["executionContextId"]})
-        got = await cdp.send("Runtime.callFunctionOn", {
+            return await _picture_of(s, node, cdp, frame)
+        described = await s.send("DOM.describeNode", {"backendNodeId": node})
+        frame_id = described["node"].get("frameId") or (await s.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+        world = await s.send("Page.createIsolatedWorld", {"frameId": frame_id, "worldName": WORLD})
+        obj = await s.send("DOM.resolveNode", {"backendNodeId": node, "executionContextId": world["executionContextId"]})
+        got = await s.send("Runtime.callFunctionOn", {
             "objectId": obj["object"]["objectId"], "returnByValue": True, "arguments": [{"value": arg}],
             "functionDeclaration": function or DESCRIBE_FN})
         if got.get("exceptionDetails"):
@@ -1046,27 +1098,34 @@ async def pick(ctx: Any, page: Any, timeout: float = 120.0, *, function: str | N
         # A button named "{{ total }}" is found by that text, as when it is recorded: not worked out as an expression.
         return literal(value) if function is None else value
     finally:
-        try:
-            await cdp.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": HIGHLIGHT})
-        except Exception:
-            pass
-        try:
-            await cdp.detach()
-        except Exception:
-            pass
+        for s, _frame in sessions:
+            try:
+                await s.send("Overlay.setInspectMode", {"mode": "none", "highlightConfig": HIGHLIGHT})
+            except Exception:
+                pass
+            try:
+                await s.detach()
+            except Exception:
+                pass
 
 
-async def _picture_of(cdp: Any, node: int) -> dict:
-    """A picture of a picked element as the window shows it (after the inspect highlight is gone)."""
+async def _picture_of(cdp: Any, node: int, window: Any = None, frame: Any = None) -> dict:
+    """A picture of a picked element as the window shows it (after the inspect highlight is gone). `cdp` is the
+    session the element was picked through; one in a frame from another site (`frame`) measures it within that
+    frame, which is then placed in the window, and the window is captured through the tab's session (`window`)."""
     import picture
 
     model = (await cdp.send("DOM.getBoxModel", {"backendNodeId": node}))["model"]
     xs, ys = model["border"][0::2], model["border"][1::2]
     box = {"x": min(xs), "y": min(ys), "width": max(xs) - min(xs), "height": max(ys) - min(ys)}
+    if frame is not None:
+        dx, dy = await _frame_offset(frame)
+        box["x"], box["y"] = box["x"] + dx, box["y"] + dy
     await cdp.send("Overlay.hideHighlight")
     await asyncio.sleep(0.15)               # let the window repaint without the highlight
-    view_w, _view_h = await _window_size(cdp)
-    shot = await picture.capture(None, cdp)
+    window = window or cdp
+    view_w, _view_h = await _window_size(window)
+    shot = await picture.capture(None, window)
     return await asyncio.to_thread(picture.crop, shot, view_w, box)
 
 
@@ -1556,30 +1615,16 @@ class _Sandboxes:
 
     async def loop(self, page: Any, frame: Any) -> None:
         """Reads one frame's reports for as long as the pick and the frame last (as `Recorder.ff_loop`)."""
-        misses = 0
-        try:
-            while not self.ended and not page.is_closed() and not frame.is_detached():
+        async def take(got: list) -> None:
+            for payload in got:
                 try:
-                    got = await frame.evaluate(self.poll_js)
-                except Exception:
-                    misses += 1                  # the document went (the next one gets the script) or isn't ready yet
-                    await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                    msg = json.loads(payload)
+                except (ValueError, TypeError):
                     continue
-                if got == "none":
-                    if not await self.install(frame):
-                        misses += 1
-                        await asyncio.sleep(0.03 if misses < 20 else 0.5)
-                    continue
-                misses = 0
-                if got is None:
-                    break                        # this pick was stopped there
-                for payload in got:
-                    try:
-                        msg = json.loads(payload)
-                    except (ValueError, TypeError):
-                        continue
-                    if isinstance(msg, dict) and not self.ended:
-                        self.report(page, frame, msg)
+                if isinstance(msg, dict) and not self.ended:
+                    self.report(page, frame, msg)
+        try:
+            await read_frame(frame, self.poll_js, lambda: self.install(frame), lambda: not self.ended and not page.is_closed(), take)
         finally:
             self.reading.discard(frame)
 
@@ -1631,7 +1676,7 @@ async def _ff_pick(ctx: Any, pages: list, timeout: float, *, function: str | Non
     return literal(value) if function is None else value
 
 
-async def _ff_frame_offset(frame: Any) -> tuple[float, float]:
+async def _frame_offset(frame: Any) -> tuple[float, float]:
     """Where a frame's page area is in the window, in CSS pixels: its frame elements' places, each asked in the
     sandbox of the frame around it (which reaches a frame from another site's element, where the frame's own script
     can't)."""
@@ -1656,7 +1701,7 @@ async def _ff_picture_of(page: Any, frame: Any, msg: dict) -> dict:
     import picture
 
     left, top, width, height = (float(v) for v in msg["box"])
-    off = msg.get("off") or await _ff_frame_offset(frame)
+    off = msg.get("off") or await _frame_offset(frame)
     box = {"x": left + float(off[0]), "y": top + float(off[1]), "width": width, "height": height}
     await asyncio.sleep(0.15)               # let the window show the page as it is after the press
     size = await page.evaluate("[innerWidth, innerHeight]")

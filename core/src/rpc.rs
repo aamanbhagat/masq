@@ -10,6 +10,31 @@ fn arg<T: DeserializeOwned>(params: &Value, key: &str) -> Result<T> {
     serde_json::from_value(params.get(key).cloned().unwrap_or(Value::Null)).map_err(|e| anyhow!("Bad value for {key}: {e}"))
 }
 
+/// Writes a file only its owner can read (on macOS and Linux): exported cookies are sign-ins in plain text. It is
+/// written whole beside the target, then renamed over it, so a file of that name already there (readable by
+/// others) is replaced rather than written into, and a write cut off never takes the name.
+fn write_private(path: &std::path::Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let name = path.file_name().ok_or_else(|| anyhow!("Choose a file to save to"))?;
+    let part = path.with_file_name(format!(".{}.{}.part", name.to_string_lossy(), uuid::Uuid::new_v4()));
+    let written = (|| -> std::io::Result<()> {
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        let mut f = open.open(&part)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&part, path)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return Err(anyhow!("{} couldn't be saved: {e}", path.display()));
+    }
+    Ok(())
+}
+
 /// The names `dispatch` answers, so the app's side can be checked against them.
 pub const METHODS: &[&str] = &[
     "list_profiles", "create_profile", "update_profile", "clone_profile", "bulk_create", "delete_profiles", "default_profile", "new_seed",
@@ -85,6 +110,9 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
                 if let Err(e) = core.restart_api().await {
                     got["api_error"] = json!(e.to_string());
                 }
+                // And the Telegram bot as the settings now say (a restored one comes in turned off): a bot running
+                // here keeps neither an old token nor an old list of linked accounts until the next start.
+                core.restart_telegram().await;
             }
             got
         }
@@ -110,11 +138,20 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
                 bail!("Choose at least one kind of data to clear");
             }
             core.sup.stop_many(&ids).await;
-            let mut total = 0;
+            // Each profile on its own: one that can't be cleared now (starting, or its files in use) doesn't leave
+            // the ones after it as they were.
+            let (mut total, mut failed) = (0, Vec::new());
             for id in &ids {
-                total += core.clear_data(id, &categories)?;
+                match core.clear_data(id, &categories) {
+                    Ok(n) => total += n,
+                    Err(e) => failed.push(format!("{e:#}")),
+                }
             }
-            json!(total)
+            match failed.len() {
+                0 => json!(total),
+                n if n == ids.len() => bail!("{}", failed[0]),
+                n => bail!("{n} of {} profiles couldn't be cleared: {}", ids.len(), failed[0]),
+            }
         }
         "export_cookies" => {
             let (id, format, path): (String, String, String) = (arg(&p, "id")?, arg(&p, "format")?, arg(&p, "path")?);
@@ -122,7 +159,7 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
                 bail!("Unknown cookie format");
             }
             let v = core.cookies(&id, "cookies_export", json!({ "format": format })).await?;
-            std::fs::write(&path, v.as_str().unwrap_or_default())?;
+            write_private(std::path::Path::new(&path), v.as_str().unwrap_or_default().as_bytes())?;
             Value::Null
         }
         "import_cookies" => {
@@ -131,7 +168,11 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         }
         "test_proxy" => core.test_proxy(&arg::<String>(&p, "proxy")?).await?,
         "check_profile" => core.profile_check(&arg::<String>(&p, "id")?).await?,
-        "google_status" => json!(core.google_status(arg::<Option<Vec<String>>>(&p, "ids")?)?),
+        // Copies every profile's cookie file (the app asks at each change to the list): off the async threads.
+        "google_status" => {
+            let (core, ids) = (core.clone(), arg::<Option<Vec<String>>>(&p, "ids")?);
+            json!(tokio::task::spawn_blocking(move || core.google_status(ids)).await??)
+        }
         "google_check" => json!(core.google_check(&arg::<String>(&p, "id")?).await?),
         "runtime_info" => core.info().await?,
         "browser_updates" => json!(core.browser_updates()),
@@ -272,4 +313,80 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "scrape_detect" => core.scrape_look(&arg::<String>(&p, "profile_id")?, Value::Null, true).await?,
         other => bail!("The core doesn't know the request {other:?}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::Paths;
+    use crate::runner::StatusInfo;
+    use std::path::PathBuf;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_whole_app_restore_puts_the_telegram_bot_in_step_with_the_restored_settings() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("all.masqbackup");
+        {
+            let here = Core::open(Paths::new(t.path().join("a"), t.path().join("ac")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}),
+                                  Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+            let mut s = here.settings().unwrap();
+            (s.telegram_enabled, s.telegram_token) = (true, "123456:bot-token".into());
+            here.with_db(|c| crate::profiles::save_settings(c, &s)).unwrap();
+            here.create(crate::profiles::ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+            here.backup_app(file.to_str().unwrap(), "correct horse", &Default::default()).unwrap();
+        }
+        let told: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let sink = told.clone();
+        let there = Core::open(Paths::new(t.path().join("b"), t.path().join("bc")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}),
+                               Arc::new(|_| {}), Arc::new(move |name: &str, _: Value| sink.lock().unwrap().push(name.into()))).unwrap();
+        let got = dispatch(&there, "restore_backup", json!({ "path": file, "password": "correct horse" })).await.unwrap();
+        assert_eq!(got["telegram_off"], true);
+        assert!(told.lock().unwrap().iter().any(|n| n == "telegram-changed"), "the bot was started again from the restored settings");
+        assert_eq!(there.telegram_state().unwrap()["enabled"], false);
+    }
+
+    #[test]
+    fn exported_cookies_are_written_for_the_owner_only_and_whole() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("cookies.json");
+        std::fs::write(&file, b"an older, longer file anyone could read").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        write_private(&file, b"[sid]").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"[sid]");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // A place it can't go (a folder has the name): refused, and nothing left beside it.
+        let folder = t.path().join("taken");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(write_private(&folder, b"x").unwrap_err().to_string().contains("couldn't be saved"));
+        let left: Vec<_> = std::fs::read_dir(t.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+    }
+
+    #[tokio::test]
+    async fn clearing_goes_on_past_a_profile_that_can_t_be_cleared_now() {
+        let t = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(t.path().join("data"), t.path().join("cache")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}),
+                              Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let mk = |name: &str| {
+            let p = core.create(crate::profiles::ProfileFields { name: name.into(), ..Default::default() }).unwrap();
+            std::fs::create_dir_all(PathBuf::from(&p.user_data_dir).join("Default")).unwrap();
+            std::fs::write(PathBuf::from(&p.user_data_dir).join("Default/History"), b"rows").unwrap();
+            p
+        };
+        let (a, b) = (mk("A"), mk("B"));
+        let held = core.begin_launch(&a.id, "A is starting.").unwrap();
+        let said = dispatch(&core, "clear_data", json!({ "ids": [a.id, b.id], "categories": ["history"] })).await.unwrap_err().to_string();
+        assert!(said.contains("1 of 2") && said.contains("starting"), "{said}");
+        assert!(PathBuf::from(&a.user_data_dir).join("Default/History").exists() && !PathBuf::from(&b.user_data_dir).join("Default/History").exists());
+        drop(held);
+        assert_eq!(dispatch(&core, "clear_data", json!({ "ids": [a.id], "categories": ["history"] })).await.unwrap(), json!(1));
+    }
 }

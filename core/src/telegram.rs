@@ -7,6 +7,7 @@
 //! minutes is linked. Anyone else is answered only with how to link, and five wrong codes void the code.
 use crate::automation::{self, Rule, Schedule};
 use crate::core::Core;
+use crate::db::Missing;
 use crate::profiles::{Profile, ProfileFields, Tag};
 use crate::runner::Status;
 use crate::runs::RunRequest;
@@ -92,6 +93,65 @@ pub struct Telegram {
     started: Mutex<HashMap<String, i64>>,
 }
 
+/// How many of the newest runs `watch` follows.
+const WATCHED: usize = 40;
+
+/// What `watch` remembers between its looks at the runs.
+#[derive(Default)]
+struct Watcher {
+    /// Each run's status at the last look.
+    last: HashMap<String, String>,
+    /// Runs whose end was told (or ended before the bot started), and `run:profile` bot checks told.
+    told: HashSet<String>,
+    looked: bool,
+}
+
+impl Watcher {
+    /// What to tell after a look at the newest runs, each with the chat its run was started from, if one was.
+    /// `since`: when the bot started; a run that started after that and ended between two looks is told too.
+    fn scan(&mut self, runs: &[Value], since: DateTime<Utc>, started: &Mutex<HashMap<String, i64>>) -> Vec<(Option<i64>, View)> {
+        let first = !self.looked;
+        self.looked = true;
+        let mut out = Vec::new();
+        for r in runs {
+            let id = r["id"].as_str().unwrap_or("").to_string();
+            let status = r["status"].as_str().unwrap_or("").to_string();
+            let running = status == "running";
+            let before = self.last.insert(id.clone(), status.clone());
+            if first && !running {
+                self.told.insert(id); // ended before the bot was there to see it
+                continue;
+            }
+            let mine = started.lock().unwrap().get(&id).copied();
+            let new_here = !first && before.is_none()
+                && r["started_at"].as_str().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t| t >= since);
+            if !running && !self.told.contains(&id) && (before.as_deref() == Some("running") || mine.is_some() || new_here) {
+                self.told.insert(id.clone());
+                started.lock().unwrap().remove(&id);
+                out.push((mine, run_ended(r)));
+            }
+            if running {
+                for it in r["items"].as_array().into_iter().flatten() {
+                    let pid = it["profile_id"].as_str().unwrap_or("");
+                    let check = it["status"] == "paused" && it["note"].as_str().is_some_and(|n| n.starts_with("A bot check"));
+                    // One already waiting when the bot started was told by the bot before it, if by any.
+                    if check && self.told.insert(format!("{id}:{pid}")) && !first {
+                        let text = format!("⏸ <b>{}</b> is waiting in <b>{}</b>: a bot check needs you.\nSolve it in the browser on your computer, then continue the run.",
+                            esc(r["flow_name"].as_str().unwrap_or("")), esc(it["profile_name"].as_str().unwrap_or("")));
+                        let row = shot_button(pid).into_iter().chain([b("Run details", format!("r:{id}"))]).collect();
+                        out.push((mine, view(text, vec![row])));
+                    }
+                }
+            }
+        }
+        // Runs only grow older: one gone from the newest is never seen again.
+        let live: HashSet<&str> = runs.iter().filter_map(|r| r["id"].as_str()).collect();
+        self.last.retain(|k, _| live.contains(k.as_str()));
+        self.told.retain(|k| live.contains(k.split(':').next().unwrap_or("")));
+        out
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Settings and linked accounts
 // ---------------------------------------------------------------------------
@@ -138,7 +198,12 @@ impl Core {
         if s.telegram_enabled && !s.telegram_token.is_empty() && !self.quitting() {
             let base = self.telegram.base.lock().unwrap().clone().unwrap_or_else(|| API.into());
             let bot = Arc::new(Bot { core: self.clone(), url: format!("{base}/bot{}", s.telegram_token), started: Utc::now() });
-            *self.telegram.task.lock().unwrap() = Some(tokio::spawn(bot.run()));
+            let task = tokio::spawn(bot.run());
+            // Two restarts at once (Masq starting while Settings is saved): the one that got here first had its bot
+            // replaced, not left reading beside this one, where each would cut the other's reading short (409).
+            if let Some(other) = self.telegram.task.lock().unwrap().replace(task) {
+                other.abort();
+            }
         }
         (self.notify)("telegram-changed", Value::Null);
     }
@@ -223,8 +288,20 @@ fn b(label: impl Into<String>, data: impl Into<String>) -> (String, String) {
     (label.into(), data.into())
 }
 
+/// Telegram refuses a whole message over one bad button: an empty row (a pager with one page), an empty label, or
+/// callback data over 64 bytes (an id longer than Masq makes, from a flow saved through the API). Those are left out.
 fn markup(kb: &Kb) -> Value {
-    json!({ "inline_keyboard": kb.iter().map(|row| row.iter().map(|(t, d)| json!({ "text": t, "callback_data": d })).collect::<Vec<_>>()).collect::<Vec<_>>() })
+    let rows: Vec<Vec<Value>> = kb.iter()
+        .map(|row| row.iter().filter(|(_, d)| !d.is_empty() && d.len() <= 64)
+            .map(|(t, d)| json!({ "text": if t.trim().is_empty() { "(no name)" } else { t.as_str() }, "callback_data": d })).collect::<Vec<_>>())
+        .filter(|row| !row.is_empty())
+        .collect();
+    json!({ "inline_keyboard": rows })
+}
+
+/// A Screenshot button for a part of a run, when it is a profile's: a phone or a cloud browser has none here.
+fn shot_button(profile_id: &str) -> Option<(String, String)> {
+    (!profile_id.is_empty() && !profile_id.contains(':')).then(|| b("Screenshot", format!("pv:{profile_id}")))
 }
 
 /// Where an answer goes: a chat, and the message to change in place when a button on it was pressed.
@@ -306,12 +383,14 @@ impl Bot {
     async fn photo(&self, chat: i64, bytes: Vec<u8>, name: &str, caption: String, kb: Kb) -> Result<()> {
         let mime = if name.ends_with(".png") { "image/png" } else { "image/jpeg" };
         let form = |field: &str| -> Result<reqwest::multipart::Form> {
-            Ok(reqwest::multipart::Form::new()
+            let mut form = reqwest::multipart::Form::new()
                 .text("chat_id", chat.to_string())
                 .text("caption", fit_caption(&caption))
-                .text("parse_mode", "HTML")
-                .text("reply_markup", markup(&kb).to_string())
-                .part(field.to_string(), reqwest::multipart::Part::bytes(bytes.clone()).file_name(name.to_string()).mime_str(mime)?))
+                .text("parse_mode", "HTML");
+            if !kb.is_empty() {
+                form = form.text("reply_markup", markup(&kb).to_string());
+            }
+            Ok(form.part(field.to_string(), reqwest::multipart::Part::bytes(bytes.clone()).file_name(name.to_string()).mime_str(mime)?))
         };
         for (method, field) in [("sendPhoto", "photo"), ("sendDocument", "document")] {
             // A picture Telegram won't take as a photo (too tall, too big) still arrives, as a file.
@@ -361,22 +440,30 @@ impl Bot {
         let mut first = true;
         let mut pause = 5;
         loop {
+            if self.core.quitting() {
+                // Masq is closing: nothing more is taken. What came meanwhile is never confirmed to Telegram (that
+                // takes the next ask), so the next start finds it, and says so if it waited long.
+                return std::future::pending().await;
+            }
             // The first ask takes what waited while Masq was closed, without waiting for more.
             let timeout = if first { 0 } else { 50 };
             let got = self.call("getUpdates", json!({ "offset": offset, "timeout": timeout, "allowed_updates": ["message", "callback_query"] }), Duration::from_secs(timeout + 20)).await;
             match got {
+                Ok(_) if self.core.quitting() => {}
                 Ok(updates) => {
                     pause = 5;
                     self.set_status(|s| {
                         s.connected = true;
                         s.error = None;
                     });
-                    for u in updates.as_array().into_iter().flatten() {
+                    let updates = updates.as_array().cloned().unwrap_or_default();
+                    for u in &updates {
                         offset = offset.max(u["update_id"].as_i64().unwrap_or(0) + 1);
                         let (bot, u, stale) = (self.clone(), u.clone(), first);
                         tokio::spawn(async move { bot.update(u, stale).await });
                     }
-                    first = false;
+                    // Telegram gives at most 100 at a time: a full batch means more waited while Masq was closed.
+                    first = first && updates.len() >= 100;
                 }
                 Err(e) => {
                     let code = e.downcast_ref::<TgError>().map(|t| t.code);
@@ -401,58 +488,38 @@ impl Bot {
     /// Tells chats how runs ended: a run started from a chat to that chat, others to everyone linked when Settings
     /// says so. A part of a run waiting on a bot check is told once, the same way.
     async fn watch(self: Arc<Self>) {
-        let mut last: HashMap<String, String> = HashMap::new();
-        let mut told: HashSet<String> = HashSet::new();
-        let mut first = true;
+        let mut w = Watcher::default();
         loop {
-            if let Ok(runs) = self.core.runs(None) {
-                for r in runs.iter().take(40) {
-                    let id = r["id"].as_str().unwrap_or("").to_string();
-                    let status = r["status"].as_str().unwrap_or("").to_string();
-                    let before = last.insert(id.clone(), status.clone());
-                    if first {
-                        told.insert(id.clone());
-                        continue;
-                    }
-                    let mine = self.tg().started.lock().unwrap().get(&id).copied();
-                    let ended = status != "running" && !told.contains(&id) && (before.as_deref() == Some("running") || mine.is_some());
-                    if ended {
-                        told.insert(id.clone());
-                        self.tg().started.lock().unwrap().remove(&id);
-                        self.tell(mine, run_ended(r)).await;
-                    }
-                    if status == "running" {
-                        for it in r["items"].as_array().into_iter().flatten() {
-                            let key = format!("{id}:{}", it["profile_id"].as_str().unwrap_or(""));
-                            let check = it["status"] == "paused" && it["note"].as_str().is_some_and(|n| n.starts_with("A bot check"));
-                            if check && told.insert(key) {
-                                let pid = it["profile_id"].as_str().unwrap_or("");
-                                let text = format!("⏸ <b>{}</b> is waiting in <b>{}</b>: a bot check needs you.\nSolve it in the browser on your computer, then continue the run.",
-                                    esc(r["flow_name"].as_str().unwrap_or("")), esc(it["profile_name"].as_str().unwrap_or("")));
-                                self.tell(mine, view(text, vec![vec![b("Screenshot", format!("pv:{pid}")), b("Run details", format!("r:{id}"))]])).await;
-                            }
-                        }
-                    }
+            if let Ok(runs) = self.recent_runs() {
+                for (chat, v) in w.scan(&runs, self.started, &self.tg().started) {
+                    self.tell(chat, v).await;
                 }
-                let live: HashSet<String> = runs.iter().filter_map(|r| r["id"].as_str().map(String::from)).collect();
-                last.retain(|k, _| live.contains(k));
             }
-            first = false;
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
 
+    /// The newest runs as the list shows them, those in progress as they are now: only as many as are watched (a
+    /// look every five seconds that read the hundred kept, logs and all, was mostly wasted).
+    fn recent_runs(&self) -> Result<Vec<Value>> {
+        let stored = self.core.with_db(|c| automation::list_runs(c, None, WATCHED))?;
+        let live = self.core.active.lock().unwrap();
+        Ok(stored.iter().map(|r| live.get(&r.id).unwrap_or(r).summary()).collect())
+    }
+
+    /// Who hears something: the chat a run was started from while it is still linked, else everyone linked when
+    /// Settings says so.
+    fn recipients(&self, chat: Option<i64>) -> Vec<i64> {
+        let linked: Vec<i64> = self.core.with_db(load_linked).unwrap_or_default().iter().map(|u| u.id).collect();
+        match chat {
+            Some(c) => linked.into_iter().filter(|u| *u == c).collect(),
+            None if self.core.settings().map(|s| s.telegram_notify).unwrap_or(false) => linked,
+            None => vec![],
+        }
+    }
+
     async fn tell(&self, chat: Option<i64>, v: View) {
-        let to: Vec<i64> = match chat {
-            Some(c) => vec![c],
-            None => {
-                if !self.core.settings().map(|s| s.telegram_notify).unwrap_or(false) {
-                    return;
-                }
-                self.core.with_db(load_linked).unwrap_or_default().iter().map(|u| u.id).collect()
-            }
-        };
-        for c in to {
+        for c in self.recipients(chat) {
             let _ = self.send(c, view(v.text.clone(), v.kb.clone())).await;
         }
     }
@@ -475,6 +542,10 @@ impl Bot {
                 return self.say(chat, format!("Masq was closed when you sent “{}”. Send it again now that it's open.", esc(&clip(&text, 60)))).await;
             }
             if let Err(e) = self.text(chat, &text).await {
+                if e.downcast_ref::<Missing>().is_some() {
+                    // What it was asked for is gone (deleted in Masq meanwhile): the next text isn't taken for it.
+                    self.chat(chat, |c| c.awaiting = None);
+                }
                 self.say(chat, format!("⚠️ {}", esc(&format!("{e:#}")))).await;
             }
         } else if let Some(q) = u.get("callback_query") {
@@ -658,7 +729,7 @@ impl Bot {
             }
             Awaiting::FlowVar { flow, index } => {
                 self.change_flow(&flow, |f| {
-                    let var = f["vars"].get_mut(index).ok_or_else(|| anyhow!("That value is gone from the flow."))?;
+                    let var = f["vars"].get_mut(index).ok_or(Missing("That value is gone from the flow."))?;
                     if var["type"] == "secret" {
                         bail!("Secret values are set in Masq, not here.");
                     }
@@ -669,8 +740,8 @@ impl Bot {
                 self.show(here, self.flow_values(&flow)?).await
             }
             Awaiting::RunValues => {
-                let flow = self.chat(chat, |c| c.draft.as_ref().and_then(|d| d.flow.clone())).ok_or_else(|| anyhow!("Choose a flow first."))?;
-                let f = self.core.flows()?.into_iter().find(|f| f["id"] == flow.as_str()).ok_or_else(|| anyhow!("That flow no longer exists."))?;
+                let flow = self.chat(chat, |c| c.draft.as_ref().and_then(|d| d.flow.clone())).ok_or(Missing("Choose a flow first."))?;
+                let f = self.flow_of(&flow)?;
                 let mut got = Map::new();
                 for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
                     let (name, value) = line.split_once('=').ok_or_else(|| anyhow!("Send each value as name = value, one per line."))?;
@@ -692,8 +763,8 @@ impl Bot {
             }
             Awaiting::ScheduleRule => {
                 let rule = parse_rule(text)?;
-                let d = self.chat(chat, |c| c.draft.clone()).ok_or_else(|| anyhow!("Choose a flow and profiles first."))?;
-                let flow = d.flow.ok_or_else(|| anyhow!("Choose a flow first."))?;
+                let d = self.chat(chat, |c| c.draft.clone()).ok_or(Missing("Choose a flow and profiles first."))?;
+                let flow = d.flow.ok_or(Missing("Choose a flow first."))?;
                 let s = self.core.save_schedule(Schedule {
                     id: String::new(), flow_id: flow.clone(), profile_ids: d.profiles, phone_ids: vec![], rule, enabled: true, concurrency: 3,
                     last_run: None, next: None, note: None,
@@ -790,9 +861,14 @@ impl Bot {
             "pG" => {
                 let p = self.core.get(a)?;
                 let groups = self.core.groups()?;
-                let gid = match c.parse::<usize>() {
-                    Ok(i) => Some(groups.get(i).ok_or_else(|| anyhow!("That group is gone."))?.id.clone()),
-                    Err(_) => None,
+                // The button holds the start of the group's id (all of it with the profile's is over 64 bytes): a
+                // place in the list would pick another group once one is added or deleted in Masq meanwhile.
+                let gid = if c == "n" { None } else {
+                    let found: Vec<_> = groups.iter().filter(|g| !c.is_empty() && g.id.starts_with(c)).collect();
+                    match found.as_slice() {
+                        [g] => Some(g.id.clone()),
+                        _ => bail!(Missing("That group is gone. Open Group again.")),
+                    }
                 };
                 self.core.set_group(std::slice::from_ref(&p.id), gid)?;
                 (self.core.notify)("profiles-changed", json!(a));
@@ -881,7 +957,7 @@ impl Bot {
                 self.show(w, self.edit_flow(a)?).await
             }
             "fS" => self.show(w, self.schedules(Some(a))?).await,
-            "fR" => self.show(w, self.runs_of(Some(a), 0)?).await,
+            "fR" => self.show(w, self.runs_of(Some(a), c.parse().unwrap_or(0))?).await,
             "fc" => {
                 let mut f = self.flow_of(a)?;
                 f["id"] = json!("");
@@ -981,15 +1057,18 @@ impl Bot {
             "sx" => {
                 let s = self.schedule_of(a)?;
                 self.chat(w.chat, |ch| ch.confirm = Some(format!("sx:{a}")));
+                // From a flow's schedules ("sx:<id>:f"), Cancel and the list after go back to that flow's.
+                let (yes, back) = if c == "f" { (format!("sX:{a}:f"), format!("fS:{}", s.flow_id)) } else { (format!("sX:{a}"), "sl".to_string()) };
                 self.show(w, view(format!("Delete the schedule “{}” of <b>{}</b>?", esc(&rule_text(&s.rule)), esc(&self.flow_name(&s.flow_id))),
-                                  vec![vec![b("Yes, delete it", format!("sX:{a}")), b("Cancel", "sl")]])).await
+                                  vec![vec![b("Yes, delete it", yes), b("Cancel", back)]])).await
             }
             "sX" => {
                 if !asked(format!("sx:{a}")) {
                     bail!("That button has run out. Press Delete again.");
                 }
+                let flow = self.schedule_of(a)?.flow_id;
                 self.core.delete_schedule(a)?;
-                self.show(w, self.schedules(None)?).await
+                self.show(w, self.schedules(if c == "f" { Some(&flow) } else { None })?).await
             }
             "wl" => self.show(w, self.warmups()?).await,
             "w" => self.show(w, self.warmup(a)?).await,
@@ -1031,6 +1110,9 @@ impl Bot {
     async fn shot(&self, chat: i64, id: &str) -> Result<()> {
         let p = self.core.get(id)?;
         let again = vec![vec![b("Screenshot again", format!("pv:{id}")), b("Profile", format!("p:{id}"))]];
+        if self.core.sup.status(id).status == Status::Starting {
+            bail!("{} is still opening. Ask for a screenshot again in a moment.", p.fields.name);
+        }
         if self.core.sup.status(id).status == Status::Running {
             let look = self.core.ai_look(id, true).await.map_err(|e| anyhow!("Couldn't take a screenshot of {}: {e:#}", p.fields.name))?;
             let Some(shot) = look["shot"].as_str() else {
@@ -1118,9 +1200,10 @@ impl Bot {
             Found::None => view(format!("No {what} has that name."), vec![vec![b("Menu", "m")]]),
             Found::One(id) => view("", vec![vec![b("Open", format!("{prefix}:{id}"))]]),
             Found::Many(list) => {
+                let more = if list.len() > 12 { "\nNot all are shown: send more of the name." } else { "" };
                 let mut kb: Kb = list.into_iter().take(12).map(|(id, name)| vec![b(name, format!("{prefix}:{id}"))]).collect();
                 kb.push(vec![b("Menu", "m")]);
-                view(format!("Which {what}?"), kb)
+                view(format!("Which {what}?{more}"), kb)
             }
         }
     }
@@ -1137,7 +1220,7 @@ impl Bot {
         view(text, vec![
             vec![b("Profiles", "pl:0"), b("Flows", "fl:0")],
             vec![b("Runs", "rl:0"), b("Schedules", "sl")],
-            vec![b("Warm-ups", "wl"), b("Screenshots of open ones", "sa")],
+            vec![b("Warm-ups", "wl"), b("Screenshot open profiles", "sa")],
             vec![b("New profile", "pn"), b("Help", "h")],
         ])
     }
@@ -1166,7 +1249,8 @@ impl Bot {
         let mut kb: Kb = ps.iter().take(10).map(|p| vec![b(format!("{} {}", dot(self.core.sup.status(&p.id).status), p.fields.name), format!("p:{}", p.id))]).collect();
         kb.extend(fs.iter().take(6).map(|f| vec![b(format!("Flow: {}", f["name"].as_str().unwrap_or("")), format!("f:{}", f["id"].as_str().unwrap_or("")))]));
         kb.push(vec![b("Menu", "m")]);
-        Ok(view(format!("Found for “{}”:", esc(q)), kb))
+        let more = if ps.len() > 10 || fs.len() > 6 { "\nNot all are shown: send more of the name." } else { "" };
+        Ok(view(format!("Found for “{}”:{more}", esc(q)), kb))
     }
 
     fn profile(&self, id: &str) -> Result<View> {
@@ -1177,7 +1261,7 @@ impl Bot {
         if let Some(e) = st.error.as_deref().filter(|_| st.status == Status::Error) {
             t += &format!(": {}", esc(&clip(e, 200)));
         }
-        t += &format!("\nBrowser: {}", engine_name(&f.engine));
+        t += &format!("\nBrowser: {}", esc(engine_name(&f.engine)));
         t += &format!("\nProxy: {}", if f.proxy.trim().is_empty() { "none".into() } else { esc(&proxy_label(&f.proxy)) });
         if let Some(g) = f.group_id.as_ref().and_then(|g| self.core.groups().ok()?.into_iter().find(|x| &x.id == g)) {
             t += &format!("\nGroup: {}", esc(&g.name));
@@ -1227,9 +1311,9 @@ impl Bot {
     fn groups(&self, id: &str) -> Result<View> {
         let p = self.core.get(id)?;
         let groups = self.core.groups()?;
-        let mut kb: Kb = groups.iter().enumerate().map(|(i, g)| {
+        let mut kb: Kb = groups.iter().map(|g| {
             let mark = if p.fields.group_id.as_deref() == Some(g.id.as_str()) { "✓ " } else { "" };
-            vec![b(format!("{mark}{}", g.name), format!("pG:{id}:{i}"))]
+            vec![b(format!("{mark}{}", g.name), format!("pG:{id}:{}", g.id.chars().take(20).collect::<String>()))]
         }).collect();
         kb.push(vec![b(if p.fields.group_id.is_none() { "✓ No group" } else { "No group" }, format!("pG:{id}:n"))]);
         kb.push(vec![b("« Back", format!("pe:{id}"))]);
@@ -1282,7 +1366,7 @@ impl Bot {
             t += &format!("\nValues: {}", esc(&clip(&vars.join(", "), 500)));
         }
         let set = &f["settings"];
-        t += &format!("\nPace: {}, on a failed step: {}", set["pace"].as_str().unwrap_or("normal"), if set["on_error"] == "continue" { "go on" } else { "stop" });
+        t += &format!("\nPace: {}, on a failed step: {}", esc(set["pace"].as_str().unwrap_or("normal")), if set["on_error"] == "continue" { "go on" } else { "stop" });
         let sch: Vec<Schedule> = self.core.schedules()?.into_iter().filter(|s| s.flow_id == id).collect();
         if !sch.is_empty() {
             t += &format!("\nSchedules: {}, {} on", sch.len(), sch.iter().filter(|s| s.enabled).count());
@@ -1397,16 +1481,15 @@ impl Bot {
         if rs.is_empty() {
             return Ok(view("No runs yet.", vec![vec![back]]));
         }
-        let pages = rs.len().min(40).div_ceil(PAGE);
+        let pages = rs.len().min(WATCHED).div_ceil(PAGE);
         let page = page.min(pages - 1);
         let mut kb: Kb = rs.iter().skip(page * PAGE).take(PAGE).map(|r| {
             vec![b(clip(&format!("{} {} {}", run_icon(r), r["flow_name"].as_str().unwrap_or(""), short_time(&r["started_at"])), 60), format!("r:{}", r["id"].as_str().unwrap_or("")))]
         }).collect();
-        if flow.is_none() {
-            kb.push(pager("rl", page, pages));
-        }
+        // A flow's runs page too: "fR:<flow>:<page>".
+        kb.push(pager(&flow.map_or_else(|| "rl".to_string(), |f| format!("fR:{f}")), page, pages));
         kb.push(vec![back]);
-        Ok(view("<b>Runs</b>, newest first", kb))
+        Ok(view(format!("<b>Runs</b>, newest first{}", if pages > 1 { format!("\nPage {} of {pages}", page + 1) } else { String::new() }), kb))
     }
 
     fn run_view(&self, id: &str) -> Result<View> {
@@ -1432,7 +1515,7 @@ impl Bot {
                 t += &format!("\n    {}", esc(&shown.join(", ")));
             }
             if st == "paused" && run.active() {
-                kb.push(vec![b(clip(&format!("Continue {}", it.profile_name), 40), format!("rk:{id}:{i}")), b("Screenshot", format!("pv:{}", it.profile_id))]);
+                kb.push([b(clip(&format!("Continue {}", it.profile_name), 40), format!("rk:{id}:{i}"))].into_iter().chain(shot_button(&it.profile_id)).collect());
             }
         }
         if run.items.len() > 25 {
@@ -1469,7 +1552,12 @@ impl Bot {
                 t += &format!("\n{}", esc(note));
             }
             let from = if flow.is_some() { ":f" } else { "" };
-            kb.push(vec![b(format!("{}. {}", n + 1, if s.enabled { "Turn off" } else { "Turn on" }), format!("st:{}{from}", s.id)), b(format!("{}. Delete", n + 1), format!("sx:{}", s.id))]);
+            kb.push(vec![b(format!("{}. {}", n + 1, if s.enabled { "Turn off" } else { "Turn on" }), format!("st:{}{from}", s.id)), b(format!("{}. Delete", n + 1), format!("sx:{}{from}", s.id))]);
+        }
+        if all.len() > 15 {
+            t += &format!("
+
+…and {} more: see them all in Masq.", all.len() - 15);
         }
         let mut row = vec![back];
         row.extend(new);
@@ -1488,7 +1576,7 @@ impl Bot {
             vec![b(clip(&format!("{name}: {}", warmup_line(w)), 60), format!("w:{}", w.profile_id))]
         }).collect();
         kb.push(vec![b("Menu", "m")]);
-        Ok(view("<b>Warm-ups</b>", kb))
+        Ok(view(format!("<b>Warm-ups</b>{}", if ws.len() > 30 { format!("\nThe first 30 of {}: find the others by the profile's name.", ws.len()) } else { String::new() }), kb))
     }
 
     fn warmup(&self, id: &str) -> Result<View> {
@@ -1531,6 +1619,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("run", "Run a flow: /run Flow on Profile 1, Profile 2"),
     ("new", "New profile: /new name"),
     ("cancel", "Stop what I asked for"),
+    ("unlink", "Stop this Telegram account using Masq"),
     ("help", "How to use this bot"),
 ];
 
@@ -1559,21 +1648,61 @@ fn clip(s: &str, n: usize) -> String {
     format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>())
 }
 
-/// Telegram takes at most 4096 characters; a longer text is cut at a line, so no tag is left open.
+/// A message's text: Telegram takes at most 4096 characters, and none is no message.
 fn fit(s: &str) -> String {
-    if s.chars().count() <= 4000 {
-        return if s.is_empty() { "…".into() } else { s.to_string() };
-    }
-    let cut: String = s.chars().take(3900).collect();
-    format!("{}\n…", &cut[..cut.rfind('\n').unwrap_or(cut.len())])
+    if s.is_empty() { "…".into() } else { cut_html(s, 4096) }
 }
 
+/// A picture's caption: at most 1024 characters.
 fn fit_caption(s: &str) -> String {
-    if s.chars().count() <= 1000 {
+    cut_html(s, 1024)
+}
+
+/// HTML for Telegram cut to `max` characters as Telegram counts them (UTF-16 units; counted here with the tags and
+/// `&…;` in, so never more than Telegram finds). It is cut at a line when there is one in the second half; else in
+/// the line, but never inside a tag or an `&…;`, and the tags left open are closed, which Telegram insists on.
+fn cut_html(s: &str, max: usize) -> String {
+    if s.encode_utf16().count() <= max {
         return s.to_string();
     }
-    let cut: String = s.chars().take(950).collect();
-    format!("{}\n…", &cut[..cut.rfind('\n').unwrap_or(cut.len())])
+    let budget = max.saturating_sub(2); // "\n…"
+    let mut end = 0;
+    let mut units = 0;
+    for (i, ch) in s.char_indices() {
+        units += ch.len_utf16();
+        if units > budget {
+            break;
+        }
+        end = i + ch.len_utf8();
+    }
+    let mut cut = &s[..end];
+    let at_line = cut.rfind('\n').filter(|&i| i >= end / 2);
+    if let Some(i) = at_line {
+        cut = &cut[..i];
+    }
+    if let Some(lt) = cut.rfind('<').filter(|&lt| cut.rfind('>').is_none_or(|gt| gt < lt)) {
+        cut = &cut[..lt];
+    }
+    if let Some(amp) = cut.rfind('&').filter(|&amp| !cut[amp..].contains(';')) {
+        cut = &cut[..amp];
+    }
+    let mut open: Vec<&str> = Vec::new();
+    let mut rest = cut;
+    while let Some(i) = rest.find('<') {
+        let Some(j) = rest[i..].find('>') else { break };
+        let tag = &rest[i + 1..i + j];
+        let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace()).next().unwrap_or("");
+        if tag.starts_with('/') {
+            if let Some(k) = open.iter().rposition(|t| *t == name) {
+                open.truncate(k);
+            }
+        } else if !name.is_empty() {
+            open.push(name);
+        }
+        rest = &rest[i + j + 1..];
+    }
+    let closers: String = open.iter().rev().map(|t| format!("</{t}>")).collect();
+    format!("{cut}{closers}{}", if at_line.is_some() { "\n…" } else { "…" })
 }
 
 fn token_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1659,8 +1788,8 @@ pub fn proxy_label(p: &str) -> String {
         return format!("{scheme}{}", &rest[i + 1..]);
     }
     let parts: Vec<&str> = rest.split(':').collect();
-    if parts.len() == 4 {
-        return format!("{scheme}{}:{}", parts[0], parts[1]); // host:port:user:password
+    if parts.len() >= 4 && !rest.starts_with('[') {
+        return format!("{scheme}{}:{}", parts[0], parts[1]); // host:port:user:password, the password may have a ':'
     }
     format!("{scheme}{rest}")
 }
@@ -1713,7 +1842,8 @@ fn typed(t: &str, text: &str) -> Result<Value> {
     let s = text.trim();
     Ok(match t {
         "number" => {
-            let n: f64 = s.parse().map_err(|_| anyhow!("Send a number."))?;
+            // "inf" and "NaN" parse, but JSON has no such number: they would be saved as nothing.
+            let n: f64 = s.parse().ok().filter(|n: &f64| n.is_finite()).ok_or_else(|| anyhow!("Send a number."))?;
             if n.fract() == 0.0 && n.abs() < 9e15 { json!(n as i64) } else { json!(n) }
         }
         "bool" => match s.to_lowercase().as_str() {
@@ -1809,7 +1939,18 @@ fn set_field(p: &Profile, field: &str, text: &str) -> Result<ProfileFields> {
             if k == "id" || merged.get(k).is_none() {
                 bail!("{k:?} isn't a profile setting.");
             }
-            merged[k] = serde_json::from_str(v).unwrap_or_else(|_| json!(v));
+            // What the browser is started with, or loads into itself, can run anything on this computer: a chat
+            // that was taken over must not reach that far.
+            if matches!(k, "launch_args" | "extension_paths") {
+                bail!("{k} is changed in Masq, not here.");
+            }
+            // A text setting takes what was sent as text, even when it looks like a number (notes = 2024).
+            merged[k] = match (&merged[k], serde_json::from_str::<Value>(v)) {
+                (Value::String(_), Ok(Value::String(s))) => json!(s),
+                (Value::String(_), _) => json!(v),
+                (_, Ok(parsed)) => parsed,
+                (_, Err(_)) => json!(v),
+            };
             f = serde_json::from_value(merged).map_err(|e| anyhow!("Bad value for {k}: {e}"))?;
         }
         _ => bail!("That can't be changed here."),
@@ -1938,7 +2079,7 @@ fn parse_rule(text: &str) -> Result<Rule> {
         ["every", n, "hours" | "hour" | "h"] => {
             let h: u32 = n.parse().map_err(|_| bad())?;
             if h == 0 { bail!("Every 0 hours isn't a schedule.") }
-            Ok(Rule::Every { minutes: h * 60 })
+            Ok(Rule::Every { minutes: h.checked_mul(60).ok_or_else(bad)? })
         }
         ["daily", tm] | ["every", "day", tm] => Ok(Rule::Daily { time: time(tm)?, days: vec![] }),
         ["weekdays", tm] => Ok(Rule::Daily { time: time(tm)?, days: vec![0, 1, 2, 3, 4] }),
@@ -1950,13 +2091,30 @@ fn parse_rule(text: &str) -> Result<Rule> {
             Ok(Rule::Once { at: at.with_timezone(&Utc) })
         }
         [days, tm] => {
-            const NAMES: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+            // mon, monday, tues…; and a run of days, mon-fri (fri-mon goes over the weekend).
+            const NAMES: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+            let day = |d: &str| -> Result<usize> {
+                NAMES.iter().position(|n| d.len() >= 3 && n.starts_with(d)).ok_or_else(bad)
+            };
             let mut out = Vec::new();
             for d in days.split(',').map(str::trim).filter(|d| !d.is_empty()) {
-                let i = NAMES.iter().position(|n| d.starts_with(n)).ok_or_else(bad)?;
-                if !out.contains(&(i as u8)) {
-                    out.push(i as u8);
+                let (from, to) = match d.split_once('-') {
+                    Some((a, z)) => (day(a)?, day(z)?),
+                    None => (day(d)?, day(d)?),
+                };
+                let mut i = from;
+                loop {
+                    if !out.contains(&(i as u8)) {
+                        out.push(i as u8);
+                    }
+                    if i == to {
+                        break;
+                    }
+                    i = (i + 1) % 7;
                 }
+            }
+            if out.is_empty() {
+                return Err(bad());
             }
             out.sort();
             Ok(Rule::Daily { time: time(tm)?, days: out })

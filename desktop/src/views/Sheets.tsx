@@ -401,7 +401,7 @@ export function BulkCreateSheet() {
         actions={
           <>
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
             <Button kind="primary" keyboardShortcut="defaultAction" onClick={create} disabled={busy || total < 1}>
@@ -560,7 +560,7 @@ export function GroupSheet({ group }: { group?: ProfileGroup }) {
   return (
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
-        title={group === undefined ? "New Group" : "Edit Group"}
+        title={group === undefined ? "New group" : "Edit group"}
         width={400}
         actions={
           <>
@@ -570,7 +570,7 @@ export function GroupSheet({ group }: { group?: ProfileGroup }) {
               </Button>
             )}
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
             <Button kind="primary" keyboardShortcut="defaultAction" onClick={save} disabled={busy}>

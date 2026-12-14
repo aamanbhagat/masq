@@ -195,7 +195,10 @@ def _date(v: Any) -> datetime:
         return datetime.fromtimestamp(v)
     s = to_text(v).strip()
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        # Python 3.9 (what the runner may be built with) reads only 3 or 6 digits of a second's fraction, so a time
+        # from an API with 9 ("...05.123456789Z") or 1 or 2 wasn't a date at all: they go as 6.
+        iso = re.sub(r"(?<=:\d\d)\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], s.replace("Z", "+00:00"), count=1)
+        return datetime.fromisoformat(iso)
     except ValueError:
         pass
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%B %d, %Y"):

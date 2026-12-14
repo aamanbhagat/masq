@@ -2,12 +2,13 @@
 // logins and the agent runs; this reads them through the core (which holds the API key), starts and stops browsers,
 // and runs the live screen of the one whose page shows. Sets are replaced, never changed in place (store.ts).
 import type { API } from "../kit/api";
-import { errorText } from "../kit/format";
+import { errorText, plural } from "../kit/format";
 import {
   liveInfo, runActive, sessionLive, sessionName, type CloudList, type CloudLogin, type CloudObject, type CloudRun, type CloudSession, type LiveInfo,
   type LiveMessage, type NewCloudBrowser, type NewCloudRun,
 } from "../kit/cloud";
 import { chooseSaveFile } from "../native";
+import { ref } from "../store";
 import type { AppModel } from "./AppModel";
 
 export type CloudTab = "browsers" | "runs" | "logins";
@@ -70,6 +71,9 @@ export class CloudModel {
   live: LiveState | undefined = undefined;
   /** Which opening of the live screen is the newest: an older one's answer is ignored. */
   private liveAsk = 0;
+  /** Screens that closed while their opening's answer was still on its way, by `id:generation`: the core can tell
+   *  the close first, and the answer would otherwise leave the screen saying "Connecting…" for good. */
+  private endedEarly = ref(new Map<string, string>());
 
   logins: CloudLogin[] | undefined = undefined;
   loginsError: string | undefined = undefined;
@@ -266,7 +270,7 @@ export class CloudModel {
     };
     await Promise.all(Array.from({ length: Math.min(4, some.length) }, worker));
     const worked = some.length - failed.length;
-    if (worked > 0) this.notify(worked === 1 && some.length === 1 ? `Stopped “${first}”` : `Stopped ${worked} cloud browsers`);
+    if (worked > 0) this.notify(worked === 1 && some.length === 1 ? `Stopped “${first}”` : `Stopped ${plural(worked, "cloud browser")}`);
     if (failed.length > 0) this.notify(errorText(failed[0][1]), true);
     await this.load();
     if (this.open !== undefined) void this.loadDetail(this.open);
@@ -303,11 +307,22 @@ export class CloudModel {
       await liveClosing;
       if (this.liveAsk !== ask || this.live?.id !== id) return; // left, or opened again, meanwhile
       const got = await this.api.cloudLiveStart(id, control);
-      if (this.liveAsk !== ask || this.live?.id !== id) return;
-      this.live = { ...this.live, generation: got.generation, interactive: got.interactive, connecting: false, ended: undefined };
+      if (this.liveAsk !== ask || this.live?.id !== id) {
+        // Left while it opened: the core may have taken the stop before this start, so the screen it opened has no
+        // one to show it and would keep the browser in use (and billed). It is closed again.
+        if (this.live?.id !== id) void this.api.cloudLiveStop(id).catch(() => undefined);
+        return;
+      }
+      const early = this.endedEarly.get(`${id}:${got.generation}`);
+      this.endedEarly.clear();
+      this.live = { ...this.live, generation: got.generation, interactive: got.interactive, connecting: false, ended: early };
+      if (early !== undefined) return;
       if (control && !got.interactive) this.notify("Clearcote let Masq watch this browser, but not drive it.", true);
     } catch (e) {
-      if (this.liveAsk === ask && this.live?.id === id) this.live = { ...this.live, connecting: false, ended: errorText(e) };
+      if (this.liveAsk === ask && this.live?.id === id) {
+        this.endedEarly.clear();
+        this.live = { ...this.live, connecting: false, ended: errorText(e) };
+      }
     }
   }
 
@@ -355,9 +370,15 @@ export class CloudModel {
           if (typeof p.id === "string") void this.loadTabs(p.id);
         }
         break;
-      case "cloud-live-ended":
-        if (mine()) this.live = { ...this.live!, ended: typeof p.reason === "string" ? p.reason : "The live screen closed" };
+      case "cloud-live-ended": {
+        const reason = typeof p.reason === "string" ? p.reason : "The live screen closed";
+        if (mine()) this.live = { ...this.live!, ended: reason };
+        // The opening's answer (which names the screen) hasn't come yet: kept for when it does.
+        else if (this.live !== undefined && this.live.id === p.id && this.live.connecting && this.live.generation === -1 && typeof p.generation === "number") {
+          this.endedEarly.set(`${p.id}:${p.generation}`, reason);
+        }
         break;
+      }
       case "cloud-changed": {
         // Clearcote's launch of it failed, and Masq started the same browser again: this one takes its place.
         const next = p.replaced_by as CloudSession | undefined;
@@ -401,9 +422,17 @@ export class CloudModel {
   }
 
   async saveRecording(id: string): Promise<void> {
-    const path = await chooseSaveFile({ title: "Save the Video", defaultPath: `${sessionName(this.selected ?? { id }).replace(/[\\/:*?"<>|]/g, "-")}.mp4`,
-      filters: [{ name: "Video", extensions: ["mp4"] }] });
-    if (!path) return;
+    // One save at a time: two would write the same file at once.
+    if (this.busy.has(`video:${id}`)) return;
+    let path: string | null;
+    try {
+      path = await chooseSaveFile({ title: "Save the Video", defaultPath: `${sessionName(this.selected ?? { id }).replace(/[\\/:*?"<>|]/g, "-")}.mp4`,
+        filters: [{ name: "Video", extensions: ["mp4"] }] });
+    } catch (e) {
+      this.notify(errorText(e), true);
+      return;
+    }
+    if (!path || this.busy.has(`video:${id}`)) return;
     this.busy = new Set([...this.busy, `video:${id}`]);
     try {
       await this.api.cloudSaveRecording(id, path);
@@ -429,9 +458,16 @@ export class CloudModel {
 
   // ── cloud logins ────────────────────────────────────────────────────────────────────────────────
 
+  /** Numbers the reads of the logins and the runs: an older answer that comes last doesn't undo a change made since
+   *  (a login deleted, a run just started). */
+  private loginsAsked = 0;
+  private runsAsked = 0;
+
   async loadLogins(): Promise<void> {
+    const mine = ++this.loginsAsked;
     try {
       const all = await this.api.cloudLogins();
+      if (mine !== this.loginsAsked) return;
       this.logins = Array.isArray(all) ? all.filter((l) => typeof l?.name === "string") : [];
       this.loginsError = undefined;
     } catch (e) {
@@ -443,6 +479,7 @@ export class CloudModel {
   async deleteLogin(name: string): Promise<void> {
     try {
       await this.api.cloudLoginDelete(name);
+      this.loginsAsked += 1;
       this.logins = (this.logins ?? []).filter((l) => l.name !== name);
       this.notify(`Deleted the cloud login “${name}”`);
     } catch (e) {
@@ -468,8 +505,10 @@ export class CloudModel {
   }
 
   async loadRuns(): Promise<void> {
+    const mine = ++this.runsAsked;
     try {
       const all = await this.api.cloudRuns();
+      if (mine !== this.runsAsked) return;
       this.runs = Array.isArray(all) ? all.filter((r) => typeof r?.id === "string") : [];
       this.runsError = undefined;
     } catch (e) {
@@ -491,6 +530,7 @@ export class CloudModel {
   /** Starts an agent run; throws for the sheet. Its page opens. */
   async createRun(spec: NewCloudRun): Promise<void> {
     const r = await this.api.cloudRunCreate(spec);
+    this.runsAsked += 1;
     this.runs = [{ task: spec.task, ...r }, ...(this.runs ?? []).filter((x) => x.id !== r.id)];
     this.tab = "runs";
     this.openRun = r.id;
@@ -509,12 +549,18 @@ export class CloudModel {
 
   /** The person has done what the waiting run asked for (signed in, entered a code): it goes on. */
   async handoffDone(browserId: string, runId?: string): Promise<void> {
+    // Once: a second press would hand back a step the agent has already gone on from.
+    const key = `handoff:${browserId}`;
+    if (this.busy.has(key)) return;
+    this.busy = new Set([...this.busy, key]);
     try {
       await this.api.cloudHandoffDone(browserId);
       this.notify("Handed back to the agent");
       if (runId !== undefined) await this.loadRun(runId);
     } catch (e) {
       this.notify(errorText(e), true);
+    } finally {
+      this.busy = new Set([...this.busy].filter((b) => b !== key));
     }
   }
 

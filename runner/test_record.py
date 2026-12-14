@@ -139,6 +139,11 @@ def test_the_browsers_own_shortcuts_become_the_steps_that_do_the_same():
                           (30.0, {"t": "key", "key": "Control+Shift+K", "el": body}), (30.2, {"t": "nav", "url": "https://b.example/k"})])
     assert steps == [("goto", {"url": "https://a.example/"}), ("reload", {}), ("back", {}), ("goto", {"url": "https://b.example/"}),
                      ("press", {"keys": "Control+Shift+K"}), ("wait_load", {"state": "load"})]
+    # ⌘← and ⌘→ on a Mac: Back and Forward. In a text field (no page loads) they stay keys.
+    steps, _ = record_of([(0.0, {"t": "nav", "url": "https://a.example/b"}), (5.0, {"t": "key", "key": "Meta+ArrowLeft", "el": body}),
+                          (5.2, {"t": "nav", "url": "https://a.example/a"}), (9.0, {"t": "key", "key": "Meta+ArrowRight", "el": body}),
+                          (9.2, {"t": "nav", "url": "https://a.example/b"}), (15.0, {"t": "key", "key": "Meta+ArrowLeft", "el": el("#q", tag="input", field=True)})])
+    assert steps == [("goto", {"url": "https://a.example/b"}), ("back", {}), ("forward", {}), ("press", {"keys": "Meta+ArrowLeft"})]
 
 
 def test_a_shortcut_just_after_another_key_and_a_hover_before_the_page_loads_are_read_right():
@@ -727,3 +732,89 @@ def test_a_long_press_is_recorded_as_a_hold_and_plays_back(b, kind):
     assert [u[0] for u in ups] == [0, 2, 2, 0, 0], values["log"]
     assert ups[0][1] >= 850 and ups[1][1] < 500 and ups[2][1] >= 750 and ups[3][1] < 500 and ups[4][1] >= 650, values["log"]
     assert values["log"].split().count("zone:menu") == 2 and "zone:dbl" in values["log"], values["log"]
+
+
+# ---- Firefox's readers, with a fake frame (test_sync.FakeSandboxFrame) ----
+
+def test_a_firefox_recording_puts_its_script_in_each_new_page_at_once_and_none_after_stop():
+    from test_sync import FakeFirefoxCtx, FakeSandboxFrame, reinstalled
+
+    async def go():
+        frame = FakeSandboxFrame(poll_delay=0.05, stop_delay=0.1)
+        ctx = FakeFirefoxCtx(frame)
+        ctx.pages[0].url = "about:blank"
+        rec = record.Recorder(ctx, lambda ev: None)
+        assert rec.firefox
+        await rec.start()
+        assert await reinstalled(frame, 0.3)
+        for n in range(25):                    # addresses typed in a row: each page has the script at once
+            frame.navigate()
+            assert await reinstalled(frame, 0.3), f"page {n + 1} got no script in time"
+        # A page going just as the recording stops: no script is put in after the stop took it out.
+        frame.navigate()
+        await asyncio.sleep(0.04)
+        await rec.stop()
+        await asyncio.sleep(0.2)
+        assert "install" not in frame.log[frame.log.index("stop"):], frame.log
+        assert not rec.tasks and not rec.polling
+    asyncio.run(go())
+
+
+def test_a_report_that_fails_never_ends_the_reading_of_a_firefox_frame():
+    from test_sync import FakeSandboxFrame, reinstalled
+
+    async def go():
+        frame = FakeSandboxFrame()
+        got, alive = [], [True]
+
+        async def take(batch):
+            got.extend(batch)
+            if batch == ["bad"]:
+                raise KeyError("x")
+        reader = asyncio.ensure_future(record.read_frame(frame, "(() => { const p = 1; })()", lambda: frame.evaluate("install"),
+                                                         lambda: alive[0], take))
+        assert await reinstalled(frame, 0.3)
+        for payload in (["bad"], ["good"]):
+            await asyncio.sleep(0.05)              # the reader is waiting for reports
+            frame.waiting.set_result(payload)
+        alive[0] = False
+        frame.navigate()
+        await asyncio.wait_for(reader, 1)
+        return got
+    assert asyncio.run(go()) == ["bad", "good"]
+
+
+def test_pick_an_element_and_its_picture_in_a_frame_from_another_site(b):
+    # A frame from another site runs in a process of its own, which the tab's session doesn't reach: without a session
+    # of its own the press went to the frame (paying, here) and the pick ran out with nothing.
+    import picture
+
+    async def go():
+        page = b.ctx.pages[-1]
+        await page.goto(b.base + "/xsite")
+        await page.wait_for_load_state("load")
+        frame = next(f for f in page.frames if f.name == "xpay")
+        inside = await frame.locator("#pay-btn").evaluate("(e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; }")
+        edge = await page.locator("#xpay").evaluate("(f) => { const r = f.getBoundingClientRect(), s = getComputedStyle(f);"
+                                                    " return [r.left + parseFloat(s.borderLeftWidth), r.top + parseFloat(s.borderTopWidth)]; }")
+        x, y = edge[0] + inside[0] + 10, edge[1] + inside[1] + 8
+        task = asyncio.ensure_future(record.pick_any(b.ctx, 10))
+        await asyncio.sleep(0.8)
+        await page.mouse.move(x - 2, y - 2)
+        await page.mouse.click(x, y)
+        target = await asyncio.wait_for(task, 10)
+        await asyncio.sleep(0.3)
+        paid = await frame.locator("#paid").inner_text()
+        task = asyncio.ensure_future(record.pick_any(b.ctx, 10, image=True))
+        await asyncio.sleep(0.8)
+        await page.mouse.click(x, y)
+        spec = await asyncio.wait_for(task, 10)
+        await page.mouse.move(5, 5)
+        await asyncio.sleep(0.3)
+        shot, width, height = await page.screenshot(), *(await page.evaluate("[innerWidth, innerHeight]"))
+        return target, paid, spec, (edge[0] + inside[0], edge[1] + inside[1], inside[2], inside[3]), picture.look(shot, width, height, spec)
+    target, paid, spec, btn, hits = b.loop.run_until_complete(go())
+    assert target["by"][0] == {"role": "button", "name": "Pay now", "exact": True} and target["frame"] == [{"name": "xpay"}], target
+    assert paid == "", "the picking click never reached the frame"
+    assert 0 <= spec["w"] - btn[2] <= 2 and 0 <= spec["h"] - btn[3] <= 2, (spec, btn)
+    assert any(abs(h["x"] - btn[0]) <= 1 and abs(h["y"] - btn[1]) <= 1 for h in hits), (hits, btn)

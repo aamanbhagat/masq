@@ -10,7 +10,7 @@ import {
 import { errorText, isoString, parseDate, parseTable, plural, ruleText, timeAgo, weekdayNames, whenText } from "../kit/format";
 import { textOf, type JSONValue } from "../kit/json";
 import {
-  engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, scheduleTargets, type ItemStatus,
+  engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, runTargets, scheduleTargets, type ItemStatus,
   type Phone, type Profile, type Run, type RunSummary, type Schedule,
 } from "../kit/models";
 import { flowIsScraper, scrapeSummary } from "../kit/scraper";
@@ -1197,7 +1197,7 @@ export function ScheduleSheet({ schedule: start, busy, onSave, dismiss }: { sche
 
   return (
     <SheetLayout
-      title={schedule.id === "" ? "New Schedule" : "Edit Schedule"}
+      title={schedule.id === "" ? "New schedule" : "Edit schedule"}
       width={520}
       actions={
         <>
@@ -1401,7 +1401,7 @@ export function RunsTab() {
                 </span>
               </div>
               <span className="fr-callout fr-oneline" style={{ color: Paint.text2 }}>
-                {`${plural(r.items.length, "profile")}${good > 0 ? `, ${good} done` : ""}, ${r.trigger === "schedule" ? "by schedule" : r.trigger === "api" ? "from the API" : r.trigger === "telegram" ? "from Telegram" : "started by you"}`}
+                {`${runTargets(r.items)}${good > 0 ? `, ${good} done` : ""}, ${r.trigger === "schedule" ? "by schedule" : r.trigger === "api" ? "from the API" : r.trigger === "telegram" ? "from Telegram" : "started by you"}`}
               </span>
             </button>
           );

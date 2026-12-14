@@ -37,6 +37,21 @@ from typing import Any, Callable
 from urllib.parse import parse_qsl, urlparse
 
 
+def _keys(page: Any, name: str) -> Callable[..., Any]:
+    """Playwright's own keyboard call `name` ("down", "up", "insert_text") for tab `page`, from before an engine SDK
+    could wrap it (hands.RAW, as flows use it): a key the main window pressed goes down here as it is, at once."""
+    kb = page.keyboard
+    try:
+        import hands
+        from playwright.async_api import Keyboard
+        raw = hands.RAW.get(f"key_{name}")
+        if raw is not None and isinstance(kb, Keyboard):
+            return lambda *a: raw(kb, *a)
+    except Exception:
+        pass
+    return getattr(kb, name)
+
+
 def _said(e: BaseException) -> str:
     """An error for the runner's log: Playwright repeats the browser's command line, proxy login and all."""
     from runner import redact
@@ -589,7 +604,7 @@ class Follower:
         if t == "text":                         # what an input method committed
             data = str(a.get("data") or "")
             if data:
-                await page.keyboard.insert_text(data)
+                await _keys(page, "insert_text")(data)
             return
         x, y = self.point(a)
         mods = int(a.get("m") or 0)
@@ -645,12 +660,12 @@ class Follower:
         if a.get("d") == "down":
             self.released.discard(code)
             try:
-                await page.keyboard.down(key)
+                await _keys(page, "down")(key)
             except Exception:
                 # A letter the US layout lacks (é, ü, й): typed as text, unless it is part of a shortcut.
                 if len(key) == 1 and not self.holding("Control", "Meta", "Alt"):
                     try:
-                        await page.keyboard.insert_text(key)
+                        await _keys(page, "insert_text")(key)
                     except Exception:
                         pass
                 return
@@ -672,14 +687,14 @@ class Follower:
                 k = self.keys.pop(c, None)
                 if k:
                     try:
-                        await k[1].keyboard.up(k[0])
+                        await _keys(k[1], "up")(k[0])
                     except Exception:
                         pass
                     self.released.add(c)
             self.under_meta.clear()
         try:
             # In the tab it went down in: a tab's keyboard keeps its own modifiers.
-            await (held[1] if held else page).keyboard.up(held[0] if held else key)
+            await _keys(held[1] if held else page, "up")(held[0] if held else key)
         except Exception:
             pass
 
@@ -711,7 +726,7 @@ class Follower:
         a Cmd left down would turn every later letter into a shortcut."""
         for code, (key, page) in list(self.keys.items()):
             try:
-                await page.keyboard.up(key)
+                await _keys(page, "up")(key)
             except Exception:
                 pass
             self.released.add(code)
@@ -762,6 +777,7 @@ class Follower:
 # Firefox tells sites (and Masq) the made-up window of its device there, not the real one.
 SIZE_JS = "(() => ({ vw: innerWidth, vh: innerHeight }))()"
 READ_FRAMES = 60            # the most frames of one tab whose reports are read (a page of ads can have many)
+REMEASURE_S = 1.0           # how often a Firefox follower looks at its own page area again (the person may resize it)
 
 
 def is_firefox(ctx: Any) -> bool:
@@ -840,43 +856,31 @@ class FirefoxLeader(Leader):
 
     async def read_loop(self, page: Any, frame: Any) -> None:
         """Reads one frame's reports for as long as the sync and the frame last."""
-        misses = 0
-        try:
-            while page in self.sessions and not page.is_closed() and not frame.is_detached():
+        import record
+
+        async def take(got: list) -> None:
+            place = None
+            for payload in got:
                 try:
-                    got = await frame.evaluate(self.poll_js)
-                except Exception:
-                    # The document went (a new one comes, and gets the script) or isn't ready yet.
-                    misses += 1
-                    await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                    action = json.loads(payload)
+                except (ValueError, TypeError):
                     continue
-                if got == "none":
-                    if not await self.install(frame):
-                        misses += 1
-                        await asyncio.sleep(0.03 if misses < 20 else 0.5)
+                if not isinstance(action, dict):
                     continue
-                misses = 0
-                if got is None:
-                    break                        # this sync was stopped there
-                place = None
-                for payload in got:
-                    try:
-                        action = json.loads(payload)
-                    except (ValueError, TypeError):
-                        continue
-                    if not isinstance(action, dict):
-                        continue
-                    if action.get("t") == "resize":
-                        action.pop("w", None)    # the made-up window of the device (see SIZE_JS): its page area is real
-                        action.pop("h", None)
-                    if action.pop("fr", None):   # a point in a frame from another site: where that frame is is added
-                        if place is None:
-                            place = await self.place(frame) or ()
-                        if not place:
-                            continue             # can't tell where it is: left out
-                        action["x"], action["y"] = action["x"] + place[0], action["y"] + place[1]
-                    action["p"] = self.index(page)
-                    self.send(action)
+                if action.get("t") == "resize":
+                    action.pop("w", None)        # the made-up window of the device (see SIZE_JS): its page area is real
+                    action.pop("h", None)
+                if action.pop("fr", None):       # a point in a frame from another site: where that frame is is added
+                    if place is None:
+                        place = await self.place(frame) or ()
+                    if not place:
+                        continue                 # can't tell where it is: left out
+                    action["x"], action["y"] = action["x"] + place[0], action["y"] + place[1]
+                action["p"] = self.index(page)
+                self.send(action)
+        try:
+            await record.read_frame(frame, self.poll_js, lambda: self.install(frame),
+                                    lambda: page in self.sessions and not page.is_closed(), take)
         finally:
             self.polling.discard(frame)
 
@@ -903,12 +907,16 @@ class FirefoxLeader(Leader):
         # The script goes quiet in every frame (its binding is taken away) and a waiting read answers.
         stop = "(() => { const s = window[" + json.dumps(self.binding + "_stop") + "]; if (typeof s === 'function') s(); })()"
         frames = [f for p in self.sessions if not p.is_closed() for f in p.frames if not f.is_detached()]
-        await asyncio.gather(*(asyncio.wait_for(f.evaluate(stop), 2) for f in frames), return_exceptions=True)
-        for task in list(self.tasks):
+        # The readers end first, so none puts the script in a document after the stop took it out (a page that was
+        # going to another address as the sync stopped).
+        self.sessions.clear()
+        tasks = list(self.tasks)
+        for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*(asyncio.wait_for(f.evaluate(stop), 2) for f in frames), return_exceptions=True)
         self.tasks.clear()
         self.polling.clear()
-        self.sessions.clear()
         await super().stop()
 
 
@@ -935,27 +943,40 @@ class FirefoxFollower(Follower):
     def __init__(self, ctx: Any):
         super().__init__(ctx)
         self.at: dict[Any, tuple[float, float]] = {}    # where each tab's mouse is
-
-    async def cdp(self, page: Any) -> Any:
-        raise RuntimeError("AliasMode Firefox has no CDP")
+        self.main: tuple[float, float] | None = None    # the main window's page area, when known
+        self.measured = 0.0                             # when this window's own page area was last looked at
 
     async def resize(self, size: dict | None) -> None:
         if not size:
             return
+        self.main = (float(size["vw"]), float(size["vh"])) if size.get("vw") and size.get("vh") else None
+        await self.fit()
+
+    async def fit(self) -> None:
+        """Scales the main window's points to this window's page area, as it is now."""
         page = self.page(0)
         if page is None:
             return
         own = await sandbox_size(page)
+        self.measured = asyncio.get_event_loop().time()
         if not own or own["vw"] <= 0 or own["vh"] <= 0:
             return                              # can't tell: points stay as they are
         self.scale, self.view = (1.0, 1.0), None
-        if not size.get("vw") or not size.get("vh"):
+        if self.main is None:
             return                              # the main window's page area isn't known: points stay as they are
-        main_w, main_h = float(size["vw"]), float(size["vh"])
+        main_w, main_h = self.main
         if abs(main_w - own["vw"]) <= 2 and abs(main_h - own["vh"]) <= 2:
             return
         self.view = (own["vw"], own["vh"])
         self.scale = (own["vw"] / main_w if main_w > 0 else 1.0, own["vh"] / main_h if main_h > 0 else 1.0)
+
+    async def apply(self, a: dict) -> None:
+        # The person may resize this window (Masq can't): its page area is looked at again now and then, before a
+        # point is placed in it.
+        if a.get("t") in ("move", "down", "up", "wheel") and self.main is not None \
+                and asyncio.get_event_loop().time() - self.measured >= REMEASURE_S:
+            await self.fit()
+        return await super().apply(a)
 
     async def to(self, page: Any, x: float, y: float) -> None:
         if self.at.get(page) != (x, y):

@@ -38,6 +38,9 @@ def val(src, **v):
     ('json_parse(\'{"a": [1, 2]}\').a[1]', {}, 2), ("format('{} of {}', 2, 5)", {}, "2 of 5"),
     ("url_part('https://shop.example.com/a?b=1', 'host')", {}, "shop.example.com"),
     ("format_date('2026-03-05', '%d.%m.%Y')", {}, "05.03.2026"), ("add_time('2026-03-05', days=2)", {}, "2026-03-07T00:00:00"),
+    # A second's fraction of any length (Python 3.9 reads only 3 or 6 digits of it by itself).
+    ("parse_date('2026-03-05T10:20:30.123456789Z')", {}, "2026-03-05T10:20:30+00:00"),
+    ("parse_date('2026-03-05T10:20:30.5')", {}, "2026-03-05T10:20:30"),
     ("default('', 'x')", {}, "x"), ("is_empty([])", {}, True), ("true and null == none", {}, True),
     ("1 < 2 < 3", {}, True), ("{'a': 1}.a", {}, 1), ("number('1,234.5')", {}, 1234.5),
 ])

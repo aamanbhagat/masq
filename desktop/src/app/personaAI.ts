@@ -1,10 +1,10 @@
 // Makes a persona pack with Claude: one request, with the person's own API key (Settings → AI), whose answer must
 // have the pack's shape (structured outputs). Nothing else is sent: no profile, proxy or history.
 import Anthropic from "@anthropic-ai/sdk";
-import { costOf } from "../kit/aiFlow";
+import { claudeError, claudeErrorInSettings, costOfReply } from "../kit/aiFlow";
 import type { AppSettings, Persona } from "../kit/models";
-import { PERSONA_SCHEMA, PERSONA_SYSTEM, personaFromClaude, personaRequest } from "../kit/persona";
-import { claudeError } from "./AiModel";
+import { answerText } from "../kit/aiPrompt";
+import { PERSONA_SCHEMA, PERSONA_SYSTEM, personaFromClaude, personaMaxTokens, personaRequest } from "../kit/persona";
 
 const BETAS = ["server-side-fallback-2026-07-01"];
 
@@ -28,10 +28,11 @@ export async function makePersona(s: AppSettings, brief: string, focus: number, 
   let extras = s.ai_model !== "claude-haiku-5-5";
   for (;;) {
     try {
-      const msg = await client.beta.messages.create(
+      // Streamed, so the room a careful effort needs to think (up to 64K tokens) doesn't run into a request's time limit.
+      const stream = client.beta.messages.stream(
         {
           model: s.ai_model,
-          max_tokens: 16000,
+          max_tokens: personaMaxTokens(s.ai_effort),
           system: PERSONA_SYSTEM,
           messages: [{ role: "user", content: personaRequest(brief) }],
           thinking: { type: "adaptive" },
@@ -40,10 +41,13 @@ export async function makePersona(s: AppSettings, brief: string, focus: number, 
         },
         { signal },
       );
-      const cost = costOf(msg.model || s.ai_model, msg.usage);
+      const msg = await stream.finalMessage();
+      const cost = costOfReply(msg.model || s.ai_model, msg.usage);
       if (msg.stop_reason === "refusal") throw new PersonaAIError("Claude won't make this persona. Describe the person differently, leaving out anything adult, gambling or illegal.");
-      if (msg.stop_reason === "max_tokens") throw new PersonaAIError("Claude's answer was cut off. Try again, or ask for fewer interests.");
-      const text = msg.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+      if (msg.stop_reason === "max_tokens") {
+        throw new PersonaAIError("Claude ran out of room before it finished the persona (it spent long thinking). Try again, or choose a quicker effort in Settings → AI.", true);
+      }
+      const text = answerText(msg.content);
       let answer: unknown;
       try {
         answer = JSON.parse(text);
@@ -57,7 +61,7 @@ export async function makePersona(s: AppSettings, brief: string, focus: number, 
         extras = false;
         continue;
       }
-      throw new PersonaAIError(claudeError(e), e instanceof Anthropic.AuthenticationError);
+      throw new PersonaAIError(claudeError(e), claudeErrorInSettings(e));
     }
   }
 }

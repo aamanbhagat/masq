@@ -634,6 +634,10 @@ impl Core {
         if self.with_db(|c| crate::automation::forget_phone(c, id)).unwrap_or(false) {
             (self.notify)("schedules-changed", Value::Null);
         }
+        // The pool proxy it went online through is free for another phone again.
+        if self.with_db(|c| crate::proxies::unlink_phone(c, id)).unwrap_or(false) {
+            (self.notify)("proxies-changed", Value::Null);
+        }
         Ok(())
     }
 
@@ -648,7 +652,17 @@ impl Core {
         if client.get(id).await?.state != "ready" {
             bail!("Start the phone first: Mobilerun changes a phone's network only while it runs.");
         }
-        client.set_proxy(id, &network).await
+        client.set_proxy(id, &network).await?;
+        // The pool proxy it goes online through now is marked as its own; the one it was marked with before is free
+        // for another phone (a Mobilerun IP in a country is no pool proxy: then none is its own).
+        let marked = match proxy_id.filter(|p| !p.is_empty()) {
+            Some(pool_id) => self.with_db(|c| crate::proxies::link_phone(c, pool_id, id)).is_ok(),
+            None => self.with_db(|c| crate::proxies::unlink_phone(c, id)).unwrap_or(false),
+        };
+        if marked {
+            (self.notify)("proxies-changed", Value::Null);
+        }
+        Ok(())
     }
 
     /// The phone's screen as its accessibility tree, for the phone recorder.
@@ -1082,8 +1096,12 @@ mod tests {
         let after = core.schedules().unwrap().remove(0);
         assert!(after.note.is_none() && after.last_run.is_some(), "{after:?}");
         assert_eq!(states.lock().unwrap()["p2"], "stopped", "started for the scheduled run and stopped again");
-        // Deleted from Masq: the schedule has nothing left to run on and turns off.
+        // Deleted from Masq: the schedule has nothing left to run on and turns off, and the pool proxy it went online
+        // through is offered to other phones again.
+        let pool = core.proxies_add(&["h1:1080".into()]).unwrap().added.remove(0);
+        core.with_db(|c| crate::proxies::link_phone(c, &pool, "p2")).unwrap();
         core.phone_delete("p2").await.unwrap();
+        assert_eq!(core.with_db(|c| crate::proxies::get(c, &pool)).unwrap().phone_id, "");
         let after = core.with_db(|c| automation::forget_phone(c, "gone")).and_then(|_| core.schedules()).unwrap().remove(0);
         assert!(!after.enabled && after.phone_ids.is_empty(), "{after:?}");
 

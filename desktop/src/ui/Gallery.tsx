@@ -423,7 +423,7 @@ function Showcase({ appearance }: { appearance: "light" | "dark" }) {
           </div>
           <div style={{ alignSelf: "flex-start", borderRadius: 12, overflow: "hidden", boxShadow: `inset 0 0 0 1px ${Paint.line}` }}>
             <SheetLayout
-              title="New Group"
+              title="New group"
               message="Groups keep profiles for one client, project or platform together."
               width={420}
               actions={
@@ -439,7 +439,7 @@ function Showcase({ appearance }: { appearance: "light" | "dark" }) {
           </div>
           <Sheet open={sheet} onCancel={() => setSheet(false)}>
             <SheetLayout
-              title="New Group"
+              title="New group"
               message="Groups keep profiles for one client, project or platform together."
               actions={
                 <>

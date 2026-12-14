@@ -1,5 +1,0 @@
-{
-  "bundle": {
-    "resources": { "../build/sidecar-bundle/masq-runner/": "masq-runner/" }
-  }
-}

@@ -279,6 +279,17 @@ def test_the_command_key_of_a_flow_is_control_off_a_mac(monkeypatch):
     assert keys("Meta+A") == ["Control", "KeyA"] and keys("cmd+shift+v") == ["Control", "Shift", "KeyV"]
     assert keys("Control+A") == ["Control", "KeyA"]
     assert keys("Meta") == ["Meta"], "the key by itself is still that key"
+    # A Mac's moves through text: to the line's or the text's start and end, a word at a time; Shift still selects.
+    assert keys("Meta+ArrowLeft") == ["Home"] and keys("Meta+Shift+ArrowRight") == ["Shift", "End"]
+    assert keys("cmd+up") == ["Control", "Home"] and keys("Meta+Shift+ArrowDown") == ["Control", "Shift", "End"]
+    assert keys("Alt+ArrowLeft") == ["Control", "ArrowLeft"] and keys("Alt+Shift+ArrowRight") == ["Control", "Shift", "ArrowRight"]
+    assert keys("Control+ArrowLeft") == ["Control", "ArrowLeft"] and keys("Meta+Alt+ArrowLeft") == ["Control", "Alt", "ArrowLeft"]
+
+
+def test_a_macs_moves_through_text_stay_as_they_are_on_a_mac(monkeypatch):
+    monkeypatch.setattr(H, "ON_MAC", True)
+    keys = lambda combo: [k for _t, op, k in H.plan_keys(H.persona(1), random.Random(1), combo) if op == "down"]
+    assert keys("Meta+ArrowLeft") == ["Meta", "ArrowLeft"] and keys("Alt+ArrowRight") == ["Alt", "ArrowRight"]
 
 
 def test_the_two_clicks_of_a_double_click_are_at_least_45_ms_apart(monkeypatch):

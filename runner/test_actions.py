@@ -645,3 +645,47 @@ def test_a_picture_out_of_view_is_scrolled_to_in_firefox(ff):
     ok(result)
     assert values["log"].split() == ["far:click", "top:click", "inpanel:click"], values["log"]
     assert values["why"] == "not_found"
+
+
+def test_a_stop_during_the_first_click_of_a_double_click_and_hold_lets_the_button_up():
+    import random
+    from types import SimpleNamespace
+
+    done = []
+
+    class Hands:
+        p = SimpleNamespace(dwell=100.0, hold=90.0, dbl_gap=120.0, react=200.0)
+
+        async def move_to(self, *_a):
+            pass
+
+        async def rest(self, *_a):
+            pass
+
+        async def press(self, button, n):
+            done.append(("down", button, n))
+
+        async def hold(self, _ms):
+            raise asyncio.CancelledError     # the Stop arrives while the first click is down
+
+        async def let_go(self, button, n):
+            done.append(("up", button, n))
+
+        async def release(self, button, n):
+            done.append(("up", button, n))
+
+    class World:
+        rng = random.Random(1)
+
+        async def landed(self, *_a):
+            pass
+
+        async def spot(self, *_a):
+            return 10.0, 10.0
+
+        async def tools(self):
+            return None, Hands(), None
+    run = SimpleNamespace(world=World())
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(actions._hold(run, {"on": "point", "x": 10, "y": 10}, count=2))
+    assert done == [("down", "left", 1), ("up", "left", 1)]

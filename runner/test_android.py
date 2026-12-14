@@ -37,11 +37,16 @@ def test_devices_are_read_as_phones():
 class Phone:
     """A stand-in for adb and the phone behind it."""
 
-    def __init__(self, airplane: str | None = "disabled", online_after: int = 1, job_runs: bool = True):
+    def __init__(self, airplane: str | None = "disabled", online_after: int = 1, job_runs: bool = True,
+                 data_after: int | None = None, connectivity: str | None = None):
         self.airplane, self.data = airplane, True
         self.online_after, self.job_runs = online_after, job_runs
+        # Android's record of the mobile data connection: connected from the `data_after`th look on (None: this
+        # Android words it otherwise, so it can't be read). `connectivity`: what `dumpsys connectivity` says.
+        self.data_after, self.connectivity = data_after, connectivity
         self.calls: list[tuple[str, ...]] = []
         self.pings = 0
+        self.looks = 0
 
     def run(self, adb, *args, timeout=20):
         self.calls.append(args)
@@ -67,6 +72,16 @@ class Phone:
         if cmd == "svc data enable":
             self.data = True
             return ""
+        if cmd == "dumpsys telephony.registry":
+            if self.data_after is None:
+                return "last known state:\n  mCallState=0\n"
+            self.looks += 1
+            state = 2 if self.looks >= self.data_after else 0
+            return f"Phone Id=0\n  mDataConnectionState={state}\nPhone Id=1\n  mDataConnectionState=0\n"
+        if cmd == "dumpsys connectivity":
+            if self.connectivity is None:
+                raise RuntimeError("adb: Can't find service: connectivity")
+            return self.connectivity
         if cmd.startswith("ping "):
             self.pings += 1
             return "up\n" if self.pings >= self.online_after else ""
@@ -78,6 +93,7 @@ def phone(monkeypatch, tmp_path):
     def make(**kw):
         p = Phone(**kw)
         monkeypatch.setattr(android, "_run", p.run)
+        monkeypatch.setattr(android, "_start_server", lambda adb: p.calls.append(("start-server",)))
         monkeypatch.setattr(android, "adb_path", lambda _: Path("adb"))
         return p
     return make
@@ -170,6 +186,10 @@ def test_adb_is_downloaded_once_into_the_engines_folder(tmp_path, monkeypatch):
         assert android.adb_path(engines) == exe and len(hits) == 1
         assert not (tmp_path / "escape.txt").exists() and not (engines / "escape.txt").exists()
         assert [p.name for p in engines.iterdir()] == ["platform-tools"], "no temporary folder is left behind"
+        # A copy whose adb went (taken away by a virus checker, say): downloaded again over what is left of it.
+        exe.unlink()
+        assert android.adb_path(engines) == exe and exe.is_file() and len(hits) == 2
+        assert (engines / "platform-tools" / "NOTICE.txt").is_file()
     finally:
         srv.shutdown()
 
@@ -181,3 +201,52 @@ def test_the_computers_own_adb_comes_first(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", "")
     monkeypatch.setenv("ANDROID_HOME", str(tmp_path / "sdk"))
     assert android.adb_path(tmp_path / "engines") == own
+
+
+def test_the_computers_own_adb_comes_first_even_after_masq_downloaded_one(tmp_path, monkeypatch):
+    # Two adb versions stop each other's server: once the computer has one (Android Studio installed later), it is used.
+    mine = tmp_path / "engines" / "platform-tools" / android.EXE
+    mine.parent.mkdir(parents=True)
+    mine.write_text("")
+    own = tmp_path / "sdk" / "platform-tools" / android.EXE
+    own.parent.mkdir(parents=True)
+    own.write_text("")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path / "sdk"))
+    assert android.adb_path(tmp_path / "engines") == own
+    monkeypatch.setattr(android, "_known_adb", lambda: None)
+    assert android.adb_path(tmp_path / "engines") == mine
+
+
+def test_back_means_mobile_data_is_connected_not_only_that_a_ping_works(phone):
+    # On Wi-Fi too, the phone answers a ping while its mobile data is still coming back.
+    p = phone(online_after=1, data_after=4)
+    assert call("R58M12345XY", "airplane") == {"way": "airplane", "back": True}
+    assert p.looks == 4 and p.pings == 1, "pinged only once Android said mobile data was connected"
+    p = phone(online_after=1, data_after=10_000)
+    assert call("R58M12345XY", "data") == {"way": "data", "back": False}
+
+
+def test_a_cellular_network_in_connectivity_counts_when_the_telephony_record_cant_be_read(phone):
+    p = phone(connectivity="NetworkAgentInfo{network{101} ni{MOBILE[LTE] CONNECTED extra: internet} Transports: CELLULAR}")
+    assert call("R58M12345XY", "airplane")["back"] and p.pings == 1
+    p = phone(online_after=2)          # neither can be read: the ping decides, as before
+    assert call("R58M12345XY", "airplane")["back"] and p.pings == 2
+
+
+def test_adb_server_is_started_on_its_own_before_phones_are_listed(phone):
+    p = phone()
+    android.phones("")
+    assert p.calls[:2] == [("start-server",), ("devices", "-l")]
+
+
+def test_starting_the_server_holds_none_of_our_pipes(monkeypatch):
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(cmd=cmd, **kw)
+        raise android.subprocess.TimeoutExpired(cmd, 20)
+    monkeypatch.setattr(android.subprocess, "run", run)
+    android._start_server(Path("adb"))      # a server that doesn't start is left for the next command to report
+    assert seen["cmd"] == ["adb", "start-server"] and seen["timeout"] == 20 and seen["creationflags"] == android.NO_WINDOW
+    assert seen["stdin"] == seen["stdout"] == seen["stderr"] == android.subprocess.DEVNULL

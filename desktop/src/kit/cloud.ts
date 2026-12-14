@@ -244,7 +244,8 @@ export function bytesText(n: number | undefined): string {
 export function euro(n: number | undefined): string {
   if (n === undefined) return "";
   if (n === 0) return "€0.00";
-  if (Math.abs(n) < 0.01) return `€${n.toFixed(4).replace(/0+$/, "")}`;
+  if (Math.abs(n) < 0.0001) return n > 0 ? "<€0.0001" : "€0.00";
+  if (Math.abs(n) < 0.01) return `€${n.toFixed(4).replace(/(\.\d*?[1-9])0+$/, "$1")}`;
   return `€${n.toFixed(2)}`;
 }
 
@@ -384,7 +385,10 @@ export function mouseButton(button: number): string {
  *  text, or the page would get the letter too. The modifiers held go with every key (`m`): Clearcote doesn't count
  *  a Control key it was sent as held, so without them ⌘A reached the page as a plain A (measured). A Mac's Option
  *  letter is a character of its own (Option-E, é), so it goes as that character, without Alt. */
-export function keyMessage(e: { type: string; key: string; code: string; keyCode: number; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey?: boolean }, mac: boolean): LiveMessage | undefined {
+export function keyMessage(
+  e: { type: string; key: string; code: string; keyCode: number; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey?: boolean; getModifierState?: (key: string) => boolean },
+  mac: boolean,
+): LiveMessage | undefined {
   let { key, code } = e;
   let kc = e.keyCode;
   if (mac && key === "Meta") {
@@ -393,11 +397,14 @@ export function keyMessage(e: { type: string; key: string; code: string; keyCode
     kc = 17;
   }
   if (key === "" || key === "Unidentified" || key === "Dead" || key === "Process") return undefined;
-  const shortcut = e.ctrlKey || (mac && e.metaKey) || (!mac && e.altKey);
+  // AltGr on a Windows keyboard (German @, French €) comes as Ctrl and Alt held: it types a character, it isn't a
+  // shortcut, and the character goes without them.
+  const altGraph = !mac && typeof e.getModifierState === "function" && e.getModifierState("AltGraph");
+  const shortcut = !altGraph && (e.ctrlKey || (mac && e.metaKey) || (!mac && e.altKey));
   const typed = e.type !== "keyup" && [...key].length === 1 && !shortcut;
   // Read field by field: a DOM event's fields are getters, which spreading it wouldn't copy.
   const held = { altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey ?? false };
-  const m = modifierBits(held, mac) & (typed && mac ? ~1 : ~0);
+  const m = modifierBits(held, mac) & (typed && mac ? ~1 : typed && altGraph ? ~3 : ~0);
   const msg: LiveMessage = { t: "key", e: e.type === "keyup" ? "up" : "down", key, code, kc, m };
   if (typed) msg.text = key;
   else if (e.type !== "keyup" && key === "Enter") msg.text = "\r";

@@ -31,8 +31,11 @@ export function handleCommand(app: AppModel, e: KeyboardEvent): boolean {
   const flows = app.flows;
   /** A flow's or scraper's editor is in front, with no sheet over it. */
   const flowOpen = app.inAutomations && flows.draft !== undefined && app.sheet === undefined && flows.sheet === undefined;
+  /** A phone's live screen (beside the steps while recording on it) has the keyboard: its keys go to the phone, so
+   *  ⌘Z, ⌘C, ⌘V, ⌘A, ⌘D and ⌘⌫ (Ctrl off a Mac) mustn't also undo, paste, duplicate or delete steps. */
+  const inLiveScreen = e.target instanceof Element && e.target.closest(".ph-device, .cl-stage-control") !== null;
   /** A flow is open and no text is being typed, so Undo and Redo mean the flow's. */
-  const flowActive = flowOpen && !textIsFocused();
+  const flowActive = flowOpen && !textIsFocused() && !inLiveScreen;
   /** The step list is what Copy, Paste and Select All act on. */
   const stepsActive = flowActive && flows.tab === "steps";
   const shift = e.shiftKey;
@@ -89,7 +92,7 @@ export function handleCommand(app: AppModel, e: KeyboardEvent): boolean {
       if (stepsActive) flows.duplicateSteps(flows.selected);
       return true;
     case "Backspace": // Delete Step. Typed in a text field it stays the field's own (delete to the start of the line).
-      if (shift || textIsFocused()) return false;
+      if (shift || textIsFocused() || inLiveScreen) return false;
       if (flowOpen && flows.tab === "steps") flows.deleteSteps(flows.selected);
       return true;
     default:

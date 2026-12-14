@@ -307,7 +307,9 @@ fingerprint and proxy. It goes to Gmail and only looks: it never signs in, press
 | No sign-in | Nobody has signed in to Google in this profile. |
 
 Hold the pointer over the button to see the whole answer and when it was checked. Each check opens Gmail from the
-profile's proxy, like opening the profile would, so don't check the same account over and over.
+profile's proxy, like opening the profile would, so don't check the same account over and over. If Google is
+blocking the proxy's IP (its *unusual traffic* page), the check says so and the last answer stays: change the
+proxy's IP, then check again.
 
 ### 2.6 Back up, restore and move to another computer
 
@@ -1038,7 +1040,9 @@ The **Backup** tab is for moving the whole of Masq to another computer.
 - **Back Up Everything…** writes one password-locked file with everything in this Masq: the profiles with their
   cookies, sign-ins and history, groups, flows and schedules, run history, proxies, warm-ups, saved logins,
   extensions and settings. It is also in the arrow beside **New Profile**.
-- **Restore from Backup…** restores a backup of some profiles (2.6) or of everything.
+- **Restore from Backup…** restores a backup of some profiles (2.6) or of everything. A Telegram bot in the backup
+  comes over turned off, with its token and linked accounts, because two computers can't read one bot: turn it on
+  in **Settings → Telegram** once the old computer no longer runs it.
 
 ### 6.5 AI
 
@@ -1074,7 +1078,7 @@ reach your computer.
    The tab shows **Connected as @yourbot**.
 3. Press **Link a Telegram Account**. Masq shows a six-digit code. Press **Open in Telegram** (or send the code to
    your bot yourself). The code works once, for 10 minutes; five wrong codes cancel it. Your bot answers
-   **Linked**. Link another account the same way. **Remove** takes an account off the list at once.
+   **Linked**. Link another account the same way. **Remove…** takes an account off the list, after asking.
 
 Only linked accounts can use the bot. Anyone else who finds it only gets told how to link. The bot answers only
 in a private chat, never in a group. What you send, and the screenshots, go through Telegram's servers.
@@ -1103,13 +1107,13 @@ Any other text searches your profiles and flows by name.
 - **A profile:** Open or Close, **Screenshot**, **Run a flow**, **Edit**, **Clone**, **Delete**. **Edit** changes
   the name, proxy, notes, tags, start pages, screen size, time zone, language and group, and switches human typing,
   zone from IP, open with Masq and reopen last tabs. **Other setting** takes any setting by the name the Automation
-  API uses (6.3), as `name = value`. In a proxy, only the host and port are shown, never the login. A profile that
+  API uses (6.3), as `name = value`, except launch arguments and extension folders: those are changed in Masq only. In a proxy, only the host and port are shown, never the login. A profile that
   is open uses changes from its next launch. **Delete** asks first, and its browser data goes to the Trash.
 - **A flow:** **Run…** (choose profiles, set values for this run, then **Run now** or **Schedule…**),
   **Edit** (rename, description, values, turn steps on or off, pace, what a failed step does), **Schedules**,
   **Runs**, **Duplicate**, **Delete** (asks first). New steps are made in Masq's flow editor. Secret values are never
   shown or set from Telegram. A flow can't be changed while it runs.
-- **Schedule…** takes `daily 09:30`, `weekdays 18:00`, `mon,wed,fri 07:15`, `every 90` (minutes),
+- **Schedule…** takes `daily 09:30`, `weekdays 18:00`, `mon,wed,fri 07:15`, `mon-fri 07:15`, `every 90` (minutes),
   `every 2 hours` or `once 2026-12-24 10:00`, in your computer's time.
 - **A run:** each profile's state, its error and what it returned (no secret values), **Stop run**, **Continue**
   for a profile paused at a bot check, and **Failure pictures**.

@@ -6,7 +6,7 @@ import { useApp } from "./context";
 import { errorText, plural } from "../kit/format";
 import { aiModels, personaFocus, type Persona, type PersonaInterest, type Warmup } from "../kit/models";
 import { dollars } from "../kit/aiFlow";
-import { emptyInterest, emptyPersona, MAX_INTERESTS, personaCounts, personaProblem, tidySites, tidyWords } from "../kit/persona";
+import { choiceGone, emptyInterest, emptyPersona, MAX_INTERESTS, packTemplate, personaCounts, personaProblem, tidySites, tidyWords } from "../kit/persona";
 import { makePersona, PersonaAIError } from "../app/personaAI";
 import { openSettingsAt } from "./SettingsView";
 import {
@@ -82,10 +82,18 @@ export function PersonaPicker({ value, onChange }: { value: string | null; onCha
     if (p !== undefined) setTimeout(() => setEditing(p), 0);
   }, []);
   const chosen = app.personas.find((p) => p.id === value);
+  // The list read afresh, so a pack deleted elsewhere (even the last one) is known to be gone.
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    void app.loadPersonas().then(
+      () => setLoaded(true),
+      () => undefined, // not read: only a list that has packs in it says one is gone
+    );
+  }, [app]);
   // A pack deleted elsewhere: none.
   useEffect(() => {
-    if (value !== null && chosen === undefined && app.personas.length > 0) onChange(null);
-  }, [value, chosen, app.personas.length, onChange]);
+    if (choiceGone(value, app.personas, loaded)) onChange(null);
+  }, [value, app.personas, loaded, onChange]);
   return (
     <>
       <Panel title="Persona" note="Optional. What the profile is into beyond where it lives: what it searches for, watches and reads." footer={personaRules}>
@@ -158,6 +166,8 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
   const app = useApp();
   const isNew = start.id === "";
   const [stage, setStage] = useState<"describe" | "edit">(isNew ? "describe" : "edit");
+  // The description was opened from the pack's editor (Make Again): leaving it goes back there, edits kept.
+  const [again, setAgain] = useState(false);
   const [brief, setBrief] = useState(start.brief);
   const [focus, setFocus] = useState(nearestFocus(start.focus));
   const [name, setName] = useState(start.name);
@@ -195,11 +205,12 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
         const got = await makePersona(s, brief, focus, ctl.signal, baseURL);
         setCost((c) => (c ?? 0) + got.cost);
         // Making it again keeps the name the person gave a pack that was saved already.
-        if (isNew || name.trim() === "") setName(got.persona.name);
+        if (id === "" || name.trim() === "") setName(got.persona.name);
         setAbout(got.persona.about);
         setLang(got.persona.lang);
         setInterests(got.persona.interests.map(draftOf));
         setUnknown([]);
+        setAgain(false);
         setStage("edit");
       } catch (e) {
         if (!ctl.signal.aborted) setError({ text: errorText(e), settings: e instanceof PersonaAIError && e.settings });
@@ -280,25 +291,34 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
   );
 
   if (stage === "describe") {
+    const leave = () => {
+      if (again) {
+        setAgain(false);
+        setError(undefined);
+        setStage("edit");
+      } else onDone();
+    };
     return (
-      <Sheet open={true} onCancel={busy ? undefined : () => onDone()}>
+      <Sheet open={true} onCancel={busy ? undefined : leave}>
         <SheetLayout
-          title="New Persona"
+          title={again ? "Make the persona again" : "New persona"}
           message="Describe who this profile is. Claude writes what they search for, watch and read; you can change all of it before you save."
           width={560}
           actions={
             <>
-              <Button disabled={busy} onClick={() => setStage("edit")}>
-                Fill In Myself
-              </Button>
+              {!again && (
+                <Button disabled={busy} onClick={() => setStage("edit")}>
+                  Fill In Myself
+                </Button>
+              )}
               <Spacer />
               {busy ? (
                 <Button keyboardShortcut="cancelAction" onClick={() => stop.current?.abort()}>
                   Stop
                 </Button>
               ) : (
-                <Button keyboardShortcut="cancelAction" onClick={() => onDone()}>
-                  Cancel
+                <Button keyboardShortcut="cancelAction" onClick={leave}>
+                  {again ? "Back" : "Cancel"}
                 </Button>
               )}
               <Button kind="primary" icon="wand.and.stars" keyboardShortcut="defaultAction" disabled={busy || brief.trim().length < 8} onClick={make}>
@@ -313,6 +333,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
           >
             <TextArea
               autoFocus
+              aria-label="Who is it?"
               value={brief}
               onChange={setBrief}
               minHeight={110}
@@ -344,7 +365,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
   return (
     <Sheet open={true} onCancel={busy ? undefined : () => onDone()}>
       <SheetLayout
-        title={isNew && id === "" ? "New Persona" : "Edit Persona"}
+        title={isNew && id === "" ? "New persona" : "Edit persona"}
         message={cost !== undefined ? `Made by ${modelName} for ${dollars(cost)}. Change anything you like, then save.` : "One search, video or site per line."}
         width={680}
         actions={
@@ -355,7 +376,15 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
               </Button>
             )}
             {brief.trim() !== "" && (
-              <Button icon="wand.and.stars" disabled={busy} onClick={() => setStage("describe")}>
+              <Button
+                icon="wand.and.stars"
+                disabled={busy}
+                onClick={() => {
+                  setError(undefined);
+                  setAgain(true);
+                  setStage("describe");
+                }}
+              >
                 Make Again
               </Button>
             )}
@@ -530,7 +559,7 @@ export function WarmupPersona({
             )}
             {open && (
               <div>
-                <Button icon="pencil" disabled={busy} onClick={() => setEditing(app.personas.find((p) => p.name === pack?.name)?.id ?? null)}>
+                <Button icon="pencil" disabled={busy} onClick={() => setEditing(packTemplate(app.personas, pack)?.id ?? null)}>
                   {pack === undefined ? "Choose a Persona" : "Change"}
                 </Button>
               </div>

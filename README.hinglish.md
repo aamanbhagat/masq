@@ -92,7 +92,7 @@ mein wahi dikhte hain.
 
 ![Flow editor](docs/images/24-flow-editor.png)
 
-- **100 actions**, 14 groups mein: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, Phone, Variables and
+- **101 actions**, 15 groups mein: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Phone, Variables and
   data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
   Stop flow), Errors and retries (Retry, Try, Fail), aur Custom and debug (sub-flows, JavaScript, Pause for me,
   stop points). Har ek ki saari settings [guide ke Part 10](docs/HOW_TO_USE.hinglish.md#part-10-action-reference)
@@ -224,7 +224,7 @@ Guide ke 14 parts:
 | 7 | Flows: editor, steps, timing aur errors, conditions, chalana aur debug, stop points, recording, variables, har profile ka data, schedules, run history, pictures, blocks, Scraper action |
 | 8 | Scrapers |
 | 9 | Beginner se expert tak nau lessons |
-| 10 | Action reference: saare 100 actions, har setting, uske options aur default, aur ek example |
+| 10 | Action reference: saare 101 actions, har setting, uske options aur default, aur ek example |
 | 11 | Expressions: values, operators aur har function |
 | 12 | Keyboard shortcuts |
 | 13 | Problems aur FAQ |
@@ -346,7 +346,7 @@ aapko ijazat hai.
 | `scripts/docs-shots.py` | `docs/images` ke screenshots dobara banata hai |
 | `docs/` | User guide English aur Hinglish mein, aur uski images |
 | `.github/workflows/release.yml` | GitHub par teeno systems ke installers banata hai |
-| `app/`, `src/`, `retired/` | Purane versions (native Swift app aur pehla web UI), reference ke liye rakhe hain |
+| `app/` | Purana native Swift app, reference ke liye rakha hai |
 
 ### Source se chalana
 

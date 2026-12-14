@@ -14,9 +14,21 @@ from typing import Any
 
 WORLD = "masq-flow"
 
-# Installed in our world in every document: remembers where the person's real pointer last was.
+# Installed in our world in every document: remembers where the person's real pointer last was, and every field that
+# was a password field while Masq looked (record.DESCRIBE_JS's __masqSecrets): one a "show password" button has made
+# a text field since is still a secret, so its value is never read out (look.py, for the AI).
 TRACK_FN = """() => { if (window.__masqTrack) return; window.__masqTrack = { x: null, y: null, t: 0 };
   addEventListener('mousemove', (e) => { if (e.isTrusted) { window.__masqTrack.x = e.clientX; window.__masqTrack.y = e.clientY; window.__masqTrack.t = e.timeStamp; } }, { capture: true, passive: true });
+  const secrets = window.__masqSecrets || (window.__masqSecrets = new WeakSet());
+  const mark = () => { try { for (const el of document.querySelectorAll('input[type=password]')) secrets.add(el); } catch (x) {} };
+  mark();
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', mark, { once: true });
+  // Before a click (the "show" button) or a key does anything, and when a field's type changes: the fields as they were.
+  for (const t of ['pointerdown', 'keydown', 'focusin']) addEventListener(t, mark, { capture: true, passive: true });
+  try {
+    new MutationObserver((list) => { for (const m of list) if (m.oldValue && m.oldValue.toLowerCase() === 'password') secrets.add(m.target); })
+      .observe(document, { attributes: true, attributeFilter: ['type'], attributeOldValue: true, subtree: true });
+  } catch (x) {}
 }"""
 
 # A path from the document root to an element that Playwright's CSS engine resolves to the same node
@@ -62,6 +74,12 @@ class PageChanged(Exception):
     """The document went away while a script ran in it (it navigated). The script ran; it just has no result."""
 
 
+def _went(error: str) -> bool:
+    """The browser's word that the document a script ran in went away meanwhile (it navigated or closed)."""
+    e = error.lower()
+    return "context was destroyed" in e or "inspected target navigated or closed" in e
+
+
 class Covered(Exception):
     """Something else is on top of the element at the point about to be pressed."""
 
@@ -80,7 +98,13 @@ class Dom:
         self.world: int | None = None
 
     async def start(self) -> None:
-        if not self.chromium or self.cdp is not None:
+        if not self.chromium:
+            try:
+                await self.call(TRACK_FN)    # the document open now (Playwright's sandbox: a new document starts without it)
+            except Exception:
+                pass
+            return
+        if self.cdp is not None:
             return
         self.cdp = await self.ctx.new_cdp_session(self.page)
         await self.cdp.send("Page.enable")   # needed for the per-document script to apply
@@ -101,7 +125,19 @@ class Dom:
         JavaScript step) passes `again=False`: changed while running, it isn't run twice; PageChanged says so."""
         expression = f"({function})({json.dumps(arg)})"
         if not self.chromium:
-            return await asyncio.wait_for(self.page.evaluate(expression), timeout)   # this engine keeps evaluate apart from the page
+            for attempt in (1, 2):
+                try:
+                    return await asyncio.wait_for(self.page.evaluate(expression), timeout)   # this engine keeps evaluate apart from the page
+                except asyncio.TimeoutError:
+                    raise
+                except Exception as e:
+                    if not _went(str(e)):
+                        raise
+                    if not again:
+                        raise PageChanged() from e
+                    if attempt == 2:
+                        raise
+            raise RuntimeError("The page kept changing, so the script couldn't run in it.")
         for attempt in (1, 2):
             if self.world is None:
                 self.world = await self._context()
@@ -112,7 +148,9 @@ class Dom:
                 raise
             except Exception as e:
                 self.world = None            # the document changed: a new world, once
-                if not again and "destroyed" in str(e).lower():
+                # A world from a document that had gone already: the script never ran, so it runs in the new one. One
+                # that went while the script ran (Chromium: "Inspected target navigated or closed") did run it.
+                if not again and _went(str(e)):
                     raise PageChanged() from e
                 if attempt == 2:
                     raise
@@ -120,10 +158,9 @@ class Dom:
             if got.get("exceptionDetails"):
                 detail = got["exceptionDetails"]
                 text = (detail.get("exception") or {}).get("description") or detail.get("text") or "script error"
-                destroyed = "context was destroyed" in text.lower()
-                if destroyed or "Cannot find context" in text:
+                if _went(text) or "cannot find context" in text.lower():
                     self.world = None
-                    if destroyed and not again:
+                    if _went(text) and not again:
                         raise PageChanged()
                     continue
                 raise RuntimeError(text.splitlines()[0])

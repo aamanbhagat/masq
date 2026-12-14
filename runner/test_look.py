@@ -53,3 +53,55 @@ def test_an_ask_ai_step_in_a_run_shows_claude_the_page(b, monkeypatch):
     assert content[0]["type"] == "image" and "Email" in content[1]["text"] and content[2]["text"] == "Which button signs in?"
     assert FakeClient.calls[0]["extra_body"]["output_config"]["format"]["schema"]["properties"]["answer"]["enum"] == ["Sign in", "Register"]
     assert "sk-ant-in-a-run" not in json.dumps(events)
+
+
+def test_a_field_shown_as_text_after_it_was_a_password_stays_secret(b):
+    # A flow types a secret, then presses the page's "show" button, which turns the field into a text field; then the
+    # AI looks. The field stays a secret: Masq saw it as a password field, though nothing in its name says so.
+    from test_actions import ok, st
+    ok(b.run([st("goto", url=b.base + "/reveal"), st("type", target="#phrase", text="hunter2"), st("type", target="#nick", text="bob"),
+              st("click", target="#reveal")])[0])
+
+    async def go():
+        page = b.ctx.pages[-1]
+        assert await page.locator("#phrase").get_attribute("type") == "text"
+        return await look.look(b.ctx, b.engine, shot=False)
+    got = b.loop.run_until_complete(go())
+    phrase = next(i for i in got["items"] if i["tag"] == "input" and "phrase" in i["target"]["name"])
+    nick = next(i for i in got["items"] if i["tag"] == "input" and "Nickname" in i["target"]["name"])
+    assert phrase.get("secret") and "value" not in phrase, phrase
+    assert nick.get("value") == "bob" and not nick.get("secret"), nick
+    assert "hunter2" not in str(got)
+
+
+def test_a_field_named_for_a_password_is_secret_whatever_its_type(b):
+    async def go():
+        page = await b.ctx.new_page()
+        await page.set_content('<input id="pw" type="text" placeholder="Password" value="hunter2"> <input id="pin" aria-label="PIN" value="1234"> <input id="zip" aria-label="PIN code" value="110001">')
+        try:
+            return await look.look(b.ctx, b.engine, shot=False)
+        finally:
+            await page.close()
+    got = b.loop.run_until_complete(go())
+    fields = [i for i in got["items"] if i["tag"] == "input"]
+    postal = next(i for i in fields if "PIN code" in i["target"]["name"])   # India's postal code, not a secret
+    assert postal.get("value") == "110001" and not postal.get("secret"), postal
+    secret = [i for i in fields if i is not postal]
+    assert len(secret) == 2 and all(i.get("secret") and "value" not in i for i in secret), fields
+
+
+def test_a_tab_whose_title_cant_be_read_doesnt_fail_the_look(b):
+    async def go():
+        page = await b.ctx.new_page()
+        await page.goto(b.base + "/")
+
+        async def loading():
+            raise RuntimeError("Execution context was destroyed, most likely because of a navigation")
+        page.title = loading                 # a page in the middle of loading
+        try:
+            return await look.look(b.ctx, b.engine, shot=False)
+        finally:
+            del page.title
+            await page.close()
+    got = b.loop.run_until_complete(go())
+    assert got["title"] == "" and got["items"] and got["url"].endswith("/")

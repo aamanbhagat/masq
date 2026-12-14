@@ -124,17 +124,25 @@ pub async fn serve() -> anyhow::Result<()> {
         });
     }
     // Close browsers gracefully so tabs and previews are saved; cloud browsers Masq started end with it, and so do phones
-    // a Gmail warm-up session started. Nothing new starts meanwhile, and a run gets a moment to wind down (the app's
-    // shell ends the core after 18 seconds).
+    // a Gmail warm-up session started. Nothing new starts meanwhile, and a run gets a moment to wind down. All of it
+    // ends well inside the app shell's patience: the core ends its browsers, never the shell
+    // the core.
     let closing = tokio::time::Instant::now();
     core.begin_quit();
     tokio::join!(core.sup.quit(), core.cloud_quit(), core.phone_warmup_quit());
-    // A restore stopped by the quit undoes itself before the core ends, or finishes if it was putting things in place.
-    let _ = tokio::time::timeout_at(closing + std::time::Duration::from_secs(16), async { tokio::join!(core.runs_ended(), core.restore_ended()) }).await;
+    // A restore stopped by the quit undoes itself before the core ends, or finishes if it was putting things in place;
+    // a backup stopped by it takes its unfinished file away.
+    let _ = tokio::time::timeout_at(closing + WIND_DOWN, async { tokio::join!(core.runs_ended(), core.restore_ended()) }).await;
     let _ = out.send(String::new());
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), writer).await;
+    let _ = tokio::time::timeout(FLUSH, writer).await;
     Ok(())
 }
+
+/// From the quit, how long runs, a restore and a backup get to wind down (browsers closing count in it).
+const WIND_DOWN: std::time::Duration = std::time::Duration::from_secs(14);
+/// The last lines out to the app.
+const FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
+
 
 /// Resolves when the system asks the core to end: SIGTERM on macOS and Linux, Ctrl+Break or the console
 /// closing on Windows. Either way the browsers are closed properly first.
@@ -153,4 +161,22 @@ fn terminated() -> std::io::Result<impl std::future::Future<Output = ()>> {
     Ok(async move {
         tokio::select! { _ = brk.recv() => {}, _ = close.recv() => {} }
     })
+}
+
+#[cfg(test)]
+mod quit_tests {
+    use super::*;
+
+    /// The app shell's patience with the core at quit (desktop/src-tauri/src/main.rs `QUIT_PATIENCE`): it ends the
+    /// core after this.
+    const SHELL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(18);
+
+    #[test]
+    fn the_core_ends_well_inside_the_shell_s_patience() {
+        // Browsers, cloud browsers and phones close in parallel (each bounded), or the wind-down if that is longer,
+        // then the last flush; with a second to spare at least (the shell's clock started before the core read the
+        // end of its input).
+        let worst = runner::QUIT_WORST.max(cloud::QUIT_WAIT).max(phone_warmup::QUIT_WAIT).max(WIND_DOWN) + FLUSH;
+        assert!(worst + std::time::Duration::from_secs(1) < SHELL_PATIENCE, "{worst:?}");
+    }
 }

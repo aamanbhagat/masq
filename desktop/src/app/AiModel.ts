@@ -9,10 +9,10 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaContentBlockParam, BetaMessage, BetaMessageParam, BetaToolResultBlockParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { ref } from "../store";
-import { applyEdits, costOf, dollars, EditError, flowForAI, formProblems, Stash } from "../kit/aiFlow";
-import { echoContent, outline, systemPrompt, TOOLS } from "../kit/aiPrompt";
+import { applyEdits, claudeError, claudeErrorInSettings, costOfReply, dollars, EditError, flowForAI, formProblems, Stash, trialFlow } from "../kit/aiFlow";
+import { historyTurn, outline, systemPrompt, TOOLS, trimPictures } from "../kit/aiPrompt";
 import type { AiLook, AiTryResult } from "../kit/api";
-import { findStep, roots, walk, type Flow, type Step } from "../kit/flowTree";
+import { walk, type Flow } from "../kit/flowTree";
 import { errorText } from "../kit/format";
 import { cloneJSON, isJSONObject, jsonText, textOf, type JSONObject, type JSONValue } from "../kit/json";
 import { aiModels, type AppSettings, type FlowEvent } from "../kit/models";
@@ -29,8 +29,9 @@ export type ChatItem =
   | { kind: "tool"; id: string; label: string; state: "running" | "ok" | "error" | "waiting"; detail?: string }
   /** Steps Claude changed, in which flow. */
   | { kind: "change"; id: string; flowId: string; flowName: string; summary: string; added: number; changed: number; removed: number; marks: string[] }
-  | { kind: "question"; id: string; question: string; options: string[]; answer?: string }
-  | { kind: "approval"; id: string; title: string; detail: string; answer?: "yes" | "always" | "no" }
+  /** `stopped`: the person pressed Stop before answering. */
+  | { kind: "question"; id: string; question: string; options: string[]; answer?: string; stopped?: boolean }
+  | { kind: "approval"; id: string; title: string; detail: string; answer?: "yes" | "always" | "no"; stopped?: boolean }
   | { kind: "error"; id: string; text: string; action?: "settings" | "budget" | "retry" }
   | { kind: "refused"; id: string; text: string };
 
@@ -38,6 +39,18 @@ export type ChatItem =
 interface Waiting {
   item: string;
   resolve: (answer: string) => void;
+}
+
+/** One chat's hold on what its reply is doing: the question it waits on, the request coming in, and whether the
+ *  person stopped it. A new chat gets new hooks, so a reply of the chat before that is still winding down (a try of
+ *  steps being stopped) can't touch the new one. */
+interface Hooks {
+  waiting?: Waiting;
+  stream?: { abort: () => void };
+  stopped: boolean;
+  /** Older pictures were left out of this chat's conversation: its requests say to drop thinking that no longer
+   *  matches what came before it, rather than fail. */
+  trimmed?: boolean;
 }
 
 /** The tries of steps going on now (so Stop can end them), with their log. */
@@ -63,6 +76,7 @@ const MAX_TOKENS = 64000;
 /** Rounds of tools in one reply before Claude stops and asks whether to go on. */
 const MAX_ROUNDS = 80;
 const BETAS = ["server-side-fallback-2026-07-01", "thinking-display-updates-2026-08-18"];
+const BINDING_BETA = "thinking-binding-controls-2026-08-01";
 
 const newID = () => crypto.randomUUID();
 
@@ -116,7 +130,7 @@ export class AiModel {
   /** Settings → AI's "Ask before using a browser", as read when the person last sent. */
   private askFirst = true;
   private stash: Stash = ref(new Stash());
-  private hooks: { waiting?: Waiting; stream?: { abort: () => void }; stopped: boolean } = ref({ stopped: false });
+  private hooks: Hooks = ref({ stopped: false });
   private trying: Record<string, Trying> = {};
   /** The flow as Claude last saw it, to tell it about the person's own changes since. */
   private seen = "";
@@ -141,6 +155,10 @@ export class AiModel {
 
   reset(flowId = this.flows.draft?.id): void {
     this.stop();
+    // The old reply winds down on its own hooks and conversation; this chat can be used at once.
+    this.hooks = ref({ stopped: false });
+    this.busy = false;
+    this.waiting = undefined;
     this.items = [];
     this.messages = ref([]);
     this.stash = ref(new Stash());
@@ -179,18 +197,21 @@ export class AiModel {
     }
   }
 
-  async send(text = this.input): Promise<void> {
-    const said = text.trim();
+  /** Sends what is in the box, or `text` (Go On, Keep Going, a chat started elsewhere), leaving the box alone then. */
+  async send(text?: string): Promise<void> {
+    const said = (text ?? this.input).trim();
     if (said === "" || this.busy || !this.flows.draft) return;
-    this.input = "";
+    if (text === undefined) this.input = "";
     this.attach();
     this.push({ kind: "user", id: newID(), text: said });
     this.busy = true;
-    this.hooks.stopped = false;
+    const hooks = this.hooks;
+    hooks.stopped = false;
     this.turn = newID();
     try {
       const s = await this.settings();
-      if (!s) return;
+      // The chat was started afresh or stopped while the settings were read: this message goes no further.
+      if (!s || hooks !== this.hooks || hooks.stopped) return;
       if (s.claude_api_key.trim() === "") {
         this.push({ kind: "error", id: newID(), text: "Add your Claude API key in Settings → AI first. It stays on this computer and is used only for your own requests.", action: "settings" });
         return;
@@ -199,11 +220,14 @@ export class AiModel {
       this.model = s.ai_model;
       this.askFirst = s.ai_ask_first;
       this.messages.push({ role: "user", content: this.withContext(said) });
-      await this.loop(s);
+      await this.loop(s, hooks, this.messages);
     } finally {
-      this.busy = false;
-      this.hooks.stream = undefined;
-      this.endWaiting("");
+      // Unless the chat was started afresh meanwhile (that one is not busy with this reply).
+      if (this.hooks === hooks) {
+        this.busy = false;
+        hooks.stream = undefined;
+        this.endWaiting("");
+      }
     }
   }
 
@@ -230,6 +254,11 @@ export class AiModel {
   /** Stops what Claude is doing: the reply coming in, a question it waits on, steps it is trying. */
   stop(): void {
     this.hooks.stopped = true;
+    // A question or a may-I card waiting on the person says it was stopped, instead of being left with no outcome.
+    const w = this.hooks.waiting;
+    if (w) this.patch(w.item, (i) => {
+      if ((i.kind === "question" || i.kind === "approval") && i.answer === undefined) i.stopped = true;
+    });
     this.hooks.stream?.abort();
     this.endWaiting("(The person stopped you.)");
     for (const t of Object.values(this.trying)) void this.flows.api.aiStop(t.profile, t.run).catch(() => undefined);
@@ -262,13 +291,14 @@ export class AiModel {
     this.endWaiting(answer);
   }
 
-  private ask(item: ChatItem): Promise<string> {
+  private ask(h: Hooks, item: ChatItem): Promise<string> {
+    if (h.stopped || h !== this.hooks) return Promise.resolve("");
     // Above the row of the tool that asks, so the question comes before what it is about.
     const last = this.items[this.items.length - 1];
     if (item.kind === "approval" && last?.kind === "tool" && last.state === "running") this.items = [...this.items.slice(0, -1), item, last];
     else this.push(item);
     return new Promise((resolve) => {
-      this.hooks.waiting = { item: item.id, resolve };
+      h.waiting = { item: item.id, resolve };
       this.waiting = { item: item.id };
     });
   }
@@ -281,7 +311,9 @@ export class AiModel {
 
   // MARK: Talking to Claude
 
-  private async loop(s: AppSettings): Promise<void> {
+  /** Claude's reply and the tools it asks for, round after round. `messages`: this chat's conversation (a new chat
+   *  has another). */
+  private async loop(s: AppSettings, h: Hooks, messages: BetaMessageParam[]): Promise<void> {
     // Only the stand-in core for screen reviews (mock.ts) names another address, a test server.
     const baseURL = (this.flows.api.backend as { aiBaseURL?: string }).aiBaseURL;
     const client = new Anthropic({ apiKey: s.claude_api_key.trim(), dangerouslyAllowBrowser: true, maxRetries: 2, timeout: 10 * 60 * 1000, ...(baseURL ? { baseURL: decodeURIComponent(baseURL) } : {}) });
@@ -290,7 +322,7 @@ export class AiModel {
     const tools = TOOLS.map((t) => ({ ...t, eager_input_streaming: true }));
     let plain = false; // after a 400 about the extras, asked without them
     for (let round = 0; ; round++) {
-      if (this.hooks.stopped) return;
+      if (h.stopped) return;
       if (this.limit > 0 && this.spent >= this.limit) {
         this.push({ kind: "error", id: newID(), text: `This chat has spent ${dollars(this.spent)}, its limit (Settings → AI). Keep Going lets it spend as much again.`, action: "budget" });
         return;
@@ -301,52 +333,58 @@ export class AiModel {
       }
       // Claude Haiku 5.5 has neither server-side fallbacks nor progress notes between tools.
       const extras = !plain && s.ai_model !== "claude-haiku-5-5";
+      // A long chat leaves out older pictures of pages, so it stays within a request's size and picture limits. That
+      // changes what came before the thinking in later turns: from then on such thinking is dropped, not refused.
+      if (trimPictures(messages) > 0) h.trimmed = true;
+      const betas = [...(extras ? BETAS : []), ...(h.trimmed === true ? [BINDING_BETA] : [])];
+      const binding = h.trimmed === true ? { block_binding: { prefix_mismatch_behavior: "drop_block" as const } } : {};
       const body = {
         model: s.ai_model,
         max_tokens: MAX_TOKENS,
         system: [{ type: "text" as const, text: system, cache_control: { type: "ephemeral" as const } }],
         tools,
-        messages: this.messages,
-        thinking: extras ? { type: "adaptive" as const, display: "updates" as const } : { type: "adaptive" as const },
+        messages,
+        thinking: extras ? { type: "adaptive" as const, display: "updates" as const, ...binding } : { type: "adaptive" as const, ...binding },
         output_config: { effort: s.ai_effort as "low" | "medium" | "high" | "xhigh" | "max" },
         cache_control: { type: "ephemeral" as const },
-        ...(extras ? { fallbacks: "default" as const, betas: BETAS } : {}),
+        ...(extras ? { fallbacks: "default" as const } : {}),
+        ...(betas.length > 0 ? { betas } : {}),
       };
       let msg: BetaMessage;
+      const made: string[] = []; // the chat rows this request's words and notes are shown in
       try {
-        msg = await this.stream(client, body);
+        msg = await this.stream(client, body, h, made);
       } catch (e) {
-        if (this.hooks.stopped || e instanceof Anthropic.APIUserAbortError) return;
+        if (h.stopped || e instanceof Anthropic.APIUserAbortError) return;
         if (e instanceof Anthropic.BadRequestError && !plain) {
           plain = true; // an account or model without the beta extras: once more, plain
           round--;
           continue;
         }
-        this.push({ kind: "error", id: newID(), text: this.apiError(e), action: e instanceof Anthropic.AuthenticationError ? "settings" : "retry" });
+        this.push({ kind: "error", id: newID(), text: claudeError(e), action: claudeErrorInSettings(e) ? "settings" : "retry" });
         return;
       }
-      this.spent += costOf(msg.model || s.ai_model, msg.usage);
-      const content = echoContent(msg.content);
-      if (msg.stop_reason === "refusal") {
-        // Kept without tool calls (nothing answers them now), or left out when nothing else is in it.
-        const kept = content.filter((b) => b.type !== "tool_use");
-        if (kept.length > 0) this.messages.push({ role: "assistant", content: kept });
+      this.spent += costOfReply(msg.model || s.ai_model, msg.usage);
+      const content = historyTurn(msg.stop_reason, msg.content);
+      if (content === undefined) {
+        // A refusal: its partial words and thinking are thrown away, in the conversation and in the chat, for a note.
+        this.items = this.items.filter((i) => !made.includes(i.id));
         this.push({ kind: "refused", id: newID(), text: "Claude won't help with this request. Try describing the task differently, or ask for something else." });
         return;
       }
-      this.messages.push({ role: "assistant", content });
+      messages.push({ role: "assistant", content });
       const calls = content.filter((b): b is Extract<BetaContentBlockParam, { type: "tool_use" }> => b.type === "tool_use");
       if (msg.stop_reason === "pause_turn") continue;
       if (calls.length === 0) {
         if (msg.stop_reason === "max_tokens") {
-          this.messages.push({ role: "user", content: "Your reply was cut off. Go on, in smaller pieces (fewer steps per edit)." });
+          messages.push({ role: "user", content: "Your reply was cut off. Go on, in smaller pieces (fewer steps per edit)." });
           continue;
         }
         return;
       }
       const results: BetaToolResultBlockParam[] = [];
       for (const call of calls) {
-        if (this.hooks.stopped) {
+        if (h.stopped) {
           results.push({ type: "tool_result", tool_use_id: call.id, content: "Not done: the person stopped you.", is_error: true });
           continue;
         }
@@ -355,22 +393,23 @@ export class AiModel {
           results.push({ type: "tool_result", tool_use_id: call.id, content: "Your reply was cut off before this call was complete, so it wasn't run. Send it again, smaller.", is_error: true });
           continue;
         }
-        results.push(await this.runTool(call.id, call.name, call.input));
+        results.push(await this.runTool(h, call.id, call.name, call.input));
       }
-      this.messages.push({ role: "user", content: results });
-      if (this.hooks.stopped) return;
+      messages.push({ role: "user", content: results });
+      if (h.stopped) return;
     }
   }
 
   /** One request, its text and progress notes shown as they come. */
-  private async stream(client: Anthropic, body: Parameters<Anthropic["beta"]["messages"]["stream"]>[0]): Promise<BetaMessage> {
+  private async stream(client: Anthropic, body: Parameters<Anthropic["beta"]["messages"]["stream"]>[0], h: Hooks, made: string[]): Promise<BetaMessage> {
     const stream = client.beta.messages.stream(body);
-    this.hooks.stream = { abort: () => stream.abort() };
+    h.stream = { abort: () => stream.abort() };
     const live: Record<number, string> = {};
     stream.on("streamEvent", (ev) => {
       if (ev.type === "content_block_start") {
         if (ev.content_block.type === "text") live[ev.index] = this.push({ kind: "text", id: newID(), text: "", live: true }).id;
         else if (ev.content_block.type === "thinking") live[ev.index] = this.push({ kind: "note", id: newID(), text: "" }).id;
+        if (live[ev.index] !== undefined) made.push(live[ev.index]);
       } else if (ev.type === "content_block_delta") {
         const id = live[ev.index];
         if (id === undefined) return;
@@ -400,13 +439,9 @@ export class AiModel {
     }
   }
 
-  private apiError(e: unknown): string {
-    return claudeError(e);
-  }
-
   // MARK: Tools
 
-  private async runTool(id: string, name: string, input: unknown): Promise<BetaToolResultBlockParam> {
+  private async runTool(h: Hooks, id: string, name: string, input: unknown): Promise<BetaToolResultBlockParam> {
     const args: JSONObject = isJSONObject(input) ? (input as JSONObject) : {};
     const item = this.push({ kind: "tool", id: newID(), label: this.toolLabel(name, args), state: "running" });
     const done = (state: "ok" | "error", detail?: string) => this.patch(item.id, (i) => {
@@ -421,7 +456,7 @@ export class AiModel {
       for (const key of tool.input_schema.required ?? []) {
         if (args[key] === undefined) throw new EditError(`${name} needs "${key}". The input may have been cut off; send it again.`);
       }
-      const out = await this.tool(name, args, item.id);
+      const out = await this.tool(h, name, args, item.id);
       done(out.error === true || out.failed === true ? "error" : "ok", out.detail);
       return { type: "tool_result", tool_use_id: id, content: out.content, ...(out.error === true ? { is_error: true } : {}) };
     } catch (e) {
@@ -500,13 +535,16 @@ export class AiModel {
 
   /** Asks the person before something happens in their browser, unless they said not to ask (Settings → AI) or said
    *  yes to everything in this chat. Returns whether to go on. */
-  private async allowed(title: string, detail: string): Promise<boolean> {
+  private async allowed(h: Hooks, title: string, detail: string): Promise<boolean> {
     if (this.trusted || !this.askFirst) return true;
-    const answer = await this.ask({ kind: "approval", id: newID(), title, detail });
+    const answer = await this.ask(h, { kind: "approval", id: newID(), title, detail });
     return answer === "yes" || answer === "always";
   }
 
-  private async tool(name: string, a: JSONObject, itemId: string): Promise<ToolOut> {
+  /** What a tool tells Claude when the person pressed Stop while it waited on them (not a no). */
+  private static readonly STOPPED: ToolOut = { content: "Not done: the person stopped you.", error: true, detail: "Stopped" };
+
+  private async tool(h: Hooks, name: string, a: JSONObject, itemId: string): Promise<ToolOut> {
     const cat = this.flows.catalog;
     switch (name) {
       case "get_flow": {
@@ -602,12 +640,13 @@ export class AiModel {
           this.profileId = id;
           return { content: `${p.name}'s browser is already open; this chat uses it now.` };
         }
-        if (!(await this.allowed(`Open ${p.name}?`, "Claude wants to open this profile's browser to look at the page and try steps there."))) {
+        if (!(await this.allowed(h, `Open ${p.name}?`, "Claude wants to open this profile's browser to look at the page and try steps there."))) {
+          if (h.stopped) return AiModel.STOPPED;
           return { content: "The person said no. Ask which profile to use, or go on without a browser.", error: true, detail: "Not allowed" };
         }
         await app.launch([id]);
         const state = (): string | undefined => app.statuses[id]?.status;
-        for (let i = 0; i < 240 && !this.hooks.stopped; i++) {
+        for (let i = 0; i < 240 && !h.stopped; i++) {
           const st = state();
           if (st === "running") break;
           if (i > 6 && (st === "stopped" || st === "error" || st === undefined)) break;
@@ -628,13 +667,14 @@ export class AiModel {
 
       case "test_element": {
         const pid = this.profileFor(a);
-        const got = await this.flows.api.testElement(pid, a.target as JSONValue);
+        // A target copied from a step may hold a picture's marker: the runner gets the picture.
+        const got = await this.flows.api.testElement(pid, this.stash.restore(a.target as JSONValue));
         const { shot: _shot, ...rest } = got as unknown as JSONObject;
         return { content: jsonText(rest), detail: got.found ? `Found${got.matches && got.matches > 1 ? ` ${got.matches}` : ""}` : "Not found", failed: !got.found };
       }
 
       case "run_steps":
-        return this.runSteps(a, itemId);
+        return this.runSteps(h, a, itemId);
 
       case "list_runs": {
         const f = this.flowFor(a.flow_id);
@@ -657,8 +697,8 @@ export class AiModel {
 
       case "ask_user": {
         const options = Array.isArray(a.options) ? a.options.map(textOf).filter((o) => o !== "").slice(0, 6) : [];
-        const answer = await this.ask({ kind: "question", id: newID(), question: textOf(a.question), options });
-        if (this.hooks.stopped) return { content: "The person stopped you before answering.", error: true };
+        const answer = await this.ask(h, { kind: "question", id: newID(), question: textOf(a.question), options });
+        if (h.stopped) return { content: "The person stopped you before answering.", error: true };
         return { content: answer === "" ? "(No answer.)" : answer };
       }
     }
@@ -674,26 +714,14 @@ export class AiModel {
 
   // MARK: Trying steps
 
-  /** The steps Claude asked to try, as a flow to run: those steps (blocks whole), in the flow's order, with the
-   *  flow's blocks (define steps) so Run block steps find them. */
-  private trialFlow(f: Flow, ids: string[] | undefined): Flow {
-    if (!ids || ids.length === 0) return f;
-    const missing = ids.filter((id) => !findStep(f.steps, id));
-    if (missing.length > 0) throw new EditError(`There is no step ${missing.join(", ")} in ${f.name}.`);
-    const chosen: Step[] = roots(f.steps, ids);
-    const order = walk(f.steps).map((s) => s.id);
-    chosen.sort((x, y) => order.indexOf(x.id) - order.indexOf(y.id));
-    const defines = f.steps.filter((s) => s.type === "define" && !chosen.includes(s));
-    return { ...f, steps: [...defines, ...chosen].map((s) => ({ ...s, stop_here: undefined })) };
-  }
-
-  private async runSteps(a: JSONObject, itemId: string): Promise<ToolOut> {
+  private async runSteps(h: Hooks, a: JSONObject, itemId: string): Promise<ToolOut> {
     const f = this.flowFor(a.flow_id);
     const ids = Array.isArray(a.step_ids) ? a.step_ids.map(textOf) : undefined;
-    const trial = this.trialFlow(f, ids);
+    const trial = trialFlow(f, ids);
     const pid = this.profileFor(a);
     const what = ids && ids.length > 0 ? `${ids.length === 1 ? "1 step" : `${ids.length} steps`} of ${f.name}` : `the whole of ${f.name}`;
-    if (!(await this.allowed(`Try ${what} in ${this.profileName(pid)}?`, "Claude wants to run these steps in the browser now, from the page it is on. Nothing is saved."))) {
+    if (!(await this.allowed(h, `Try ${what} in ${this.profileName(pid)}?`, "Claude wants to run these steps in the browser now, from the page it is on. Nothing is saved."))) {
+      if (h.stopped) return AiModel.STOPPED;
       return { content: "The person said no to running these steps. Ask them what to do instead.", error: true, detail: "Not allowed" };
     }
     const vars: JSONObject = isJSONObject(a.vars) ? (this.stash.restore(a.vars) as JSONObject) : {};
@@ -794,19 +822,4 @@ export class AiModel {
   get modelName(): string {
     return aiModels.find((m) => m.id === this.model)?.name ?? this.model;
   }
-}
-
-/** What went wrong with a request to Claude, for the person. */
-export function claudeError(e: unknown): string {
-  if (e instanceof Anthropic.AuthenticationError) return "Claude didn't accept the API key. Check it in Settings → AI.";
-  if (e instanceof Anthropic.PermissionDeniedError) return "This API key can't use that model. Pick another model in Settings → AI, or check the key's workspace.";
-  if (e instanceof Anthropic.RateLimitError) return "Too many requests for this API key just now. Wait a minute and try again.";
-  if (e instanceof Anthropic.BadRequestError) {
-    const said = errorText(e);
-    if (/credit balance|billing/i.test(said)) return "The Claude account behind this key is out of credit. Add credit at platform.claude.com.";
-    return `Claude couldn't take the request: ${said}`;
-  }
-  if (e instanceof Anthropic.APIConnectionError) return "Couldn't reach Claude. Check the internet connection and try again.";
-  if (e instanceof Anthropic.InternalServerError) return "Claude's service had a problem. Try again in a moment.";
-  return errorText(e);
 }

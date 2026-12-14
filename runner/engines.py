@@ -589,14 +589,24 @@ async def _smoke(engine: str, build: Build, exe: Path) -> None:
             await ctx.close()
 
 
-def _prune(root: Path, engine: str, keep: set[str]) -> None:
-    """Removes this engine's older builds, keeping `keep` (the new one and the one before it,
-    which profiles that are open right now may still be running from)."""
+def _prune(root: Path, engine: str, keep: set[str], running: Callable[[], list[str] | None] | None = None) -> None:
+    """Removes this engine's older builds, keeping `keep` (the new one and the one before it, which profiles that are
+    open right now may still be running from) and any other a browser on this computer still runs from: those go
+    at a later start (oldbuilds). When the running browsers can't be listed, no build folder goes."""
+    import oldbuilds
+
     prefix = f"{engine}-"  # build folders are named after their engine
+    procs: list[str] | None = None
+    listed = False
     for entry in root.iterdir():
         name = entry.name.lstrip(".")
         if name.startswith(prefix) and not any(name.startswith(k) for k in keep):
             if entry.is_dir():
+                if not entry.name.startswith("."):          # a build (not a half-unpacked leftover)
+                    if not listed:
+                        procs, listed = (running or oldbuilds.running_executables)(), True
+                    if procs is None or oldbuilds._in_use(entry, procs):
+                        continue
                 shutil.rmtree(entry, ignore_errors=True)
             else:
                 entry.unlink(missing_ok=True)
@@ -1123,12 +1133,18 @@ async def launch(profile: dict, engines_dir: str, state_dir: Path, *, headless: 
 
     engine = profile.get("engine")
     loop = asyncio.get_event_loop()
-    if exe is None:
+    active = exe is None
+    if active:
         build = active_build(engines_dir, engine)
         exe = await loop.run_in_executor(None, ensure, engines_dir, engine, progress)
     assert build is not None
     proxy = (profile.get("proxy") or "").strip() or None  # offline: the closed local port the runner gives, or none
     geo = Geo() if offline else await loop.run_in_executor(None, resolve_geo, profile, proxy)
+    if active and not exe.is_file():
+        # The build went while the exit's location was looked up (seconds, through the proxy): an update switched to
+        # a new one just then, and the old one, which no browser ran from yet, was deleted (oldbuilds). The new one.
+        build = active_build(engines_dir, engine)
+        exe = await loop.run_in_executor(None, ensure, engines_dir, engine, progress)
     humanize = bool(profile.get("humanize"))
     relay = None
     if engine == CHROMIUM:
@@ -1141,13 +1157,17 @@ async def launch(profile: dict, engines_dir: str, state_dir: Path, *, headless: 
             relay = SocksRelay(*upstream)
             kwargs["proxy"] = {"server": f"socks5://127.0.0.1:{await relay.start()}"}
 
-    pw = await async_playwright().start()
+    pw = None
     try:
+        pw = await async_playwright().start()
         ctx = await getattr(pw, browser_type).launch_persistent_context(profile["user_data_dir"], **kwargs)
-    except Exception:
+    except BaseException:
+        # Playwright's driver that didn't start, a launch that failed or a Stop meanwhile: the local relay (it holds
+        # a listening port) and the driver go with it.
         if relay:
             relay.close()
-        await pw.stop()
+        if pw is not None:
+            await pw.stop()
         raise
 
     original_close = ctx.close

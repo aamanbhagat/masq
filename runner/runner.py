@@ -90,9 +90,12 @@ def emit(obj: dict) -> None:
 
 
 # The password runs to the last @ before the host: one may have an @ in it, and its tail must not be left showing.
-_LOGIN_IN_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/]*@")
+# It may hold a / too, when the host after it has a port (a proxy always has): without one, a / ends it, so an
+# address with an @ in its path (https://example.com:8080/@name) isn't taken for a login.
+_LOGIN_IN_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:(?:[^\s'\"]*@(?=[\w.-]+:\d)|[^\s/]*@)")
 # A proxy written without a scheme (`user:pass@host:port`), which Masq accepts too.
-_LOGIN_BARE = re.compile(r"(?<![\w/@:.-])[^\s/@:'\"(]+:[^\s/'\"]*@(?=[\w.-]+:\d+)")
+# (Never a scheme's "//": that is an address, which the line above has dealt with.)
+_LOGIN_BARE = re.compile(r"(?<![\w/@:.-])[^\s/@:'\"(]+:(?!//)[^\s'\"]*@(?=[\w.-]+:\d+)")
 # Clearcote's engine is given a proxy's login in a switch of its own.
 _LOGIN_SWITCH = re.compile(r"(--(?:socks5-credentials|proxy-auth)=)[^\s'\"]+")
 
@@ -208,11 +211,17 @@ def _norm_cookie(c: dict) -> dict | None:
         "secure": bool(c.get("secure", False)),
     }
     expires = c.get("expires", c.get("expirationDate"))
-    if c.get("session") or expires in (None, "", -1):
+    try:
+        when = float(expires) if expires not in (None, "") and not isinstance(expires, bool) else -1.0
+    except (TypeError, ValueError):
+        when = -1.0      # a date written some other way: kept for this browser session rather than failing the import
+    if c.get("session") or not when > 0:
+        # Some exporters write a session cookie's expiry as 0, as cookies.txt does: taken as a time, it was one long
+        # past, and the browser dropped the cookie the moment it went in.
         out["expires"] = -1
     else:
         # Browsers keep a cookie 400 days at most: Chromium shortens a longer one, Firefox drops it.
-        out["expires"] = min(float(expires), time.time() + MAX_COOKIE_AGE)
+        out["expires"] = min(when, time.time() + MAX_COOKIE_AGE)
     same =_SAMESITE.get(str(c.get("sameSite", "")).lower())
     if same == "None" and not out["secure"]:
         same = "Lax"  # Chromium rejects SameSite=None without Secure
