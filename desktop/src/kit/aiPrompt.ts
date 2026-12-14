@@ -1,6 +1,6 @@
 // What Claude is told when it makes or changes flows: the system prompt (fixed for a catalogue, so the API can cache
 // it) and the tools it can use. The tools themselves run in app/AiModel.ts. No screens and no requests in here.
-import type { BetaContentBlock, BetaContentBlockParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import type { BetaContentBlock, BetaContentBlockParam, BetaMessageParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { catalogReference } from "./aiFlow.ts";
 import type { Catalog } from "./catalog.ts";
 import type { Step } from "./flowTree.ts";
@@ -14,7 +14,7 @@ How to work:
 2. Look at the real page when there is one. list_browsers shows the profiles; if none is open, open one with open_browser (pick the one the person names, or ask). look_at_page gives the address, the elements a flow can use (each with a ready "target"), the page text and a picture. Use those targets; don't guess selectors. test_element checks a target you wrote.
 3. Say your plan in a few lines, then build it with edit_flow. Change only what the job needs: keep the person's steps, ids and notes unless they asked otherwise. A batch of edits is applied whole or not at all; the error says which edit was wrong and why, so fix that one and send the batch again.
 4. check_flow, then test with run_steps on the real page: a few steps at a time while you build (it runs them in the tab in front, from where the page is now), then the whole flow. Read the log and the page after it, and fix what went wrong. Repeat until it works.
-5. Finish with a short summary: what the flow does, what you tested and how it went, what the person still has to do (fill in variables, save). Your changes are not saved until the person presses Save (or ⌘S); say so once.
+5. Finish with a short summary: what the flow does, what you tested and how it went, what the person still has to do (fill in variables, save). Your changes are not saved until the person presses Save (⌘S on a Mac, Ctrl+S on Windows and Linux); say so once.
 
 Rules for good flows:
 - Prefer the human actions (click, type, select, scroll, hover, press) over the js step. Use js only when nothing else can do it, and never to click or type.
@@ -220,4 +220,48 @@ export function echoContent(content: BetaContentBlock[]): BetaContentBlockParam[
     return b.type === "text" || ("tool_use_id" in b);
   });
   return kept as unknown as BetaContentBlockParam[];
+}
+
+/** What of a reply goes into the conversation the API is sent next time: the turn as `echoContent` gives it, or
+ *  nothing after a refusal (its partial words and thinking are thrown away, as the API asks; the chat shows a note). */
+export function historyTurn(stopReason: string | null | undefined, content: BetaContentBlock[]): BetaContentBlockParam[] | undefined {
+  if (stopReason === "refusal") return undefined;
+  return echoContent(content);
+}
+
+/** How many pictures of pages a chat's conversation holds before the older ones are left out, and how many of the
+ *  newest stay then. Left out in one go, not one at a time, so the API's cache of the conversation is broken rarely. */
+export const PICTURES_MOST = 12;
+export const PICTURES_KEPT = 4;
+export const PICTURE_LEFT_OUT = "(An older picture of the page was here. It was left out to keep the chat small.)";
+
+/** Leaves out all but the newest `keep` pictures once the conversation holds more than `most`: each older image
+ *  (in a message, or in a tool's result) becomes a short note. Changes `messages` in place; returns how many were
+ *  left out. */
+export function trimPictures(messages: BetaMessageParam[], most = PICTURES_MOST, keep = PICTURES_KEPT): number {
+  type Spot = { list: unknown[]; at: number };
+  const spots: Spot[] = [];
+  const scan = (list: unknown[]) => {
+    list.forEach((b, at) => {
+      if (typeof b !== "object" || b === null) return;
+      const block = b as { type?: string; content?: unknown };
+      if (block.type === "image") spots.push({ list, at });
+      else if (block.type === "tool_result" && Array.isArray(block.content)) scan(block.content);
+    });
+  };
+  for (const m of messages) if (m.role === "user" && Array.isArray(m.content)) scan(m.content);
+  if (spots.length <= most) return 0;
+  const old = spots.slice(0, spots.length - keep);
+  for (const { list, at } of old) list[at] = { type: "text", text: PICTURE_LEFT_OUT };
+  return old.length;
+}
+
+/** The answer's words: its text blocks after the last hand-over to a fallback model (a streamed reply keeps the
+ *  refused model's partial words before it, which aren't part of the answer). */
+export function answerText(content: BetaContentBlock[]): string {
+  let from = 0;
+  content.forEach((b, i) => {
+    if (b.type === "fallback") from = i + 1;
+  });
+  return content.slice(from).map((b) => (b.type === "text" ? b.text : "")).join("");
 }

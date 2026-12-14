@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import type { BetaContentBlock } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { echoContent, outline, systemPrompt, TOOLS } from "./aiPrompt.ts";
+import type { BetaContentBlock, BetaMessageParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import { answerText, echoContent, historyTurn, outline, PICTURE_LEFT_OUT, systemPrompt, TOOLS, trimPictures } from "./aiPrompt.ts";
 import { Catalog } from "./catalog.ts";
 import { makeStep } from "./flowTree.ts";
 
@@ -14,6 +14,7 @@ describe("systemPrompt", () => {
     assert.match(a, /never try to solve or get around them/);
     assert.match(a, /- goto: /);
     assert.match(a, /- call: /);
+    assert.match(a, /Ctrl\+S on Windows and Linux/, "Masq runs off a Mac too: Save's key is named for both");
   });
 });
 
@@ -58,5 +59,55 @@ describe("echoContent", () => {
     const c = [think("a"), text("part"), use("t0"), fallback, think("b"), text("rest"), use("t1")];
     assert.deepEqual(echoContent(c).map((b) => b.type), ["text", "fallback", "thinking", "text", "tool_use"]);
     assert.deepEqual(echoContent(c).filter((b) => b.type === "tool_use").map((b) => (b as { id: string }).id), ["t1"]);
+  });
+
+  test("a refused turn goes into the history not at all; any other as echoContent gives it", () => {
+    assert.equal(historyTurn("refusal", [think("a"), text("I'll start by"), use("t0")]), undefined);
+    assert.equal(historyTurn("refusal", []), undefined);
+    const c = [think("a"), text("hi"), use("t1")];
+    assert.deepEqual(historyTurn("tool_use", c), c);
+    assert.deepEqual(historyTurn("max_tokens", c), c);
+  });
+
+  test("the answer's words are those after the last hand-over", () => {
+    assert.equal(answerText([think("a"), text('{"a":'), text(" 1}")]), '{"a": 1}');
+    assert.equal(answerText([text('{"name": "Tex'), fallback, think("b"), text('{"name": "Texan"}')]), '{"name": "Texan"}');
+  });
+});
+
+describe("trimPictures", () => {
+  const picture = (n: number) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: `P${n}` } });
+  /** A chat with `n` looks at the page, each a tool result with its text and picture. */
+  function chat(n: number): BetaMessageParam[] {
+    const out: BetaMessageParam[] = [{ role: "user", content: "Make a flow" }];
+    for (let i = 1; i <= n; i++) {
+      out.push({ role: "assistant", content: [{ type: "tool_use", id: `t${i}`, name: "look_at_page", input: {} }] });
+      out.push({ role: "user", content: [{ type: "tool_result", tool_use_id: `t${i}`, content: [{ type: "text", text: `look ${i}` }, picture(i)] }] } as BetaMessageParam);
+    }
+    return out;
+  }
+  const pictures = (m: BetaMessageParam[]) => JSON.stringify(m).match(/"data":"P\d+"/g)?.map((x) => x.slice(8, -1)) ?? [];
+
+  test("nothing changes until the chat holds more than the most", () => {
+    const m = chat(12);
+    const before = JSON.stringify(m);
+    assert.equal(trimPictures(m, 12, 4), 0);
+    assert.equal(JSON.stringify(m), before);
+  });
+
+  test("then only the newest few stay; the older ones become a note, the rest of each result kept", () => {
+    const m = chat(13);
+    assert.equal(trimPictures(m, 12, 4), 9);
+    assert.deepEqual(pictures(m), ["P10", "P11", "P12", "P13"]);
+    const first = (m[2].content as { content: { type: string; text?: string }[] }[])[0].content;
+    assert.deepEqual(first, [{ type: "text", text: "look 1" }, { type: "text", text: PICTURE_LEFT_OUT }]);
+    assert.equal(m.length, 27, "no message is added or taken away");
+    assert.equal(trimPictures(m, 12, 4), 0, "then not again until it grows past the most once more");
+  });
+
+  test("a picture right in a message counts too", () => {
+    const m: BetaMessageParam[] = [{ role: "user", content: [picture(1) as never, { type: "text", text: "this page" }] }, ...chat(2).slice(1)];
+    assert.equal(trimPictures(m, 2, 1), 2);
+    assert.deepEqual(pictures(m), ["P2"]);
   });
 });

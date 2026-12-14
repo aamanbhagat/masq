@@ -29,8 +29,13 @@ TEXT_PAGE_JS = "() => [location.href, document.title, ((document.body && documen
 
 
 def split_list(text: str) -> list[str]:
-    """"a, b, c" or one per line → ["a", "b", "c"]."""
-    return [x.strip() for x in to_text(text).replace("\n", ",").split(",") if x.strip()]
+    """"a, b, c" or one per line → ["a", "b", "c"], each once (a schema's names and choices can't repeat)."""
+    out: list[str] = []
+    for x in to_text(text).replace("\n", ",").split(","):
+        x = x.strip()
+        if x and x not in out:
+            out.append(x)
+    return out
 
 
 def answer_schema(kind: str, fields: list[str], options: list[str]) -> dict | None:
@@ -83,6 +88,14 @@ def request(config: dict, p: dict, prompt: str, page: dict | None) -> dict:
     if headers:
         kwargs["extra_headers"] = headers
     return kwargs
+
+
+def plain(kwargs: dict) -> dict:
+    """The same request without server-side fallbacks (and their beta header)."""
+    extra = {k: v for k, v in kwargs["extra_body"].items() if k != "fallbacks"}
+    out = {k: v for k, v in kwargs.items() if k != "extra_headers"}
+    out["extra_body"] = extra
+    return out
 
 
 def read_answer(message: Any, kind: str) -> Any:
@@ -152,17 +165,32 @@ async def do_ai(run: Run, step: dict, p: dict) -> None:
     client = anthropic.AsyncAnthropic(api_key=to_text(config["key"]), max_retries=2, timeout=600.0)
     run.log(f"Asking {kwargs['model']}…", step=step.get("id"))
     try:
-        message = await run.until(client.messages.create(**kwargs), limit=False)
+        try:
+            message = await run.until(client.messages.create(**kwargs), limit=False)
+        except anthropic.BadRequestError:
+            if "fallbacks" not in kwargs["extra_body"]:
+                raise
+            # An account or model without server-side fallbacks: asked once more without them (as the app does).
+            kwargs = plain(kwargs)
+            message = await run.until(client.messages.create(**kwargs), limit=False)
     except anthropic.AuthenticationError:
         raise FlowError("failed", "Claude didn't accept the API key. Check it in Settings → AI.") from None
     except anthropic.PermissionDeniedError as e:
-        raise FlowError("failed", f"Claude refused the request: {_message(e)}") from None
+        raise FlowError("failed", f"This API key can't use {kwargs['model']}: {_message(e)}") from None
     except anthropic.RateLimitError:
         raise FlowError("failed", "Claude is getting too many requests from this key right now. Try again in a minute.") from None
     except anthropic.BadRequestError as e:
-        raise FlowError("failed", f"Claude couldn't take this request: {_message(e)}") from None
+        said = _message(e)
+        if "credit balance" in said.lower():
+            raise FlowError("failed", "The Claude account behind your API key is out of credit. Add credit at platform.claude.com.") from None
+        raise FlowError("failed", f"Claude couldn't take this request: {said}") from None
     except anthropic.APIStatusError as e:
-        raise FlowError("failed", f"Claude answered with an error ({e.status_code}): {_message(e)}") from None
+        code = getattr(e, "status_code", None)
+        if code == 402:
+            raise FlowError("failed", "The Claude account behind your API key is out of credit. Add credit at platform.claude.com.") from None
+        if code == 529:
+            raise FlowError("failed", "Claude is overloaded just now. Try again in a few minutes.") from None
+        raise FlowError("failed", f"Claude answered with an error ({code}): {_message(e)}") from None
     except anthropic.APIConnectionError:
         raise FlowError("failed", "Couldn't reach Claude. Check the internet connection.") from None
     finally:

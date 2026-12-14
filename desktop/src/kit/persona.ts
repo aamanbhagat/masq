@@ -64,12 +64,19 @@ function oneLine(s: unknown): string {
   return typeof s === "string" ? s.split(/\s+/).filter(Boolean).join(" ") : "";
 }
 
+/** The first `n` characters, counted as the core counts them (an emoji is one, and is never cut in half: half of
+ *  one is text the core can't read). */
+function cut(s: string, n: number): string {
+  const chars = [...s];
+  return chars.length <= n ? s : chars.slice(0, n).join("");
+}
+
 /** Words tidied: one line each, none empty or twice (case aside), at most `most`. */
 export function tidyWords(list: unknown, most = MAX_WORDS): string[] {
   const out: string[] = [];
   for (const w of Array.isArray(list) ? list : []) {
     const t = oneLine(w);
-    if (t === "" || t.length > 120 || out.some((x) => x.toLowerCase() === t.toLowerCase())) continue;
+    if (t === "" || [...t].length > 120 || out.some((x) => x.toLowerCase() === t.toLowerCase())) continue;
     out.push(t);
     if (out.length >= most) break;
   }
@@ -106,7 +113,7 @@ export function personaFromClaude(answer: unknown, brief: string, focus: number)
   const a = (answer ?? {}) as Record<string, unknown>;
   const interests: PersonaInterest[] = (Array.isArray(a.interests) ? a.interests : [])
     .map((x: Record<string, unknown>) => ({
-      name: oneLine(x?.name).slice(0, 60),
+      name: cut(oneLine(x?.name), 60),
       weight: Math.min(3, Math.max(1, Math.round(Number(x?.weight) || 2))),
       searches: tidyWords(x?.searches),
       videos: tidyWords(x?.videos),
@@ -117,10 +124,10 @@ export function personaFromClaude(answer: unknown, brief: string, focus: number)
   if (interests.length === 0) throw new Error("Claude's answer had no interests in it. Try again, or describe the person in more detail.");
   return {
     id: "",
-    name: oneLine(a.name).slice(0, 80) || "New persona",
+    name: cut(oneLine(a.name), 80) || "New persona",
     brief: brief.trim(),
-    about: oneLine(a.about).slice(0, 400),
-    lang: oneLine(a.lang).toLowerCase().slice(0, 12) || "en",
+    about: cut(oneLine(a.about), 400),
+    lang: cut(oneLine(a.lang).toLowerCase(), 12) || "en",
     focus,
     interests,
   };
@@ -141,4 +148,24 @@ export function personaCounts(p: Persona): string {
   const n = (k: "searches" | "videos" | "sites") => p.interests.reduce((sum, it) => sum + it[k].length, 0);
   const part = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
   return `${part(n("searches"), "search", "searches")}, ${part(n("videos"), "video", "videos")} and ${part(n("sites"), "site", "sites")}`;
+}
+
+/** The template a warm-up's copy of a pack was taken from: the one with its id (renamed since or not), else one with
+ *  its name; undefined when it was deleted, or there is no pack. */
+export function packTemplate(personas: Persona[], pack: Persona | null | undefined): Persona | undefined {
+  if (!pack) return undefined;
+  return personas.find((p) => pack.id !== "" && p.id === pack.id) ?? personas.find((p) => p.name === pack.name);
+}
+
+/** Room for the persona maker's answer, its thinking included: the more careful the effort (Settings → AI), the
+ *  longer it may think before it writes the pack. */
+export function personaMaxTokens(effort: string): number {
+  return effort === "xhigh" || effort === "max" ? 64000 : effort === "high" ? 32000 : 16000;
+}
+
+/** The picker's chosen pack is gone (deleted, here or elsewhere), so the choice goes back to none. `loaded`: the
+ *  list was read now, so an empty one really is empty. */
+export function choiceGone(value: string | null, personas: Persona[], loaded: boolean): boolean {
+  if (value === null || (!loaded && personas.length === 0)) return false;
+  return !personas.some((p) => p.id === value);
 }
