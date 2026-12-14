@@ -704,7 +704,7 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
                   <span className="warmup-oneline" title={what}>
                     {what}
                   </span>
-                  {more && <span className="warmup-callout warmup-oneline">{[host(e.url), e.detail ?? ""].filter((t) => t !== "").join(", ")}</span>}
+                  {more && <span className="warmup-callout warmup-oneline" title={[host(e.url), e.detail ?? ""].filter((t) => t !== "").join(", ")}>{[host(e.url), e.detail ?? ""].filter((t) => t !== "").join(", ")}</span>}
                 </div>
               </div>
             </Fragment>

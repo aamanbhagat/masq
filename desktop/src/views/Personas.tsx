@@ -313,6 +313,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
           >
             <TextArea
               autoFocus
+              aria-label="Who is it?"
               value={brief}
               onChange={setBrief}
               minHeight={110}

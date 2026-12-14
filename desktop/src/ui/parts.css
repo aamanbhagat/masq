@@ -319,6 +319,11 @@
   padding: 0 24px;
   flex: none;
 }
+/* A narrow window takes room from a search field before the page's title. */
+.m-topbar > .m-search {
+  flex-shrink: 10;
+  min-width: 150px;
+}
 .m-topbar-gap {
   flex: 1 1 0;
   min-width: 12px;

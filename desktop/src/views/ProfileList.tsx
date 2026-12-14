@@ -48,14 +48,15 @@ export function MiddleText({ text, className, style, title }: { text: string; cl
   );
 }
 
-/** Which columns fit, and how wide the fixed ones are. The name takes what is left. */
+/** Which columns fit, and how wide the fixed ones are. The name takes what is left: each column shows only when
+ *  the name keeps about 150 px beside it. */
 export class Columns {
   static tick = 46;
   static status = 138;
   static google = 128;
-  static proxy = 220;
+  static proxy = 210;
   static tags = 170;
-  static launched = 120;
+  static launched = 100;
   static run = 150;
   static actions = 148;
   showGoogle: boolean;
@@ -63,10 +64,10 @@ export class Columns {
   showLaunched: boolean;
   showRun: boolean;
   constructor(width: number) {
-    this.showGoogle = width >= 760;
-    this.showLaunched = width >= 880;
-    this.showTags = width >= 1050;
-    this.showRun = width >= 1200;
+    this.showGoogle = width >= 815;
+    this.showLaunched = width >= 920;
+    this.showTags = width >= 1090;
+    this.showRun = width >= 1240;
   }
 }
 
@@ -354,10 +355,10 @@ export function ProfileRow({ profile, cols, last }: { profile: Profile; cols: Co
           <Avatar name={profile.name} seed={profile.fingerprint_seed} />
           <div className="pl-namelines">
             <div className="pl-nameline">
-              <span className="pl-name">{profile.name}</span>
+              <span className="pl-name" title={profile.name}>{profile.name}</span>
               <SyncMark id={profile.id} />
             </div>
-            <div className="pl-subline">
+            <div className="pl-subline" title={[engineName(profile.engine), group?.name ?? ""].filter((t) => t !== "").join(" · ")}>
               <span className="pl-ellipsis">{engineName(profile.engine)}</span>
               {group && (
                 <span className="pl-group">

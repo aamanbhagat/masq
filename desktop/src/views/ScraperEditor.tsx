@@ -139,7 +139,7 @@ function ScraperRow({ flow, last }: { flow: Flow; last: boolean }) {
         <StepIcon symbol="tablecells" group="read" size={30} />
         <div className="se-row-words">
           <span className="se-row-title">{flow.name === "" ? "Untitled scraper" : flow.name}</span>
-          <span className="se-row-address">{first ?? "No address yet"}</span>
+          <span className="se-row-address" title={first}>{first ?? "No address yet"}</span>
         </div>
       </div>
       <span style={{ width: 110, color: count === 0 ? Paint.text3 : Paint.text }}>{addresses}</span>
@@ -419,7 +419,7 @@ function ScraperForm({ spec }: { spec: ScraperSpec }) {
     return (
       <Panel title="Addresses" note="One address per line. {1-20} stands for every number from 1 to 20, so example.com/page/{1-20} is twenty pages. Lines starting with # are notes.">
         <TextArea mono minHeight={76} boxStyle={{ maxHeight: 180 }} value={spec.urls} onChange={(v) => set("urls", (s) => void (s.urls = v))} aria-label="Addresses" />
-        <Row label={<Explained title="Also take addresses from a file" hint={<span className="se-middle">{spec.urls_file === "" ? "A text or CSV file; every web address in it is scraped." : spec.urls_file}</span>} />}>
+        <Row label={<Explained title="Also take addresses from a file" hint={spec.urls_file === "" ? "A text or CSV file; every web address in it is scraped." : <span className="se-middle" title={spec.urls_file}>{spec.urls_file}</span>} />}>
           {spec.urls_file !== "" && (
             <Button kind="icon" icon="xmark.circle" aria-label="Don't use the file" title="Don't use the file" onClick={() => flows.editScraper((s) => void (s.urls_file = ""))} />
           )}
@@ -617,7 +617,7 @@ function ScraperForm({ spec }: { spec: ScraperSpec }) {
           ))}
         </FlowLayout>
       </div>
-      <Row label={<Explained title="Folder" hint={<span className="se-middle">{o.folder}</span>} />}>
+      <Row label={<Explained title="Folder" hint={<span className="se-middle" title={o.folder}>{o.folder}</span>} />}>
         <Button
           onClick={() =>
             void askOpenPaths({ folders: true }).then((paths) => {
@@ -1104,7 +1104,7 @@ function PreviewTable({ preview, spec }: { preview: ScrapePreview; spec: Scraper
               ? "One row for the page"
               : `${plural(preview.items, "item")} on the page${kept !== undefined && kept !== preview.items ? `, ${kept} kept` : ""}`}
         </span>
-        <span className="se-callout se-middle se-full" style={{ color: Paint.text2 }}>
+        <span className="se-callout se-middle se-full" style={{ color: Paint.text2 }} title={preview.url}>
           {preview.title === "" ? preview.url : preview.title}
         </span>
       </div>

@@ -169,9 +169,29 @@
   padding-top: 4px;
 }
 
+/* Mobilerun's stream keeps the phone's own shape inside the box and paints the rest white (black in the dark):
+   the frame goes round the phone itself, and the rest shows the page. */
+.ph-device:has(.mobilerun-phone-box) {
+  overflow: visible;
+  border-radius: 0;
+  box-shadow: none;
+}
+.ph-device .mobilerun-device-stream {
+  background: transparent;
+}
+.ph-device .mobilerun-phone-box {
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+
 /* Recording on a phone: a ring round the live screen while what is done on it becomes steps. */
-.ph-device-recording {
+.ph-device-recording,
+.ph-device-recording .mobilerun-phone-box {
   box-shadow: 0 0 0 2px var(--bad);
+}
+.ph-device-recording:has(.mobilerun-phone-box) {
+  box-shadow: none;
 }
 
 /* The flow builder's side panel while it records on a phone: the live screen, then what recording can't see. */
