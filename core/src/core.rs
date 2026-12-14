@@ -498,6 +498,7 @@ impl Core {
             bail!("Masq is closing.");
         }
         let id = p.id.as_str();
+        self.dirs(p)?; // its folder must be inside Masq's profiles folder, whichever way it is launched
         if self.sup.open_or_busy(id)?.is_some() {
             bail!("This profile was opened meanwhile.");
         }
