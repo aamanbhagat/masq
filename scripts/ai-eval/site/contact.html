@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Tiny Shop - Contact</title>
+<style>body{font-family:sans-serif;max-width:680px;margin:40px auto}label{display:block;margin:10px 0}</style></head>
+<body>
+<h1>Contact us</h1>
+<form method="post" action="/submit/contact">
+  <label>Your name <input id="name" name="name" required></label>
+  <label>Email <input id="email" name="email" type="email" required></label>
+  <label>Topic <select id="topic" name="topic"><option>Order</option><option>Returns</option><option>Other</option></select></label>
+  <label>Message <textarea id="msg" name="message"></textarea></label>
+  <button type="submit">Send</button>
+</form>
+</body></html>

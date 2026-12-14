@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Tiny Shop - Search</title>
+<style>body{font-family:sans-serif;max-width:680px;margin:40px auto}</style></head>
+<body>
+<h1>Search the shop</h1>
+<input id="q" aria-label="Search products" placeholder="Search products">
+<button id="go">Search</button>
+<p id="status"></p>
+<ol id="results"></ol>
+<script>
+  async function run() {
+    const q = document.getElementById("q").value;
+    document.getElementById("status").textContent = "Searching…";
+    document.getElementById("results").innerHTML = "";
+    const found = await (await fetch("/api/search?q=" + encodeURIComponent(q))).json();
+    document.getElementById("status").textContent = found.length + " results";
+    for (const t of found) {
+      const li = document.createElement("li");
+      li.className = "result";
+      li.textContent = t;
+      document.getElementById("results").appendChild(li);
+    }
+  }
+  document.getElementById("go").onclick = run;
+  document.getElementById("q").onkeydown = (e) => { if (e.key === "Enter") run(); };
+</script>
+</body></html>

@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Join Tiny Shop</title>
+<style>body{font-family:sans-serif;max-width:680px;margin:40px auto}label,fieldset{display:block;margin:10px 0}</style></head>
+<body>
+<h1>Create your account</h1>
+<form method="post" action="/submit/signup">
+  <label>Email address <input name="email" type="email" placeholder="you@example.com" required></label>
+  <fieldset><legend>Plan</legend>
+    <label><input type="radio" name="plan" value="Free" checked> Free</label>
+    <label><input type="radio" name="plan" value="Pro"> Pro</label>
+  </fieldset>
+  <label>Country
+    <select name="country"><option value="">Choose…</option><option>France</option><option>Germany</option><option>India</option><option>Spain</option></select>
+  </label>
+  <label><input type="checkbox" name="agree" required> I agree to the terms</label>
+  <button type="submit">Create account</button>
+</form>
+</body></html>

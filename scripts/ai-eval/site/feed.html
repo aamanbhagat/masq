@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Kitchen ideas</title>
+<style>
+  body{font-family:sans-serif;max-width:680px;margin:40px auto}
+  .idea{border:1px solid #ccc;padding:8px;margin:6px 0}
+  #consent{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:center;justify-content:center}
+  #consent div{background:#fff;padding:24px;max-width:360px}
+</style></head>
+<body>
+<h1>Kitchen ideas</h1>
+<div id="list"></div>
+<button id="more">Load more</button>
+<div id="consent"><div><p>We use cookies to remember your choices.</p><button id="accept">Accept all</button> <button id="reject">Reject</button></div></div>
+<script>
+  const total = 17;
+  let shown = 0;
+  function more() {
+    const list = document.getElementById("list");
+    for (let i = 0; i < 5 && shown < total; i++) {
+      shown++;
+      const d = document.createElement("div");
+      d.className = "idea";
+      d.textContent = "Idea " + shown;
+      list.appendChild(d);
+    }
+    if (shown >= total) document.getElementById("more").remove();
+  }
+  more();
+  document.getElementById("more").onclick = () => setTimeout(more, 600);
+  setTimeout(() => (document.getElementById("consent").style.display = "flex"), 800);
+  for (const id of ["accept", "reject"]) document.getElementById(id).onclick = () => document.getElementById("consent").remove();
+</script>
+</body></html>

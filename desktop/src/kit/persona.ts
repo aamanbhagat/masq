@@ -55,9 +55,12 @@ export const PERSONA_SCHEMA = {
   },
 } as const;
 
-/** The person's description as Claude reads it. */
-export function personaRequest(brief: string): string {
-  return `Make a persona pack for this person:\n\n${brief.trim()}`;
+/** The person's description as Claude reads it, with today's date: without it, searches about seasons, events and
+ *  new products come out dated to the year the model last read about (a pack made in 2026 searched "ipl 2025"). */
+export function personaRequest(brief: string, today = new Date()): string {
+  const date = today.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  const year = today.getFullYear();
+  return `Today is ${date}. Searches that name a year, a season or an event should fit now (${year}, or ${year + 1} for what's coming), never an earlier year.\n\nMake a persona pack for this person:\n\n${brief.trim()}`;
 }
 
 function oneLine(s: unknown): string {
@@ -168,4 +171,34 @@ export function personaMaxTokens(effort: string): number {
 export function choiceGone(value: string | null, personas: Persona[], loaded: boolean): boolean {
   if (value === null || (!loaded && personas.length === 0)) return false;
   return !personas.some((p) => p.id === value);
+}
+
+/** A pack Masq ships (personaLibrary.json): made once with Claude for an ordinary person in a country, so a persona
+ *  needs no API key. Choosing one fills a new pack the person can change before saving. */
+export interface ReadyPersona extends Persona {
+  country: string;
+  /** Who it is, in a few words ("Leeds bus driver, allotment grower"). */
+  label: string;
+}
+
+/** The ready-made packs by country, countries and packs in alphabetical order. */
+export function readyByCountry(list: ReadyPersona[]): { country: string; packs: ReadyPersona[] }[] {
+  const by = new Map<string, ReadyPersona[]>();
+  for (const p of list) by.set(p.country, [...(by.get(p.country) ?? []), p]);
+  return [...by.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([country, packs]) => ({ country, packs: [...packs].sort((a, b) => a.label.localeCompare(b.label)) }));
+}
+
+/** A new, unsaved pack from a ready-made one: its own copy of every list, at the focus chosen in the sheet. */
+export function fromReady(r: ReadyPersona, focus: number): Persona {
+  return {
+    id: "",
+    name: r.name,
+    brief: r.brief,
+    about: r.about,
+    lang: r.lang,
+    focus,
+    interests: r.interests.map((it) => ({ ...it, searches: [...it.searches], videos: [...it.videos], sites: [...it.sites] })),
+  };
 }

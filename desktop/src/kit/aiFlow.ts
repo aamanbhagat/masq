@@ -701,6 +701,24 @@ export function formProblems(flow: Flow, cat: Catalog): { step: string; message:
   return out;
 }
 
+/** Secret variables the steps use that have no value anywhere: no default, not passed in by a caller, not filled per
+ *  profile on the Data tab. A run types nothing for them (a sign-in that fails quietly), so check_flow tells Claude. */
+export function emptySecrets(flow: Flow): { step: string; message: string }[] {
+  const used = JSON.stringify(flow.steps);
+  const out: { step: string; message: string }[] = [];
+  for (const v of flow.vars ?? []) {
+    if (v.type !== "secret" || v.per_profile || (flow.inputs ?? []).includes(v.name)) continue;
+    if (v.default !== undefined && v.default !== null && textOf(v.default) !== "") continue;
+    const name = v.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (!new RegExp(`\\{\\{[^}]*\\b${name}\\b[^}]*\\}\\}`).test(used)) continue;
+    out.push({
+      step: "flow",
+      message: `The secret variable ${v.name} has no value, so a run types nothing for it. If the person gave you the value, put it as the variable's default (Masq keeps it hidden). If not, ask them, or mark it per_profile and tell them to fill it in on the Data tab.`,
+    });
+  }
+  return out;
+}
+
 // MARK: Trying steps
 
 /** A step with no stop point on it or on any step inside it. */
