@@ -31,7 +31,7 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 3. Profile settings, tab by tab](#part-3-profile-settings-tab-by-tab)
 - [Part 4. Warm-up](#part-4-warm-up)
 - [Part 5. Synchronizer (mirror one browser into others)](#part-5-synchronizer)
-- [Part 6. Settings: licenses, browsers, AI, automation API](#part-6-settings)
+- [Part 6. Settings: licenses, browsers, AI, Telegram, automation API](#part-6-settings) (6.6 [Telegram](#66-telegram))
 - [Part 7. Flows: automations without code](#part-7-flows-automations-without-code) (7.16 [The AI flow maker](#716-the-ai-flow-maker))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, from beginner to advanced](#part-9-lessons-from-beginner-to-advanced)
@@ -1035,6 +1035,67 @@ API key**: Anthropic bills your account for what they use.
   Leave it empty for no limit. The chat's cost so far shows at its top.
 - **Ask before using a browser** (on by default). The AI asks you before it opens a profile's browser or tries
   steps in it.
+
+### 6.6 Telegram
+
+The **Telegram** tab lets you run Masq from Telegram on your phone: open and close profiles, get a screenshot of
+what a browser shows, change or delete profiles, and run, change or delete flows, schedules and warm-ups. It works
+while Masq is open on your computer. Masq fetches the bot's messages itself, so nothing on the internet has to
+reach your computer.
+
+**Set it up once:**
+
+1. In Telegram, open **@BotFather**, send `/newbot`, and pick a name and a username for your bot. BotFather
+   answers with a token like `123456789:AAH…`. Make a new bot just for Masq. A bot that another program already
+   reads won't work here.
+2. In Masq, **Settings → Telegram**: paste the token, switch on **Turn on the bot**, and press **Save Changes**.
+   The tab shows **Connected as @yourbot**.
+3. Press **Link a Telegram Account**. Masq shows a six-digit code. Press **Open in Telegram** (or send the code to
+   your bot yourself). The code works once, for 10 minutes; five wrong codes cancel it. Your bot answers
+   **Linked**. Link another account the same way. **Remove** takes an account off the list at once.
+
+Only linked accounts can use the bot. Anyone else who finds it only gets told how to link. The bot answers only
+in a private chat, never in a group. What you send, and the screenshots, go through Telegram's servers.
+
+**Tell me how every run ends** (on by default): runs started from Telegram always report back to that chat. With
+this on, scheduled runs and runs started in Masq report to every linked account too. A run that stops at a bot
+check says so, with a **Screenshot** button. Solve the check on the computer, then press **Continue** in the run's
+details.
+
+**Using it.** Send `/menu` and tap the buttons. You can also type a command:
+
+| Command | What it does |
+|---|---|
+| `/menu` | Profiles, flows, runs, schedules, warm-ups, screenshots of every open browser |
+| `/profiles` (or `/profiles shop`) | Your profiles, 8 a page, with a green dot on the open ones; with a word, only those that match |
+| `/open Shop 1`, `/close Shop 1` | Open or close a profile by its name (part of the name is enough if only one matches) |
+| `/shot Shop 1`, `/shot all` | A screenshot of the tab in front, with its title and address. A closed profile sends how it looked when it last closed |
+| `/new Shop 9` | A new profile with Masq's defaults. Put a proxy on a second line to give it one |
+| `/run Login on Shop 1, Shop 2` | Sets up a run of that flow in those profiles. Press **Run now** to start it |
+| `/flows`, `/runs`, `/schedules`, `/warmups` | Those lists |
+| `/cancel` | Drops the value the bot asked you for |
+| `/unlink` | Unlinks this Telegram account |
+
+Any other text searches your profiles and flows by name.
+
+- **A profile:** Open or Close, **Screenshot**, **Run a flow**, **Edit**, **Clone**, **Delete**. **Edit** changes
+  the name, proxy, notes, tags, start pages, screen size, time zone, language and group, and switches human typing,
+  zone from IP, open with Masq and reopen last tabs. **Other setting** takes any setting by the name the Automation
+  API uses (6.3), as `name = value`. In a proxy, only the host and port are shown, never the login. A profile that
+  is open uses changes from its next launch. **Delete** asks first, and its browser data goes to the Trash.
+- **A flow:** **Run…** (choose profiles, set values for this run, then **Run now** or **Schedule…**),
+  **Edit** (rename, description, values, turn steps on or off, pace, what a failed step does), **Schedules**,
+  **Runs**, **Duplicate**, **Delete** (asks first). New steps are made in Masq's flow editor. Secret values are never
+  shown or set from Telegram. A flow can't be changed while it runs.
+- **Schedule…** takes `daily 09:30`, `weekdays 18:00`, `mon,wed,fri 07:15`, `every 90` (minutes),
+  `every 2 hours` or `once 2026-12-24 10:00`, in your computer's time.
+- **A run:** each profile's state, its error and what it returned (no secret values), **Stop run**, **Continue**
+  for a profile paused at a bot check, and **Failure pictures**.
+- **A warm-up:** **Pause**, **Resume**, **Run a session now**.
+
+The bot remembers what you were in the middle of (a value it asked for, a run you are setting up) only while Masq
+is open. A button from before Masq restarted still works, except **Yes, delete it**: ask again. A message you sent
+while Masq was closed isn't carried out; the bot asks you to send it again.
 
 ---
 

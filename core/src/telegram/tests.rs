@@ -1,0 +1,343 @@
+use super::*;
+use crate::paths::Paths;
+use crate::runner::StatusInfo;
+use axum::extract::{Path as UrlPath, State as Ax};
+use axum::routing::post;
+use std::collections::VecDeque;
+
+const TOKEN: &str = "123456789:AAH-test_token_for_masq_only_0123456789";
+
+#[derive(Default)]
+struct Fake {
+    updates: Mutex<VecDeque<Value>>,
+    /// Every call the bot made but getUpdates: (method, body; a photo's body is left out).
+    calls: Mutex<Vec<(String, Value)>>,
+    next: Mutex<i64>,
+}
+
+async fn fake(Ax(f): Ax<Arc<Fake>>, UrlPath((bot, method)): UrlPath<(String, String)>, body: axum::body::Bytes) -> axum::Json<Value> {
+    assert_eq!(bot, format!("bot{TOKEN}"));
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    match method.as_str() {
+        "getMe" => axum::Json(json!({ "ok": true, "result": { "id": 1, "is_bot": true, "username": "masq_test_bot" } })),
+        "getUpdates" => {
+            let got: Vec<Value> = f.updates.lock().unwrap().drain(..).collect();
+            if got.is_empty() {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+            axum::Json(json!({ "ok": true, "result": got }))
+        }
+        _ => {
+            f.calls.lock().unwrap().push((method, body));
+            let mut n = f.next.lock().unwrap();
+            *n += 1;
+            axum::Json(json!({ "ok": true, "result": { "message_id": *n } }))
+        }
+    }
+}
+
+struct World {
+    core: Arc<Core>,
+    fake: Arc<Fake>,
+    id: Mutex<i64>,
+    _tmp: tempfile::TempDir,
+}
+
+const ME: i64 = 4242;
+const STRANGER: i64 = 999;
+
+impl World {
+    async fn new() -> World {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+            Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let fake: Arc<Fake> = Default::default();
+        let app = axum::Router::new().route("/{bot}/{method}", post(fake_route)).with_state(fake.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        *core.telegram.base.lock().unwrap() = Some(format!("http://{addr}"));
+        let mut s = core.settings().unwrap();
+        (s.telegram_enabled, s.telegram_token) = (true, TOKEN.into());
+        core.save_settings(s).await.unwrap();
+        let w = World { core, fake, id: Mutex::new(100), _tmp: tmp };
+        w.until(|w| w.core.telegram_state().unwrap()["connected"] == true, "the bot to connect").await;
+        assert_eq!(w.core.telegram_state().unwrap()["bot"], "masq_test_bot");
+        w
+    }
+
+    async fn until(&self, ok: impl Fn(&World) -> bool, what: &str) {
+        for _ in 0..200 {
+            if ok(self) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("waited for {what}; calls: {:#?}", self.fake.calls.lock().unwrap());
+    }
+
+    fn next_id(&self) -> i64 {
+        let mut id = self.id.lock().unwrap();
+        *id += 1;
+        *id
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.fake.calls.lock().unwrap().iter().filter_map(|(_, b)| b["text"].as_str().map(String::from)).collect()
+    }
+
+    fn buttons(&self) -> Vec<String> {
+        let calls = self.fake.calls.lock().unwrap();
+        let Some((_, last)) = calls.iter().rev().find(|(_, b)| b.get("reply_markup").is_some()) else { return vec![] };
+        last["reply_markup"]["inline_keyboard"].as_array().into_iter().flatten().flat_map(|r| r.as_array().cloned().unwrap_or_default())
+            .filter_map(|b| b["callback_data"].as_str().map(String::from)).collect()
+    }
+
+    /// Sends a message and waits for an answer with `want` in it.
+    async fn say(&self, from: i64, text: &str, want: &str) -> String {
+        let before = self.fake.calls.lock().unwrap().len();
+        self.fake.updates.lock().unwrap().push_back(json!({ "update_id": self.next_id(), "message": {
+            "message_id": 1, "date": Utc::now().timestamp(), "text": text,
+            "chat": { "id": from, "type": "private" }, "from": { "id": from, "first_name": "Aman", "username": "aman" } } }));
+        self.answer_after(before, want).await
+    }
+
+    async fn press(&self, from: i64, data: &str, want: &str) -> String {
+        let before = self.fake.calls.lock().unwrap().len();
+        self.fake.updates.lock().unwrap().push_back(json!({ "update_id": self.next_id(), "callback_query": {
+            "id": format!("q{}", self.next_id()), "data": data, "from": { "id": from },
+            "message": { "message_id": 77, "date": Utc::now().timestamp(), "chat": { "id": from, "type": "private" } } } }));
+        self.answer_after(before, want).await
+    }
+
+    async fn answer_after(&self, before: usize, want: &str) -> String {
+        // In the text or on a button.
+        let find = |w: &World| w.fake.calls.lock().unwrap()[before..].iter().filter(|(_, b)| b.to_string().contains(want))
+            .find_map(|(_, b)| b["text"].as_str().map(String::from));
+        self.until(|w| find(w).is_some(), want).await;
+        find(self).unwrap()
+    }
+}
+
+async fn fake_route(state: Ax<Arc<Fake>>, path: UrlPath<(String, String)>, body: axum::body::Bytes) -> axum::Json<Value> {
+    fake(state, path, body).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_linked_account_can_use_the_bot_and_it_manages_profiles() {
+    let w = World::new().await;
+    let core = &w.core;
+
+    // Not linked: only how to link, and nothing happens.
+    w.say(STRANGER, "/profiles", "Link a Telegram Account").await;
+    w.press(STRANGER, "pn", "").await;
+    w.until(|w| w.fake.calls.lock().unwrap().iter().any(|(m, b)| m == "answerCallbackQuery" && b["text"].as_str().is_some_and(|t| t.contains("isn't linked"))), "refusal").await;
+    assert!(core.list().unwrap().is_empty());
+
+    // Linking: a wrong code doesn't, the right one does, once.
+    let code = core.telegram_link_code().unwrap()["link"]["code"].as_str().unwrap().to_string();
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    w.say(ME, &format!("/start {wrong}"), "isn't right").await;
+    w.say(ME, &format!("/start {code}"), "Linked").await;
+    let users = core.telegram_state().unwrap()["users"].clone();
+    assert_eq!((users[0]["id"].as_i64(), users[0]["username"].as_str()), (Some(ME), Some("aman")));
+    assert!(core.telegram_state().unwrap()["link"].is_null(), "a code is used once");
+    w.say(STRANGER, &format!("/link {code}"), "isn't right").await;
+
+    // A group is never answered, even for a linked account.
+    let before = w.fake.calls.lock().unwrap().len();
+    w.fake.updates.lock().unwrap().push_back(json!({ "update_id": w.next_id(), "message": { "message_id": 1, "date": Utc::now().timestamp(), "text": "/menu",
+        "chat": { "id": -5, "type": "group" }, "from": { "id": ME } } }));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(w.fake.calls.lock().unwrap().len(), before);
+
+    // Making a profile; its proxy is shown without the login.
+    let card = w.say(ME, "/new Shop 1\nsocks5://user:secret@10.1.2.3:1080", "Proxy:").await;
+    assert!(card.contains("socks5://10.1.2.3:1080") && !card.contains("secret"), "{card}");
+    let p = core.list().unwrap().remove(0);
+    assert_eq!((p.fields.name.as_str(), p.fields.proxy.as_str()), ("Shop 1", "socks5://user:secret@10.1.2.3:1080"));
+    assert!(w.buttons().contains(&format!("po:{}", p.id)));
+
+    // Editing: a field asked for, then sent; a switch; any setting by name.
+    w.press(ME, &format!("pf:{}:name", p.id), "Send a new name").await;
+    w.say(ME, "Shop One", "Saved the name").await;
+    w.press(ME, &format!("pf:{}:tags", p.id), "Send the tags").await;
+    w.say(ME, "ads, uk", "Saved the tags").await;
+    w.press(ME, &format!("pf:{}:screen", p.id), "screen size").await;
+    w.say(ME, "1440 x 900", "Saved the screen size").await;
+    let humanize = core.get(&p.id).unwrap().fields.humanize;
+    w.press(ME, &format!("pt:{}:humanize", p.id), "Edit <b>Shop One</b>").await;
+    w.press(ME, &format!("pf:{}:other", p.id), "name = value").await;
+    w.say(ME, "search_engine = bing", "Saved the setting").await;
+    let f = core.get(&p.id).unwrap().fields;
+    assert_eq!((f.name.as_str(), f.screen_w, f.screen_h, f.humanize, f.search_engine.as_str()), ("Shop One", 1440, 900, !humanize, "bing"));
+    assert_eq!(f.tags.iter().map(|t| t.tag.as_str()).collect::<Vec<_>>(), ["ads", "uk"]);
+    w.press(ME, &format!("pf:{}:other", p.id), "name = value").await;
+    w.say(ME, "proxi = x", "isn't a profile setting").await;
+    w.say(ME, "/cancel", "Left as it was").await;
+
+    // Found by name with a typed command.
+    w.say(ME, "/profile shop one", "<b>Shop One</b>").await;
+    w.say(ME, "one", "Found for").await;
+    w.say(ME, "/shot shop one", "has no picture yet").await;
+
+    // Deleting needs its own "yes", right after the question.
+    w.press(ME, &format!("pD:{}", p.id), "run out").await;
+    assert_eq!(core.list().unwrap().len(), 1);
+    w.press(ME, &format!("pd:{}", p.id), "Delete <b>Shop One</b>?").await;
+    w.press(ME, &format!("pD:{}", p.id), "Deleted").await;
+    assert!(core.list().unwrap().is_empty());
+
+    // Unlinked from Settings: refused again.
+    core.telegram_unlink(ME).unwrap();
+    w.say(ME, "/menu", "Link a Telegram Account").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn flows_are_changed_scheduled_and_deleted_from_a_chat() {
+    let w = World::new().await;
+    let core = &w.core;
+    core.telegram_link_code().unwrap();
+    let code = core.telegram_state().unwrap()["link"]["code"].as_str().unwrap().to_string();
+    w.say(ME, &code, "Linked").await;
+    let p = core.create(ProfileFields { name: "Shop 2".into(), ..Default::default() }).unwrap();
+    let flow = core.save_flow(json!({ "name": "Login", "steps": [{ "id": "s1", "type": "open_url", "p": { "url": "https://example.com" } }, { "id": "s2", "type": "wait", "p": { "seconds": 3 } }],
+        "vars": [{ "name": "count", "type": "number", "default": 1 }, { "name": "password", "type": "secret", "default": "hunter2" }], "settings": {} })).unwrap();
+    let fid = flow["id"].as_str().unwrap().to_string();
+
+    let card = w.say(ME, "/flow login", "<b>Login</b>").await;
+    assert!(card.contains("2 steps") && card.contains("count = 1") && card.contains("password (secret)") && !card.contains("hunter2"), "{card}");
+    // A step turned off and on; pace changed; a value set, typed as the variable is.
+    w.press(ME, &format!("fs:{fid}:0"), "Open url https://example.com").await;
+    w.press(ME, &format!("fT:{fid}:1"), "○ 2. Wait 3").await;
+    assert_eq!(core.with_db(|c| automation::get_flow(c, &fid)).unwrap()["steps"][1]["disabled"], true);
+    w.press(ME, &format!("fp:{fid}"), "Pace: quick").await;
+    w.press(ME, &format!("fV:{fid}:0"), "a number").await;
+    w.say(ME, "lots", "Send a number").await;
+    w.say(ME, "5", "count = 5").await;
+    w.press(ME, &format!("fV:{fid}:1"), "set in Masq").await;
+    let saved = core.with_db(|c| automation::get_flow(c, &fid)).unwrap();
+    assert_eq!((saved["vars"][0]["default"].clone(), saved["vars"][1]["default"].clone(), saved["settings"]["pace"].clone()), (json!(5), json!("hunter2"), json!("quick")));
+    w.press(ME, &format!("fn:{fid}"), "new name").await;
+    w.say(ME, "Log in", "<b>Log in</b>").await;
+
+    // A run set up, then scheduled instead.
+    w.press(ME, &format!("fr:{fid}"), "no profile chosen").await;
+    w.press(ME, "dp:0", "0 chosen").await;
+    w.press(ME, &format!("dt:{}", p.id), "1 chosen").await;
+    w.press(ME, "d", "In: Shop 2").await;
+    assert!(w.buttons().contains(&"dg".to_string()));
+    w.press(ME, "ds", "When should it run").await;
+    w.say(ME, "sometimes", "didn't understand").await;
+    w.say(ME, "weekdays 09:30", "Scheduled: weekdays at 09:30").await;
+    let s = core.schedules().unwrap().remove(0);
+    assert_eq!((s.profile_ids.clone(), s.rule.clone(), s.enabled), (vec![p.id.clone()], Rule::Daily { time: "09:30".into(), days: vec![0, 1, 2, 3, 4] }, true));
+    w.press(ME, &format!("st:{}", s.id), "Turn on").await;
+    assert!(!core.schedules().unwrap()[0].enabled);
+    w.press(ME, &format!("sx:{}", s.id), "Delete the schedule").await;
+    w.press(ME, &format!("sX:{}", s.id), "No schedules yet").await;
+
+    // Duplicated, then deleted after its own "yes".
+    w.press(ME, &format!("fc:{fid}"), "Log in copy").await;
+    assert_eq!(core.flows().unwrap().len(), 2);
+    w.press(ME, &format!("fx:{fid}"), "Delete the flow").await;
+    w.press(ME, "m", "<b>Masq</b>").await;
+    w.press(ME, &format!("fX:{fid}"), "run out").await;
+    w.press(ME, &format!("fx:{fid}"), "Delete the flow").await;
+    w.press(ME, &format!("fX:{fid}"), "Deleted the flow").await;
+    assert_eq!(core.flows().unwrap().len(), 1);
+    let texts = w.texts().join("\n");
+    assert!(!texts.contains("hunter2") && !texts.contains(TOKEN));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_token_is_refused_and_said() {
+    let tmp = tempfile::tempdir().unwrap();
+    let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+        Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+    let mut s = core.settings().unwrap();
+    s.telegram_enabled = true;
+    assert!(core.save_settings(s.clone()).await.unwrap_err().to_string().contains("@BotFather"));
+    s.telegram_token = "not a token".into();
+    assert!(core.save_settings(s.clone()).await.unwrap_err().to_string().contains("doesn't look like"));
+    assert!(core.telegram_link_code().is_err(), "no code without a bot");
+
+    // Telegram says the token is wrong: Settings is told, and the token never shows up in it.
+    let app = axum::Router::new().route("/{bot}/{method}", post(|| async { (axum::http::StatusCode::UNAUTHORIZED, axum::Json(json!({ "ok": false, "error_code": 401, "description": "Unauthorized" }))) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    *core.telegram.base.lock().unwrap() = Some(format!("http://{addr}"));
+    s.telegram_token = TOKEN.into();
+    core.save_settings(s).await.unwrap();
+    for _ in 0..100 {
+        if !core.telegram_state().unwrap()["error"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let st = core.telegram_state().unwrap();
+    assert!(st["error"].as_str().unwrap().contains("didn't accept"), "{st}");
+    assert!(!st.to_string().contains(TOKEN));
+}
+
+#[test]
+fn small_parts() {
+    assert_eq!(check_token(" 1:abcdefghijklmnopqrstuvwxyz0123456789 ").unwrap(), "1:abcdefghijklmnopqrstuvwxyz0123456789");
+    assert!(check_token("1:short").is_err() && check_token("x:abcdefghijklmnopqrstuvwxyz0123456789").is_err());
+    assert_eq!(check_token("").unwrap(), "");
+    assert_eq!(proxy_label("socks5://u:p@h:1080"), "socks5://h:1080");
+    assert_eq!(proxy_label("http://a@b:c@h:80"), "http://h:80");
+    assert_eq!(proxy_label("1.2.3.4:80:user:pass"), "1.2.3.4:80");
+    assert_eq!(proxy_label("h:8080"), "h:8080");
+    assert_eq!(parse_rule("every 2 hours").unwrap(), Rule::Every { minutes: 120 });
+    assert_eq!(parse_rule("Every 45").unwrap(), Rule::Every { minutes: 45 });
+    assert_eq!(parse_rule("every day 7:05").unwrap(), Rule::Daily { time: "07:05".into(), days: vec![] });
+    assert_eq!(parse_rule("fri,mon 18:00").unwrap(), Rule::Daily { time: "18:00".into(), days: vec![0, 4] });
+    assert!(matches!(parse_rule("once 2030-01-02 03:04").unwrap(), Rule::Once { .. }));
+    assert!(parse_rule("every 0").is_err() && parse_rule("daily 25:00").is_err() && parse_rule("blah 10:00").is_err());
+    assert_eq!(rule_text(&Rule::Daily { time: "09:30".into(), days: vec![0, 1, 2, 3, 4] }), "weekdays at 09:30");
+    assert_eq!(rule_text(&Rule::Every { minutes: 90 }), "every 90 minutes");
+    let items = vec![("1".to_string(), "Shop 1".to_string()), ("2".into(), "Shop 10".into()), ("3".into(), "Home".into())];
+    assert!(matches!(find(items.clone(), "shop 1"), Found::One(id) if id == "1"));
+    assert!(matches!(find(items.clone(), "shop"), Found::Many(v) if v.len() == 2));
+    assert!(matches!(find(items.clone(), "hom"), Found::One(id) if id == "3"));
+    assert!(matches!(find(items, "x"), Found::None));
+    assert_eq!(typed("bool", "Yes").unwrap(), json!(true));
+    assert_eq!(typed("list", "a\nb").unwrap(), json!(["a", "b"]));
+    assert_eq!(typed("number", "2.5").unwrap(), json!(2.5));
+    let long = "line\n".repeat(2000);
+    assert!(fit(&long).chars().count() <= 4096 && fit(&long).ends_with('…'));
+    assert_eq!(esc("<a & b>"), "&lt;a &amp; b&gt;");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn linked_chats_hear_when_a_run_waits_on_a_bot_check_and_when_it_ends() {
+    let w = World::new().await;
+    let core = &w.core;
+    core.telegram_link_code().unwrap();
+    let code = core.telegram_state().unwrap()["link"]["code"].as_str().unwrap().to_string();
+    w.say(ME, &code, "Linked").await;
+    let mut item = automation::RunItem::new("p1", "Shop 3");
+    item.status = automation::ItemStatus::Paused;
+    item.note = Some("A bot check needs you".into());
+    let mut run = automation::Run {
+        id: "run-1".into(), flow_id: "f1".into(), flow_name: "Checkout".into(), trigger: "schedule".into(), started_at: Utc::now(), ended_at: None,
+        concurrency: 1, status: "running".into(), items: vec![item], flow: json!({}), schedule_id: None,
+    };
+    core.with_db(|c| automation::save_run(c, &run)).unwrap();
+    let said = w.answer_after(0, "a bot check needs you").await;
+    assert!(said.contains("Checkout") && said.contains("Shop 3"), "{said}");
+    run.status = "done".into();
+    run.items[0].status = automation::ItemStatus::Failed;
+    run.items[0].error = Some(json!({ "message": "No button called Pay" }));
+    core.with_db(|c| automation::save_run(c, &run)).unwrap();
+    for _ in 0..3 {
+        if w.texts().iter().any(|t| t.contains("ended")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let said = w.answer_after(0, "ended").await;
+    assert!(said.contains("0 of 1 done, 1 failed") && said.contains("No button called Pay") && said.contains("by schedule"), "{said}");
+}

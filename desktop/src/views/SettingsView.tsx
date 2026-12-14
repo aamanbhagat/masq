@@ -5,7 +5,7 @@
 import { useEffect, useState } from "react";
 import { aiEfforts, aiModels, browserStateIsActive, engineName, type AppSettings, type Engine, type KeyStatus } from "../kit/models";
 import { maskKey, plural } from "../kit/format";
-import { platform } from "../native";
+import { openUrl, platform } from "../native";
 import { useStore } from "../store";
 import {
   Button, CopyButton, Disabled, Dropdown, Explained, FormPage, InlineNotice, Input, Panel, PanelRow, Paint, Pill, Row, SaveBar,
@@ -15,7 +15,7 @@ import { useApp } from "./context";
 import "./SettingsView.css";
 import { ProgressView } from "../ui";
 
-export type SettingsTab = "licenses" | "browsers" | "ai" | "api" | "backup";
+export type SettingsTab = "licenses" | "browsers" | "ai" | "telegram" | "api" | "backup";
 
 /** Where CloakBrowser's own tools keep a license key, as this system writes the path. */
 const keyFile = platform === "windows" ? "%USERPROFILE%\\.cloakbrowser\\license.key" : "~/.cloakbrowser/license.key";
@@ -49,12 +49,13 @@ export function SettingsView() {
             <Segmented
               value={tab}
               onChange={setTab}
-              width={560}
+              width={640}
               aria-label="Settings"
               options={[
                 { value: "licenses", label: "Licenses" },
                 { value: "browsers", label: "Browsers" },
                 { value: "ai", label: "AI" },
+                { value: "telegram", label: "Telegram" },
                 { value: "api", label: "Automation API" },
                 { value: "backup", label: "Backup" },
               ]}
@@ -66,6 +67,8 @@ export function SettingsView() {
                 <BrowserSettings settings={s} />
               ) : tab === "ai" ? (
                 <AISettings settings={s} />
+              ) : tab === "telegram" ? (
+                <TelegramSettings settings={s} saved={model.settingsSaved} />
               ) : tab === "api" ? (
                 <APISettings settings={s} />
               ) : tab === "backup" ? (
@@ -411,6 +414,98 @@ function AISettings({ settings }: { settings: AppSettings }) {
         <Switch checked={settings.ai_ask_first} onChange={(on) => (settings.ai_ask_first = on)}>
           <Explained title="Ask before using a browser" hint="The AI asks you before it opens a profile's browser or tries steps in it. It never saves a flow by itself: its changes wait for you to press Save." />
         </Switch>
+      </Panel>
+    </>
+  );
+}
+
+/** The person's own Telegram bot: its token and switches wait for Save; linking and removing accounts happen at once. */
+function TelegramSettings({ settings, saved }: { settings: AppSettings; saved?: AppSettings }) {
+  useStore();
+  const model = useApp();
+  const state = model.telegram;
+  useEffect(() => {
+    void model.attempt(() => model.loadTelegram());
+    return () => {
+      model.telegram = undefined;
+    };
+  }, [model]);
+  // While a code waits, its time left is counted down from what the core says.
+  const [left, setLeft] = useState(0);
+  useEffect(() => {
+    setLeft(state?.link?.seconds_left ?? 0);
+    if (!state?.link) return;
+    const timer = window.setInterval(() => setLeft((n) => Math.max(0, n - 1)), 1000);
+    return () => window.clearInterval(timer);
+  }, [state?.link]);
+  const unsaved = saved !== undefined && (saved.telegram_enabled !== settings.telegram_enabled || saved.telegram_token !== settings.telegram_token);
+  const bot = state?.bot ? `@${state.bot}` : "your bot";
+  const code = state?.link && left > 0 ? state.link.code : undefined;
+  const deepLink = code && state?.bot ? `https://t.me/${state.bot}?start=${code}` : undefined;
+  return (
+    <>
+      <Panel
+        title="Telegram bot"
+        note="Run Masq from Telegram: open and close profiles, get a screenshot of what a browser shows, change or delete profiles, and run, change or delete flows, schedules and warm-ups. In Telegram, send /newbot to @BotFather, then paste the token it gives you here."
+      >
+        <ApiKey value={settings.telegram_token} onChange={(v) => (settings.telegram_token = v)} prompt="Paste the bot token" name="Telegram bot token" />
+      </Panel>
+      <Panel>
+        <Switch checked={settings.telegram_enabled} onChange={(on) => (settings.telegram_enabled = on)}>
+          <Explained title="Turn on the bot" hint="Masq reads the bot's messages itself while it is open. Nothing has to reach this computer from the internet." />
+        </Switch>
+        <Switch checked={settings.telegram_notify} onChange={(on) => (settings.telegram_notify = on)}>
+          <Explained title="Tell me how every run ends" hint="Runs started from Telegram always say how they ended. With this on, scheduled runs and runs started here do too, and a run waiting on a bot check says so." />
+        </Switch>
+        {unsaved ? (
+          <InlineNotice tone="info" text="Save to start the bot with these settings." />
+        ) : state?.enabled ? (
+          state.error ? (
+            <InlineNotice tone="caution" title="The bot isn't working." text={state.error} />
+          ) : (
+            <Row label="Bot">
+              {state.connected ? <Pill text={`Connected as ${bot}`} color={Paint.good} fill={Paint.goodSoft} dot /> : <Pill text="Connecting…" color={Paint.warn} fill={Paint.warnSoft} dot />}
+            </Row>
+          )
+        ) : null}
+      </Panel>
+      <Panel
+        title="Linked accounts"
+        footer="Only these Telegram accounts can use the bot; anyone else is told how to link and nothing more. What you send and the screenshots go through Telegram's servers."
+      >
+        {(state?.users ?? []).map((u) => (
+          <PanelRow key={u.id} className="m-tg-user">
+            <span className="m-tg-name">{u.name || `Account ${u.id}`}</span>
+            {u.username && <span className="m-tg-handle">@{u.username}</span>}
+            <Spacer />
+            <Button kind="textLink" onClick={() => model.run(async () => {
+              await model.api.telegramUnlink(u.id);
+              await model.loadTelegram();
+            })}>
+              Remove
+            </Button>
+          </PanelRow>
+        ))}
+        {code ? (
+          <PanelRow className="m-tg-link">
+            <span className="m-tg-code mono selectable" aria-label="Link code">{code}</span>
+            <span className="m-tg-link-note">
+              Send this code to {bot} from your Telegram account. It works once, for {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")} more.
+            </span>
+            <Spacer />
+            {deepLink && <Button onClick={() => void openUrl(deepLink)}>Open in Telegram</Button>}
+          </PanelRow>
+        ) : (
+          <Row label={<Explained title={state?.users.length ? "Link another account" : "Link your Telegram account"} hint={state?.connected ? undefined : "Turn on the bot and save first."} />}>
+            <Disabled when={!state?.connected || unsaved}>
+              <Button onClick={() => model.run(async () => {
+                model.telegram = await model.api.telegramLinkCode();
+              })}>
+                Link a Telegram Account
+              </Button>
+            </Disabled>
+          </Row>
+        )}
       </Panel>
     </>
   );

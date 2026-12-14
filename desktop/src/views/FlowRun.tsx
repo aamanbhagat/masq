@@ -1401,7 +1401,7 @@ export function RunsTab() {
                 </span>
               </div>
               <span className="fr-callout fr-oneline" style={{ color: Paint.text2 }}>
-                {`${plural(r.items.length, "profile")}${good > 0 ? `, ${good} done` : ""}, ${r.trigger === "schedule" ? "by schedule" : r.trigger === "api" ? "from the API" : "started by you"}`}
+                {`${plural(r.items.length, "profile")}${good > 0 ? `, ${good} done` : ""}, ${r.trigger === "schedule" ? "by schedule" : r.trigger === "api" ? "from the API" : r.trigger === "telegram" ? "from Telegram" : "started by you"}`}
               </span>
             </button>
           );

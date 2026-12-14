@@ -91,3 +91,33 @@
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* Telegram's linked accounts and the link code. */
+.m-panel-row.m-tg-user,
+.m-panel-row.m-tg-link {
+  gap: 10px;
+}
+.m-panel-row.m-tg-user > * {
+  flex: none;
+}
+.m-panel-row.m-tg-user > .m-spacer {
+  flex: 1 1 0;
+}
+.m-tg-handle,
+.m-tg-link-note {
+  color: var(--text2);
+  font-size: var(--font-callout);
+}
+.m-tg-link-note {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.m-tg-code {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  flex: none;
+}
+.m-panel-row.m-tg-link > .m-btn {
+  flex: none;
+}

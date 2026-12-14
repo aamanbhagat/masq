@@ -26,6 +26,7 @@ mod proxies;
 mod rpc;
 mod runner;
 mod runs;
+mod telegram;
 mod warmup;
 mod windows;
 
@@ -69,6 +70,7 @@ pub async fn serve() -> anyhow::Result<()> {
         if let Err(e) = starter.restart_api().await {
             eprintln!("{e:#}");
         }
+        starter.restart_telegram().await;
         starter.autolaunch().await;
     });
     let (updater, updated) = (core.clone(), event.clone());

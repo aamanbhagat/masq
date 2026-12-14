@@ -518,6 +518,12 @@ pub struct Settings {
     pub ai_budget: f64,
     /// The AI asks before it does anything in a browser (presses, types, runs a flow).
     pub ai_ask_first: bool,
+    /// The person's own Telegram bot answers the accounts they linked (see telegram.rs).
+    pub telegram_enabled: bool,
+    /// Its token from @BotFather. Empty: no bot.
+    pub telegram_token: String,
+    /// Tell the linked accounts how every run ended (and when one waits on a bot check), not only runs started there.
+    pub telegram_notify: bool,
 }
 
 impl Default for Settings {
@@ -540,6 +546,9 @@ impl Default for Settings {
             ai_effort: "high".into(),
             ai_budget: 5.0,
             ai_ask_first: true,
+            telegram_enabled: false,
+            telegram_token: String::new(),
+            telegram_notify: true,
         }
     }
 }

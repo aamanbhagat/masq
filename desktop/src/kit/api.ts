@@ -5,7 +5,7 @@ import type { Backend } from "../backend.ts";
 import { decodeFlow, type Flow } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, member, asInt, type JSONObject, type JSONValue } from "./json.ts";
 import {
-  decodeSchedule, profileFields, type AppSettings, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
+  decodeSchedule, profileFields, type AppSettings, type TelegramState, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
   type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
   type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup, type Persona,
@@ -253,6 +253,16 @@ export class API {
   }
   regenerateToken(): Promise<string> {
     return this.get("regenerate_token");
+  }
+  telegramState(): Promise<TelegramState> {
+    return this.get("telegram_state");
+  }
+  /** A new one-time code for linking a Telegram account; the one before stops working. */
+  telegramLinkCode(): Promise<TelegramState> {
+    return this.get("telegram_link_code");
+  }
+  telegramUnlink(id: number): Promise<void> {
+    return this.run("telegram_unlink", { id });
   }
 
   // Warm-up
