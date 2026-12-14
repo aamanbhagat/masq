@@ -18,6 +18,7 @@ mod db;
 mod keys;
 mod logins;
 mod paths;
+mod personas;
 mod phone_warmup;
 mod phones;
 mod profiles;

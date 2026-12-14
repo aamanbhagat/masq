@@ -688,7 +688,8 @@ kisi doosre desh ki list se kuch nahi leta.
    jis par aap profile use karoge. Address likho aur **Add Site**.
 4. **Start Warm-ups.** Har profile ko apna insaan aur apna schedule milta hai.
 
-**Upkeep** aur **Sites to visit** ke beech sheet mein **Social accounts** (optional) bhi hai: Gmail, Facebook,
+**Upkeep** ke neeche sheet mein **Persona** (optional) hai: profile ko kis cheez ka shauk hai, jahan woh rehta hai
+uske alawa. Insaan ke description se AI ek baar banata hai (4.6). Phir **Social accounts** (optional) bhi hai: Gmail, Facebook,
 Instagram, X, TikTok, YouTube, LinkedIn, Reddit, Pinterest aur Threads. Account on karne ke liye us par click karo.
 Sirf woh accounts on karo jinme aap us profile mein pehle se sign in kar chuke ho (4.4). *Sites to visit* se alag,
 yeh pehle din se use hote hain.
@@ -733,6 +734,7 @@ Wikipedia list use karta hai, browser ki bhasha mein.
 - **Wikipedia padhta hai:** jo us din desh padh raha hai.
 - Din 3 se **aapki sites** par jaata hai, logged out.
 - **Aapke social accounts use karta hai**, agar aapne koi on kiya ho (4.4).
+- **Apne persona ke shauk follow karta hai**, agar persona ho (4.6): uski searches, YouTube searches aur sites.
 
 Subah zyada tar regular sites; shaam ko ya chhutti ke din zyada video aur zyada shops.
 
@@ -879,6 +881,52 @@ hai ki kya hua aur kya karna hai:
   **New Warm-up** se naya shuru karo: tab profile nayi country ka rehne wala ban jaata hai.
 - **Gmail:** agar naya network ab profile ka usual network hai, to **Resume** dabao. Nahi to pehle usual network par
   wapas jao.
+
+### 4.6 Persona (AI se custom warm-up)
+
+Persona ke bina warm-up profile apni country ka ek aam rehne wala hota hai: local news, mausam, local chart. **Persona**
+batata hai ki us insaan ko kis cheez ka shauk hai. Jaise: Austin ka 28 saal ka ladka jo Texas ki jheelon mein machhli
+pakadta hai aur F1 dekhta hai. Tab profile lures aur race results bhi search karta hai, fishing videos dekhta hai aur
+fishing aur F1 sites padhta hai, roz roz, taaki uski history aur cookies ek fan jaisi lagein.
+
+Persona **ek baar** banta hai aur template ki tarah rakha jaata hai. Jitne chaho utne warm-ups use use kar sakte hain.
+Warm-up chalte waqt koi AI nahi chalta.
+
+**Banao**
+
+1. Warm-up sheet mein (ya profile ke **Warm-up** tab par), **Persona** ke neeche **New Persona** dabao.
+2. **Who is it?** mein insaan ke baare mein ek do line likho: umar, kahan rehta hai, kis cheez ka shauk hai. Jagah
+   zaroor likho taaki searches us jagah ki hon (Texas wala Texas ki jheelein search karta hai, Berlin wala German
+   shops).
+3. **How much of each session:** **Light** (lagbhag ek tihai), **Balanced** (lagbhag aadha, default) ya **Strong**
+   (zyada tar). Baaki aam local browsing hoti hai.
+4. **Make with AI** dabao. Masq aapki apni API key (Settings → AI) se Claude ko ek request bhejta hai. Aam taur par
+   kuch cents lagte hain aur ek minute se kam. Sirf description jaata hai: koi profile, proxy ya history nahi.
+5. Claude ne jo likha woh dekho. Har interest ka naam hai, uska kitna time leta hai (**Some**, **A lot**, **Most**),
+   uske **Searches**, **YouTube searches** aur **Sites** (har line mein ek, sites `example.com` jaisi). Kuch bhi
+   badlo, interests jodo ya hatao (zyada se zyada 8), ya **Make Again** dabao.
+6. **Save** dabao. Masq har site dhoondhta hai. Agar koi naam exist nahi karta (AI kabhi kabhi bana deta hai), woh
+   batata hai: **Remove It** / **Remove Them** dabao, ya **Keep**.
+
+API key nahi hai? **Fill In Myself** dabao aur interests khud likho.
+
+**Use karo:** **Start Warm-ups** dabane se pehle **Persona** menu mein use chuno. **Edit** chune hue persona ko
+badalta hai. Jo warm-up pehle se chal raha hai, uske tab par **Persona** panel use dikhata hai: kaun hai, uske interests,
+aur jo sites chhod di gayin. **Change** (ya **Choose a Persona**) dabao, koi persona ya **None** chuno, phir **Save**.
+Agle session se lagta hai.
+
+Har warm-up persona ki apni copy rakhta hai. Baad mein template edit ya delete karne se chalte hue warm-ups nahi
+badalte. Chalte warm-up ko naya version dena ho to **Change** mein persona dobara chuno.
+
+**Iske rules**
+
+- Poore warm-up wale hi rules (4.2): kabhi sign in, post, kharidari ya ad click nahi, aur bot checks ko chhod deta hai.
+- Iski searches aur sites warm-up ke filter se guzarti hain: persona mein koi adult ya gambling word ya site kabhi use
+  nahi hoti.
+- Persona ki koi site jo proxy ki IP mana kare, bot check dikhaye ya do baar jawab na de, us warm-up se hata di jaati
+  hai. Activity mein *Left out a site* dikhta hai, aur **Persona** panel use dikhata hai.
+- Activity mein iski site visits *Visited an interest site* ke naam se dikhti hain.
+- Personas **Back Up Everything** mein shaamil hain.
 
 ---
 

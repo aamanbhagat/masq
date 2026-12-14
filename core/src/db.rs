@@ -71,6 +71,11 @@ pub(crate) const MIGRATIONS: &[&str] = &[r#"
         phone_id TEXT PRIMARY KEY,
         data TEXT NOT NULL
     );
+"#, r#"
+    CREATE TABLE personas (
+        id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+    );
 "#];
 
 /// Something asked for by id that isn't in the store (a profile, group, flow or run). Its text is what the person

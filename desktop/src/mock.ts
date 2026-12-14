@@ -46,12 +46,14 @@ import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
   countryFlag, sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
-  type RecordedEditBody, type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy,
+  type RecordedEditBody, type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy, type Persona,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
 import type { CloudLogin, CloudRun, CloudSession, NewCloudBrowser, NewCloudRun } from "./kit/cloud";
 import { openSettingsAt } from "./views/SettingsView";
+import { personaScreen } from "./views/Personas";
+import { emptyPersona } from "./kit/persona";
 
 /** The screen the address asks for (`#screen=<name>`), or "profiles". */
 export function screenName(): string {
@@ -264,6 +266,28 @@ function engines(supported = true): Record<string, EngineInfo> {
   };
 }
 
+const ANGLER: Persona = {
+  id: "pk1", name: "Texan bass angler and F1 fan", brief: "A 28-year-old in Austin, Texas, into bass fishing and Formula 1. Drives a pickup, cooks barbecue at weekends.",
+  about: "A 28-year-old in Austin who fishes Texas lakes most weekends, follows every F1 race and smokes brisket for friends.", lang: "en", focus: 0.55,
+  interests: [
+    { name: "Bass fishing", weight: 3, searches: ["lake travis fishing report", "best crankbaits for fall bass", "texas bass tournaments 2027", "how to fish a drop shot", "bass pro shops austin hours", "lake fork lunker program", "spinnerbait vs chatterbait"],
+      videos: ["drop shot fishing tips", "lake fork bass fishing", "how to skip a jig under docks"], sites: ["bassmaster.com", "wired2fish.com", "texasfishingforum.com", "tpwd.texas.gov", "bassresource.com"] },
+    { name: "Formula 1", weight: 2, searches: ["f1 standings", "cota tickets 2027", "f1 qualifying results", "f1 tv schedule"], videos: ["f1 race highlights", "onboard lap circuit of the americas"], sites: ["formula1.com", "the-race.com", "racefans.net"] },
+    { name: "Barbecue", weight: 1, searches: ["smoked brisket temperature", "best wood for smoking ribs", "franklin bbq line wait"], videos: ["aaron franklin brisket"], sites: ["amazingribs.com", "texasmonthly.com"] },
+  ],
+  created_at: ago(9 * 86400), updated_at: ago(2 * 86400),
+};
+
+const THESSALONIKI: Persona = {
+  id: "pk2", name: "Thessaloniki foodie and basketball fan", brief: "Ένας 35χρονος στη Θεσσαλονίκη, λατρεύει το μπάσκετ και τη μαγειρική.",
+  about: "A 35-year-old in Thessaloniki who cooks at home most nights and never misses a EuroLeague game.", lang: "el", focus: 0.55,
+  interests: [
+    { name: "Μπάσκετ", weight: 3, searches: ["βαθμολογία ευρωλίγκα", "πρόγραμμα ευρωλίγκα", "άρης μπάσκετ μεταγραφές"], videos: ["ευρωλίγκα highlights"], sites: ["eurohoops.net", "sport24.gr", "basket.gr"] },
+    { name: "Μαγειρική", weight: 2, searches: ["συνταγή μουσακάς", "παστίτσιο εύκολο", "τι να μαγειρέψω σήμερα"], videos: ["συνταγή γεμιστά"], sites: ["argiro.gr", "sintagespareas.gr"] },
+  ],
+  created_at: ago(20 * 86400), updated_at: ago(20 * 86400),
+};
+
 function warmups(): Warmup[] {
   const day = 86400;
   const date = (daysAgo: number) => ago(daysAgo * day).slice(0, 10);
@@ -274,6 +298,8 @@ function warmups(): Warmup[] {
       interests: ["nation", "sports", "entertainment", "cooking"], shops: ["skroutz.gr", "public.gr"], city: "Θεσσαλονίκη", upkeep_per_week: 2,
     },
     reason: null,
+    pack: cloneJSON(THESSALONIKI),
+    pack_failed: { "basket.gr": 2, "argiro.gr": 1 },
     homes: [
       { url: "https://www.kathimerini.gr", name: "Η Καθημερινή", topic: "nation" }, { url: "https://www.gazzetta.gr", name: "Gazzetta", topic: "sports" },
       { url: "https://www.in.gr", name: "in.gr", topic: "nation" }, { url: "https://www.sport24.gr", name: "Sport24", topic: "sports" },
@@ -313,6 +339,8 @@ function warmups(): Warmup[] {
       { t: ago(8400), kind: "video", url: "https://www.youtube.com/watch", title: "Light, Hawk: Αστέρια", detail: "watching about 140 s" },
       { t: ago(8300), kind: "social", url: "https://www.instagram.com/", title: "Instagram", detail: "5 min: scrolled 14×, watched 3×, opened a post 2×, hovered 4×" },
       { t: ago(8200), kind: "shop", url: "https://www.skroutz.gr", title: "Skroutz: σύγκριση τιμών" },
+      { t: ago(8150), kind: "hobby", url: "https://www.eurohoops.net/el/", title: "Eurohoops: ειδήσεις μπάσκετ" },
+      { t: ago(8100), kind: "pack_drop", detail: "Leaving out basket.gr: it failed 2 times (last: the site refused this proxy IP (HTTP 403))" },
       { t: ago(8050), kind: "done", detail: "8 pages" },
     ],
   }];
@@ -554,6 +582,7 @@ export class MockBackend implements Backend {
   engines: Record<string, EngineInfo> = engines();
   extensions: ExtensionInfo[] = extensionLibrary();
   warmups: Warmup[] = warmups();
+  personas: Persona[] = [cloneJSON(ANGLER), cloneJSON(THESSALONIKI)];
   pool: MockPoolProxy[] = proxyPool();
   mobilerunProxies: MobilerunProxy[] = mobilerunProxies();
   phones: Phone[] = phones();
@@ -1041,6 +1070,28 @@ export class MockBackend implements Backend {
         this.emit("warmup-changed", null);
         return null;
       case "warmup_run_now":
+        return null;
+      case "warmup_set_pack": {
+        const w = this.warmups.find((x) => x.profile_id === a.id);
+        if (w) {
+          w.pack = cloneJSON(this.personas.find((p) => p.id === a.pack) ?? null);
+          w.pack_failed = {};
+        }
+        this.emit("warmup-changed", null);
+        return null;
+      }
+      case "list_personas":
+        return this.personas.slice().sort((x, y) => x.name.localeCompare(y.name));
+      case "save_persona": {
+        const p = cloneJSON(a.persona as Persona);
+        if (p.id === "") p.id = `pk${Date.now()}`;
+        this.personas = [...this.personas.filter((x) => x.id !== p.id), p];
+        // Made-up sites, as a lookup would find them.
+        const unknown = p.interests.flatMap((it) => it.sites).filter((s) => s.endsWith(".invalid") || s.includes("doesnotexist"));
+        return { persona: p, unknown_sites: unknown };
+      }
+      case "delete_persona":
+        this.personas = this.personas.filter((x) => x.id !== a.id);
         return null;
 
       // Sync
@@ -1753,6 +1804,11 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.sheet = { kind: "group" };
       return;
     case "sheet-warmup":
+      app.sheet = { kind: "warmup", ids: ["p1", "p3"] };
+      return;
+    case "persona-new":
+    case "persona-edit":
+      personaScreen.open = name === "persona-new" ? emptyPersona() : cloneJSON(backend.personas[0]);
       app.sheet = { kind: "warmup", ids: ["p1", "p3"] };
       return;
     case "sheet-proxy-one":

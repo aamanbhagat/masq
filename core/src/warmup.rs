@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+use crate::personas::Persona;
+
 /// A session more than this late (app closed, no free key for hours) is skipped, not run at an odd hour.
 pub const MISSED_AFTER: Duration = Duration::hours(3);
 const LOG_CAP: usize = 400;
@@ -288,7 +290,18 @@ pub struct Warmup {
     /// Why it is paused or stopped, shown to the user.
     #[serde(default)]
     pub reason: Option<String>,
+    /// The persona pack it uses (a copy, taken when it was chosen: changing or deleting the template doesn't change
+    /// a warm-up that is running), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<Persona>,
+    /// The pack's sites that wouldn't open (refused the proxy, put up a bot check, didn't answer), and how often.
+    /// One that has failed `PACK_FAILS` times is left out of its sessions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pack_failed: BTreeMap<String, u32>,
 }
+
+/// Times a persona site may fail before the warm-up leaves it out.
+pub const PACK_FAILS: u32 = 2;
 
 impl Warmup {
     /// Builds a warm-up from the runner's `warmup_plan` result.
@@ -342,7 +355,27 @@ impl Warmup {
             report: Report::new(),
             log: Vec::new(),
             reason: None,
+            pack: None,
+            pack_failed: BTreeMap::new(),
         })
+    }
+
+    /// Uses persona pack `pack` from the next session on, or none.
+    pub fn set_pack(&mut self, pack: Option<Persona>) {
+        let was = self.pack.as_ref().map(|p| p.name.clone());
+        let now = pack.as_ref().map(|p| p.name.clone());
+        self.pack = pack;
+        self.pack_failed.clear();
+        match (was, now) {
+            (_, Some(n)) => self.note("plan", &format!("Persona: {n}, from the next session")),
+            (Some(_), None) => self.note("plan", "No persona from the next session: only the ordinary life of its country"),
+            (None, None) => {}
+        }
+    }
+
+    /// The pack's sites left out for having failed too often.
+    pub fn pack_skip(&self) -> Vec<&String> {
+        self.pack_failed.iter().filter(|(_, n)| **n >= PACK_FAILS).map(|(s, _)| s).collect()
     }
 
     pub fn is_open(&self) -> bool {
@@ -572,6 +605,8 @@ impl Warmup {
             "targets": if s.day >= 3 { self.targets.clone() } else { Vec::new() },
             // Signed in to by the person, so visited from the first day: a new account is used from its first day.
             "socials": self.socials.iter().filter(|s| *s != "gmail" || !self.gmail_held()).collect::<Vec<_>>(),
+            "pack": self.pack,
+            "pack_skip": self.pack_skip(),
         })
     }
 
@@ -595,6 +630,17 @@ impl Warmup {
         self.visited.drain(..excess);
         if let Some(homes) = result["homes"].as_array().filter(|h| !h.is_empty()) {
             self.homes = homes.clone();
+        }
+        if let Some(sites) = self.pack.as_ref().map(|p| p.sites()) {
+            for f in result["pack_failed"].as_array().into_iter().flatten() {
+                let Some(site) = f["site"].as_str().filter(|s| sites.iter().any(|x| x == s)) else { continue };
+                let n = self.pack_failed.entry(site.to_string()).or_insert(0);
+                *n += 1;
+                if *n == PACK_FAILS {
+                    let why = f["why"].as_str().unwrap_or("it didn't open");
+                    self.note("pack_drop", &format!("Leaving out {site}: it failed {PACK_FAILS} times (last: {why})"));
+                }
+            }
         }
         let was = self.report.warmed();
         self.report.add(result, now);
@@ -824,6 +870,35 @@ mod tests {
         assert_eq!(w.plan_for(1)["timezone"], "Europe/Berlin", "a session browses by the profile's own clock");
         w.state = State::Paused;
         assert_eq!(w.due(t("2026-11-29T09:00:00Z")), None);
+    }
+
+    #[test]
+    fn a_persona_goes_to_each_session_and_a_site_that_keeps_failing_is_left_out() {
+        use crate::personas::Interest;
+        let times = ["2026-11-27T08:00:00Z", "2026-11-28T08:00:00Z", "2026-11-29T08:00:00Z"];
+        let mut w = Warmup::from_plan("p1", 3, false, vec![], &[], &plan(&times)).unwrap();
+        assert!(w.plan_for(0)["pack"].is_null() && w.plan_for(0)["pack_skip"] == json!([]));
+        let pack = Persona { name: "Angler".into(), focus: 0.6, interests: vec![Interest { name: "Fishing".into(), weight: 2,
+            searches: vec!["bass lures".into()], videos: vec![], sites: vec!["bassmaster.com".into(), "wired2fish.com".into()] }], ..Default::default() };
+        w.set_pack(Some(pack));
+        assert_eq!(w.plan_for(0)["pack"]["interests"][0]["sites"][1], "wired2fish.com");
+        assert!(w.log.last().unwrap()["detail"].as_str().unwrap().contains("Angler"));
+        let failed = |site: &str| json!({ "visited": [], "stats": { "pages": 0, "sites": [] },
+            "pack_failed": [{ "site": site, "why": "the site refused this proxy IP (HTTP 403)" }, { "site": "elsewhere.com", "why": "x" }] });
+        w.record(0, &failed("bassmaster.com"), Utc::now());
+        assert_eq!(w.plan_for(1)["pack_skip"], json!([]), "once is bad luck");
+        w.record(1, &failed("bassmaster.com"), Utc::now());
+        assert_eq!(w.plan_for(2)["pack_skip"], json!(["bassmaster.com"]));
+        assert!(!w.pack_failed.contains_key("elsewhere.com"), "only the pack's own sites are counted");
+        assert!(w.log.iter().any(|e| e["kind"] == "pack_drop" && e["detail"].as_str().unwrap().contains("HTTP 403")));
+        // A warm-up saved before personas loads without one; taking the persona away clears what it learnt.
+        let mut old = serde_json::to_value(&w).unwrap();
+        old.as_object_mut().unwrap().remove("pack");
+        old.as_object_mut().unwrap().remove("pack_failed");
+        let old: Warmup = serde_json::from_value(old).unwrap();
+        assert!(old.pack.is_none() && old.pack_failed.is_empty());
+        w.set_pack(None);
+        assert!(w.pack.is_none() && w.pack_failed.is_empty() && w.plan_for(2)["pack"].is_null());
     }
 
     #[test]

@@ -468,6 +468,61 @@ def test_two_people_of_one_country_look_up_different_things(monkeypatch):
     assert artists(a_songs) and artists(b_songs) and artists(a_songs) != artists(b_songs)
 
 
+PACK = {"name": "Bass fishing fan", "focus": 0.9, "interests": [
+    {"name": "Bass fishing", "weight": 3, "searches": ["best bass lures", "lake fork fishing report", "casino bonus code"],
+     "videos": ["bass fishing tips"], "sites": ["https://www.Bassmaster.com/news", "wired2fish.com", "not a site", "pornhub.com"]},
+    {"name": "Formula 1", "weight": 1, "searches": ["f1 standings"], "videos": [], "sites": ["formula1.com"]},
+    {"name": "Empty", "searches": [], "sites": []},
+]}
+
+
+def test_a_persona_pack_keeps_what_warm_up_may_use_and_drops_the_rest():
+    pack = warmup.hobby_pack(PACK, skip=["formula1.com"])
+    bass, f1 = pack["interests"]
+    assert pack["name"] == "Bass fishing fan" and pack["focus"] == 0.9 and len(pack["interests"]) == 2, "an interest with nothing in it is left out"
+    assert bass["searches"] == ["best bass lures", "lake fork fishing report"], "the filter's words never go in a search"
+    assert bass["sites"] == ["bassmaster.com", "wired2fish.com"], "hosts only, no adult site, nothing that isn't a site"
+    assert f1["sites"] == [] and f1["searches"] == ["f1 standings"], "a site that failed twice is skipped"
+    assert warmup.hobby_pack({**PACK, "focus": 5})["focus"] == 0.9 and warmup.hobby_pack({**PACK, "focus": None})["focus"] == 0.55
+    assert warmup.hobby_pack(None) is None and warmup.hobby_pack({"interests": [{"name": "x"}]}) is None
+
+
+def test_a_person_with_a_persona_looks_up_and_watches_what_they_are_into(monkeypatch):
+    fake_feeds(monkeypatch)
+    s = warmup.Session(None, {"seed": 3, "country": "GR", "lang": "el", "pack": PACK})
+    got = [run(s.query()) for _ in range(30)]
+    mine = {"best bass lures", "lake fork fishing report", "f1 standings"}
+    asked = [q for q in got if q]
+    assert len(set(asked)) == len(asked), "nothing twice in a session"
+    assert sum(q in mine or q.split(" ")[0] in ("best", "lake", "f1") for q in asked) >= 3, asked
+    assert not any(region.blocked(q) for q in asked)
+    s = warmup.Session(None, {"seed": 3, "country": "GR", "lang": "el", "pack": {**PACK, "focus": 0.9}})
+    videos = [run(s.video_query()) for _ in range(6)]
+    assert "bass fishing tips" in videos, videos
+    # Without a pack, nothing of it.
+    s = warmup.Session(None, {"seed": 3, "country": "GR", "lang": "el"})
+    assert s.hobby is None and not s.can("hobby") and not any(run(s.query()) in mine for _ in range(10))
+
+
+def test_a_persona_site_that_wont_open_is_reported_for_the_warm_up_to_leave_out():
+    class Resp:
+        status = 403
+
+    class Page:
+        url = "about:blank"
+
+        async def goto(self, url, **_):
+            self.url = url
+            return Resp()
+
+    s = warmup.Session(None, {"seed": 7, "country": "GR", "lang": "el", "pack": {**PACK, "interests": [PACK["interests"][1]]}})
+    s.page = Page()
+    assert s.can("hobby")
+    run(s.interest_site())
+    assert s.hobby_failed == [{"site": "formula1.com", "why": "the site refused this proxy IP (HTTP 403)"}], s.hobby_failed
+    assert not s.can("hobby"), "each site once a session"
+
+
 # ---- a session in a real (hidden) browser: every bit of input is Masq's own hands ------------------
 
 WATCH = """() => { const w = window.__w = { jumps: 0, wheel: 0, bare: 0, fake: 0, last: null, wheeled: -1e9 };
@@ -636,6 +691,23 @@ def test_a_home_site_is_read_from_its_front_page_into_its_stories(b, monkeypatch
         assert not s.can("home") and s.visited[0] == b.base + "/paper"
         b.loop.run_until_complete(s.home())                                        # nothing left to look at in this session
         assert [e["kind"] for e in s.log] == kinds
+    finally:
+        finish(b, s, page)
+
+
+@needs_browser
+def test_a_persona_site_is_looked_round_and_read_into(b, monkeypatch):
+    page = b.loop.run_until_complete(b.ctx.new_page())
+    s = a_session(b, page, monkeypatch)
+    host = b.base.split("://")[1]
+    s.hobby = warmup.hobby_pack({"name": "Lamp collector", "interests": [{"name": "Lamps", "sites": [host]}]})
+    monkeypatch.setattr(warmup.Session, "site_url", staticmethod(lambda h: b.base + "/paper"))
+    try:
+        b.loop.run_until_complete(asyncio.wait_for(s.interest_site(), 220))
+        kinds = [e["kind"] for e in s.log]
+        assert kinds[0] == "hobby" and "link" in kinds and not s.hobby_failed, s.log
+        assert not NEVER & set(b.server.hits), b.server.hits
+        assert not s.can("hobby") and s.visited[0] == b.base + "/paper"
     finally:
         finish(b, s, page)
 

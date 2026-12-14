@@ -14,6 +14,7 @@ import {
   Button, Chip, ControlSize, Disabled, Explained, Icon, InlineNotice, Knob, Panel, Paint, Pill, Row, Segmented, Sheet, SheetLayout, Spacer,
   StringListEditor, numbered,
 } from "../ui";
+import { PersonaPicker, WarmupPersona } from "./Personas";
 import "./Warmup.css";
 
 const warmupRules =
@@ -38,6 +39,8 @@ const logLabels: Record<string, string> = {
   video: "Watched",
   revisit: "Returned to",
   target: "Visited (logged out)",
+  hobby: "Visited an interest site",
+  pack_drop: "Left out a site",
   social: "Used a social account",
   social_out: "Signed out",
   social_check: "Identity check",
@@ -155,6 +158,8 @@ export function WarmupOptions({
   onTargetsChange,
   socials,
   onSocialsChange,
+  pack,
+  onPackChange,
 }: {
   days: number;
   onDaysChange: (days: number) => void;
@@ -164,6 +169,9 @@ export function WarmupOptions({
   onTargetsChange: (targets: string[]) => void;
   socials: string[];
   onSocialsChange: (socials: string[]) => void;
+  /** The persona pack's id, or null for none. */
+  pack: string | null;
+  onPackChange: (pack: string | null) => void;
 }) {
   return (
     <>
@@ -189,6 +197,7 @@ export function WarmupOptions({
           <Knob checked={upkeep} onChange={onUpkeepChange} aria-label="Upkeep" />
         </Row>
       </Panel>
+      <PersonaPicker value={pack} onChange={onPackChange} />
       <Panel title="Social accounts" note="Optional. New accounts you signed in to in this profile, used from the first day." footer={socialRules}>
         <SocialPicker chosen={socials} onChange={onSocialsChange} />
       </Panel>
@@ -304,6 +313,7 @@ export function WarmupTab({ profile, warmup }: { profile: Profile; warmup?: Warm
   const [upkeep, setUpkeep] = useState(true);
   const [targets, setTargets] = useState<string[]>([]);
   const [socials, setSocials] = useState<string[]>([]);
+  const [pack, setPack] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const act = (done: string | undefined, work: () => Promise<void>) => {
@@ -317,7 +327,7 @@ export function WarmupTab({ profile, warmup }: { profile: Profile; warmup?: Warm
   const start = () => {
     act("Warm-up planned", async () => {
       if (warmup !== undefined) await app.api.warmupDelete(profile.id);
-      const failed = (await app.api.warmupStart([profile.id], days, upkeep, targets, socials))[0];
+      const failed = (await app.api.warmupStart([profile.id], days, upkeep, targets, socials, pack))[0];
       if (failed !== undefined) throw new CoreError(failed.error);
     });
   };
@@ -337,6 +347,8 @@ export function WarmupTab({ profile, warmup }: { profile: Profile; warmup?: Warm
         onTargetsChange={setTargets}
         socials={socials}
         onSocialsChange={setSocials}
+        pack={pack}
+        onPackChange={setPack}
       />
       <Panel footer={`Builds the browsing history and cookies of someone who lives in the profile's country, over weeks, so the profile doesn't look brand new. ${warmupRules}`}>
         <Row
@@ -665,6 +677,7 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
 
       <Built w={w} />
       <Socials w={w} id={id} busy={busy} act={act} />
+      <WarmupPersona w={w} id={id} busy={busy} act={act} />
       <Person w={w} />
       <Schedule w={w} />
 
@@ -675,7 +688,7 @@ function Following({ w, id, busy, act }: { w: Warmup; id: string; busy: boolean;
           const day = dayText(e.t);
           const newDay = day !== "" && (i === 0 || dayText(all[i - 1].value.t) !== day);
           const what = [e.title, e.detail].find((t): t is string => t != null && t !== "") ?? host(e.url);
-          const bad = ["refused", "challenge", "error", "ip", "social_out", "social_check", "gmail_disabled"].includes(e.kind);
+          const bad = ["refused", "challenge", "error", "ip", "social_out", "social_check", "gmail_disabled", "pack_drop"].includes(e.kind);
           const more = e.title != null && e.title !== "" && (e.url != null || (e.detail != null && e.detail !== ""));
           return (
             <Fragment key={rowId}>
@@ -710,6 +723,7 @@ export function BulkWarmupSheet({ profiles }: { profiles: Profile[] }) {
   const [upkeep, setUpkeep] = useState(true);
   const [targets, setTargets] = useState<string[]>([]);
   const [socials, setSocials] = useState<string[]>([]);
+  const [pack, setPack] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const dismiss = useDismiss();
 
@@ -723,6 +737,7 @@ export function BulkWarmupSheet({ profiles }: { profiles: Profile[] }) {
           upkeep,
           targets,
           socials,
+          pack,
         );
         const ok = profiles.length - errors.length;
         const lines = [...(ok > 0 ? [`Planned warm-ups for ${plural(ok, "profile")}.`] : []), ...errors.map((e) => `${app.name(e.id)}: ${e.error}`)];
@@ -739,7 +754,7 @@ export function BulkWarmupSheet({ profiles }: { profiles: Profile[] }) {
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
         title={`Warm up ${plural(profiles.length, "profile")}`}
-        message="Each becomes a resident of the country its own proxy exits in, with its own tastes and schedule in its own local time. A license key is used only while a session runs."
+        message="Each becomes a resident of the country its own proxy exits in, with its own tastes and schedule in its own local time (and, with a persona, the same interests). A license key is used only while a session runs."
         width={560}
         actions={
           <>
@@ -762,6 +777,8 @@ export function BulkWarmupSheet({ profiles }: { profiles: Profile[] }) {
           onTargetsChange={setTargets}
           socials={socials}
           onSocialsChange={setSocials}
+          pack={pack}
+          onPackChange={setPack}
         />
         <div className="warmup-callout">{warmupRules}</div>
       </SheetLayout>

@@ -662,7 +662,8 @@ profile reads Greek news and hears Greek music; it never draws from another coun
    platform you will use the profile on. Type an address and **Add Site**.
 4. **Start Warm-ups.** Each profile gets its own person and its own schedule.
 
-Between **Upkeep** and **Sites to visit** the sheet also has **Social accounts** (optional): Gmail, Facebook,
+Under **Upkeep** the sheet has **Persona** (optional): what the profile is into beyond where it lives, made once
+with AI from a description of the person (4.6). Then it has **Social accounts** (optional): Gmail, Facebook,
 Instagram, X, TikTok, YouTube, LinkedIn, Reddit, Pinterest and Threads. Click an account to turn it on. Turn on only
 accounts you have already signed in to in that profile (4.4). Unlike *Sites to visit*, they are used from the first
 day.
@@ -707,6 +708,7 @@ and Wikipedia list, in the browser's language.
 - **Reads Wikipedia:** something the country is reading that day.
 - **Visits your sites**, logged out, from day 3.
 - **Uses your social accounts**, if you turned any on (4.4).
+- **Follows its persona's interests**, if it has one (4.6): its searches and YouTube searches, and its sites.
 
 A morning is mostly the regular sites; an evening or a day off has more video and more shops.
 
@@ -845,6 +847,50 @@ what happened and what to do:
   and start a new one with **New Warm-up**: the profile then becomes a resident of the new country.
 - **Gmail:** if the new network is now the profile's usual one, press **Resume**. If not, go back to the usual
   network first.
+
+### 4.6 Persona (custom warm-up with AI)
+
+Without a persona, a warm-up profile is an ordinary resident of its country: local news, weather, the local chart.
+A **persona** adds what the person is into. Example: a 28-year-old in Austin who fishes Texas lakes and follows F1.
+The profile then also searches for lures and race results, watches fishing videos and reads fishing and F1 sites,
+day after day, so its history and cookies look like a fan's.
+
+A persona is made **once** and kept as a template. Any number of warm-ups can use it. No AI runs while a warm-up
+does.
+
+**Make one**
+
+1. In the warm-up sheet (or a profile's **Warm-up** tab), under **Persona**, press **New Persona**.
+2. Under **Who is it?**, describe the person in a sentence or two: age, where they live, what they're into. Say
+   the place so the searches fit it (a Texan searches Texan lakes, a Berliner German shops).
+3. **How much of each session:** **Light** (about a third), **Balanced** (about half, the default) or **Strong**
+   (most). The rest is the ordinary local browsing.
+4. Press **Make with AI**. Masq sends one request to Claude with your own API key (Settings → AI). It usually costs
+   a few cents and takes under a minute. Only the description is sent: no profile, proxy or history.
+5. Check what Claude wrote. Each interest has a name, how much of their time it takes (**Some**, **A lot**,
+   **Most**), its **Searches**, its **YouTube searches** and its **Sites** (one per line, sites as `example.com`).
+   Change anything, add or remove interests (8 at most), or press **Make Again**.
+6. Press **Save**. Masq looks each site up. If a name doesn't exist (AI sometimes makes one up), it says so: press
+   **Remove It** / **Remove Them**, or **Keep**.
+
+No API key? Press **Fill In Myself** and type the interests yourself.
+
+**Use one:** choose it in the **Persona** menu before you press **Start Warm-ups**. **Edit** changes the chosen one.
+For a warm-up already running, the tab's **Persona** panel shows it: who it is, its interests, and any sites left
+out. **Change** (or **Choose a Persona**), pick one or **None**, then **Save**. It counts from the next session.
+
+A warm-up keeps its own copy of the persona. Editing or deleting the template later doesn't change warm-ups that
+are already running. To give a running warm-up the new version, choose the persona again under **Change**.
+
+**Rules it keeps**
+
+- The same rules as all of warm-up (4.2): it never signs in, posts, buys or clicks ads, and it leaves bot checks
+  alone.
+- Its searches and sites go through warm-up's filter: an adult or gambling word or site in a persona is never used.
+- A persona site that refuses the proxy's IP, shows a bot check or doesn't answer twice is left out of that warm-up.
+  Activity shows *Left out a site*, and the **Persona** panel lists it.
+- Activity shows its site visits as *Visited an interest site*.
+- Personas are part of **Back Up Everything**.
 
 ---
 
