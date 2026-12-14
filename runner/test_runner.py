@@ -75,6 +75,16 @@ def test_parse_editthiscookie_json():
     assert b["expires"] == -1 and b["sameSite"] == "Lax"  # None without Secure is downgraded
 
 
+def test_a_session_cookie_written_with_expiry_0_or_an_odd_date_stays_a_session_cookie():
+    # Taken as a time, 0 is long past: the browser dropped the cookie as it went in. Text that isn't a number failed
+    # the whole import ("could not convert string to float").
+    data = json.dumps([{"name": "a", "value": "1", "domain": "x.com", "expires": 0},
+                       {"name": "b", "value": "2", "domain": "x.com", "expirationDate": "next year"},
+                       {"name": "c", "value": "3", "domain": "x.com", "expirationDate": str(SOON)}])
+    a, b, c = runner.parse_cookies(data)
+    assert a["expires"] == -1 and b["expires"] == -1 and c["expires"] == SOON
+
+
 def test_netscape_round_trip():
     cookies = [{"name": "sid", "value": "abc", "domain": ".x.com", "path": "/", "expires": SOON,
                 "httpOnly": True, "secure": True, "sameSite": "Lax"},

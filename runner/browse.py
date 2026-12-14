@@ -292,7 +292,7 @@ class Visit:
         self.to_press: list[str] = []
         self.press_at = 0.0
         self.press_tries = 0
-        self.missed: list[str] = []
+        self.missed: list[tuple[str, str]] = []   # (name, why it wasn't pressed)
 
     async def tools(self) -> tuple[Any, handslib.Hands, Any, dict]:
         page, hands, d = await self.w.tools()
@@ -390,7 +390,9 @@ class Visit:
             return
         self.press_tries += 1
         if (did is None and self.press_tries >= 5) or self.press_tries >= 12:
-            self.missed.append(self.to_press.pop(0))
+            # A button that was there but stayed greyed out, covered or out of reach isn't one "nothing says".
+            why = "nothing on the page says that" if did is None else "it stayed greyed out, covered or out of reach"
+            self.missed.append((self.to_press.pop(0), why))
             self.press_tries = 0
         if did is None:
             self.press_at = time.monotonic() + 3.0
@@ -810,8 +812,8 @@ async def browse(run: Run, w: Any, *, kind: str, seconds: float, do: list[str] |
             await v.back()
     did = ", ".join(f"{NAMES[a]} {n}×" for a, n in v.done.items()) or "nothing on this page to do"
     run.log(f"Browsed for {seconds:.0f} s: {did}.")
-    for name in v.missed:
-        run.log(f'Didn\'t press "{name}": nothing on the page says that.', "warn")
+    for name, why in v.missed:
+        run.log(f'Didn\'t press "{name}": {why}.', "warn")
     for name in v.to_press:
         run.log(f'Didn\'t press "{name}": the time ran out first. Give the step more time.', "warn")
     return v.done

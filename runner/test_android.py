@@ -170,6 +170,10 @@ def test_adb_is_downloaded_once_into_the_engines_folder(tmp_path, monkeypatch):
         assert android.adb_path(engines) == exe and len(hits) == 1
         assert not (tmp_path / "escape.txt").exists() and not (engines / "escape.txt").exists()
         assert [p.name for p in engines.iterdir()] == ["platform-tools"], "no temporary folder is left behind"
+        # A copy whose adb went (taken away by a virus checker, say): downloaded again over what is left of it.
+        exe.unlink()
+        assert android.adb_path(engines) == exe and exe.is_file() and len(hits) == 2
+        assert (engines / "platform-tools" / "NOTICE.txt").is_file()
     finally:
         srv.shutdown()
 
@@ -181,3 +185,18 @@ def test_the_computers_own_adb_comes_first(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", "")
     monkeypatch.setenv("ANDROID_HOME", str(tmp_path / "sdk"))
     assert android.adb_path(tmp_path / "engines") == own
+
+
+def test_the_computers_own_adb_comes_first_even_after_masq_downloaded_one(tmp_path, monkeypatch):
+    # Two adb versions stop each other's server: once the computer has one (Android Studio installed later), it is used.
+    mine = tmp_path / "engines" / "platform-tools" / android.EXE
+    mine.parent.mkdir(parents=True)
+    mine.write_text("")
+    own = tmp_path / "sdk" / "platform-tools" / android.EXE
+    own.parent.mkdir(parents=True)
+    own.write_text("")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path / "sdk"))
+    assert android.adb_path(tmp_path / "engines") == own
+    monkeypatch.setattr(android, "_known_adb", lambda: None)
+    assert android.adb_path(tmp_path / "engines") == mine

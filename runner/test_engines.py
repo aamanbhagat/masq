@@ -471,3 +471,32 @@ def test_playwright_list_parser_skips_comments_and_conditions(monkeypatch, tmp_p
     assert engines._read_playwright_disabled_features() == ("AvoidUnnecessaryBeforeUnloadCheckSync", "LensOverlay", "MediaRouter", "AimEnabled")
     (lib / "coreBundle.js").write_text('disabledFeatures = ["Other"]')
     assert engines._read_playwright_disabled_features() is None, "a list without Playwright's usual names isn't trusted"
+
+
+def test_a_launch_whose_build_an_update_deleted_meanwhile_starts_the_new_one(tmp_path, monkeypatch):
+    # The exit's location is looked up (seconds, through the proxy) between finding the build and starting it. An
+    # update that switched builds just then deleted the old one (oldbuilds): the launch then failed with "no such
+    # executable" instead of starting the build now in use.
+    old, new = tmp_path / "old" / "Chromium", tmp_path / "new" / "Chromium"
+    for exe in (old, new):
+        exe.parent.mkdir()
+        exe.write_text("x")
+    current = [old]
+    monkeypatch.setattr(engines, "active_build", lambda root, e: engines.BUILDS[e])
+    monkeypatch.setattr(engines, "ensure", lambda root, e, progress=None: current[0])
+
+    def geo(profile, proxy):
+        old.unlink()          # the update: switched, and the old build deleted
+        current[0] = new
+        return Geo()
+    monkeypatch.setattr(engines, "resolve_geo", geo)
+
+    class Started(Exception):
+        pass
+
+    def options(profile, exe, geo, **kw):
+        raise Started(exe)
+    monkeypatch.setattr(engines, "chromium_options", options)
+    with pytest.raises(Started) as got:
+        asyncio.run(engines.launch({**BASE, "engine": engines.CHROMIUM, "user_data_dir": str(tmp_path / "udd")}, str(tmp_path), tmp_path))
+    assert got.value.args[0] == new

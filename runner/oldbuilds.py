@@ -123,6 +123,7 @@ def cloak_old(settings: dict) -> list[Path]:
     return out
 
 
+INSTALL_LOCK = ".install-lock"   # the Clearcote SDK's, in the folder of a build it is downloading
 CLEARCOTE_BUILD = re.compile(r"([a-z]+)-(\d+(?:\.\d+)+)(?:-r(\d+))?")
 
 
@@ -141,8 +142,9 @@ def clearcote_old(engines_dir: Path) -> list[Path]:
     if not whole:
         return []
     newest = max(whole, key=lambda b: b[0])
-    # Never one newer than the newest whole build: that can be a download still going on.
-    return [p for key, p, _ in builds if p != newest[1] and key < newest[0]]
+    # Never one newer than the newest whole build: that can be a download still going on. Nor one Clearcote is
+    # installing right now (its SDK holds <build>/.install-lock meanwhile: another key may want an older build).
+    return [p for key, p, _ in builds if p != newest[1] and key < newest[0] and not (p / INSTALL_LOCK).exists()]
 
 
 def prune(engines_dir: str, settings: dict, running: Callable[[], list[str] | None] = running_executables) -> dict:
