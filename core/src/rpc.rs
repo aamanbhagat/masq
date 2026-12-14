@@ -21,7 +21,7 @@ pub const METHODS: &[&str] = &[
     "delete_flow", "check_flow", "ai_try", "ai_stop", "ai_look", "flow_inputs", "save_flow_inputs", "run_flow", "control_run", "stop_run", "list_runs", "get_run",
     "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
     "test_element", "scrape_pick", "scrape_preview", "scrape_detect",
-    "check_profile", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "set_proxy_phone", "list_android_phones", "check_pool_proxies", "change_proxy_ip",
+    "check_profile", "google_status", "google_check", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "set_proxy_phone", "list_android_phones", "check_pool_proxies", "change_proxy_ip",
     "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "backup_app", "restore_backup", "restore_stop",
     "list_phones", "create_phone", "start_phone", "stop_phone", "delete_phone", "phone_stream_token", "phone_details", "phone_countries",
     "mobilerun_proxies", "mobilerun_proxy_create", "mobilerun_proxy_take", "phone_link", "phone_link_take", "phone_profile_ip", "phone_set_network", "phone_set_idle_timeout", "phone_screen", "phone_warmups", "phone_warmup_start", "phone_warmup_op",
@@ -131,6 +131,8 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         }
         "test_proxy" => core.test_proxy(&arg::<String>(&p, "proxy")?).await?,
         "check_profile" => core.profile_check(&arg::<String>(&p, "id")?).await?,
+        "google_status" => json!(core.google_status(arg::<Option<Vec<String>>>(&p, "ids")?)?),
+        "google_check" => json!(core.google_check(&arg::<String>(&p, "id")?).await?),
         "runtime_info" => core.info().await?,
         "browser_updates" => json!(core.browser_updates()),
         "setup" => core.setup().await?,

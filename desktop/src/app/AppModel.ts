@@ -15,6 +15,7 @@ import {
   type Login, type PoolProxy, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout, type Persona,
 } from "../kit/models";
 import { flowIsScraper } from "../kit/scraper";
+import { googleSummary, type GoogleInfo, type GoogleState } from "../kit/google";
 import { FlowModel } from "./FlowModel";
 import { PhonesModel } from "./PhonesModel";
 import { CloudModel } from "./CloudModel";
@@ -207,6 +208,10 @@ export class AppModel {
   proxyPool: PoolProxy[] = [];
   /** Pool proxies being checked or given a new IP right now. Replace it; a Set isn't watched in place. */
   proxiesBusy: Set<string> = new Set();
+  /** Each profile's Google sign-in, by id: from its cookies, with the last live check. */
+  google: Record<string, GoogleInfo> = {};
+  /** Profiles whose Google sign-in is being checked right now. Replace it; a Set isn't watched in place. */
+  googleBusy: Set<string> = new Set();
   sync: SyncState | undefined = undefined;
   info: RuntimeInfo | undefined = undefined;
   /** The Telegram bot's state, while Settings shows its tab. */
@@ -314,6 +319,7 @@ export class AppModel {
     void this.prepare();
     await this.loadProfiles();
     this.loaded = true;
+    void this.loadGoogle();
     void this.loadInfo();
     void this.loadEngines();
     await this.attempt(async () => {
@@ -341,7 +347,10 @@ export class AppModel {
         if (!s || typeof s.id !== "string") return;
         this.statuses = { ...this.statuses, [s.id]: s };
         if (s.status === "error" && s.error) this.notify(s.error, true);
-        if (s.status === "stopped" || s.status === "error") this.flows.browserClosed(s.id);
+        if (s.status === "stopped" || s.status === "error") {
+          this.flows.browserClosed(s.id);
+          void this.loadGoogle([s.id]); // its cookies may hold a new sign-in, or none
+        }
         if (s.status === "running") void this.attempt(() => this.reload()); // its "last launched" changed
         break;
       }
@@ -350,7 +359,13 @@ export class AppModel {
         break;
       case "profiles-changed":
         void this.attempt(() => this.reload()); // the core changed one itself (a warm-up's tag, the Automation API, Telegram)
+        void this.loadGoogle();
         break;
+      case "google-changed": {
+        const g = payload as unknown as GoogleInfo;
+        if (g && typeof g.id === "string") this.google = { ...this.google, [g.id]: g };
+        break;
+      }
       case "telegram-changed":
         if (this.telegram) void this.attempt(() => this.loadTelegram());
         break;
@@ -491,6 +506,66 @@ export class AppModel {
     if (this.open !== undefined && !known.has(this.open)) this.open = undefined;
     this.syncDraft();
     await this.loadProxyPool(); // which profiles use each proxy may have changed
+  }
+
+  /** Reads whether profiles' cookies hold a Google sign-in (all of them, or those given). Quietly: a failure leaves
+   *  what was shown. */
+  async loadGoogle(ids?: string[]): Promise<void> {
+    try {
+      const got = await this.api.googleStatus(ids);
+      const next = ids ? { ...this.google } : {};
+      for (const g of got) next[g.id] = g;
+      this.google = next;
+    } catch {
+      // Only a hint on each row: the next load tries again.
+    }
+  }
+
+  private googleWorking(id: string, on: boolean): void {
+    const next = new Set(this.googleBusy);
+    if (on) next.add(id);
+    else next.delete(id);
+    this.googleBusy = next;
+  }
+
+  /** Checks the Google sign-in of closed profiles, two at a time: a hidden browser opens each on its own proxy and
+   *  goes to Gmail. One profile's answer is told in a notice; several are counted. */
+  checkGoogle(ids: string[]): void {
+    const open = ids.filter((id) => this.isActive(id));
+    const todo = ids.filter((id) => !this.isActive(id) && !this.googleBusy.has(id));
+    if (open.length > 0 && todo.length === 0) {
+      this.notify(open.length === 1 ? "This profile is open. Close it to check its Google sign-in." : "These profiles are open. Close them to check their Google sign-in.", true);
+      return;
+    }
+    for (const id of todo) this.googleWorking(id, true);
+    const states: GoogleState[] = [];
+    let failed = open.length;
+    let lastError = "";
+    const queue = [...todo];
+    const worker = async () => {
+      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+        try {
+          const g = await this.api.googleCheck(id);
+          this.google = { ...this.google, [id]: g };
+          if (g.live) states.push(g.live.state);
+        } catch (e) {
+          failed += 1;
+          lastError = errorText(e);
+        }
+        this.googleWorking(id, false);
+      }
+    };
+    void (async () => {
+      await Promise.all([worker(), worker()]);
+      if (todo.length === 1 && open.length === 0) {
+        const name = this.profiles.find((p) => p.id === todo[0])?.name ?? "Profile";
+        const live = this.google[todo[0]]?.live;
+        if (lastError) this.notify(`${name}: ${lastError}`, true);
+        else if (live) this.notify(`${name}: ${live.title}${live.email ? ` (${live.email})` : ""}`, live.state !== "working" && live.state !== "none");
+      } else {
+        this.notify(googleSummary(states, failed) + (lastError && failed === 1 ? ` ${lastError}` : ""), failed > 0);
+      }
+    })();
   }
 
   async loadProxyPool(): Promise<void> {
