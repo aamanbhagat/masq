@@ -515,14 +515,40 @@ def _combo_parts(combo: str) -> list[str]:
     return [k.strip() for k in combo.split("+") if k.strip()]
 
 
+# A Mac's moves through text, and what does the same on Windows and Linux: ⌘← and ⌘→ go to the line's start and end
+# (Home, End), ⌘↑ and ⌘↓ to the text's (Control+Home, Control+End), ⌥← and ⌥→ a word at a time (Control+← and →).
+_MAC_MOVES = {("Meta", "ArrowLeft"): ("Home", None), ("Meta", "ArrowRight"): ("End", None), ("Meta", "ArrowUp"): ("Home", "Control"),
+              ("Meta", "ArrowDown"): ("End", "Control"), ("Alt", "ArrowLeft"): ("ArrowLeft", "Control"),
+              ("Alt", "ArrowRight"): ("ArrowRight", "Control")}
+
+
+def off_mac(parts: list[str]) -> list[str]:
+    """A combination written on a Mac, as Windows and Linux do the same: its moves through text as theirs
+    (`_MAC_MOVES`, Shift kept, so a selection is still made); anything else as it is (Meta with a letter is
+    Control in `plan_keys`)."""
+    names = [_KEY_NAMES.get(k.lower(), k) for k in parts]
+    *mods, key = names
+    held = [m for m in ("Meta", "Alt") if m in mods]
+    if len(held) == 1 and "Control" not in mods and (held[0], key) in _MAC_MOVES:
+        key, add = _MAC_MOVES[(held[0], key)]
+        mods = [m for m in mods if m != held[0]]
+        if add:
+            mods = [add] + mods
+        return mods + [key]
+    return parts
+
+
 def plan_keys(p: Persona, rng: random.Random, combo: str) -> list[tuple[float, str, str]]:
     """A shortcut such as "Meta+A" or a single key: modifiers go down first and come up last. A character typed with
     Shift on a Mac keyboard ("?" is Shift and /) gets its Shift; a letter is the key itself (Meta+A is not Meta+Shift+A).
     Meta held with another key is the command key: off a Mac that is Control, so a flow made on a Mac ("Meta+A",
-    "Meta+V") does the same on Windows and Linux, where Meta with a letter does nothing in a page."""
+    "Meta+V") does the same on Windows and Linux, where Meta with a letter does nothing in a page. A Mac's moves
+    through text (⌘←, ⌥→...) become what does the same there (`off_mac`)."""
     parts = _combo_parts(combo)
     if not parts:
         return []
+    if not ON_MAC:
+        parts = off_mac(parts)
     keys: list[str] = []
     for k in parts:
         k = _KEY_NAMES.get(k.lower(), k)

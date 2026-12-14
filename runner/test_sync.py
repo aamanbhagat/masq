@@ -461,3 +461,37 @@ def test_a_firefox_main_window_stopped_as_a_page_goes_leaves_no_script_in_the_ne
         assert "install" not in frame.log[frame.log.index("stop"):], frame.log
         assert not leader.tasks and not leader.polling
     asyncio.run(go())
+
+
+def test_a_firefox_follower_resized_by_the_person_scales_points_to_its_new_page_area(monkeypatch):
+    # Masq can't size a Firefox window, so the person may: its page area is looked at again (at most once a second,
+    # before a point is placed), not only when the sync lined the windows up.
+    monkeypatch.setattr(sync, "REMEASURE_S", 0.05)
+    own = {"vw": 1000.0, "vh": 800.0}
+
+    class Frame:
+        async def evaluate(self, js, *_a):
+            assert js == sync.SIZE_JS
+            return dict(own)
+
+    class Recording(sync.FirefoxFollower):
+        async def mouse(self, page, kind, x, y, mods, *, button="none", count=1):
+            self.points.append((x, y))
+
+    async def go():
+        ctx = FakeCtx(1)
+        ctx.pages[0].main_frame = Frame()
+        f = Recording(ctx)
+        f.points = []
+        await f.align({"urls": [], "window": {"vw": 1000, "vh": 800}})
+        assert f.scale == (1.0, 1.0)
+        f.push({"t": "move", "x": 400, "y": 300, "p": 0})
+        await settle(f)
+        own.update(vw=500.0, vh=400.0)           # the person made the window smaller
+        await asyncio.sleep(0.06)
+        f.push({"t": "move", "x": 400, "y": 300, "p": 0})
+        await settle(f)
+        f.close()
+        await f.ending
+        return f.points
+    assert asyncio.run(go()) == [(400.0, 300.0), (200.0, 150.0)]

@@ -425,8 +425,14 @@ for (const el of document.querySelectorAll('#zone, #tap')) {
   el.addEventListener('dblclick', () => { log.push(el.id + ':dbl'); put(); });
   el.addEventListener('contextmenu', (e) => { if (el.id === 'zone') e.preventDefault(); log.push(el.id + ':menu'); put(); }); }</script>"""
 
+# A secret field whose name says nothing of it, and a button that shows what is in it (turns it into a text field).
+REVEAL = STYLE + """<title>Reveal - Test Site</title><h1>Reveal</h1>
+<input id="phrase" type="password" aria-label="Your phrase"> <button id="reveal" type="button">Show</button> <input id="nick" aria-label="Nickname">
+<script>document.getElementById('reveal').addEventListener('click', () => { const f = document.getElementById('phrase');
+  f.type = f.type === 'password' ? 'text' : 'password'; });</script>"""
 
-PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/probe": PROBE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL, "/dnd": DND, "/longpress": LONG_PRESS}
+
+PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/probe": PROBE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL, "/dnd": DND, "/longpress": LONG_PRESS, "/reveal": REVEAL}
 
 
 # A social site, signed in: a feed of posts with everything a warm-up must never set off (a like button, a double

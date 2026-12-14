@@ -782,3 +782,39 @@ def test_a_report_that_fails_never_ends_the_reading_of_a_firefox_frame():
         await asyncio.wait_for(reader, 1)
         return got
     assert asyncio.run(go()) == ["bad", "good"]
+
+
+def test_pick_an_element_and_its_picture_in_a_frame_from_another_site(b):
+    # A frame from another site runs in a process of its own, which the tab's session doesn't reach: without a session
+    # of its own the press went to the frame (paying, here) and the pick ran out with nothing.
+    import picture
+
+    async def go():
+        page = b.ctx.pages[-1]
+        await page.goto(b.base + "/xsite")
+        await page.wait_for_load_state("load")
+        frame = next(f for f in page.frames if f.name == "xpay")
+        inside = await frame.locator("#pay-btn").evaluate("(e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; }")
+        edge = await page.locator("#xpay").evaluate("(f) => { const r = f.getBoundingClientRect(), s = getComputedStyle(f);"
+                                                    " return [r.left + parseFloat(s.borderLeftWidth), r.top + parseFloat(s.borderTopWidth)]; }")
+        x, y = edge[0] + inside[0] + 10, edge[1] + inside[1] + 8
+        task = asyncio.ensure_future(record.pick_any(b.ctx, 10))
+        await asyncio.sleep(0.8)
+        await page.mouse.move(x - 2, y - 2)
+        await page.mouse.click(x, y)
+        target = await asyncio.wait_for(task, 10)
+        await asyncio.sleep(0.3)
+        paid = await frame.locator("#paid").inner_text()
+        task = asyncio.ensure_future(record.pick_any(b.ctx, 10, image=True))
+        await asyncio.sleep(0.8)
+        await page.mouse.click(x, y)
+        spec = await asyncio.wait_for(task, 10)
+        await page.mouse.move(5, 5)
+        await asyncio.sleep(0.3)
+        shot, width, height = await page.screenshot(), *(await page.evaluate("[innerWidth, innerHeight]"))
+        return target, paid, spec, (edge[0] + inside[0], edge[1] + inside[1], inside[2], inside[3]), picture.look(shot, width, height, spec)
+    target, paid, spec, btn, hits = b.loop.run_until_complete(go())
+    assert target["by"][0] == {"role": "button", "name": "Pay now", "exact": True} and target["frame"] == [{"name": "xpay"}], target
+    assert paid == "", "the picking click never reached the frame"
+    assert 0 <= spec["w"] - btn[2] <= 2 and 0 <= spec["h"] - btn[3] <= 2, (spec, btn)
+    assert any(abs(h["x"] - btn[0]) <= 1 and abs(h["y"] - btn[1]) <= 1 for h in hits), (hits, btn)

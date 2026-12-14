@@ -51,7 +51,10 @@ LOOK_JS = r"""(opts) => {
       field: d.field || undefined, secret: d.secret || undefined,
       box: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
     };
-    if (d.field && !d.secret && d.value) item.value = d.value.slice(0, 80);
+    // A field named for a password (or a code, a PIN) is one, whatever its type says now ("show password").
+    const secret = d.secret || (d.field && /passw|pass ?code|pass ?phrase|\bpin\b|\bpwd\b/i.test([d.target.name, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('name'), el.id].join(' ')));
+    if (secret) item.secret = true;
+    if (d.field && !secret && d.value) item.value = d.value.slice(0, 80);
     if (d.option) item.option = d.option.slice(0, 60);
     if (d.role === 'checkbox' || d.role === 'radio' || d.role === 'switch') item.checked = d.checked;
     if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') item.disabled = true;
@@ -80,12 +83,14 @@ async def look(ctx: Any, engine: str, shot: bool = True, max_items: int = 120, t
         return {"url": "", "title": "", "tabs": [], "items": [], "text": "", "note": "The browser has no tab open."}
     page, d = await scrape._front_dom(ctx, engine)
     try:
-        tabs = []
+        tabs, front_title = [], ""
         for i, p in enumerate(pages):
             try:
                 title = await asyncio.wait_for(p.title(), 3)
             except Exception:
-                title = ""
+                title = ""                 # a page that is loading, or going away
+            if p is page:
+                front_title = title
             tabs.append({"number": i + 1, "title": title[:80], "url": p.url[:200], "front": p is page})
         try:
             got = await d.call(LOOK_JS, {"max": max_items, "text": text}, timeout=30.0) or {}
@@ -93,7 +98,7 @@ async def look(ctx: Any, engine: str, shot: bool = True, max_items: int = 120, t
             got = {"items": [], "text": "", "note": "The page took too long to answer, so its elements weren't read. Try again once it has loaded."}
         except Exception as e:  # a page that is going away under it, a document that refuses scripts (a PDF)
             got = {"items": [], "text": "", "note": f"The page couldn't be read: {str(e).splitlines()[0] if str(e) else type(e).__name__}"}
-        out = {"url": page.url, "title": await page.title(), "tabs": tabs, **got}
+        out = {"url": page.url, "title": front_title, "tabs": tabs, **got}
         if shot:
             try:
                 view = got.get("view") or [0, 0]
