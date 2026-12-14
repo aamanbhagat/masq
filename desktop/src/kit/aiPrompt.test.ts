@@ -14,6 +14,7 @@ describe("systemPrompt", () => {
     assert.match(a, /never try to solve or get around them/);
     assert.match(a, /- goto: /);
     assert.match(a, /- call: /);
+    assert.match(a, /Ctrl\+S on Windows and Linux/, "Masq runs off a Mac too: Save's key is named for both");
   });
 });
 

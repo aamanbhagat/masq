@@ -142,6 +142,7 @@
   color: var(--text3);
   font-style: italic;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .ai-tool,
@@ -178,6 +179,7 @@
   flex-direction: column;
   min-width: 0;
   flex: 1;
+  overflow-wrap: anywhere;
 }
 .ai-tool-detail {
   overflow-wrap: anywhere;
@@ -201,6 +203,7 @@
   border: 1px solid var(--line-strong);
   border-radius: 9px;
   background: var(--raised);
+  overflow-wrap: anywhere;
 }
 .ai-card-title {
   font-weight: 600;

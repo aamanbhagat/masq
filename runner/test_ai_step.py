@@ -138,3 +138,95 @@ def test_the_catalog_has_the_step():
     problems = flow.check({"steps": [{"id": "a", "type": "ai", "p": {"prompt": "x", "into": "v", "answer": "fields"}}]})
     assert [p["message"] for p in problems] == ["Ask AI: Values to give back is empty."]
     assert flow.check({"steps": [{"id": "a", "type": "ai", "p": {"prompt": "x", "into": "v"}}]}) == []
+
+
+
+def fake_anthropic(monkeypatch):
+    """A stand-in `anthropic` module (the real one need not be installed). Its client answers each request with the
+    next item put in `queue`, raising it when it is an exception. Returns the module, the requests made and the queue."""
+    import sys
+    import types
+
+    mod = types.ModuleType("anthropic")
+
+    class APIStatusError(Exception):
+        def __init__(self, message, status_code, body=None):
+            super().__init__(message)
+            self.status_code, self.body = status_code, body
+
+    for name in ("BadRequestError", "AuthenticationError", "PermissionDeniedError", "RateLimitError"):
+        setattr(mod, name, type(name, (APIStatusError,), {}))
+    mod.APIStatusError = APIStatusError
+    mod.APIConnectionError = type("APIConnectionError", (Exception,), {})
+    calls, queue = [], []
+
+    class Client:
+        def __init__(self, **kw):
+            self.messages = SimpleNamespace(create=self.create)
+
+        async def create(self, **kw):
+            calls.append(kw)
+            got = queue.pop(0)
+            if isinstance(got, Exception):
+                raise got
+            return got
+
+        async def close(self):
+            pass
+
+    mod.AsyncAnthropic = Client
+    monkeypatch.setitem(sys.modules, "anthropic", mod)
+    return mod, calls, queue
+
+
+def body(message):
+    return {"type": "error", "error": {"type": "invalid_request_error", "message": message}}
+
+
+def test_names_and_choices_are_each_asked_for_once():
+    r = ai_step.request({"key": "k"}, {"answer": "fields", "fields": "name, price, name,\nprice"}, "x", None)
+    inner = r["extra_body"]["output_config"]["format"]["schema"]["properties"]["answer"]
+    assert inner["required"] == ["name", "price"] and list(inner["properties"]) == ["name", "price"]
+    r = ai_step.request({"key": "k"}, {"answer": "pick", "options": "yes, no, yes"}, "x", None)
+    assert r["extra_body"]["output_config"]["format"]["schema"]["properties"]["answer"]["enum"] == ["yes", "no"]
+
+
+def test_without_fallbacks_on_the_account_it_asks_once_more_without_them(monkeypatch):
+    mod, calls, queue = fake_anthropic(monkeypatch)
+    queue += [mod.BadRequestError("400", 400, body("fallbacks: Extra inputs are not permitted")), text_message('{"answer": true}')]
+    result, values, _events = ai_run({"prompt": "In stock?", "answer": "yesno", "into": "ok", "look": "none"}, {"key": "sk-ant-x", "model": "claude-opus-5-5"})
+    assert result["status"] == "ok", result
+    assert values["ok"] is True
+    assert "fallbacks" in calls[0]["extra_body"] and calls[0]["extra_headers"]["anthropic-beta"] == "server-side-fallback-2026-07-01"
+    assert "fallbacks" not in calls[1]["extra_body"] and "extra_headers" not in calls[1]
+    assert calls[1]["extra_body"]["output_config"]["format"]["type"] == "json_schema", "the rest of the request is the same"
+
+
+def test_a_bad_request_without_fallbacks_is_not_asked_again(monkeypatch):
+    mod, calls, queue = fake_anthropic(monkeypatch)
+    queue.append(mod.BadRequestError("400", 400, body("messages: bad")))
+    result, _values, _events = ai_run({"prompt": "Hi", "into": "a", "look": "none", "model": "claude-haiku-5-5"}, {"key": "sk-ant-x"})
+    assert len(calls) == 1
+    assert result["status"] == "failed" and result["error"]["message"] == "Claude couldn't take this request: messages: bad"
+
+
+@pytest.mark.parametrize("status, said", [
+    (529, "Claude is overloaded just now. Try again in a few minutes."),
+    (402, "The Claude account behind your API key is out of credit. Add credit at platform.claude.com."),
+    (500, "Claude answered with an error (500): boom"),
+])
+def test_service_errors_in_plain_words(monkeypatch, status, said):
+    mod, _calls, queue = fake_anthropic(monkeypatch)
+    queue.append(mod.APIStatusError("x", status, body("boom")))
+    result, _values, _events = ai_run({"prompt": "Hi", "into": "a", "look": "none"}, {"key": "sk-ant-x"})
+    assert result["status"] == "failed" and result["error"]["message"] == said
+
+
+def test_a_key_that_may_not_use_the_model_or_has_no_credit_says_so(monkeypatch):
+    mod, _calls, queue = fake_anthropic(monkeypatch)
+    queue.append(mod.PermissionDeniedError("403", 403, body("not allowed")))
+    result, _values, _events = ai_run({"prompt": "Hi", "into": "a", "look": "none", "model": "claude-fable-5-2"}, {"key": "sk-ant-x"})
+    assert result["error"]["message"] == "This API key can't use claude-fable-5-2: not allowed"
+    queue += [mod.BadRequestError("400", 400, body("Your credit balance is too low to access the Anthropic API."))] * 2
+    result, _values, _events = ai_run({"prompt": "Hi", "into": "a", "look": "none"}, {"key": "sk-ant-x"})
+    assert "out of credit" in result["error"]["message"]

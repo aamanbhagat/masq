@@ -1,10 +1,9 @@
 // Makes a persona pack with Claude: one request, with the person's own API key (Settings → AI), whose answer must
 // have the pack's shape (structured outputs). Nothing else is sent: no profile, proxy or history.
 import Anthropic from "@anthropic-ai/sdk";
-import { costOf } from "../kit/aiFlow";
+import { claudeError, claudeErrorInSettings, costOfReply } from "../kit/aiFlow";
 import type { AppSettings, Persona } from "../kit/models";
 import { PERSONA_SCHEMA, PERSONA_SYSTEM, personaFromClaude, personaRequest } from "../kit/persona";
-import { claudeError } from "./AiModel";
 
 const BETAS = ["server-side-fallback-2026-07-01"];
 
@@ -40,7 +39,7 @@ export async function makePersona(s: AppSettings, brief: string, focus: number, 
         },
         { signal },
       );
-      const cost = costOf(msg.model || s.ai_model, msg.usage);
+      const cost = costOfReply(msg.model || s.ai_model, msg.usage);
       if (msg.stop_reason === "refusal") throw new PersonaAIError("Claude won't make this persona. Describe the person differently, leaving out anything adult, gambling or illegal.");
       if (msg.stop_reason === "max_tokens") throw new PersonaAIError("Claude's answer was cut off. Try again, or ask for fewer interests.");
       const text = msg.content.map((b) => (b.type === "text" ? b.text : "")).join("");
@@ -57,7 +56,7 @@ export async function makePersona(s: AppSettings, brief: string, focus: number, 
         extras = false;
         continue;
       }
-      throw new PersonaAIError(claudeError(e), e instanceof Anthropic.AuthenticationError);
+      throw new PersonaAIError(claudeError(e), claudeErrorInSettings(e));
     }
   }
 }

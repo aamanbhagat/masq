@@ -1,8 +1,9 @@
 // The AI flow maker's pure side: the reference to every action that Claude is given, the edits it asks for applied to
 // a flow (each batch checked first and applied whole or not at all), what changed, pictures and secrets kept out of
 // what it is sent, and what a chat costs. No screens and no requests in here (those are app/AiModel.ts).
+import Anthropic from "@anthropic-ai/sdk";
 import type { Action, Catalog, Field } from "./catalog.ts";
-import { deepEqual } from "./format.ts";
+import { deepEqual, errorText } from "./format.ts";
 import { findStep, insert, locate, move, newStepID, remove, walk, type Branch, type ErrorPolicy, type Flow, type FlowVar, type Loc, type Step } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, textOf, type JSONObject, type JSONValue } from "./json.ts";
 
@@ -467,6 +468,9 @@ export function applyEdits(flow: Flow, ops: unknown, cat: Catalog, stash?: Stash
         }
         if (op.branches !== undefined) {
           if (!Array.isArray(op.branches) || !spec.branches) throw new EditError(`${where}: "branches" is a list, for a block.`);
+          // The whole branches are replaced: the ids of the steps in them now are free for the steps sent back (Claude
+          // sends them with their ids), as in "replace".
+          for (const inner of walk(old.branches?.flatMap((b) => b.steps) ?? [])) taken.delete(inner.id);
           s.branches = sortBranches(spec, op.branches.map((b, j) => normBranch(spec, b, cat, taken, `${where} branch ${j + 1}`, warnings)), where);
         }
         if (op.note !== undefined) {
@@ -711,6 +715,10 @@ const PRICES: Record<string, { input: number; output: number; cacheRead: number 
   "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1 },
   "claude-fable-5-2": { input: 8, output: 40, cacheRead: 0.2 },
   "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01 },
+  // Models a refused request can be handed to by the API's own fallback.
+  "claude-opus-5": { input: 5, output: 25, cacheRead: 0.5 },
+  "claude-opus-4-8": { input: 5, output: 25, cacheRead: 0.5 },
+  "claude-sonnet-5": { input: 2, output: 10, cacheRead: 0.2 },
 };
 
 /** What one request cost, in US dollars, at the model's list prices (cache writes at 1.25 times the input price).
@@ -721,6 +729,52 @@ export function costOf(model: string, u: TokenUsage): number {
   // Claude Haiku 5.5 costs five times as much for a prompt over 100K tokens.
   if (model === "claude-haiku-5-5" && u.input_tokens + write + read > 100_000) price = { input: 0.5, output: 2.5, cacheRead: 0.05 };
   return (u.input_tokens * price.input + write * price.input * 1.25 + read * price.cacheRead + u.output_tokens * price.output) / 1_000_000;
+}
+
+/** Usage as a reply gives it: with `iterations`, one entry per model that ran (a model that refused, then the one
+ *  the API handed the request to), each with its own tokens; the top-level numbers are only the last one's. */
+export interface ReplyUsage extends TokenUsage {
+  iterations?: ({ type: string; model?: string | null } & TokenUsage)[] | null;
+}
+
+/** What a whole reply cost: every model that ran for it at its own price (a refusal part-way is billed too), or the
+ *  top-level usage at `model`'s price when the reply has no breakdown. */
+export function costOfReply(model: string, u: ReplyUsage): number {
+  const runs = (u.iterations ?? []).filter((it) => it.type === "message" || it.type === "fallback_message");
+  if (runs.length === 0) return costOf(model, u);
+  return runs.reduce((sum, it) => sum + costOf(it.model || model, it), 0);
+}
+
+// MARK: Errors
+
+/** What went wrong with a request to Claude, in words for the person. */
+export function claudeError(e: unknown): string {
+  if (e instanceof Anthropic.AuthenticationError) return "Claude didn't accept the API key. Check it in Settings → AI.";
+  if (e instanceof Anthropic.PermissionDeniedError) return "This API key can't use that model. Pick another model in Settings → AI, or check the key's workspace.";
+  if (e instanceof Anthropic.NotFoundError) return "This API key can't find that model. Pick another model in Settings → AI.";
+  if (e instanceof Anthropic.PaymentRequiredError || (e instanceof Anthropic.APIError && e.type === "billing_error")) {
+    return "The Claude account behind this key is out of credit. Add credit at platform.claude.com.";
+  }
+  if (e instanceof Anthropic.RateLimitError) return "Too many requests for this API key just now. Wait a minute and try again.";
+  if (e instanceof Anthropic.ContentTooLargeError) return "This chat has grown too big to send (it holds many pictures of pages). Start a New Chat from the … menu.";
+  if (e instanceof Anthropic.BadRequestError) {
+    const said = e.apiMessage ?? errorText(e);
+    if (/credit balance|billing/i.test(said)) return "The Claude account behind this key is out of credit. Add credit at platform.claude.com.";
+    if (/prompt is too long|too many images|context window/i.test(said)) return "This chat has grown too long for Claude. Start a New Chat from the … menu.";
+    return `Claude couldn't take the request: ${said}`;
+  }
+  if (e instanceof Anthropic.OverloadedError) return "Claude is overloaded just now. Try again in a few minutes.";
+  if (e instanceof Anthropic.APIConnectionError) return "Couldn't reach Claude. Check the internet connection and try again.";
+  if (e instanceof Anthropic.InternalServerError) return "Claude's service had a problem. Try again in a moment.";
+  if (e instanceof Anthropic.APIError) return `Claude answered with an error${e.status ? ` (${e.status})` : ""}: ${e.apiMessage ?? errorText(e)}`;
+  // A tool call whose input came back as broken JSON: the SDK's message holds the whole input, too long to show.
+  if (e instanceof Anthropic.AnthropicError && /tool parameter JSON/i.test(e.message)) return "Claude's reply came back garbled. Press Go On to try again.";
+  return errorText(e);
+}
+
+/** The fix for an error is in Settings → AI (the key, or the model it may use). */
+export function claudeErrorInSettings(e: unknown): boolean {
+  return e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError || e instanceof Anthropic.NotFoundError;
 }
 
 /** "$0.42" or "<$0.01". */

@@ -1,6 +1,7 @@
+import Anthropic from "@anthropic-ai/sdk";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { applyEdits, catalogReference, costOf, describeChanges, dollars, EditError, flowForAI, formProblems, Stash } from "./aiFlow.ts";
+import { applyEdits, catalogReference, claudeError, claudeErrorInSettings, costOf, costOfReply, describeChanges, dollars, EditError, flowForAI, formProblems, Stash } from "./aiFlow.ts";
 import { Catalog } from "./catalog.ts";
 import { findStep, makeStep, newFlow, walk, type Flow, type Step } from "./flowTree.ts";
 
@@ -126,6 +127,21 @@ describe("applyEdits", () => {
     assert.deepEqual(r.changed.sort(), ["chk", "ps"]);
   });
 
+  test("update with whole branches keeps the ids of the steps sent back in them", () => {
+    // Claude sends a block's branches back with the inner steps' ids, as it was shown them.
+    const r = applyEdits(sample(), [{
+      op: "update", id: "chk",
+      branches: [{ k: "then", cond: { rows: [{ op: "exists", target: "#captcha" }] }, steps: [{ id: "ps", type: "pause", p: { message: "Solve it, then Resume" } }] }, { k: "else", steps: [{ type: "log", p: { message: "No check" } }] }],
+    }], cat);
+    assert.equal(findStep(r.flow.steps, "ps")?.p.message, "Solve it, then Resume");
+    assert.deepEqual(r.removed, []);
+    assert.deepEqual(r.changed.sort(), ["chk", "ps"]);
+    assert.equal(r.added.length, 1);
+    // An id still used elsewhere in the flow is not taken by a step in the new branches.
+    const r2 = applyEdits(sample(), [{ op: "update", id: "chk", branches: [{ k: "then", steps: [{ id: "go", type: "pause", p: { message: "x" } }] }] }], cat);
+    assert.equal(new Set(ids(r2.flow.steps)).size, ids(r2.flow.steps).length, "ids stay unique");
+  });
+
   test("a move into itself is refused", () => {
     assert.throws(() => applyEdits(sample(), [{ op: "move", ids: ["chk"], inside: "chk" }], cat), EditError);
   });
@@ -222,7 +238,54 @@ describe("cost", () => {
     assert.equal(costOf("claude-sonnet-5-5", { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 1_000_000 }).toFixed(2), "2.50");
     assert.equal(costOf("claude-opus-5-5", { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1_000_000 }).toFixed(2), "0.20");
     assert.equal(costOf("claude-haiku-5-5", { input_tokens: 200_000, output_tokens: 0 }).toFixed(2), "0.10");
+    assert.equal(costOf("claude-opus-4-8", { input_tokens: 1_000_000, output_tokens: 0 }).toFixed(2), "5.00", "a fallback model at its own price");
     assert.equal(dollars(0.004), "<$0.01");
     assert.equal(dollars(1.5), "$1.50");
+  });
+});
+
+describe("costOfReply", () => {
+  test("a reply another model finished costs both models' parts, each at its own price", () => {
+    const usage = {
+      input_tokens: 1_000_000, output_tokens: 0, // the top level is only the last model's part
+      iterations: [
+        { type: "message", model: "claude-opus-5-5", input_tokens: 1_000_000, output_tokens: 100_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+        { type: "fallback_message", model: "claude-opus-4-8", input_tokens: 1_000_000, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+      ],
+    };
+    assert.equal(costOfReply("claude-opus-4-8", usage).toFixed(2), "11.00");
+  });
+
+  test("without a breakdown, the top level at the reply's model", () => {
+    assert.equal(costOfReply("claude-sonnet-5-5", { input_tokens: 1_000_000, output_tokens: 0, iterations: null }).toFixed(2), "2.00");
+    assert.equal(costOfReply("claude-sonnet-5-5", { input_tokens: 1_000_000, output_tokens: 0, iterations: [{ type: "message", model: null, input_tokens: 500_000, output_tokens: 0 }] }).toFixed(2), "1.00");
+  });
+});
+
+describe("claudeError", () => {
+  const err = (status: number, type: string, message: string) => Anthropic.APIError.generate(status, { type: "error", error: { type, message } }, undefined, new Headers());
+
+  test("each kind of failure in plain words, the key never in them", () => {
+    assert.match(claudeError(err(401, "authentication_error", "invalid x-api-key")), /didn't accept the API key/);
+    assert.match(claudeError(err(402, "billing_error", "Your credit balance is too low")), /out of credit/);
+    assert.match(claudeError(err(400, "invalid_request_error", "Your credit balance is too low to access the API")), /out of credit/);
+    assert.match(claudeError(err(429, "rate_limit_error", "slow down")), /Too many requests/);
+    assert.match(claudeError(err(529, "overloaded_error", "Overloaded")), /overloaded/);
+    assert.match(claudeError(err(500, "api_error", "boom")), /had a problem/);
+    assert.match(claudeError(err(413, "request_too_large", "too big")), /New Chat/);
+    assert.match(claudeError(err(400, "invalid_request_error", "prompt is too long: 1200000 tokens > 1000000 maximum")), /New Chat/);
+    assert.equal(claudeError(err(400, "invalid_request_error", "messages.0: bad")), "Claude couldn't take the request: messages.0: bad");
+    assert.match(claudeError(err(404, "not_found_error", "model: claude-x")), /can't find that model/);
+    assert.match(claudeError(new Anthropic.APIConnectionError({ message: "fetch failed" })), /Couldn't reach Claude/);
+    const garbled = claudeError(new Anthropic.AnthropicError('Unable to parse tool parameter JSON from model. JSON: {"ops": [' + "x".repeat(5000)));
+    assert.match(garbled, /garbled/);
+    assert.ok(garbled.length < 100, "the broken input isn't shown");
+  });
+
+  test("the fix is in Settings for a key or a model it may not use", () => {
+    assert.equal(claudeErrorInSettings(err(401, "authentication_error", "x")), true);
+    assert.equal(claudeErrorInSettings(err(403, "permission_error", "x")), true);
+    assert.equal(claudeErrorInSettings(err(404, "not_found_error", "x")), true);
+    assert.equal(claudeErrorInSettings(err(429, "rate_limit_error", "x")), false);
   });
 });

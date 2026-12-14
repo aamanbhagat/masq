@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { emptyPersona, MAX_INTERESTS, PERSONA_SCHEMA, personaCounts, personaFromClaude, personaProblem, siteHost, tidySites, tidyWords } from "./persona.ts";
+import { emptyPersona, MAX_INTERESTS, packTemplate, PERSONA_SCHEMA, personaCounts, personaFromClaude, personaProblem, siteHost, tidySites, tidyWords } from "./persona.ts";
 
 describe("PersonaTests", () => {
   test("Claude's answer becomes a tidy pack", () => {
@@ -26,6 +26,29 @@ describe("PersonaTests", () => {
     assert.throws(() => personaFromClaude(null, "x", 0.55), /no interests/);
     const many = { interests: Array.from({ length: 12 }, (_, i) => ({ name: `I${i}`, weight: 1, searches: ["a"], videos: [], sites: [] })) };
     assert.equal(personaFromClaude(many, "x", 0.55).interests.length, MAX_INTERESTS);
+  });
+
+  test("names and words are cut and counted by characters, as the core counts them, never half an emoji", () => {
+    const name = "a".repeat(59) + "🎣 fishing";
+    const p = personaFromClaude({ name: "x".repeat(79) + "🏎️ fan", interests: [{ name, weight: 2, searches: ["🎣".repeat(100)], videos: [], sites: [] }] }, "x", 0.55);
+    assert.equal(p.interests[0].name, "a".repeat(59) + "🎣");
+    assert.equal(p.name, "x".repeat(79) + "🏎");
+    // Every string is whole: no lone half of a surrogate pair, which the core's JSON reader refuses.
+    const whole = (t: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(t);
+    assert.ok(whole(p.name) && whole(p.interests[0].name));
+    // 100 emoji are 100 characters (200 in UTF-16): within the 120 the core allows.
+    assert.deepEqual(p.interests[0].searches, ["🎣".repeat(100)]);
+    assert.deepEqual(tidyWords(["é".repeat(121)]), []);
+  });
+
+  test("a warm-up's copy of a pack finds its template by id, renamed or not", () => {
+    const angler = { ...emptyPersona(), id: "p1", name: "Texan angler v2" };
+    const other = { ...emptyPersona(), id: "p2", name: "Texan angler" };
+    const copy = { ...emptyPersona(), id: "p1", name: "Texan angler" }; // taken before the template was renamed
+    assert.equal(packTemplate([other, angler], copy)?.id, "p1");
+    assert.equal(packTemplate([other], { ...copy, id: "gone" })?.id, "p2", "by name when its template is gone");
+    assert.equal(packTemplate([other], { ...copy, id: "gone", name: "Nobody" }), undefined);
+    assert.equal(packTemplate([other], null), undefined);
   });
 
   test("sites are hosts, as the core keeps them", () => {
