@@ -978,11 +978,16 @@ impl Core {
     /// Plans and starts a warm-up for each profile: a build of `days` days and, with `upkeep`, a few short sessions
     /// a week after it until it is stopped; `socials`: the social accounts to use too. Returns (id, error) for those
     /// that failed.
-    pub async fn warmup_start(&self, ids: &[String], days: u32, upkeep: bool, targets: Vec<String>, socials: Vec<String>) -> Vec<(String, String)> {
+    pub async fn warmup_start(&self, ids: &[String], days: u32, upkeep: bool, targets: Vec<String>, socials: Vec<String>, pack: Option<String>) -> Vec<(String, String)> {
         let mut errors = Vec::new();
         if let Err(e) = warmup::socials_of(&socials) {
             return ids.iter().map(|id| (id.clone(), format!("{e:#}"))).collect();
         }
+        // `pack`: the id of a persona pack, copied into each warm-up.
+        let pack = match pack.filter(|p| !p.is_empty()).map(|id| self.persona(&id)).transpose() {
+            Ok(p) => p,
+            Err(e) => return ids.iter().map(|id| (id.clone(), format!("{e:#}"))).collect(),
+        };
         for id in ids {
             let r: Result<()> = async {
                 if self.with_db(|c| warmup::get(c, id))?.is_some_and(|w| w.is_open()) {
@@ -995,8 +1000,10 @@ impl Core {
                 let s = self.settings()?;
                 let plan = runner::oneshot(&s, &self.paths.engines(), "warmup_plan", json!({ "profile": p, "days": days }), &self.paths.state_dir(id)).await?;
                 let mut w = Warmup::from_plan(id, days, upkeep, targets.clone(), &socials, &plan)?;
-                w.note("plan", &format!("{} sessions over {days} days{}, {} time, lives in {} ({})", w.sessions.len(),
-                    if upkeep { ", then upkeep" } else { "" }, w.timezone, w.country, w.locale));
+                w.note("plan", &format!("{} sessions over {days} days{}, {} time, lives in {} ({}){}", w.sessions.len(),
+                    if upkeep { ", then upkeep" } else { "" }, w.timezone, w.country, w.locale,
+                    pack.as_ref().map(|p| format!(", persona {}", p.name)).unwrap_or_default()));
+                w.pack = pack.clone();
                 self.with_db(|c| warmup::save(c, &w))?;
                 Ok(())
             }
@@ -1076,6 +1083,40 @@ impl Core {
             w.retry_held();
             Ok(())
         })
+    }
+
+    /// Uses a persona pack (by id), or none, in a warm-up's sessions from the next one on.
+    pub fn warmup_set_pack(&self, id: &str, pack: Option<String>) -> Result<Warmup> {
+        let pack = pack.filter(|p| !p.is_empty()).map(|p| self.persona(&p)).transpose()?;
+        self.update_warmup(id, |w| {
+            if w.state == warmup::State::Stopped {
+                bail!("This warm-up was stopped. Start a new one.");
+            }
+            w.set_pack(pack);
+            Ok(())
+        })
+    }
+
+    // ----- persona packs ----------------------------------------------------
+
+    pub fn personas(&self) -> Result<Vec<crate::personas::Persona>> {
+        self.with_db(crate::personas::list)
+    }
+
+    fn persona(&self, id: &str) -> Result<crate::personas::Persona> {
+        self.with_db(|c| crate::personas::get(c, id))?.ok_or_else(|| anyhow::anyhow!("That persona was deleted. Choose another one."))
+    }
+
+    /// Saves a persona pack, and says which of its sites don't exist (their names don't resolve), so the person can
+    /// take them out. The pack is saved either way.
+    pub async fn persona_save(&self, p: crate::personas::Persona) -> Result<Value> {
+        let saved = self.with_db(|c| crate::personas::save(c, p))?;
+        let unknown = crate::personas::unknown_sites(&saved.sites()).await;
+        Ok(json!({ "persona": saved, "unknown_sites": unknown }))
+    }
+
+    pub fn persona_delete(&self, id: &str) -> Result<()> {
+        self.with_db(|c| crate::personas::delete(c, id))
     }
 
     pub async fn warmup_stop(&self, id: &str) -> Result<Warmup> {
@@ -1870,7 +1911,7 @@ mod e2e {
         core.save_settings(s).await.unwrap();
         let p = core.create(ProfileFields { name: "W".into(), proxy, capture_preview: false, humanize: false, ..Default::default() }).unwrap();
 
-        let errors = core.warmup_start(std::slice::from_ref(&p.id), 3, false, vec![], vec![]).await;
+        let errors = core.warmup_start(std::slice::from_ref(&p.id), 3, false, vec![], vec![], None).await;
         assert!(errors.is_empty(), "{errors:?}");
         let w = core.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap();
         println!("planned: {} sessions, {} {} ip={:?}", w.sessions.len(), w.timezone, w.locale, w.ip);

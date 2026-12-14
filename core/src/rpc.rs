@@ -16,7 +16,7 @@ pub const METHODS: &[&str] = &[
     "reseed_profiles", "set_proxies",
     "list_groups", "save_group", "delete_group", "set_group", "statuses", "start_profiles", "stop_profiles", "stop_all", "clear_data",
     "export_cookies", "import_cookies", "test_proxy", "runtime_info", "browser_updates", "setup", "list_engines", "install_engine", "list_extensions", "add_extension", "update_extension", "remove_extension", "check_extensions", "get_preview",
-    "get_settings", "save_settings", "regenerate_token", "list_warmups", "warmup_start", "warmup_pause", "warmup_resume", "warmup_stop", "warmup_set_upkeep", "warmup_set_follow_ip", "warmup_set_socials",
+    "get_settings", "save_settings", "regenerate_token", "list_warmups", "warmup_start", "warmup_pause", "warmup_resume", "warmup_stop", "warmup_set_upkeep", "warmup_set_follow_ip", "warmup_set_socials", "warmup_set_pack", "list_personas", "save_persona", "delete_persona",
     "warmup_delete", "warmup_run_now", "sync_state", "sync_start", "sync_stop", "sync_set_follower", "sync_align", "arrange_windows", "list_flows", "save_flow",
     "delete_flow", "check_flow", "ai_try", "ai_stop", "ai_look", "flow_inputs", "save_flow_inputs", "run_flow", "control_run", "stop_run", "list_runs", "get_run",
     "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
@@ -155,7 +155,8 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
             // Upkeep is on unless it is turned off.
             let upkeep = p.get("upkeep").and_then(Value::as_bool).unwrap_or(true);
             let socials: Vec<String> = if p.get("socials").is_some_and(|v| !v.is_null()) { arg(&p, "socials")? } else { Vec::new() };
-            json!(core.warmup_start(&arg::<Vec<String>>(&p, "ids")?, days, upkeep, arg(&p, "targets")?, socials).await)
+            let pack: Option<String> = if p.get("pack").is_some() { arg(&p, "pack")? } else { None };
+            json!(core.warmup_start(&arg::<Vec<String>>(&p, "ids")?, days, upkeep, arg(&p, "targets")?, socials, pack).await)
         }
         "warmup_pause" => json!(core.warmup_pause(&arg::<String>(&p, "id")?)?),
         "warmup_resume" => json!(core.warmup_resume(&arg::<String>(&p, "id")?)?),
@@ -163,7 +164,12 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "warmup_set_upkeep" => json!(core.warmup_set_upkeep(&arg::<String>(&p, "id")?, arg(&p, "on")?)?),
         "warmup_set_follow_ip" => json!(core.warmup_set_follow_ip(&arg::<String>(&p, "id")?, arg(&p, "on")?)?),
         "warmup_set_socials" => json!(core.warmup_set_socials(&arg::<String>(&p, "id")?, arg(&p, "socials")?)?),
+        "warmup_set_pack" => json!(core.warmup_set_pack(&arg::<String>(&p, "id")?, arg(&p, "pack")?)?),
         "warmup_delete" => json!(core.warmup_delete(&arg::<String>(&p, "id")?)?),
+        // ----- persona packs -----
+        "list_personas" => json!(core.personas()?),
+        "save_persona" => core.persona_save(arg(&p, "persona")?).await?,
+        "delete_persona" => json!(core.persona_delete(&arg::<String>(&p, "id")?)?),
         "warmup_run_now" => json!(core.warmup_run_now(&arg::<String>(&p, "id")?)?),
         // ----- sync -----
         "sync_state" => json!(core.sup.sync_state()),

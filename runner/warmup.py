@@ -130,6 +130,44 @@ def persona(seed: int, country: str = "US", lang: str | None = None) -> dict:
     return p
 
 
+def pack_site(text: str) -> str:
+    """A persona pack's site as an address's host (and port, if it has one): "https://www.Example.com/a" and
+    "example.com" are both "example.com". Anything that isn't one is ""."""
+    text = text.strip()
+    u = urlparse(text if "://" in text else f"https://{text}")
+    host = (u.netloc.rsplit("@", 1)[-1] if u.scheme in ("http", "https") else "").lower().removeprefix("www.")
+    return host if re.fullmatch(r"[a-z0-9.-]+(:\d+)?", host) and not host.startswith(".") else ""
+
+
+def hobby_pack(raw: Any, skip: Any = None) -> dict | None:
+    """A persona pack (made with AI in Masq, or by hand) as a session uses it: the interests that have something in
+    them, each with its searches, videos and sites, the words and sites warm-up keeps away from left out, and the sites
+    in `skip` (ones that refused this profile, or never answered, twice) dropped. `focus`: the share of a session that
+    goes to the persona's interests, 0.2 to 0.9; the rest is the ordinary life of someone in the profile's country."""
+    if not isinstance(raw, dict):
+        return None
+    skip = {str(s).lower() for s in skip or []}
+    interests = []
+    for it in raw.get("interests") or []:
+        if not isinstance(it, dict):
+            continue
+        words = lambda k: [w for w in dict.fromkeys(" ".join(str(x).split()) for x in it.get(k) or [] if isinstance(x, str))
+                           if w and len(w) <= 120 and not region.blocked(w)]
+        sites = [s for s in dict.fromkeys(pack_site(s) for s in it.get("sites") or [] if isinstance(s, str))
+                 if s and "." in s and s not in skip and not region.blocked_url(f"https://{s}/")]
+        found = {"name": str(it.get("name") or "")[:60], "weight": min(3.0, max(1.0, float(it.get("weight") or 1))),
+                 "searches": words("searches"), "videos": words("videos"), "sites": sites}
+        if found["searches"] or found["videos"] or found["sites"]:
+            interests.append(found)
+    if not interests:
+        return None
+    try:
+        focus = float(raw.get("focus") if raw.get("focus") is not None else 0.55)
+    except (TypeError, ValueError):
+        focus = 0.55
+    return {"name": str(raw.get("name") or "")[:80], "focus": min(0.9, max(0.2, focus)), "interests": interests}
+
+
 def _lognormal(rng: random.Random, median: float, sigma: float) -> float:
     return math.exp(math.log(median) + rng.gauss(0, sigma))
 
@@ -451,6 +489,9 @@ class Session:
         # A Gmail account the person signed in to in this profile (gmail.py): opened once in most sessions.
         self.gmail = "gmail" in (plan.get("socials") or [])
         self.gmail_done: dict | None = None
+        # A persona pack (hobby_pack): what this person is into, beyond where they live.
+        self.hobby = hobby_pack(plan.get("pack"), plan.get("pack_skip"))
+        self.hobby_failed: list[dict] = []   # its sites that wouldn't open in this session, and why
         self.ip: str | None = None
         self.day = int(plan.get("day") or 1)
         self.asked: set[str] = set()   # what was searched for in this session: nothing twice
@@ -621,6 +662,10 @@ class Session:
         """Something this person would look up now: a story from a section they follow, an everyday thing (the
         weather where they live, a recipe, how to do something), a pastime of theirs, or what the country is reading
         about and searching for. Never the same thing twice in a session."""
+        if self.hobby and self.rng.random() < self.hobby["focus"]:
+            q = await self.hobby_query("searches")
+            if q:
+                return q
         words = region.phrases(self.langs[0], self.country)
         for _ in range(8):
             kind = self.rng.choices(["story", "everyday", "pastime", "wiki", "trend"], [0.36, 0.24, 0.14, 0.14, 0.12])[0]
@@ -647,6 +692,31 @@ class Session:
             if q and q not in self.asked and not region.blocked(q):
                 self.asked.add(q)
                 return q
+        return None
+
+    def interest(self, key: str) -> dict | None:
+        """One of the persona's interests that has some `key` (searches, videos, sites), the heavier ones likelier."""
+        have = [it for it in (self.hobby or {}).get("interests") or [] if it[key]]
+        return self.rng.choices(have, [it["weight"] for it in have])[0] if have else None
+
+    async def hobby_query(self, key: str) -> str | None:
+        """Something this person looks up about what they are into: one of the persona's own searches (or videos),
+        now and then as the search engine finishes it, so the same few words don't come back word for word."""
+        for _ in range(6):
+            it = self.interest(key) or self.interest("searches")
+            if not it:
+                return None
+            fresh = [q for q in it[key] or it["searches"] if q not in self.asked]
+            if not fresh:
+                continue
+            q = self.rng.choice(fresh)
+            if key == "searches" and self.rng.random() < 0.3:
+                more = [s for s in await self.feeds.suggest(q + " ") if s.lower() != q.lower() and s not in self.asked and not region.blocked(s)]
+                if more:
+                    self.asked.add(q)
+                    q = self.rng.choice(more[:6])
+            self.asked.add(q)
+            return q
         return None
 
     async def settle_homes(self) -> None:
@@ -1094,6 +1164,38 @@ class Session:
                 break
             await self.pause(1, 3)
 
+    def hobby_sites(self) -> list[str]:
+        return [s for it in (self.hobby or {}).get("interests") or [] for s in it["sites"] if s not in self.been]
+
+    @staticmethod
+    def site_url(host: str) -> str:
+        return f"https://{host}/"
+
+    async def interest_site(self) -> None:
+        """A look at one of the sites the persona is into: its front page, then a page or two of it. A site that
+        refuses the proxy, shows a bot check or doesn't answer is reported (`pack_failed`): twice, and the warm-up
+        leaves it out."""
+        it = self.interest("sites")
+        left = [s for s in (it or {}).get("sites") or [] if s not in self.been] or self.hobby_sites()
+        if not left:
+            return
+        host = self.rng.choice(left)
+        self.been.add(host)
+        before = len(self.log)
+        if not await self.goto(self.site_url(host), "hobby"):
+            bad = next((e for e in reversed(self.log[before:]) if e["kind"] in ("refused", "challenge", "error")), None)
+            self.hobby_failed.append({"site": host, "why": (bad or {}).get("detail") or "didn't open"})
+            return
+        if not await self.look_around(self.rng.uniform(15, 45), "feed"):
+            return
+        for _ in range(self.rng.choice([1, 1, 2, 3])):
+            if self.left() < 30 or not await self.open_link():
+                break
+            await self.read(self.rng.uniform(40, 150), hop=False)
+            if not await self.step_back():
+                break
+            await self.pause(1, 3)
+
     async def wiki(self) -> None:
         """Reads something the country is reading on Wikipedia."""
         arts = await self.feeds.wiki()
@@ -1124,6 +1226,10 @@ class Session:
     async def video_query(self) -> str | None:
         """What to watch: a song off the country's chart, by one of the artists this person keeps coming back to, or
         something from a section they follow."""
+        if self.hobby and self.rng.random() < self.hobby["focus"]:
+            q = await self.hobby_query("videos")
+            if q:
+                return q
         songs = await self.feeds.music()
         if songs and self.rng.random() < self.p["music_share"]:
             liked = sorted({s["artist"] for s in songs}, key=lambda a: random.Random(f"masq-ear-{self.seed}-{a}").random())
@@ -1294,6 +1400,8 @@ class Session:
             return len([d for d in self.social_done if d["site"] != "gmail"]) < self.social_cap and self.left() > 90
         if act == "gmail":
             return self.gmail and self.gmail_done is None and self.left() > 90
+        if act == "hobby":
+            return bool(self.hobby_sites())
         return True
 
     async def run(self) -> dict:
@@ -1331,11 +1439,18 @@ class Session:
             mix["social"] = 0.45 * (1.3 if local.hour >= 19 or local.weekday() in self.pack["weekend"] else 1.0)
         if self.gmail:
             mix["gmail"] = 0.8      # most sessions look at the mail; some end before they get to it
+        if self.hobby:
+            # What they are into takes its share from the country's news sites, Wikipedia and the shops.
+            f = self.hobby["focus"]
+            mix["hobby"] = 0.45 * f
+            for k in ("home", "wiki", "shop"):
+                mix[k] *= 1 - 0.6 * f
         self.note("start", detail=f"{'upkeep, ' if self.plan.get('upkeep') else ''}day {self.day}, {name}, about {self.plan.get('minutes')} min, "
-                                  f"exit IP {ip or 'unknown'}, {self.country}, reads {' and '.join(self.langs)}")
+                                  f"exit IP {ip or 'unknown'}, {self.country}, reads {' and '.join(self.langs)}"
+                                  + (f", persona {self.hobby['name']}" if self.hobby and self.hobby["name"] else ""))
         await self.settle_homes()
         acts = {"home": self.home, "search": self.search, "video": self.video, "wiki": self.wiki, "shop": self.shop, "revisit": self.again, "target": self.target,
-                "social": self.social, "gmail": self.gmail_visit}
+                "social": self.social, "gmail": self.gmail_visit, "hobby": self.interest_site}
         errors, first = 0, True
         try:
             while self.left() > 25 and errors < 4:
@@ -1377,7 +1492,7 @@ class Session:
         except Exception:
             cookies = []
         self.note("done", detail=f"{len(self.visited)} pages")
-        return {"ip": ip, "log": self.log, "visited": self.visited, "homes": self.homes, "social": self.social_done,
+        return {"ip": ip, "log": self.log, "visited": self.visited, "homes": self.homes, "social": self.social_done, "pack_failed": self.hobby_failed,
                 "stats": {**self.stats, "date": local.date().isoformat(), "pages": len(self.visited), "sites": sorted({site_of(u) for u in self.visited if site_of(u)}),
                           "cookies": cookie_families(cookies, self.pack["shops"]), "cookie_sites": len({str(c.get("domain") or "").lstrip(".") for c in cookies})}}
 

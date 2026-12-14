@@ -715,6 +715,43 @@ export interface WarmupPersona {
   upkeep_per_week?: number | null;
 }
 
+/** One of a persona pack's interests: what someone into it searches for, watches on YouTube and reads. */
+export interface PersonaInterest {
+  name: string;
+  /** How much of their time it takes, 1 to 3. */
+  weight: number;
+  searches: string[];
+  videos: string[];
+  /** By host: "example.com". */
+  sites: string[];
+}
+
+/** A persona pack: who a warmed-up profile is beyond where it lives. Made once (by Claude or by hand), kept as a
+ *  template for any number of warm-ups. */
+export interface Persona {
+  /** "" for one not saved yet. */
+  id: string;
+  name: string;
+  /** What the person asked Claude for. */
+  brief: string;
+  /** Who it is, in a sentence. */
+  about: string;
+  /** The language its searches are in. */
+  lang: string;
+  /** The share of a session that goes to its interests, 0.2 to 0.9. */
+  focus: number;
+  interests: PersonaInterest[];
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+/** How much of each session a persona's interests take. */
+export const personaFocus: { value: number; label: string; note: string }[] = [
+  { value: 0.35, label: "Light", note: "About a third of each session; the rest is ordinary local browsing" },
+  { value: 0.55, label: "Balanced", note: "About half of each session" },
+  { value: 0.75, label: "Strong", note: "Most of each session" },
+];
+
 /** A site the profile keeps going back to. */
 export interface WarmupHome {
   url: string;
@@ -807,6 +844,10 @@ export interface Warmup {
   report: WarmupReport;
   log: WarmupLogEntry[];
   reason?: string | null;
+  /** The persona pack it uses (a copy of the one chosen), if any. */
+  pack?: Persona | null;
+  /** The pack's sites that wouldn't open, and how often: one that failed twice is left out. */
+  pack_failed?: Record<string, number> | null;
 }
 /** Still has sessions to run. */
 export function warmupIsOpen(w: Warmup): boolean {

@@ -176,3 +176,18 @@
   gap: 8px;
   margin-top: 10px;
 }
+
+/* The persona sheet while Claude writes. */
+.persona-making {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* A persona: who it is, its interests, how much of a session they take, and the sites left out. */
+.persona-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}

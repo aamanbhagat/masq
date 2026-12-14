@@ -401,17 +401,7 @@ export class AiModel {
   }
 
   private apiError(e: unknown): string {
-    if (e instanceof Anthropic.AuthenticationError) return "Claude didn't accept the API key. Check it in Settings → AI.";
-    if (e instanceof Anthropic.PermissionDeniedError) return "This API key can't use that model. Pick another model in Settings → AI, or check the key's workspace.";
-    if (e instanceof Anthropic.RateLimitError) return "Too many requests for this API key just now. Wait a minute and try again.";
-    if (e instanceof Anthropic.BadRequestError) {
-      const said = errorText(e);
-      if (/credit balance|billing/i.test(said)) return "The Claude account behind this key is out of credit. Add credit at platform.claude.com.";
-      return `Claude couldn't take the request: ${said}`;
-    }
-    if (e instanceof Anthropic.APIConnectionError) return "Couldn't reach Claude. Check the internet connection and try again.";
-    if (e instanceof Anthropic.InternalServerError) return "Claude's service had a problem. Try again in a moment.";
-    return errorText(e);
+    return claudeError(e);
   }
 
   // MARK: Tools
@@ -804,4 +794,19 @@ export class AiModel {
   get modelName(): string {
     return aiModels.find((m) => m.id === this.model)?.name ?? this.model;
   }
+}
+
+/** What went wrong with a request to Claude, for the person. */
+export function claudeError(e: unknown): string {
+  if (e instanceof Anthropic.AuthenticationError) return "Claude didn't accept the API key. Check it in Settings → AI.";
+  if (e instanceof Anthropic.PermissionDeniedError) return "This API key can't use that model. Pick another model in Settings → AI, or check the key's workspace.";
+  if (e instanceof Anthropic.RateLimitError) return "Too many requests for this API key just now. Wait a minute and try again.";
+  if (e instanceof Anthropic.BadRequestError) {
+    const said = errorText(e);
+    if (/credit balance|billing/i.test(said)) return "The Claude account behind this key is out of credit. Add credit at platform.claude.com.";
+    return `Claude couldn't take the request: ${said}`;
+  }
+  if (e instanceof Anthropic.APIConnectionError) return "Couldn't reach Claude. Check the internet connection and try again.";
+  if (e instanceof Anthropic.InternalServerError) return "Claude's service had a problem. Try again in a moment.";
+  return errorText(e);
 }

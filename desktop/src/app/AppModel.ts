@@ -12,7 +12,7 @@ import { deepEqual, errorText, hasProxySession, keyUsage, clearcoteUsage, plural
 import {
   browserStateIsActive, engineName, engineScreenFromSeed, profileFields, seedValid, transparentProxyValid, warmupIsOpen,
   type AppSettings, type Engine, type EngineInfo, type ExtensionInfo, type Profile, type ProfileFields, type ProfileGroup, type RuntimeInfo,
-  type Login, type PoolProxy, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
+  type Login, type PoolProxy, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout, type Persona,
 } from "../kit/models";
 import { flowIsScraper } from "../kit/scraper";
 import { FlowModel } from "./FlowModel";
@@ -201,6 +201,8 @@ export class AppModel {
   groups: ProfileGroup[] = [];
   statuses: Record<string, StatusInfo> = {};
   warmups: Record<string, Warmup> = {};
+  /** The persona packs warm-ups can use, by name. */
+  personas: Persona[] = [];
   /** The proxy pool, each with the profiles that use it. */
   proxyPool: PoolProxy[] = [];
   /** Pool proxies being checked or given a new IP right now. Replace it; a Set isn't watched in place. */
@@ -318,6 +320,7 @@ export class AppModel {
       for (const s of list) statuses[s.id] = s;
       this.statuses = statuses;
       await this.loadWarmups();
+      await this.loadPersonas();
       this.sync = await this.api.syncState();
     });
     await this.flows.load();
@@ -596,6 +599,10 @@ export class AppModel {
     const out: Record<string, Warmup> = {};
     for (const w of list) out[w.profile_id] = w;
     this.warmups = out;
+  }
+
+  async loadPersonas(): Promise<void> {
+    this.personas = await this.api.listPersonas();
   }
 
   async loadEngines(): Promise<void> {

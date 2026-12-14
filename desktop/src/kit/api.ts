@@ -8,7 +8,7 @@ import {
   decodeSchedule, profileFields, type AppSettings, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
   type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
-  type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup,
+  type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup, type Persona,
 } from "./models.ts";
 import type { CloudList, CloudLogin, CloudObject, CloudRun, CloudSession, LiveMessage, NewCloudBrowser, NewCloudRun } from "./cloud.ts";
 import { decodeScrapeDetected, type ScrapeDetected, type ScrapePicked, type ScrapePreview, type ScraperSpec } from "./scraper.ts";
@@ -259,12 +259,26 @@ export class API {
   listWarmups(): Promise<Warmup[]> {
     return this.get("list_warmups");
   }
-  warmupStart(ids: string[], days: number, upkeep: boolean, targets: string[], socials: string[] = []): Promise<{ id: string; error: string }[]> {
-    return this.failures("warmup_start", { ids: wire(ids), days, upkeep, targets: wire(targets), socials: wire(socials) });
+  warmupStart(ids: string[], days: number, upkeep: boolean, targets: string[], socials: string[] = [], pack: string | null = null): Promise<{ id: string; error: string }[]> {
+    return this.failures("warmup_start", { ids: wire(ids), days, upkeep, targets: wire(targets), socials: wire(socials), pack });
   }
   /** The social accounts a warm-up visits, from its next session. */
   warmupSetSocials(id: string, socials: string[]): Promise<void> {
     return this.run("warmup_set_socials", { id, socials: wire(socials) });
+  }
+  /** Uses persona pack `pack` (an id), or none, from the warm-up's next session. */
+  warmupSetPack(id: string, pack: string | null): Promise<void> {
+    return this.run("warmup_set_pack", { id, pack });
+  }
+  listPersonas(): Promise<Persona[]> {
+    return this.get("list_personas");
+  }
+  /** Saves a persona pack; also says which of its sites don't exist (their names don't resolve). */
+  savePersona(persona: Persona): Promise<{ persona: Persona; unknown_sites: string[] }> {
+    return this.get("save_persona", { persona: wire(persona) });
+  }
+  deletePersona(id: string): Promise<void> {
+    return this.run("delete_persona", { id });
   }
   warmupSetUpkeep(id: string, on: boolean): Promise<void> {
     return this.run("warmup_set_upkeep", { id, on });
