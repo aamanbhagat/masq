@@ -5,6 +5,7 @@ import { isMac, quietMenu, screenArea, shortcut, swallowSecondClick } from "../n
 import type { AppModel, ProfileDraft, ProfileSort } from "../app/AppModel";
 import { browserStateIsActive, browserStateLabel, engineName, type BrowserState, type Profile } from "../kit/models";
 import { plural, proxyLabel, timeAgo } from "../kit/format";
+import { googleView, type GoogleTone } from "../kit/google";
 import {
   Avatar,
   Button,
@@ -51,15 +52,18 @@ export function MiddleText({ text, className, style, title }: { text: string; cl
 export class Columns {
   static tick = 46;
   static status = 138;
+  static google = 128;
   static proxy = 220;
   static tags = 170;
   static launched = 120;
   static run = 150;
   static actions = 148;
+  showGoogle: boolean;
   showTags: boolean;
   showLaunched: boolean;
   showRun: boolean;
   constructor(width: number) {
+    this.showGoogle = width >= 760;
     this.showLaunched = width >= 880;
     this.showTags = width >= 1050;
     this.showRun = width >= 1200;
@@ -238,6 +242,7 @@ function Header({ shown, cols }: { shown: Profile[]; cols: Columns }) {
         <Sortable title="Name" sortKey="name" />
       </div>
       <div style={{ width: Columns.status }}>Status</div>
+      {cols.showGoogle && <div style={{ width: Columns.google }}>Google</div>}
       <div style={{ width: Columns.proxy }}>Proxy</div>
       {cols.showTags && <div style={{ width: Columns.tags }}>Tags</div>}
       {cols.showLaunched && (
@@ -378,6 +383,8 @@ export function ProfileRow({ profile, cols, last }: { profile: Profile; cols: Co
           {state === "starting" && status?.progress && <span className="pl-progress">{status.progress}</span>}
         </div>
 
+        {cols.showGoogle && <GoogleCell profile={profile} state={state} />}
+
         <div className="pl-proxycell" style={{ width: Columns.proxy - 12, marginRight: 12 }}>
           {proxy ? (
             <>
@@ -431,6 +438,51 @@ export function ProfileRow({ profile, cols, last }: { profile: Profile; cols: Co
   );
 }
 
+
+const googleColors: Record<GoogleTone, { color: string; fill: string }> = {
+  good: { color: Paint.good, fill: Paint.goodSoft },
+  warn: { color: Paint.warn, fill: Paint.warnSoft },
+  bad: { color: Paint.bad, fill: Paint.badSoft },
+  plain: { color: Paint.text2, fill: Paint.hover },
+  off: { color: Paint.text3, fill: "transparent" },
+};
+
+/** The profile's Google sign-in, as a button: what is known now, and a press checks it live (a hidden browser opens
+ *  Gmail in the profile). */
+function GoogleCell({ profile, state }: { profile: Profile; state: BrowserState }) {
+  useStore();
+  const app = useApp();
+  const busy = app.googleBusy.has(profile.id);
+  const view = googleView(app.google[profile.id]);
+  const open = state !== "stopped" && state !== "error";
+  const { color, fill } = googleColors[view.tone];
+  const tip = open ? `${view.help} Close the profile to check it again.` : `${view.help} Click to check now (a hidden copy opens Gmail on this profile's proxy).`;
+  return (
+    <div className="pl-googlecell" style={{ width: Columns.google - 10, marginRight: 10 }} onClick={(e) => e.stopPropagation()}>
+      {busy ? (
+        <span className="pl-busy">
+          <ProgressView size={12} label="Checking Google" />
+          <span>Checking</span>
+        </span>
+      ) : (
+        <button
+          type="button"
+          className="pl-googlebtn"
+          title={tip}
+          aria-label={`Google sign-in of ${profile.name}: ${view.label}. ${open ? "Close the profile to check it." : "Check it now."}`}
+          disabled={open}
+          onClick={() => app.checkGoogle([profile.id])}
+        >
+          <span className="pl-googlemark" style={{ color, backgroundImage: `linear-gradient(${fill}, ${fill})` }}>
+            <span className="pl-googleg" aria-hidden>G</span>
+            <span className="pl-googlelabel">{view.label}</span>
+          </span>
+          {view.email && <span className="pl-googlemail">{view.email}</span>}
+        </button>
+      )}
+    </div>
+  );
+}
 
 /** When a flow or a warm-up last started in the profile, and which. */
 function LastRun({ profile }: { profile: Profile }) {
@@ -518,6 +570,12 @@ export function ProfileActions({ app, ids, inMenu = false }: { app: AppModel; id
     { label: "Synchronize…", icon: "link", action: () => app.startSync(ids) },
     { label: "Change Proxy…", icon: "network", action: () => (app.sheet = { kind: "proxy", ids }) },
     inMenu && ids.length === 1 && { label: "Check Profile…", icon: "checkmark.shield", action: () => (app.sheet = { kind: "check", id: ids[0] }) },
+    {
+      label: ids.length === 1 ? "Check Google Sign-in" : `Check Google Sign-in of ${ids.length}`,
+      icon: "person.crop.circle.badge.checkmark",
+      action: () => app.checkGoogle(ids),
+      disabled: ids.every((id) => app.isActive(id) || app.googleBusy.has(id)),
+    },
     { label: "Change Session ID", icon: "arrow.triangle.2.circlepath", action: () => app.newProxySessions(ids), disabled: app.withProxySession(ids).length === 0 },
     { label: "Change Seed…", icon: "dice", action: () => (app.reseeding = ids) },
     { label: "Clear Data…", icon: "eraser", action: () => (app.sheet = { kind: "clear", ids }) },

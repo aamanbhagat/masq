@@ -1245,6 +1245,9 @@ def main() -> int:
             elif cmd == "profile_check":
                 import check
                 data = asyncio.run(check.run(cfg))
+            elif cmd == "google_check":
+                import googlecheck
+                data = asyncio.run(googlecheck.check(cfg))
             elif cmd == "phone_gmail":
                 import phone_gmail
                 data = asyncio.run(phone_gmail.session(cfg))

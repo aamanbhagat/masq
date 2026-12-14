@@ -301,6 +301,30 @@ lagta hai.
 
 Proxy na ho to check yahi batata hai aur baaki aapke apne connection se jaanchta hai.
 
+### 2.5.1 Profile ka Google sign-in check karna
+
+Profiles list mein **Google** column hai. Kuch khole bina ye har profile ke liye dikhata hai ki usmein koi Google
+account signed in hai ya nahi: Masq profile ki cookie file mein cookies ke sirf naam padhta hai, unki values kabhi
+nahi.
+
+Account sach mein chal raha hai ya nahi, ye jaanne ke liye profile ka **Google** button dabao (ya uske menu mein
+**Check Google Sign-in**, ek ya kai tick kiye profiles ke liye). Profile ke apne browser ki ek chhupi copy khulti hai,
+uski apni cookies, fingerprint aur proxy ke saath. Ye Gmail par jaati hai aur sirf dekhti hai: kabhi sign in nahi
+karti, kuch dabati ya type nahi karti. Lagbhag 10–30 second lagte hain, aur ek saath do profiles check hote hain.
+Profile band hona chahiye.
+
+| Dikhta hai | Matlab |
+|---|---|
+| Working (hara) | Inbox khul gaya. Neeche account ka email dikhta hai. Bina Gmail wala account tab working hai jab Google ka account page khul jaye. |
+| Verify (peela) | Google pehle aapse kuch chahta hai: "Verify it's you", phone number, recovery details, ya inbox se pehle koi sawaal. Profile kholo aur wahin theek karo. |
+| Disabled (laal) | Google "account disabled" page dikhata hai. |
+| Signed out (laal) | Profile mein sign-in tha, par Google ab use nahi maanta. Profile mein dobara sign in karo. |
+| Signed in (grey) | Sign-in hai par abhi check nahi hua, ya pichhle check ke baad naya sign-in hua. |
+| No sign-in | Is profile mein kisi ne Google mein sign in nahi kiya. |
+
+Pura jawab aur kab check hua, ye dekhne ke liye button par pointer rakho. Har check profile ki proxy se Gmail
+kholta hai, jaise profile kholne par hota, isliye ek hi account ko baar baar check mat karo.
+
 ### 2.6 Back up, restore aur doosre computer par le jaana
 
 ![Profile ka backup](images/47-backup.png)

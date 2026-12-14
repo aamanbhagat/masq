@@ -15,6 +15,7 @@ mod cloud;
 mod connect;
 mod core;
 mod db;
+mod google;
 mod keys;
 mod logins;
 mod paths;

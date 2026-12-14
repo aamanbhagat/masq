@@ -577,6 +577,19 @@ export class MockBackend implements Backend {
    *  made-up key. Only this stand-in core has it; the real app always talks to Anthropic. */
   readonly aiBaseURL: string | undefined = /(?:^#|&)ai=([^&]+)/.exec(typeof location === "undefined" ? "" : location.hash)?.[1];
   profiles: Profile[] = profiles();
+  /** Live Google checks done in this mock, by profile id; the first few profiles start with one. */
+  google: Record<string, { state: string; title: string; detail: string; email: string; checked_at: string }> = {};
+  googleOf(id: string): JSONValue {
+    const i = this.profiles.findIndex((p) => p.id === id);
+    const seeded: Record<number, { state: string; title: string; detail: string; email: string; checked_at: string }> = {
+      0: { state: "working", title: "Signed in and working", detail: "", email: "maria.k.shop@gmail.com", checked_at: ago(2 * 3600) },
+      1: { state: "verify", title: "Google wants verification", detail: "Google wants you to confirm the account (accounts.google.com/v3/signin/challenge/ipp)", email: "", checked_at: ago(86400) },
+      2: { state: "disabled", title: "Account disabled", detail: "Google shows the account as disabled", email: "", checked_at: ago(3 * 86400) },
+    };
+    const live = this.google[id] ?? (this.screen.startsWith("profiles") ? seeded[i] : undefined) ?? null;
+    const signedIn = i % 5 !== 4;
+    return { id, signed_in: signedIn, since: signedIn ? ago(5 * 86400) : null, live } as unknown as JSONValue;
+  }
   groups: Group[] = [{ id: "g1", name: "Shops", color: tagColors[1] }, { id: "g2", name: "Clients", color: tagColors[4] }];
   statuses: Record<string, StatusInfo> = statuses();
   info: RuntimeInfo = cloneJSON(runtimeInfo);
@@ -866,6 +879,23 @@ export class MockBackend implements Backend {
         return { imported: 12, session: 2 };
       case "test_proxy":
         return { ip: "203.0.113.24", timezone: "America/Chicago", locale: "en-US", country: "US", latency_ms: 182 };
+      case "google_status": {
+        const ids = (a.ids as string[] | null) ?? this.profiles.map((p) => p.id);
+        return ids.map((id) => this.googleOf(id));
+      }
+      case "google_check": {
+        const id = a.id as string;
+        return sleep(this.screen === "profiles-google-checking" ? 600000 : 1200).then(() => {
+          const i = this.profiles.findIndex((p) => p.id === id);
+          const outcomes = [
+            { state: "working", title: "Signed in and working", detail: "", email: "ana.lima.br@gmail.com" },
+            { state: "verify", title: "Google wants verification", detail: "Google wants you to confirm the account (accounts.google.com/speedbump/idvreenable)", email: "" },
+            { state: "disabled", title: "Account disabled", detail: "Google shows the account as disabled", email: "" },
+          ];
+          this.google[id] = { ...outcomes[Math.max(0, i) % outcomes.length], checked_at: ago(0) };
+          return this.googleOf(id);
+        });
+      }
       case "check_profile":
         return sleep(this.screen === "profile-check-running" ? 600000 : 1500).then(() => ({
           checks: [

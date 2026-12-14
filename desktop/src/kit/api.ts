@@ -10,6 +10,7 @@ import {
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
   type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup, type Persona,
 } from "./models.ts";
+import type { GoogleInfo } from "./google.ts";
 import type { CloudList, CloudLogin, CloudObject, CloudRun, CloudSession, LiveMessage, NewCloudBrowser, NewCloudRun } from "./cloud.ts";
 import { decodeScrapeDetected, type ScrapeDetected, type ScrapePicked, type ScrapePreview, type ScraperSpec } from "./scraper.ts";
 
@@ -137,6 +138,15 @@ export class API {
   /** Opens a hidden, throwaway copy of the profile and checks what sites see. Takes up to a minute. */
   checkProfile(id: string): Promise<ProfileCheck> {
     return this.get("check_profile", { id });
+  }
+  /** Whether each profile's cookies hold a Google sign-in, with its last live check. Read from files: quick. */
+  googleStatus(ids?: string[]): Promise<GoogleInfo[]> {
+    return this.get("google_status", { ids: ids ? wire(ids) : null });
+  }
+  /** Opens the closed profile hidden, on its own proxy, and goes to Gmail: whether the account works, wants
+   *  verification, is disabled or signed out. Takes up to a minute. */
+  googleCheck(id: string): Promise<GoogleInfo> {
+    return this.get("google_check", { id });
   }
 
   // The proxy pool

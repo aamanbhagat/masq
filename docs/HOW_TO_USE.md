@@ -287,6 +287,28 @@ profile itself can be open meanwhile; nothing is added to its history. It takes 
 
 Without a proxy, the check says so and judges the rest against your own connection.
 
+### 2.5.1 Check a profile's Google sign-in
+
+The profiles list has a **Google** column. Without opening anything, it shows for every profile whether a Google
+account is signed in there: Masq reads the names of the cookies in the profile's cookie file, never their values.
+
+Press a profile's **Google** button (or **Check Google Sign-in** in its menu, for one or many ticked profiles) to
+find out whether the account really works. A hidden copy of the profile's own browser opens, with its own cookies,
+fingerprint and proxy. It goes to Gmail and only looks: it never signs in, presses or types anything. It takes about
+10–30 seconds, and two profiles are checked at a time. The profile must be closed.
+
+| Shows | Means |
+|---|---|
+| Working (green) | The inbox opened. The account's email is shown under it. An account without Gmail counts as working when Google's account page opens. |
+| Verify (amber) | Google wants you first: "Verify it's you", a phone number, the recovery details, or a question before the inbox. Open the profile and deal with it there. |
+| Disabled (red) | Google shows the "account disabled" page. |
+| Signed out (red) | The profile had a sign-in, but Google no longer accepts it. Sign in again in the profile. |
+| Signed in (grey) | A sign-in is there but hasn't been checked yet, or was made after the last check. |
+| No sign-in | Nobody has signed in to Google in this profile. |
+
+Hold the pointer over the button to see the whole answer and when it was checked. Each check opens Gmail from the
+profile's proxy, like opening the profile would, so don't check the same account over and over.
+
 ### 2.6 Back up, restore and move to another computer
 
 ![Backing up a profile](images/47-backup.png)
