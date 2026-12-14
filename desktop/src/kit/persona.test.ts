@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { emptyPersona, MAX_INTERESTS, packTemplate, PERSONA_SCHEMA, personaCounts, personaFromClaude, personaProblem, siteHost, tidySites, tidyWords } from "./persona.ts";
+import { choiceGone, emptyPersona, MAX_INTERESTS, packTemplate, PERSONA_SCHEMA, personaCounts, personaFromClaude, personaMaxTokens, personaProblem, siteHost, tidySites, tidyWords } from "./persona.ts";
 
 describe("PersonaTests", () => {
   test("Claude's answer becomes a tidy pack", () => {
@@ -49,6 +49,23 @@ describe("PersonaTests", () => {
     assert.equal(packTemplate([other], { ...copy, id: "gone" })?.id, "p2", "by name when its template is gone");
     assert.equal(packTemplate([other], { ...copy, id: "gone", name: "Nobody" }), undefined);
     assert.equal(packTemplate([other], null), undefined);
+  });
+
+  test("the picker lets go of a pack that is gone, even the last one, once the list was read", () => {
+    const a = { ...emptyPersona(), id: "p1", name: "A" };
+    assert.equal(choiceGone("p1", [a], false), false);
+    assert.equal(choiceGone("p2", [a], false), true);
+    assert.equal(choiceGone("p1", [], true), true, "the last pack deleted");
+    assert.equal(choiceGone("p1", [], false), false, "a list not read yet says nothing");
+    assert.equal(choiceGone(null, [], true), false);
+  });
+
+  test("the more careful the effort, the more room the persona maker gets", () => {
+    assert.equal(personaMaxTokens("low"), 16000);
+    assert.equal(personaMaxTokens("medium"), 16000);
+    assert.equal(personaMaxTokens("high"), 32000);
+    assert.equal(personaMaxTokens("xhigh"), 64000);
+    assert.equal(personaMaxTokens("max"), 64000);
   });
 
   test("sites are hosts, as the core keeps them", () => {

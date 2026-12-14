@@ -296,6 +296,8 @@ function ChatRow({ item }: { item: ChatItem }) {
           <Markdown text={item.question} />
           {item.answer !== undefined ? (
             <div className="ai-user ai-answer">{item.answer}</div>
+          ) : item.stopped === true ? (
+            <div className="fe-callout fe-text3">Stopped before you answered.</div>
           ) : (
             open &&
             item.options.length > 0 && (
@@ -319,6 +321,8 @@ function ChatRow({ item }: { item: ChatItem }) {
           <div className="fe-callout fe-text2">{item.detail}</div>
           {item.answer !== undefined ? (
             <div className="fe-callout fe-text3">{item.answer === "no" ? "You said no." : item.answer === "always" ? "Allowed for this chat." : "Allowed."}</div>
+          ) : item.stopped === true ? (
+            <div className="fe-callout fe-text3">Stopped before you answered.</div>
           ) : (
             open && (
               <div className="ai-options">

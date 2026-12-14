@@ -4,7 +4,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Action, Catalog, Field } from "./catalog.ts";
 import { deepEqual, errorText } from "./format.ts";
-import { findStep, insert, locate, move, newStepID, remove, walk, type Branch, type ErrorPolicy, type Flow, type FlowVar, type Loc, type Step } from "./flowTree.ts";
+import { findStep, insert, locate, move, newStepID, remove, roots, walk, type Branch, type ErrorPolicy, type Flow, type FlowVar, type Loc, type Step } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, textOf, type JSONObject, type JSONValue } from "./json.ts";
 
 // MARK: The reference Claude is given
@@ -699,6 +699,28 @@ export function formProblems(flow: Flow, cat: Catalog): { step: string; message:
     }
   }
   return out;
+}
+
+// MARK: Trying steps
+
+/** A step with no stop point on it or on any step inside it. */
+function withoutStopPoints(s: Step): Step {
+  const { stop_here: _off, ...rest } = s;
+  return rest.branches ? { ...rest, branches: rest.branches.map((b) => ({ ...b, steps: b.steps.map(withoutStopPoints) })) } : rest;
+}
+
+/** The steps Claude asked to try, as a flow to run: those steps (blocks whole), in the flow's order, with the flow's
+ *  blocks (define steps) so Run block steps find them, and no stop points in them (the person's stop points are for
+ *  their own runs; a part tried on its own runs to its end). No `ids`: the whole flow, stop points kept. */
+export function trialFlow(f: Flow, ids: string[] | undefined): Flow {
+  if (!ids || ids.length === 0) return f;
+  const missing = ids.filter((id) => !findStep(f.steps, id));
+  if (missing.length > 0) throw new EditError(`There is no step ${missing.join(", ")} in ${f.name}.`);
+  const chosen: Step[] = roots(f.steps, ids);
+  const order = walk(f.steps).map((s) => s.id);
+  chosen.sort((x, y) => order.indexOf(x.id) - order.indexOf(y.id));
+  const defines = f.steps.filter((s) => s.type === "define" && !chosen.includes(s));
+  return { ...f, steps: [...defines, ...chosen].map(withoutStopPoints) };
 }
 
 // MARK: Cost

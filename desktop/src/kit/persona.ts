@@ -156,3 +156,16 @@ export function packTemplate(personas: Persona[], pack: Persona | null | undefin
   if (!pack) return undefined;
   return personas.find((p) => pack.id !== "" && p.id === pack.id) ?? personas.find((p) => p.name === pack.name);
 }
+
+/** Room for the persona maker's answer, its thinking included: the more careful the effort (Settings → AI), the
+ *  longer it may think before it writes the pack. */
+export function personaMaxTokens(effort: string): number {
+  return effort === "xhigh" || effort === "max" ? 64000 : effort === "high" ? 32000 : 16000;
+}
+
+/** The picker's chosen pack is gone (deleted, here or elsewhere), so the choice goes back to none. `loaded`: the
+ *  list was read now, so an empty one really is empty. */
+export function choiceGone(value: string | null, personas: Persona[], loaded: boolean): boolean {
+  if (value === null || (!loaded && personas.length === 0)) return false;
+  return !personas.some((p) => p.id === value);
+}

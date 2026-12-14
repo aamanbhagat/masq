@@ -9,10 +9,10 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaContentBlockParam, BetaMessage, BetaMessageParam, BetaToolResultBlockParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { ref } from "../store";
-import { applyEdits, claudeError, claudeErrorInSettings, costOfReply, dollars, EditError, flowForAI, formProblems, Stash } from "../kit/aiFlow";
-import { echoContent, outline, systemPrompt, TOOLS } from "../kit/aiPrompt";
+import { applyEdits, claudeError, claudeErrorInSettings, costOfReply, dollars, EditError, flowForAI, formProblems, Stash, trialFlow } from "../kit/aiFlow";
+import { historyTurn, outline, systemPrompt, TOOLS, trimPictures } from "../kit/aiPrompt";
 import type { AiLook, AiTryResult } from "../kit/api";
-import { findStep, roots, walk, type Flow, type Step } from "../kit/flowTree";
+import { walk, type Flow } from "../kit/flowTree";
 import { errorText } from "../kit/format";
 import { cloneJSON, isJSONObject, jsonText, textOf, type JSONObject, type JSONValue } from "../kit/json";
 import { aiModels, type AppSettings, type FlowEvent } from "../kit/models";
@@ -29,8 +29,9 @@ export type ChatItem =
   | { kind: "tool"; id: string; label: string; state: "running" | "ok" | "error" | "waiting"; detail?: string }
   /** Steps Claude changed, in which flow. */
   | { kind: "change"; id: string; flowId: string; flowName: string; summary: string; added: number; changed: number; removed: number; marks: string[] }
-  | { kind: "question"; id: string; question: string; options: string[]; answer?: string }
-  | { kind: "approval"; id: string; title: string; detail: string; answer?: "yes" | "always" | "no" }
+  /** `stopped`: the person pressed Stop before answering. */
+  | { kind: "question"; id: string; question: string; options: string[]; answer?: string; stopped?: boolean }
+  | { kind: "approval"; id: string; title: string; detail: string; answer?: "yes" | "always" | "no"; stopped?: boolean }
   | { kind: "error"; id: string; text: string; action?: "settings" | "budget" | "retry" }
   | { kind: "refused"; id: string; text: string };
 
@@ -47,6 +48,9 @@ interface Hooks {
   waiting?: Waiting;
   stream?: { abort: () => void };
   stopped: boolean;
+  /** Older pictures were left out of this chat's conversation: its requests say to drop thinking that no longer
+   *  matches what came before it, rather than fail. */
+  trimmed?: boolean;
 }
 
 /** The tries of steps going on now (so Stop can end them), with their log. */
@@ -72,6 +76,7 @@ const MAX_TOKENS = 64000;
 /** Rounds of tools in one reply before Claude stops and asks whether to go on. */
 const MAX_ROUNDS = 80;
 const BETAS = ["server-side-fallback-2026-07-01", "thinking-display-updates-2026-08-18"];
+const BINDING_BETA = "thinking-binding-controls-2026-08-01";
 
 const newID = () => crypto.randomUUID();
 
@@ -249,6 +254,11 @@ export class AiModel {
   /** Stops what Claude is doing: the reply coming in, a question it waits on, steps it is trying. */
   stop(): void {
     this.hooks.stopped = true;
+    // A question or a may-I card waiting on the person says it was stopped, instead of being left with no outcome.
+    const w = this.hooks.waiting;
+    if (w) this.patch(w.item, (i) => {
+      if ((i.kind === "question" || i.kind === "approval") && i.answer === undefined) i.stopped = true;
+    });
     this.hooks.stream?.abort();
     this.endWaiting("(The person stopped you.)");
     for (const t of Object.values(this.trying)) void this.flows.api.aiStop(t.profile, t.run).catch(() => undefined);
@@ -323,20 +333,27 @@ export class AiModel {
       }
       // Claude Haiku 5.5 has neither server-side fallbacks nor progress notes between tools.
       const extras = !plain && s.ai_model !== "claude-haiku-5-5";
+      // A long chat leaves out older pictures of pages, so it stays within a request's size and picture limits. That
+      // changes what came before the thinking in later turns: from then on such thinking is dropped, not refused.
+      if (trimPictures(messages) > 0) h.trimmed = true;
+      const betas = [...(extras ? BETAS : []), ...(h.trimmed === true ? [BINDING_BETA] : [])];
+      const binding = h.trimmed === true ? { block_binding: { prefix_mismatch_behavior: "drop_block" as const } } : {};
       const body = {
         model: s.ai_model,
         max_tokens: MAX_TOKENS,
         system: [{ type: "text" as const, text: system, cache_control: { type: "ephemeral" as const } }],
         tools,
         messages,
-        thinking: extras ? { type: "adaptive" as const, display: "updates" as const } : { type: "adaptive" as const },
+        thinking: extras ? { type: "adaptive" as const, display: "updates" as const, ...binding } : { type: "adaptive" as const, ...binding },
         output_config: { effort: s.ai_effort as "low" | "medium" | "high" | "xhigh" | "max" },
         cache_control: { type: "ephemeral" as const },
-        ...(extras ? { fallbacks: "default" as const, betas: BETAS } : {}),
+        ...(extras ? { fallbacks: "default" as const } : {}),
+        ...(betas.length > 0 ? { betas } : {}),
       };
       let msg: BetaMessage;
+      const made: string[] = []; // the chat rows this request's words and notes are shown in
       try {
-        msg = await this.stream(client, body, h);
+        msg = await this.stream(client, body, h, made);
       } catch (e) {
         if (h.stopped || e instanceof Anthropic.APIUserAbortError) return;
         if (e instanceof Anthropic.BadRequestError && !plain) {
@@ -348,11 +365,10 @@ export class AiModel {
         return;
       }
       this.spent += costOfReply(msg.model || s.ai_model, msg.usage);
-      const content = echoContent(msg.content);
-      if (msg.stop_reason === "refusal") {
-        // Kept without tool calls (nothing answers them now), or left out when nothing else is in it.
-        const kept = content.filter((b) => b.type !== "tool_use");
-        if (kept.length > 0) messages.push({ role: "assistant", content: kept });
+      const content = historyTurn(msg.stop_reason, msg.content);
+      if (content === undefined) {
+        // A refusal: its partial words and thinking are thrown away, in the conversation and in the chat, for a note.
+        this.items = this.items.filter((i) => !made.includes(i.id));
         this.push({ kind: "refused", id: newID(), text: "Claude won't help with this request. Try describing the task differently, or ask for something else." });
         return;
       }
@@ -385,7 +401,7 @@ export class AiModel {
   }
 
   /** One request, its text and progress notes shown as they come. */
-  private async stream(client: Anthropic, body: Parameters<Anthropic["beta"]["messages"]["stream"]>[0], h: Hooks): Promise<BetaMessage> {
+  private async stream(client: Anthropic, body: Parameters<Anthropic["beta"]["messages"]["stream"]>[0], h: Hooks, made: string[]): Promise<BetaMessage> {
     const stream = client.beta.messages.stream(body);
     h.stream = { abort: () => stream.abort() };
     const live: Record<number, string> = {};
@@ -393,6 +409,7 @@ export class AiModel {
       if (ev.type === "content_block_start") {
         if (ev.content_block.type === "text") live[ev.index] = this.push({ kind: "text", id: newID(), text: "", live: true }).id;
         else if (ev.content_block.type === "thinking") live[ev.index] = this.push({ kind: "note", id: newID(), text: "" }).id;
+        if (live[ev.index] !== undefined) made.push(live[ev.index]);
       } else if (ev.type === "content_block_delta") {
         const id = live[ev.index];
         if (id === undefined) return;
@@ -697,23 +714,10 @@ export class AiModel {
 
   // MARK: Trying steps
 
-  /** The steps Claude asked to try, as a flow to run: those steps (blocks whole), in the flow's order, with the
-   *  flow's blocks (define steps) so Run block steps find them. */
-  private trialFlow(f: Flow, ids: string[] | undefined): Flow {
-    if (!ids || ids.length === 0) return f;
-    const missing = ids.filter((id) => !findStep(f.steps, id));
-    if (missing.length > 0) throw new EditError(`There is no step ${missing.join(", ")} in ${f.name}.`);
-    const chosen: Step[] = roots(f.steps, ids);
-    const order = walk(f.steps).map((s) => s.id);
-    chosen.sort((x, y) => order.indexOf(x.id) - order.indexOf(y.id));
-    const defines = f.steps.filter((s) => s.type === "define" && !chosen.includes(s));
-    return { ...f, steps: [...defines, ...chosen].map((s) => ({ ...s, stop_here: undefined })) };
-  }
-
   private async runSteps(h: Hooks, a: JSONObject, itemId: string): Promise<ToolOut> {
     const f = this.flowFor(a.flow_id);
     const ids = Array.isArray(a.step_ids) ? a.step_ids.map(textOf) : undefined;
-    const trial = this.trialFlow(f, ids);
+    const trial = trialFlow(f, ids);
     const pid = this.profileFor(a);
     const what = ids && ids.length > 0 ? `${ids.length === 1 ? "1 step" : `${ids.length} steps`} of ${f.name}` : `the whole of ${f.name}`;
     if (!(await this.allowed(h, `Try ${what} in ${this.profileName(pid)}?`, "Claude wants to run these steps in the browser now, from the page it is on. Nothing is saved."))) {

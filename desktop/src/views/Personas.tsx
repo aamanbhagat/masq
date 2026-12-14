@@ -6,7 +6,7 @@ import { useApp } from "./context";
 import { errorText, plural } from "../kit/format";
 import { aiModels, personaFocus, type Persona, type PersonaInterest, type Warmup } from "../kit/models";
 import { dollars } from "../kit/aiFlow";
-import { emptyInterest, emptyPersona, MAX_INTERESTS, packTemplate, personaCounts, personaProblem, tidySites, tidyWords } from "../kit/persona";
+import { choiceGone, emptyInterest, emptyPersona, MAX_INTERESTS, packTemplate, personaCounts, personaProblem, tidySites, tidyWords } from "../kit/persona";
 import { makePersona, PersonaAIError } from "../app/personaAI";
 import { openSettingsAt } from "./SettingsView";
 import {
@@ -82,10 +82,18 @@ export function PersonaPicker({ value, onChange }: { value: string | null; onCha
     if (p !== undefined) setTimeout(() => setEditing(p), 0);
   }, []);
   const chosen = app.personas.find((p) => p.id === value);
+  // The list read afresh, so a pack deleted elsewhere (even the last one) is known to be gone.
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    void app.loadPersonas().then(
+      () => setLoaded(true),
+      () => undefined, // not read: only a list that has packs in it says one is gone
+    );
+  }, [app]);
   // A pack deleted elsewhere: none.
   useEffect(() => {
-    if (value !== null && chosen === undefined && app.personas.length > 0) onChange(null);
-  }, [value, chosen, app.personas.length, onChange]);
+    if (choiceGone(value, app.personas, loaded)) onChange(null);
+  }, [value, app.personas, loaded, onChange]);
   return (
     <>
       <Panel title="Persona" note="Optional. What the profile is into beyond where it lives: what it searches for, watches and reads." footer={personaRules}>

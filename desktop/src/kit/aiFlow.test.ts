@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { applyEdits, catalogReference, claudeError, claudeErrorInSettings, costOf, costOfReply, describeChanges, dollars, EditError, flowForAI, formProblems, Stash } from "./aiFlow.ts";
+import { applyEdits, catalogReference, claudeError, claudeErrorInSettings, costOf, costOfReply, describeChanges, dollars, EditError, flowForAI, formProblems, Stash, trialFlow } from "./aiFlow.ts";
 import { Catalog } from "./catalog.ts";
 import { findStep, makeStep, newFlow, walk, type Flow, type Step } from "./flowTree.ts";
 
@@ -287,5 +287,23 @@ describe("claudeError", () => {
     assert.equal(claudeErrorInSettings(err(403, "permission_error", "x")), true);
     assert.equal(claudeErrorInSettings(err(404, "not_found_error", "x")), true);
     assert.equal(claudeErrorInSettings(err(429, "rate_limit_error", "x")), false);
+  });
+});
+
+describe("trialFlow", () => {
+  test("steps tried on their own: in the flow's order, with the flow's blocks, and no stop points even inside", () => {
+    const f = sample();
+    f.steps = [
+      makeStep({ id: "def", type: "define", p: { name: "Login" } }),
+      ...f.steps.map((s) => (s.id === "go" ? { ...s, stop_here: true } : s)),
+    ];
+    const chk = findStep(f.steps, "chk");
+    if (chk?.branches) chk.branches[0].steps[0].stop_here = true; // a stop point inside the block
+    const t = trialFlow(f, ["chk", "go"]);
+    assert.deepEqual(t.steps.map((s) => s.id), ["def", "go", "chk"]);
+    assert.ok(walk(t.steps).every((s) => s.stop_here === undefined), "no stop point left, nested ones included");
+    assert.equal(findStep(f.steps, "ps")?.stop_here, true, "the flow itself keeps them");
+    assert.equal(trialFlow(f, undefined), f, "the whole flow is tried with the person's stop points");
+    assert.throws(() => trialFlow(f, ["nope"]), EditError);
   });
 });
