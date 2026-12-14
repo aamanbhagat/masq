@@ -128,3 +128,29 @@ def test_browse_closes_a_pop_up_over_the_page_and_never_signs_up(b):
         assert far > 100, ("and then it read on down the page", [e.get("message") for e in events if e.get("t") == "log"])
         assert "SUBMIT" not in log and "SIGNUP" not in log and not FORBIDDEN & set(b.server.hits), (log, b.server.hits)
         assert any(e.get("t") == "log" and "closed a pop-up" in e.get("message", "") for e in events)
+
+
+def test_also_press_names_are_split_by_line_or_comma():
+    assert browse.names("Run browser check") == ["Run browser check"]
+    assert browse.names(" Start, Show more ,, ") == ["Start", "Show more"]
+    assert browse.names("Yes, I agree\nShow results") == ["Yes, I agree", "Show results"], "a name may hold a comma when each is on its own line"
+    assert browse.names(None) == [] and browse.names(["A", " "]) == ["A"]
+
+
+def test_browse_presses_the_button_it_was_told_to_and_nothing_else(b):
+    # Clicking is off (scroll, mouse and hover only), as on a tool site: the named button is still scrolled to and pressed.
+    _took, log, _moves, far, where, hits, events = visit(b, "/probe", site="tool", seconds="16", do=["scroll", "mouse", "hover"], press="Run browser check")
+    assert "run:real" in log, f"the page saw a real press on its button: {log}"
+    assert log.count("run:") == 1, "once"
+    assert far > 600, "it scrolled down to the button"
+    assert where == "/probe" and not FORBIDDEN & set(hits), hits
+    assert any(e.get("t") == "log" and e.get("message") == 'Pressed "Run browser check".' for e in events)
+
+
+def test_browse_says_which_named_button_it_could_not_find(b):
+    result, values, events = b.run([st("goto", url=b.base + "/probe"), st("browse", site="tool", seconds="20", do=["mouse"], press="Run browser check, Start the scan"),
+                                    st("js", code=LOG, into="got")])
+    ok(result)
+    assert "run:real" in values["got"][0], "the one that is there was pressed"
+    warns = [e.get("message", "") for e in events if e.get("t") == "log" and e.get("level") == "warn"]
+    assert warns == ['Didn\'t press "Start the scan": nothing on the page says that.'], warns

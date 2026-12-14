@@ -111,6 +111,10 @@ mein wahi dikhte hain.
 - Browser use karke flow **Record** karo: Standard recorder, ya Adaptive recorder jo har visit pe badalne wali ids
   se bachta hai taaki flow kal bhi chale. Aap jo password type karte ho woh secret variable ban jaata hai.
 - **Schedules**: chune hue dinon par ek time, har N minute, ya ek baar.
+- **AI flow maker**: kaam apne shabdon mein batao aur Claude, aapki apni API key se, asli page dekhta hai, flow
+  banata hai, try karta hai aur jo fail ho use theek karta hai. Aapke banaye flows ko badalta, samjhata aur repair
+  bhi karta hai, sub-flows banata hai, aur run kyun fail hua pata lagata hai (**Fix with AI**). Save dabane tak kuch
+  save nahi hota. **Ask AI** step flow chalte waqt Claude se sawaal poochta hai.
 
 ![Flow record karna](docs/images/31-recording.png)
 

@@ -1103,6 +1103,9 @@ impl Core {
         if s.clearcote_api_key.is_empty() {
             s.clearcote_api_key = ours.clearcote_api_key;
         }
+        if s.claude_api_key.is_empty() {
+            s.claude_api_key = ours.claude_api_key;
+        }
         profiles::save_settings(&tx, &s)?;
 
         // A profile's id names its folders: one that isn't an id Masq makes would be a path of the backup's choosing.

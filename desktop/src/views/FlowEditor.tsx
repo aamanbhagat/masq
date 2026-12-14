@@ -15,6 +15,7 @@ import {
   Alert, BackButton, Button, ControlSize, EmptyState, Icon, InlineNotice, Input, Menu, Pill, SaveBar, Sheet, SheetLayout, Spacer, TabStrip, TopBar, hexColor,
   useContextMenu, type MenuEntry,
 } from "../ui";
+import { FlowAI } from "./FlowAI";
 import { FlowInspector } from "./FlowInspector";
 import { FlowDataTab, RecordSheet, RunLog, RunSheet, RunStrip, RunsTab, ScheduleTab, VariablesTab } from "./FlowRun";
 import { PhoneRecordPanel } from "./PhoneLive";
@@ -26,6 +27,7 @@ import { ProgressView } from "../ui";
 const groupSymbols: Record<string, string> = {
   browser: "globe", mouse: "cursorarrow.click", human: "person", keyboard: "keyboard", wait: "clock", read: "text.viewfinder", data: "curlybraces",
   files: "doc.text", web: "paperplane", site: "tray.full", logic: "arrow.triangle.branch", errors: "exclamationmark.shield", custom: "wrench.and.screwdriver", phone: "iphone",
+  ai: "wand.and.stars",
 };
 const typeSymbols: Record<string, string> = {
   loop: "repeat", js: "chevron.left.forwardslash.chevron.right", breakpoint: "ladybug", store: "cylinder", recall: "cylinder",
@@ -40,6 +42,7 @@ const typeSymbols: Record<string, string> = {
 const groupTints: Record<string, string> = {
   browser: "#2C9BD6", mouse: "#8D5BE0", human: "#86A52F", keyboard: "#3FA6A0", wait: "#D9822B", read: "#1FA97A", data: "#D6557A",
   files: "#B8922A", web: "#4C8DF0", site: "#7C8798", logic: "#5B67F1", errors: "#E0554E", custom: "#7C8798", phone: "#C25BB0",
+  ai: "#7C6CF6",
 };
 
 /** The symbol for a kind of step. */
@@ -176,6 +179,9 @@ export function FlowsPage() {
             <Button icon="square.and.arrow.down" onClick={() => void flows.importFlows()} title="Add flows from a file exported from Masq">
               Import…
             </Button>
+            <Button icon="wand.and.stars" onClick={() => flows.createFlowWithAI()} title="Describe a task and let the AI build the flow">
+              New Flow with AI
+            </Button>
             <Button kind="primary" icon="plus" onClick={() => flows.createFlow()} title={`New Flow (${shortcut("N", true)})`}>
               New Flow
             </Button>
@@ -194,6 +200,9 @@ export function FlowsPage() {
         >
           <Button kind="primary" icon="plus" onClick={() => flows.createFlow()}>
             New Flow
+          </Button>
+          <Button icon="wand.and.stars" onClick={() => flows.createFlowWithAI()}>
+            New Flow with AI
           </Button>
         </EmptyState>
       ) : (
@@ -307,6 +316,15 @@ export function FlowEditor() {
         }
         trailing={
           <>
+            <Button
+              kind={flows.ai.open ? "tinted" : undefined}
+              icon="wand.and.stars"
+              onClick={() => flows.ai.toggle()}
+              title={flows.ai.open ? "Hide the AI" : "Ask the AI to build, change, explain or fix this flow"}
+              aria-pressed={flows.ai.open}
+            >
+              AI
+            </Button>
             {flows.recording !== undefined ? (
               <>
                 {flows.recording.paused ? (
@@ -363,7 +381,14 @@ export function FlowEditor() {
             {flows.tab === "schedule" && <ScheduleTab key={draft.id} flow={draft} />}
             {flows.tab === "runs" && <RunsTab />}
           </div>
-          {flows.recordingPhone !== undefined && flows.tab === "steps" ? (
+          {flows.ai.open ? (
+            <>
+              <div className="fe-vline" />
+              <div className="fe-inspector fe-ai">
+                <FlowAI />
+              </div>
+            </>
+          ) : flows.recordingPhone !== undefined && flows.tab === "steps" ? (
             <>
               <div className="fe-vline" />
               <div className="fe-inspector">
@@ -682,6 +707,11 @@ export function StepList() {
           )}
           <StepIcon type={s.type} />
           {summary(s)}
+          {flows.aiMarks.has(s.id) && (
+            <span className="fe-aimark" title="Added or changed by the AI, not saved yet" aria-label="Changed by the AI">
+              <Icon name="wand.and.stars" size={11} />
+            </span>
+          )}
           {png !== undefined && (
             <button
               type="button"

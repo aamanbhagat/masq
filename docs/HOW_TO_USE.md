@@ -16,6 +16,7 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 | Install Masq and open your first browser | Part 1 and Part 2 (Level 0) |
 | Run many profiles with proxies, warm them up, mirror one into others | Parts 3 to 6 (Level 1) |
 | Automate a website without writing code | Part 7, then Lessons 1 to 4 in Part 9 (Level 2) |
+| Describe a task in words and let the AI build or fix the flow | 7.16 and 6.5 |
 | Build robust, reusable, scheduled automations | Parts 8 and 9, Lessons 5 to 8 (Level 3) |
 | See almost every action working together in one complex automation | Lesson 9 (Level 4) |
 | Look up one action and every setting it has | Part 10, the action reference |
@@ -30,11 +31,11 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 3. Profile settings, tab by tab](#part-3-profile-settings-tab-by-tab)
 - [Part 4. Warm-up](#part-4-warm-up)
 - [Part 5. Synchronizer (mirror one browser into others)](#part-5-synchronizer)
-- [Part 6. Settings: licenses, browsers, automation API](#part-6-settings)
-- [Part 7. Flows: automations without code](#part-7-flows-automations-without-code)
+- [Part 6. Settings: licenses, browsers, AI, automation API](#part-6-settings)
+- [Part 7. Flows: automations without code](#part-7-flows-automations-without-code) (7.16 [The AI flow maker](#716-the-ai-flow-maker))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, from beginner to advanced](#part-9-lessons-from-beginner-to-advanced)
-- [Part 10. Action reference: all 100 actions and every setting](#part-10-action-reference)
+- [Part 10. Action reference: all 101 actions and every setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions and built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
@@ -887,7 +888,7 @@ Settings is a page in the main window (sidebar, bottom). Like everything else it
 
 ![Settings, Licenses](images/20-settings-licenses.png)
 
-1. **Tabs:** Licenses, Browsers, Automation API, Backup.
+1. **Tabs:** Licenses, Browsers, AI, Automation API, Backup.
 2. **A CloakBrowser key.** Each open CloakBrowser profile uses one key, so 3 keys = up to 3 at once.
 3. **Its plan**, or *Invalid* when the server refuses it (that key is then skipped).
 4. **What it is doing**: *In use by Shop A*, *Available* or *Skipped*. The **⊖** removes the key.
@@ -970,6 +971,24 @@ The **Backup** tab is for moving the whole of Masq to another computer.
   cookies, sign-ins and history, groups, flows and schedules, run history, proxies, warm-ups, saved logins,
   extensions and settings. It is also in the arrow beside **New Profile**.
 - **Restore from Backup…** restores a backup of some profiles (2.6) or of everything.
+
+### 6.5 AI
+
+The **AI** tab sets up the AI flow maker (7.16) and the **Ask AI** step (Part 10). Both use Claude with **your own
+API key**: Anthropic bills your account for what they use.
+
+- **Claude API key.** Make one at platform.claude.com, under **API Keys**, and paste it here (it starts with
+  `sk-ant-`). Masq keeps it on this computer and sends it only to Anthropic. It never goes into a log or a run's
+  history. A **Back Up Everything** file carries it with your other settings, inside that password-locked file.
+- **Model.** Claude Opus 5.5 (the default) suits most flows. Claude Sonnet 5.5 is faster and costs half as much.
+  Claude Fable 5.2 is the most capable and costs twice as much. Claude Haiku 5.5 is the fastest and cheapest, for
+  simple flows.
+- **How careful.** More careful thinks longer before each part of its work: slower and dearer, but better on hard
+  sites.
+- **Spend limit per chat** (US dollars, default 5). A chat stops when it reaches it and shows **Keep Going**.
+  Leave it empty for no limit. The chat's cost so far shows at its top.
+- **Ask before using a browser** (on by default). The AI asks you before it opens a profile's browser or tries
+  steps in it.
 
 ---
 
@@ -1321,6 +1340,51 @@ editor they go straight into the flow, after the selected step. Check them befor
 
 What a phone doesn't have: a row in the Data tab and saved logins (they belong to profiles). When a step fails on a
 phone, the run keeps a screenshot of the phone's screen.
+
+### 7.16 The AI flow maker
+
+Describe a task in your own words and Claude builds the flow: it looks at the real page in one of your profiles,
+writes the steps, tries them, reads what happened and fixes what failed, until the flow works. It can also change
+a flow you made or recorded, explain it, make it sturdier, split parts into sub-flows, and find out why a run
+failed. It needs a Claude API key (6.5).
+
+1. **Start a chat.** On the Flows list press **New Flow with AI**, or open any flow and press **AI** at the top.
+   The chat takes the place of the actions and step settings on the right; **AI** again (or **✕**) hides it.
+2. **Browser.** The profile whose browser the AI looks at and tries steps in. *Ask me when needed* lets the AI ask
+   or choose; it can open a closed profile (it asks you first, unless you turned that off in 6.5).
+3. **Say what you want**, as you would to a person: *Open shop.example.com, search for {product}, and save the
+   name and price of the first 10 results*. Return sends; Shift-Return makes a new line. The ideas in an empty chat
+   are a start you can change.
+4. **Watch it work.** Each thing it does is a line: *Looked at the page*, *Checked the flow*, *Tried 3 steps*,
+   with a tick, a cross or what it found. Short grey lines say what it is about to do. Its changes show as a
+   purple card (*2 added, 1 changed*); **Show** jumps to them. Steps it added or changed carry a small wand
+   mark in the list until you save.
+5. **Questions.** When only you can decide (which account, what to type, what counts as done), it asks. Press an
+   answer or type your own and press **Answer**.
+6. **Asked before using a browser.** *Allow*, *Allow for This Chat* (no more asking in this chat) or *Don't*.
+   A try runs the steps in the tab in front, from the page as it is, and is not kept in the run history.
+7. **A bot check or a pause** during a try: a yellow bar says so. Deal with it in the browser, then press
+   **Resume**.
+8. **Save.** Nothing the AI does is saved until you press **Save Changes** (⌘S). **Revert** drops all of it,
+   sub-flows included, and **Undo** (⌘Z) takes back the AI's last reply in one step. The new sub-flows it made are
+   saved with the flow.
+9. **Stop** ends what it is doing at once, a try in the browser included. **⋯ → New Chat** starts again;
+   opening another flow starts a new chat too.
+
+**Fix with AI.** On the **Runs** tab, a failed run shows **Fix with AI** beside its error. The AI reads that run,
+looks at that profile's browser if it is open, fixes the flow and tests the fix.
+
+**What it does and doesn't do.**
+- It builds with the human-like actions (clicks, typing, scrolling) and waits for elements rather than for fixed
+  times. It puts passwords in saved logins (`{{ logins["site.com"].password }}`) or secret variables, never into a
+  step. The pictures in your steps and the values of secret variables are never sent to Claude.
+- Before a step that can't be undone (buying, sending, posting, deleting) it asks you, and adds a **Pause** step
+  before it in the flow unless you say not to.
+- It never tries to solve or get around a CAPTCHA or bot check: Masq pauses for you, as in every run.
+- Claude declines jobs meant to deceive or harm people or break into accounts (mass fake sign-ups, fake reviews,
+  spam, trying passwords on accounts). It says so in a sentence and offers what it can do.
+- Cost: a simple flow is usually a few cents; a long chat with many tries and page pictures costs more. The spend
+  limit (6.5) stops a chat before it surprises you.
 
 ---
 
@@ -1879,7 +1943,7 @@ and Lesson 8. The 12 phone actions are in Part 7.15.
 
 ## Part 10. Action reference
 
-All 100 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
+All 101 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
 only after another setting has that value. Settings marked *Seconds or a range* take `2` or `2-5` (a random time
 in the range). Every text setting can hold `{{ }}` expressions (Part 11). Every step also has **Timing, errors
 and notes** (Part 7.4).
@@ -2127,6 +2191,8 @@ Scrolls with the mouse wheel the way a person does. Modes: until an element is i
 
 Acts like a visitor on the open page for as long as you say: reads and scrolls, moves the pointer, hovers, selects text, clicks, right-clicks, opens links on the same site and comes back, uses number fields of a calculator, watches a video. Pick the kind of page so it behaves to suit it. Fixed rules, not options: it never clicks ads, never submits forms, signs in, buys, posts or downloads, and never leaves the site.
 
+To have it press a site's own button (a tool's "Run browser check", a "Show more"), write the button's words in **Also press**. It scrolls to the button and presses it once, partway through the visit, even when Click is off. Only the buttons you name are pressed this way, and never an ad. If the page has no such button, or the time runs out first, the run log says so.
+
 The step's time limit does not apply (it runs as long as it needs).
 
 **Example:** Browse like a person; Kind of page: An article or blog; For: `45-90`
@@ -2136,6 +2202,7 @@ The step's time limit does not apply (it runs as long as it needs).
 | Kind of page | One choice |  | **Any page**, An article or blog, A shop or product page, A calculator or tool, A video page, A feed, forum or listing |  | Sets what it does and how: an article is read slowly, a shop's products are looked at and opened, a calculator's fields are used, a video is watched. |
 | For | Seconds or a range (2-5) |  | e.g. `45-90` |  | Seconds, or a range such as 45-90. |
 | Only do | Several choices |  | Scroll and read, Move the mouse, Hover, Select text, Click, Right-click, Open links, Use number fields, Watch |  | Leave all off to do what suits the kind of page. Whatever is chosen, it never clicks an ad, submits a form, signs in, buys or posts, and it stays on this site. |
+| Also press | Text |  | e.g. `Run browser check` |  | Buttons or links on this page to press once each, by what they say: one per line, or separated by commas. It scrolls to each and presses it at a natural moment, even when Click is off. Only what you name here; never an ad. |
 
 #### Move the mouse
 
@@ -2490,6 +2557,28 @@ The step's time limit does not apply (it runs as long as it needs).
 | While looking, reload the page every (seconds) | Seconds or a range (2-5) |  | e.g. `Never` | Look in is All the text on the page / One element | For a mailbox that doesn't show new mail by itself. |
 | Save into variable | Variable name | yes | e.g. `code` | What to do is Pull out one value into a variable |  |
 | If it isn't found | One choice |  | **The step fails**, Leave the variable empty and go on | What to do is Pull out one value into a variable |  |
+
+### AI (1)
+
+#### Ask AI
+
+Asks Claude a question while the flow runs, with your own API key (6.5), and saves the answer into a variable.
+Good for reading a messy page, choosing between options, sorting, or writing a reply. It only reads: it never
+presses or types in the page. Billed to your Anthropic account.
+
+**Example:** Ask AI; Question or job: `Is this product in stock? Reply yes or no.`; Show it the page: The page's
+text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Question or job | Text | yes | e.g. `Is this product in stock? Reply yes or no.` |  | Use {{ }} for values from the flow. The AI only reads; it never presses or types in the page. |
+| Show it the page | One choice |  | **The page's text**, A picture of the window, The text and a picture, Nothing, only the question |  |  |
+| Answer as | One choice |  | **Text**, Named values, Yes or no (true/false), A number, One of a list, A list of text |  |  |
+| Values to give back | Text | yes | e.g. `name, price, in stock` | Answer as is Named values | Comma separated. The answer is an object with them, read with dots: {{ answer.price }}. |
+| Choices | Text | yes | e.g. `positive, neutral, negative` | Answer as is One of a list | Comma separated. The answer is exactly one of them. |
+| Save the answer into | Variable name | yes | e.g. `answer` |  |  |
+| Model | One choice |  | **The one in Settings**, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5 (fastest), Claude Fable 5.2 |  |  |
+| Thinking | One choice |  | Quick, **Normal**, Careful |  |  |
 
 ### Phone (11)
 

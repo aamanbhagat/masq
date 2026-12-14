@@ -24,6 +24,7 @@ import {
   flowIsScraper, flowScraper, newScraperFlow, setFlowScraper, setStepScraperSpec, stepScraperSpec, type ScrapeCandidate, type ScrapePicked,
   type ScrapePreview, type ScraperSpec,
 } from "../kit/scraper";
+import { AiModel } from "./AiModel";
 import { commitEditing, type AppModel } from "./AppModel";
 import { readTextFile, writeTextFile } from "./files";
 
@@ -158,6 +159,14 @@ export class FlowModel {
   looking = false;
   private runWatch: RunWatch = ref(new RunWatch());
 
+  /** The AI flow maker's chat beside the editor. It reaches this model through the app (the observable copy). */
+  readonly ai: AiModel = new AiModel(() => this.app?.flows ?? this);
+  /** Flows the AI made, or saved flows it changed, besides the open one: saved with it (before it, so its call steps
+   *  find them), dropped with Revert. */
+  pendingFlows: Flow[] = [];
+  /** Steps the AI added or changed, marked in the list until the flow is saved or reverted. Replace it, don't change it. */
+  aiMarks: Set<string> = new Set();
+
   inspectorShown = true;
   inspectorShowsStep = false;
   drag: FlowDrag | undefined = undefined;
@@ -235,6 +244,8 @@ export class FlowModel {
     if (!flow) {
       this.base = undefined;
       this.draft = undefined;
+      this.pendingFlows = [];
+      if (this.ai.flowId !== undefined) this.ai.reset(undefined);
       return;
     }
     if (this.base?.id === flow.id) {
@@ -259,12 +270,15 @@ export class FlowModel {
       this.detected = [];
       this.detectedAt = 0;
       this.blockRename = undefined;
+      this.pendingFlows = [];
+      this.aiMarks = new Set();
+      if (this.ai.flowId !== flow.id) this.ai.reset(flow.id);
     }
   }
 
   /** Unsaved edits: the flow's own, and the Data tab's and shared values', which are saved apart but asked about alike. */
   get dirty(): boolean {
-    return (this.draft !== undefined && !deepEqual(this.draft, this.base)) || this.dataDirty || this.globalsDirty;
+    return (this.draft !== undefined && !deepEqual(this.draft, this.base)) || this.dataDirty || this.globalsDirty || this.pendingFlows.length > 0;
   }
 
   // MARK: Values kept apart from the flow
@@ -493,8 +507,12 @@ export class FlowModel {
     commitEditing();
     if (!(await this.saveData())) return false;
     if (!(await this.saveGlobals())) return false;
+    if (!(await this.savePending())) return false;
     const d = this.draft;
-    if (!d || deepEqual(d, this.base)) return true;
+    if (!d || deepEqual(d, this.base)) {
+      this.aiMarks = new Set();
+      return true;
+    }
     if (d.name.trim() === "") {
       this.saveError = flowIsScraper(d) ? "Give the scraper a name." : "Give the flow a name.";
       return false;
@@ -507,6 +525,7 @@ export class FlowModel {
       // An edit made while the save was out (a recorded step) stays, as an unsaved change.
       if (this.draft === d) this.draft = saved;
       this.saveError = undefined;
+      this.aiMarks = new Set();
       this.notify(flowIsScraper(saved) ? "Scraper saved" : "Flow saved");
       // A renamed per-profile variable took its Data values along in the core: the rows here are read again.
       if (d.vars.some((v) => v.was !== undefined) && this.dataFor === saved.id) await this.loadData();
@@ -528,7 +547,59 @@ export class FlowModel {
     }
   }
 
+  /** Saves the flows the AI made or changed besides the open one. */
+  private async savePending(): Promise<boolean> {
+    if (this.pendingFlows.length === 0) return true;
+    this.saving = true;
+    try {
+      for (const f of [...this.pendingFlows]) {
+        if (f.name.trim() === "") throw new Error("A flow the AI made has no name.");
+        const saved = await this.api.saveFlow(f);
+        this.flows = [...this.flows.filter((x) => x.id !== saved.id), saved].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "accent" }));
+        this.pendingFlows = this.pendingFlows.filter((x) => x.id !== f.id);
+      }
+      return true;
+    } catch (e) {
+      this.saveError = errorText(e);
+      return false;
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  /** A flow the AI made or changed besides the open one, kept until Save. */
+  setPending(flow: Flow): void {
+    const i = this.pendingFlows.findIndex((f) => f.id === flow.id);
+    this.pendingFlows = i < 0 ? [...this.pendingFlows, flow] : this.pendingFlows.map((f) => (f.id === flow.id ? flow : f));
+  }
+
+  /** The AI's change to the open flow. Its changes in one reply are one undo step, unless the person edits between. */
+  aiApply(next: Flow, turn: string, marks: string[]): void {
+    const current = this.draft;
+    if (!current) return;
+    const key = `ai:${turn}`;
+    this.resetRename(key);
+    this.commit(current, next, key);
+    this.mergeAt = this.mergeKey === key ? Infinity : this.mergeAt; // the window stays open for the rest of the reply
+    const kept = [...this.aiMarks].filter((id) => findStep(next.steps, id) !== undefined);
+    this.aiMarks = new Set([...kept, ...marks]);
+  }
+
+  /** The AI is trying steps of the open flow: their marks show on the list, unless a run is being watched. */
+  showTry(on: boolean): void {
+    if (this.watching) return;
+    if (on) this.live = newLive();
+    else this.settleLive();
+  }
+  tryState(step: string, state: StepState): void {
+    if (this.watching) return;
+    this.live.states[step] = state;
+    if (state === "running") this.live.current = step;
+  }
+
   discard(): void {
+    this.pendingFlows = [];
+    this.aiMarks = new Set();
     this.draft = this.base;
     this.blockRename = undefined;
     const kept = this.base;
@@ -541,7 +612,17 @@ export class FlowModel {
     if (this.globalsSaved) this.globalRows = this.globalRowsOf(this.globalsSaved);
   }
 
-  createFlow(): void {
+  /** A new flow, with the AI chat open on it, started with what the person asked for (or waiting for it). */
+  createFlowWithAI(ask = ""): void {
+    this.createFlow(() => {
+      this.ai.open = true;
+      this.inspectorShown = true;
+      if (ask.trim() !== "") this.ai.start(ask);
+      else if (this.app) this.app.focusName = false;
+    });
+  }
+
+  createFlow(then?: () => void): void {
     this.app?.guarded(() => {
       void (async () => {
         try {
@@ -555,6 +636,7 @@ export class FlowModel {
           this.syncDraft();
           this.runs = [];
           if (this.app) this.app.focusName = true;
+          then?.();
         } catch (e) {
           this.notify(errorText(e), true);
         }
@@ -1036,6 +1118,7 @@ export class FlowModel {
           return;
         }
         this.progress(e);
+        this.ai.event(e);
         break;
       }
       case "runs-changed":

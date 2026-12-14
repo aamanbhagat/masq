@@ -1448,6 +1448,16 @@ function RunDetail({ run, who, setWho, flows }: { run: Run | undefined; who: str
       {error != null && (
         <InlineNotice tone="error" text={error.message + (item.screenshot != null ? `\nPicture of the page: ${item.screenshot}` : "")} style={{ whiteSpace: "pre-wrap" }}>
           {error.step != null ? <Button onClick={() => flows.jump(error.step!)}>Show Step</Button> : undefined}
+          <Button
+            icon="wand.and.stars"
+            title="Ask the AI to find out why this failed and fix the flow"
+            onClick={() => {
+              flows.tab = "steps";
+              flows.ai.start(`The run ${run.id} failed in profile ${item.profile_name} (${item.profile_id})${error.step != null ? ` at step ${error.step}` : ""}: ${error.message}\nRead that run, find out why it failed (look at the page in that profile's browser if it's open), fix the flow, and test the fix.`, item.profile_id);
+            }}
+          >
+            Fix with AI
+          </Button>
         </InlineNotice>
       )}
       {scraped && <ScrapeFiles summary={scraped} title="Saved" />}

@@ -26,6 +26,10 @@
    "label": "Read from page"
   },
   {
+   "id": "ai",
+   "label": "AI"
+  },
+  {
    "id": "phone",
    "label": "Phone"
   },
@@ -1198,6 +1202,13 @@
       ]
      ],
      "hint": "Leave all off to do what suits the kind of page. Whatever is chosen, it never clicks an ad, submits a form, signs in, buys or posts, and it stays on this site."
+    },
+    {
+     "key": "press",
+     "label": "Also press",
+     "kind": "text",
+     "placeholder": "Run browser check",
+     "hint": "Buttons or links on this page to press once each, by what they say: one per line, or separated by commas. It scrolls to each and presses it at a natural moment, even when Click is off. Only what you name here; never an ad."
     }
    ],
    "timeout": false,
@@ -2408,6 +2419,164 @@
     }
    ],
    "hint": "Every scraper setting in a flow: items and fields, next pages, each item's page, links across a site, files in eight formats. Or pull one value out of a page, such as the code in an email."
+  },
+  {
+   "type": "ai",
+   "group": "ai",
+   "label": "Ask AI",
+   "summary": "Ask AI {prompt}",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "prompt",
+     "label": "Question or job",
+     "kind": "text",
+     "required": true,
+     "long": true,
+     "placeholder": "Is this product in stock? Reply yes or no.",
+     "hint": "Use {{ }} for values from the flow. The AI only reads; it never presses or types in the page."
+    },
+    {
+     "key": "look",
+     "label": "Show it the page",
+     "kind": "choice",
+     "options": [
+      [
+       "text",
+       "The page's text"
+      ],
+      [
+       "picture",
+       "A picture of the window"
+      ],
+      [
+       "both",
+       "The text and a picture"
+      ],
+      [
+       "none",
+       "Nothing, only the question"
+      ]
+     ],
+     "default": "text"
+    },
+    {
+     "key": "answer",
+     "label": "Answer as",
+     "kind": "choice",
+     "options": [
+      [
+       "text",
+       "Text"
+      ],
+      [
+       "fields",
+       "Named values"
+      ],
+      [
+       "yesno",
+       "Yes or no (true/false)"
+      ],
+      [
+       "number",
+       "A number"
+      ],
+      [
+       "pick",
+       "One of a list"
+      ],
+      [
+       "list",
+       "A list of text"
+      ]
+     ],
+     "default": "text"
+    },
+    {
+     "key": "fields",
+     "label": "Values to give back",
+     "kind": "text",
+     "required": true,
+     "placeholder": "name, price, in stock",
+     "when": {
+      "key": "answer",
+      "in": [
+       "fields"
+      ]
+     },
+     "hint": "Comma separated. The answer is an object with them, read with dots: {{ answer.price }}."
+    },
+    {
+     "key": "options",
+     "label": "Choices",
+     "kind": "text",
+     "required": true,
+     "placeholder": "positive, neutral, negative",
+     "when": {
+      "key": "answer",
+      "in": [
+       "pick"
+      ]
+     },
+     "hint": "Comma separated. The answer is exactly one of them."
+    },
+    {
+     "key": "into",
+     "label": "Save the answer into",
+     "kind": "var",
+     "required": true,
+     "placeholder": "answer"
+    },
+    {
+     "key": "model",
+     "label": "Model",
+     "kind": "choice",
+     "options": [
+      [
+       "",
+       "The one in Settings"
+      ],
+      [
+       "claude-opus-5-5",
+       "Claude Opus 5.5"
+      ],
+      [
+       "claude-sonnet-5-5",
+       "Claude Sonnet 5.5"
+      ],
+      [
+       "claude-haiku-5-5",
+       "Claude Haiku 5.5 (fastest)"
+      ],
+      [
+       "claude-fable-5-2",
+       "Claude Fable 5.2"
+      ]
+     ],
+     "default": ""
+    },
+    {
+     "key": "think",
+     "label": "Thinking",
+     "kind": "choice",
+     "options": [
+      [
+       "low",
+       "Quick"
+      ],
+      [
+       "medium",
+       "Normal"
+      ],
+      [
+       "high",
+       "Careful"
+      ]
+     ],
+     "default": "medium"
+    }
+   ],
+   "hint": "Asks Claude with your own API key (Settings → AI), billed to your Anthropic account. Good for reading a messy page, choosing, sorting, writing a reply. Nothing on the page is touched."
   },
   {
    "type": "set",

@@ -176,6 +176,7 @@ class World:
         self.watched: set[Any] = set()
         self.owned: list[Any] = []                   # tabs this run opened
         self.listeners: list[tuple[Any, str, Any]] = []
+        self.ai: dict | None = None                  # the Claude key and model for Ask AI steps (ai_step.py)
 
     @property
     def page(self) -> Any:
@@ -975,7 +976,8 @@ async def do_mouse_move(run: Run, _s: dict, p: dict) -> None:
 async def do_browse(run: Run, _s: dict, p: dict) -> None:
     import browse
 
-    await browse.browse(run, W(run), kind=p.get("site") or "any", seconds=run.seconds(p.get("seconds") or "45-90"), do=p.get("do") or [])
+    await browse.browse(run, W(run), kind=p.get("site") or "any", seconds=run.seconds(p.get("seconds") or "45-90"), do=p.get("do") or [],
+                        press=browse.names(p.get("press")))
 
 
 async def do_social(run: Run, _s: dict, p: dict) -> None:
@@ -1669,12 +1671,16 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
                   downloads=msg.get("downloads"), pace=(flow.get("settings") or {}).get("pace") or "normal", persona=persona, page=page,
                   phone=phone)
     await world.start()
+    world.ai = msg.get("ai") or None    # the Claude key and model for Ask AI steps, when the flow has one
     values = {d["name"]: d.get("default") for d in flow.get("vars") or [] if d.get("name")}
     values.update(msg.get("vars") or {})
     secrets = [to_text(values.get(d["name"])) for d in flow.get("vars") or [] if d.get("type") == "secret" and values.get(d.get("name"))]
     secrets += logins.secrets()
+    if world.ai and world.ai.get("key"):
+        secrets.append(to_text(world.ai["key"]))   # never shown in a log or an error
+    import ai_step
     import phone as phonelib
-    run = Run(flow, handlers={**CORE, **HANDLERS, **phonelib.HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
+    run = Run(flow, handlers={**CORE, **HANDLERS, **phonelib.HANDLERS, **ai_step.HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
               step_mode=msg.get("mode") == "step", from_step=msg.get("from_step"), world=world)
     world.run_stopping = lambda: run.stop_requested
     logins.keep_secret = run.keep_secret

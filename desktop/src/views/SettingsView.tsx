@@ -3,7 +3,7 @@
 // The edits live in the app's model, so the Save shortcut and Revert reach them, and leaving the page, closing the
 // window or quitting asks (MainWindow shows that question).
 import { useEffect, useState } from "react";
-import { browserStateIsActive, engineName, type AppSettings, type Engine, type KeyStatus } from "../kit/models";
+import { aiEfforts, aiModels, browserStateIsActive, engineName, type AppSettings, type Engine, type KeyStatus } from "../kit/models";
 import { maskKey, plural } from "../kit/format";
 import { platform } from "../native";
 import { useStore } from "../store";
@@ -15,7 +15,7 @@ import { useApp } from "./context";
 import "./SettingsView.css";
 import { ProgressView } from "../ui";
 
-type SettingsTab = "licenses" | "browsers" | "api" | "backup";
+export type SettingsTab = "licenses" | "browsers" | "ai" | "api" | "backup";
 
 /** Where CloakBrowser's own tools keep a license key, as this system writes the path. */
 const keyFile = platform === "windows" ? "%USERPROFILE%\\.cloakbrowser\\license.key" : "~/.cloakbrowser/license.key";
@@ -49,11 +49,12 @@ export function SettingsView() {
             <Segmented
               value={tab}
               onChange={setTab}
-              width={500}
+              width={560}
               aria-label="Settings"
               options={[
                 { value: "licenses", label: "Licenses" },
                 { value: "browsers", label: "Browsers" },
+                { value: "ai", label: "AI" },
                 { value: "api", label: "Automation API" },
                 { value: "backup", label: "Backup" },
               ]}
@@ -63,6 +64,8 @@ export function SettingsView() {
             <FormPage>
               {tab === "browsers" ? (
                 <BrowserSettings settings={s} />
+              ) : tab === "ai" ? (
+                <AISettings settings={s} />
               ) : tab === "api" ? (
                 <APISettings settings={s} />
               ) : tab === "backup" ? (
@@ -359,6 +362,58 @@ function NumberField({ value, onChange, width, label, min, max }: { value: numbe
     if (n >= min && n <= max) onChange(n);
   };
   return <Input aria-label={label} value={text} onChange={take} width={width} onBlur={() => setText(String(value))} onCommit={() => setText(String(value))} />;
+}
+
+/** The AI flow maker: the person's own Claude API key, the model, how careful it is, what a chat may spend. */
+function AISettings({ settings }: { settings: AppSettings }) {
+  const model = aiModels.find((m) => m.id === settings.ai_model) ?? aiModels[0];
+  const [budget, setBudget] = useState(settings.ai_budget === 0 ? "" : String(settings.ai_budget));
+  useEffect(() => setBudget(settings.ai_budget === 0 ? "" : String(settings.ai_budget)), [settings.ai_budget]);
+  const takeBudget = (t: string) => {
+    setBudget(t);
+    const n = t.trim() === "" ? 0 : Number(t.trim().replace(/^\$/, ""));
+    if (Number.isFinite(n) && n >= 0) settings.ai_budget = Math.round(n * 100) / 100;
+  };
+  return (
+    <>
+      <Panel
+        title="Claude API key"
+        note="The AI flow maker builds and fixes flows for you with Claude. Make a key at platform.claude.com under API Keys. Masq keeps it on this computer and sends it only to Anthropic, for your own requests; Anthropic bills your account for what you use."
+      >
+        <ApiKey value={settings.claude_api_key} onChange={(v) => (settings.claude_api_key = v)} prompt="Paste an sk-ant- key" name="Claude API key" />
+      </Panel>
+      <Panel footer="A chat stops when it reaches the limit and asks before spending more. Leave it empty for no limit.">
+        <Row label={<Explained title="Model" hint={model.note} />}>
+          <Dropdown
+            title="Model"
+            value={settings.ai_model}
+            current={model.name}
+            width={220}
+            onChange={(v) => (settings.ai_model = v)}
+            options={aiModels.map((m) => ({ value: m.id, label: `${m.name}: ${m.note}` }))}
+          />
+        </Row>
+        <Row label={<Explained title="How careful" hint="More careful thinks longer before each step of its work: slower and costs more, but better on hard sites." />}>
+          <Dropdown
+            title="How careful"
+            value={settings.ai_effort}
+            current={aiEfforts.find((e) => e.value === settings.ai_effort)?.label ?? settings.ai_effort}
+            width={220}
+            onChange={(v) => (settings.ai_effort = v)}
+            options={aiEfforts}
+          />
+        </Row>
+        <Row label={<Explained title="Spend limit per chat" hint="In US dollars, at Anthropic's prices." />}>
+          <Input aria-label="Spend limit per chat, in US dollars" value={budget} onChange={takeBudget} width={100} prompt="No limit" onBlur={() => setBudget(settings.ai_budget === 0 ? "" : String(settings.ai_budget))} />
+        </Row>
+      </Panel>
+      <Panel>
+        <Switch checked={settings.ai_ask_first} onChange={(on) => (settings.ai_ask_first = on)}>
+          <Explained title="Ask before using a browser" hint="The AI asks you before it opens a profile's browser or tries steps in it. It never saves a flow by itself: its changes wait for you to press Save." />
+        </Switch>
+      </Panel>
+    </>
+  );
 }
 
 /** Moving this whole Masq to another computer. The buttons open sheets: nothing here waits for Save. */

@@ -15,7 +15,8 @@
 //   first-setup, first-setup-keys, first-setup-failed      the download screen
 //   sheet-clear, sheet-bulk, sheet-group, sheet-group-new, sheet-warmup, sheet-proxy-one, sheet-proxy-several, sheet-sync
 //   alert-delete, alert-delete-several, alert-reseed, alert-unsaved, alert-settings, alert-core-stopped
-//   settings, settings-licenses, settings-browsers, settings-browsers-unsupported, settings-api, settings-backup, settings-unsaved
+//   settings, settings-licenses, settings-browsers, settings-browsers-unsupported, settings-ai, settings-api, settings-backup, settings-unsaved
+//   flow-ai-empty, flow-ai, flow-ai-question   the AI flow maker's chat: empty, at work (an approval waiting), asking
 //   backup-all, backup-all-running, backup-all-locked, restore-all   backing up everything, restoring a whole Masq
 //   restore-quitting, restore-undone   quitting during a restore; a restore undone at the start
 //   flows                     the list of flows
@@ -248,6 +249,7 @@ function settings(): AppSettings {
     clearcote_keys: ["cc_lic_demo00000000000009xk2"], python_path: "python3", api_enabled: true, api_port: 18200,
     api_token: "demo-token-7f3a9c1e5b2d4f6a8c0e", global_vars: { site: "https://shop.example.com", team: "growth" },
     mobilerun_key: "dr_sk_demo000000000000000000m7q2", clearcote_api_key: "cc_live_demo0000000000000000k4v8",
+    claude_api_key: "", ai_model: "claude-opus-5-5", ai_effort: "high", ai_budget: 5, ai_ask_first: true,
   };
 }
 
@@ -541,6 +543,9 @@ export function phoneScreen(): JSONObject {
 
 /** Answers the app's requests from made-up data, and keeps what it is told. */
 export class MockBackend implements Backend {
+  /** `#…&ai=<address>`: a stand-in for Claude's API (a test server) that the AI flow maker talks to here, with a
+   *  made-up key. Only this stand-in core has it; the real app always talks to Anthropic. */
+  readonly aiBaseURL: string | undefined = /(?:^#|&)ai=([^&]+)/.exec(typeof location === "undefined" ? "" : location.hash)?.[1];
   profiles: Profile[] = profiles();
   groups: Group[] = [{ id: "g1", name: "Shops", color: tagColors[1] }, { id: "g2", name: "Clients", color: tagColors[4] }];
   statuses: Record<string, StatusInfo> = statuses();
@@ -587,6 +592,7 @@ export class MockBackend implements Backend {
 
   constructor(screen = "profiles") {
     this.screen = screen;
+    if (this.aiBaseURL !== undefined) this.settings.claude_api_key = "sk-ant-test-key";
     this.prepare(screen);
   }
 
@@ -1418,6 +1424,20 @@ export class MockBackend implements Backend {
         return { url: "https://shop.example.com/catalog?page=1", title: "Catalog page 1 - Shop", found: [] };
       case "test_element":
         return { found: true, matches: 1, way: 1, ways: 1, title: "Catalog page 1 - Shop", url: "https://shop.example.com/catalog?page=1" };
+      case "ai_look":
+        return {
+          url: "https://shop.example.com/login", title: "Sign in - Shop", text: "Sign in to your account Email Password Remember me Sign in",
+          tabs: [{ number: 1, title: "Sign in - Shop", url: "https://shop.example.com/login", front: true }], view: [1280, 800], scroll: [0, 800],
+          items: [
+            { target: { by: [{ label: "Email", exact: true }, { css: "#email" }], name: "Email field" }, tag: "input", type: "email", role: "textbox", field: true, box: [480, 260, 320, 36] },
+            { target: { by: [{ label: "Password", exact: true }, { css: "#pw" }], name: "Password field" }, tag: "input", type: "password", role: "textbox", field: true, secret: true, box: [480, 320, 320, 36] },
+            { target: { by: [{ role: "button", name: "Sign in", exact: true }, { css: "form > button" }], name: '"Sign in" button' }, tag: "button", role: "button", box: [480, 400, 320, 40] },
+          ],
+        };
+      case "ai_try":
+        return { status: "ok", error: null, outputs: {}, steps_run: (a.flow as Flow).steps.length };
+      case "ai_stop":
+        return null;
       default:
         return null; // as MasqShots: anything else is answered with nothing
     }
@@ -1566,7 +1586,7 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     return;
   }
   if (name.startsWith("settings") && name !== "settings-unsaved") {
-    const tab = name.includes("browsers") ? "browsers" : name.includes("api") ? "api" : name.includes("backup") ? "backup" : "licenses";
+    const tab = name.includes("browsers") ? "browsers" : name === "settings-ai" ? "ai" : name.includes("api") ? "api" : name.includes("backup") ? "backup" : "licenses";
     openSettingsAt(tab);
     app.show({ kind: "settings" });
     return;
@@ -1777,6 +1797,39 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.show({ kind: "flows" });
       await open("f1");
       return;
+    case "flow-ai-empty":
+    case "flow-ai":
+    case "flow-ai-question": {
+      app.show({ kind: "flows" });
+      await open("f1");
+      const ai = flows.ai;
+      ai.open = true;
+      if (name === "flow-ai-empty") return;
+      ai.profileId = "p1";
+      ai.model = "claude-opus-5-5";
+      ai.spent = 0.18;
+      ai.busy = true;
+      flows.aiMarks = new Set(["sOpen", "sRead"]);
+      flows.edit((f) => (f.name = f.name), "name");
+      flows.edit((f) => (f.description = "Checks the restock page"), "description");
+      ai.items = [
+        { kind: "user", id: "u1", text: "Make this sturdier: it fails when the cookie banner shows, and wait for the price instead of a fixed pause." },
+        { kind: "note", id: "n1", text: "Looking at the shop page in Shop A first." },
+        { kind: "tool", id: "t1", label: "Looked at the page", state: "ok", detail: "Canvas tote – Example Shop" },
+        { kind: "text", id: "x1", text: "I see the cookie banner and the price. My plan:\n\n1. Accept the **cookie banner** if it shows (the consent action).\n2. Wait for the price element instead of `wait 5`.\n3. Retry reading the price twice if it flakes." },
+        { kind: "tool", id: "t2", label: "Handle the cookie banner and wait for the price", state: "ok" },
+        { kind: "change", id: "c1", flowId: "f1", flowName: "Restock check", summary: "Handle the cookie banner and wait for the price", added: 1, changed: 1, removed: 1, marks: ["sOpen", "sRead"] },
+        { kind: "tool", id: "t3", label: "Checked the flow", state: "ok", detail: "No problems" },
+      ];
+      if (name === "flow-ai") {
+        ai.items.push({ kind: "approval", id: "a1", title: "Try 3 steps of Restock check in Shop A?", detail: "Claude wants to run these steps in the browser now, from the page it is on. Nothing is saved." });
+        ai.waiting = { item: "a1" };
+      } else {
+        ai.items.push({ kind: "question", id: "q1", question: "The shop also shows a **newsletter pop-up** after a few seconds. What should the flow do with it?", options: ["Close it", "Leave it", "Pause for me"] });
+        ai.waiting = { item: "q1" };
+      }
+      return;
+    }
     case "flow-step":
       app.show({ kind: "flows" });
       await open("f1");

@@ -19,6 +19,7 @@ wahi dikhte hain.
 | Masq install karke pehla browser kholna hai | Part 1 aur Part 2 (Level 0) |
 | Proxies ke saath bahut saare profiles chalane hain, warm-up karna hai, ek browser ko doosron mein mirror karna hai | Part 3 se 6 (Level 1) |
 | Bina code likhe website automate karni hai | Part 7, phir Part 9 ke Lesson 1 se 4 (Level 2) |
+| Kaam apne shabdon mein batao aur AI flow banaye ya theek kare | 7.16 aur 6.5 |
 | Mazboot, reusable, scheduled automations banani hain | Part 8 aur 9, Lesson 5 se 8 (Level 3) |
 | Lagbhag har action ek hi complex automation mein saath kaam karte dekhna hai | Lesson 9 (Level 4) |
 | Ek action aur uski har setting dekhni hai | Part 10, action reference |
@@ -33,11 +34,11 @@ wahi dikhte hain.
 - [Part 3. Profile settings, har tab](#part-3-profile-settings-har-tab)
 - [Part 4. Warm-up](#part-4-warm-up)
 - [Part 5. Synchronizer (ek browser ko doosron mein mirror karna)](#part-5-synchronizer)
-- [Part 6. Settings: licenses, browsers, automation API](#part-6-settings)
-- [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation)
+- [Part 6. Settings: licenses, browsers, AI, automation API](#part-6-settings)
+- [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation) (7.16 [AI flow maker](#716-ai-flow-maker))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, beginner se advanced tak](#part-9-lessons-beginner-se-advanced-tak)
-- [Part 10. Action reference: saare 100 actions aur har setting](#part-10-action-reference)
+- [Part 10. Action reference: saare 101 actions aur har setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions aur built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
@@ -922,7 +923,7 @@ Settings main window ka ek page hai (sidebar, neeche). Baaki sab ki tarah ye bhi
 
 ![Settings, Licenses](images/20-settings-licenses.png)
 
-1. **Tabs:** Licenses, Browsers, Automation API, Backup.
+1. **Tabs:** Licenses, Browsers, AI, Automation API, Backup.
 2. **Ek CloakBrowser key.** Har khula CloakBrowser profile ek key leta hai, to 3 keys = ek saath 3 tak.
 3. **Uska plan**, ya *Invalid* jab server use mana kar de (tab woh key skip hoti hai).
 4. **Kya kar rahi hai**: *In use by Shop A*, *Available* ya *Skipped*. **⊖** key hatata hai.
@@ -1005,6 +1006,25 @@ with sync_playwright() as p:
   cookies, sign-ins aur history ke saath, groups, flows aur schedules, run history, proxies, warm-ups, saved logins,
   extensions aur settings. Yeh **New Profile** ke bagal wale arrow mein bhi hai.
 - **Restore from Backup…** kuch profiles ka backup (2.6) ya poore Masq ka backup restore karta hai.
+
+### 6.5 AI
+
+**AI** tab mein AI flow maker (7.16) aur **Ask AI** step (Part 10) set hote hain. Dono Claude use karte hain,
+**aapki apni API key** se: jitna use hota hai, Anthropic aapke account ko bill karta hai.
+
+- **Claude API key.** platform.claude.com par **API Keys** mein key banao aur yahan paste karo (yeh `sk-ant-` se
+  shuru hoti hai). Masq ise isi computer par rakhta hai aur sirf Anthropic ko bhejta hai. Yeh kabhi log ya run ki
+  history mein nahi jaati. **Back Up Everything** wali file baaki settings ke saath ise bhi rakhti hai, us
+  password-locked file ke andar.
+- **Model.** Claude Opus 5.5 (default) zyada tar flows ke liye theek hai. Claude Sonnet 5.5 tez hai aur aadhe
+  daam ka. Claude Fable 5.2 sabse capable hai aur double daam ka. Claude Haiku 5.5 sabse tez aur sasta, simple
+  flows ke liye.
+- **How careful.** Jitna careful, utna zyada sochta hai har kaam se pehle: dheema aur mehenga, par mushkil sites
+  par behtar.
+- **Spend limit per chat** (US dollars, default 5). Chat is limit par ruk jaati hai aur **Keep Going** dikhati hai.
+  Khaali chhodo to koi limit nahi. Chat ka ab tak ka kharcha uske upar dikhta hai.
+- **Ask before using a browser** (default on). Kisi profile ka browser kholne ya usme steps try karne se pehle AI
+  aapse poochta hai.
 
 ---
 
@@ -1362,6 +1382,54 @@ mein woh seedhe flow mein, chune hue step ke baad, jaate hain. Flow chalane se p
 
 Phone ke paas kya nahi hai: Data tab ki row aur saved logins (yeh profiles ke hain). Phone par step fail ho to run
 phone ki screen ka screenshot rakhta hai.
+
+### 7.16 AI flow maker
+
+Kaam apne shabdon mein batao aur Claude flow bana deta hai: woh aapke kisi profile mein asli page dekhta hai, steps
+likhta hai, unhe try karta hai, kya hua padhta hai aur jo fail hua use theek karta hai, jab tak flow chal na jaaye.
+Woh aapka banaya ya record kiya flow badal bhi sakta hai, samjha sakta hai, mazboot bana sakta hai, hisson ko
+sub-flows mein alag kar sakta hai, aur pata laga sakta hai ki run kyun fail hua. Iske liye Claude API key chahiye
+(6.5).
+
+1. **Chat shuru karo.** Flows list par **New Flow with AI** dabao, ya koi bhi flow kholo aur upar **AI** dabao. Chat
+   right side par actions aur step settings ki jagah aa jaati hai; **AI** dobara (ya **✕**) use chhupa deta hai.
+2. **Browser.** Woh profile jiske browser mein AI page dekhta hai aur steps try karta hai. *Ask me when needed* par
+   AI khud pooch leta hai ya chun leta hai; band profile ko khol bhi sakta hai (pehle aapse poochta hai, jab tak 6.5
+   mein yeh band na kiya ho).
+3. **Jo chahiye bolo**, jaise kisi insaan ko bolte: *shop.example.com kholo, {product} search karo, aur pehle 10
+   results ka naam aur price save karo*. Return bhejta hai; Shift-Return nayi line. Khaali chat ke ideas se shuru
+   karke unhe badal sakte ho.
+4. **Kaam hote dekho.** Har kaam ek line hai: *Looked at the page*, *Checked the flow*, *Tried 3 steps*, tick, cross
+   ya jo mila uske saath. Chhoti grey lines batati hain ki woh aage kya karne wala hai. Uske badlaav purple card mein
+   dikhte hain (*2 added, 1 changed*); **Show** unpar le jaata hai. Jo steps usne jode ya badle, unpar save karne
+   tak list mein chhota wand ka nishaan rehta hai.
+5. **Sawaal.** Jab sirf aap tay kar sakte ho (kaunsa account, kya type karna hai, kab kaam poora maana jaaye), woh
+   poochta hai. Koi jawab dabao ya apna likho aur **Answer** dabao.
+6. **Browser use karne se pehle poochna.** *Allow*, *Allow for This Chat* (is chat mein dobara nahi poochega) ya
+   *Don't*. Try saamne wale tab mein, page jaisa hai wahin se, steps chalata hai, aur run history mein nahi rehta.
+7. **Try ke beech bot check ya pause:** peeli patti batati hai. Browser mein use sambhalo, phir **Resume** dabao.
+8. **Save.** AI ka kuch bhi tab tak save nahi hota jab tak aap **Save Changes** (⌘S) nahi dabate. **Revert** sab
+   hata deta hai, sub-flows bhi, aur **Undo** (⌘Z) AI ka aakhri jawab ek baar mein wapas leta hai. Usne jo naye
+   sub-flows banaye, woh flow ke saath save hote hain.
+9. **Stop** jo kuch woh kar raha hai turant rok deta hai, browser mein chal raha try bhi. **⋯ → New Chat** naye
+   sire se shuru karta hai; doosra flow kholne par bhi nayi chat shuru hoti hai.
+
+**Fix with AI.** **Runs** tab par fail hue run ke error ke bagal mein **Fix with AI** hota hai. AI woh run padhta
+hai, us profile ka browser khula ho to use dekhta hai, flow theek karta hai aur fix ko test karta hai.
+
+**Woh kya karta hai aur kya nahi.**
+- Woh insaan jaise actions (click, typing, scroll) se banata hai aur fixed time ki jagah elements ka intezaar karta
+  hai. Passwords saved logins (`{{ logins["site.com"].password }}`) ya secret variables mein rakhta hai, kabhi step
+  mein nahi. Aapke steps ki pictures aur secret variables ki values Claude ko kabhi nahi bheji jaatin.
+- Jo step wapas nahi ho sakta (khareedna, bhejna, post karna, delete karna) usse pehle woh aapse poochta hai, aur
+  flow mein uske pehle **Pause** step daalta hai, jab tak aap mana na karo.
+- Woh CAPTCHA ya bot check ko solve karne ya bypass karne ki koshish kabhi nahi karta: har run ki tarah Masq aapke
+  liye rukta hai.
+- Claude un kaamon ko mana karta hai jo logon ko dhokha dene, nuksaan pahunchane ya accounts mein ghusne ke liye
+  hon (bulk fake sign-ups, fake reviews, spam, accounts par passwords try karna). Woh ek line mein bata deta hai aur
+  jo kar sakta hai woh offer karta hai.
+- Kharcha: simple flow aam taur par kuch cents ka hota hai; bahut saare tries aur page pictures wali lambi chat
+  zyada ki. Spend limit (6.5) chat ko surprise kharche se pehle rok deti hai.
 
 ---
 
@@ -1919,7 +1987,7 @@ mode Part 8 aur Lesson 8 mein. 12 phone actions Part 7.15 mein hain.
 
 ## Part 10. Action reference
 
-Saare 100 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
+Saare 101 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
 setting tabhi aati hai jab koi doosri setting woh value rakhe. *Seconds or a range* wali settings `2` ya `2-5`
 leti hain (range mein random time). Har text setting mein `{{ }}` expressions chal sakte hain (Part 11). Har step
 mein **Timing, errors and notes** bhi hota hai (Part 7.4). Field ke naam aur options app jaise English mein hi
@@ -2170,6 +2238,8 @@ Insaan ki tarah mouse wheel se scroll karta hai. Modes: jab tak element dikhne n
 
 Khule page par ek visitor ki tarah behave karta hai jitni der aap bolo: padhna aur scroll, pointer ghumana, hover, text select, click, right click, same site ke links kholna aur wapas aana, calculator ke number fields use karna, video dekhna. Page ka type chuno taaki uske hisaab se behave kare. Pakke rules (option nahi): kabhi ad click nahi, form submit nahi, sign in/kharidna/post/download nahi, aur site se bahar nahi jaata.
 
+Site ka apna koi button dabwana ho (jaise kisi tool ka "Run browser check", ya "Show more"), to button par jo likha hai woh **Also press** mein likho. Woh scroll karke us button tak jaata hai aur visit ke beech mein ek baar daba deta hai, Click off ho tab bhi. Sirf aapke likhe buttons is tarah dabte hain, ad kabhi nahi. Page par aisa button na mile, ya time pehle khatam ho jaaye, to run log mein likha aata hai.
+
 Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
 
 **Example:** Browse like a person; Kind of page: An article or blog; For: `45-90`
@@ -2179,6 +2249,7 @@ Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
 | Kind of page | Ek option |  | **Any page**, An article or blog, A shop or product page, A calculator or tool, A video page, A feed, forum or listing |  |
 | For | Seconds ya range (2-5) |  | e.g. `45-90` |  |
 | Only do | Kai options |  | Scroll and read, Move the mouse, Hover, Select text, Click, Right-click, Open links, Use number fields, Watch |  |
+| Also press | Text |  | e.g. `Run browser check` |  |
 
 #### Move the mouse
 
@@ -2531,6 +2602,30 @@ Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
 | While looking, reload the page every (seconds) | Seconds ya range (2-5) |  | e.g. `Never` | Look in = All the text on the page / One element |
 | Save into variable | Variable ka naam | haan | e.g. `code` | What to do = Pull out one value into a variable |
 | If it isn't found | Ek option |  | **The step fails**, Leave the variable empty and go on | What to do = Pull out one value into a variable |
+
+### AI (1)
+
+#### Ask AI
+
+Flow chalte waqt Claude se sawaal poochta hai, aapki apni API key se (6.5), aur jawab variable mein save karta hai.
+Gande page ko padhne, options mein se chunne, sort karne ya reply likhne ke liye achha hai. Yeh sirf padhta hai:
+page mein kabhi kuch dabata ya type nahi karta. Aapke Anthropic account par bill hota hai.
+
+**Example:** Ask AI; Question or job: `Is this product in stock? Reply yes or no.`; Show it the page: The page's
+text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Question or job | Text | haan | e.g. `Is this product in stock? Reply yes or no.` |  |
+| Show it the page | Ek option |  | **The page's text**, A picture of the window, The text and a picture, Nothing, only the question |  |
+| Answer as | Ek option |  | **Text**, Named values, Yes or no (true/false), A number, One of a list, A list of text |  |
+| Values to give back | Text | haan | e.g. `name, price, in stock` | Answer as = Named values |
+| Choices | Text | haan | e.g. `positive, neutral, negative` | Answer as = One of a list |
+| Save the answer into | Variable ka naam | haan | e.g. `answer` |  |
+| Model | Ek option |  | **The one in Settings**, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5 (fastest), Claude Fable 5.2 |  |
+| Thinking | Ek option |  | Quick, **Normal**, Careful |  |
+
+**Values to give back** ka jawab ek object hota hai, dots se padho: `{{ answer.price }}`.
 
 ### Phone (11)
 

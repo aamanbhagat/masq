@@ -3,7 +3,7 @@ use crate::clear::Category;
 use crate::core::Core;
 use anyhow::{anyhow, bail, Result};
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
 fn arg<T: DeserializeOwned>(params: &Value, key: &str) -> Result<T> {
@@ -18,7 +18,7 @@ pub const METHODS: &[&str] = &[
     "export_cookies", "import_cookies", "test_proxy", "runtime_info", "browser_updates", "setup", "list_engines", "install_engine", "list_extensions", "add_extension", "update_extension", "remove_extension", "check_extensions", "get_preview",
     "get_settings", "save_settings", "regenerate_token", "list_warmups", "warmup_start", "warmup_pause", "warmup_resume", "warmup_stop", "warmup_set_upkeep", "warmup_set_follow_ip", "warmup_set_socials",
     "warmup_delete", "warmup_run_now", "sync_state", "sync_start", "sync_stop", "sync_set_follower", "sync_align", "arrange_windows", "list_flows", "save_flow",
-    "delete_flow", "check_flow", "flow_inputs", "save_flow_inputs", "run_flow", "control_run", "stop_run", "list_runs", "get_run",
+    "delete_flow", "check_flow", "ai_try", "ai_stop", "ai_look", "flow_inputs", "save_flow_inputs", "run_flow", "control_run", "stop_run", "list_runs", "get_run",
     "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
     "test_element", "scrape_pick", "scrape_preview", "scrape_detect",
     "check_profile", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "set_proxy_phone", "list_android_phones", "check_pool_proxies", "change_proxy_ip",
@@ -230,7 +230,11 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "list_flows" => json!(core.flows()?),
         "save_flow" => core.save_flow(arg(&p, "flow")?)?,
         "delete_flow" => json!(core.delete_flow(&arg::<String>(&p, "id")?)?),
-        "check_flow" => core.flow_check(arg(&p, "flow")?, Vec::new()).await?,
+        "check_flow" => core.flow_check(arg(&p, "flow")?, Vec::new(), &arg::<Option<Vec<Value>>>(&p, "flows")?.unwrap_or_default()).await?,
+        "ai_try" => core.ai_try(&arg::<String>(&p, "profile_id")?, &arg::<String>(&p, "run_id")?, arg(&p, "flow")?,
+                                arg::<Option<Map<String, Value>>>(&p, "vars")?.unwrap_or_default(), arg::<Option<Vec<Value>>>(&p, "flows")?.unwrap_or_default()).await?,
+        "ai_stop" => json!(core.ai_stop(&arg::<String>(&p, "profile_id")?, &arg::<String>(&p, "run_id")?).await?),
+        "ai_look" => core.ai_look(&arg::<String>(&p, "profile_id")?, arg::<Option<bool>>(&p, "shot")?.unwrap_or(true)).await?,
         "flow_inputs" => json!(core.flow_inputs(&arg::<String>(&p, "flow_id")?)?),
         "save_flow_inputs" => json!(core.save_flow_inputs(&arg::<String>(&p, "flow_id")?, arg(&p, "rows")?)?),
         "run_flow" => json!(core.run_start(arg(&p, "request")?).await?),

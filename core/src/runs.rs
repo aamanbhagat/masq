@@ -56,6 +56,9 @@ pub struct RunRequest {
     pub keep_open: bool,
     #[serde(default)]
     pub trigger: Option<String>,
+    /// Flows not saved yet that this one runs (sub-flows the AI made or changed), by their ids.
+    #[serde(default)]
+    pub extra_flows: Vec<Value>,
     /// The schedule starting it, so that schedule (and only it) waits for this run to end before its next.
     #[serde(skip)]
     pub schedule_id: Option<String>,
@@ -67,6 +70,29 @@ struct Shared {
     req: RunRequest,
     data: HashMap<String, ProfileData>,
     globals: Value,
+    /// The Claude key and model for the flow's Ask AI steps; null when it has none (the key goes nowhere it isn't needed).
+    ai: Value,
+}
+
+/// Does a flow, or a flow it may run, have an Ask AI step?
+fn uses_ai(flow: &Value, flows: &Value) -> bool {
+    fn has(v: &Value) -> bool {
+        match v {
+            Value::Object(o) => o.get("type").and_then(Value::as_str) == Some("ai") || o.values().any(has),
+            Value::Array(a) => a.iter().any(has),
+            _ => false,
+        }
+    }
+    has(&flow["steps"]) || flows.as_object().map(|m| m.values().any(|f| has(&f["steps"]))).unwrap_or(false)
+}
+
+/// What a runner needs for Ask AI steps, from the settings: the key and the model, or null without a key.
+pub(crate) fn ai_config(s: &crate::profiles::Settings) -> Value {
+    if s.claude_api_key.trim().is_empty() {
+        Value::Null
+    } else {
+        json!({ "key": s.claude_api_key, "model": s.ai_model })
+    }
 }
 
 fn item_stopped(i: &mut RunItem) {
@@ -105,14 +131,21 @@ impl Core {
         Ok(())
     }
 
-    fn flow_map(&self) -> Result<Value> {
-        let map: Map<String, Value> = self.flows()?.into_iter().filter_map(|f| f["id"].as_str().map(String::from).map(|id| (id, f))).collect();
+    /// Every saved flow by id, with `extra` (flows not saved yet, such as sub-flows the AI made) in place of the saved ones.
+    fn flow_map(&self, extra: &[Value]) -> Result<Value> {
+        let mut map: Map<String, Value> = self.flows()?.into_iter().filter_map(|f| f["id"].as_str().map(String::from).map(|id| (id, f))).collect();
+        for f in extra {
+            if let Some(id) = f["id"].as_str().filter(|s| !s.is_empty()) {
+                map.insert(id.to_string(), f.clone());
+            }
+        }
         Ok(Value::Object(map))
     }
 
-    /// Problems that would stop the flow from running, each with the step it is in.
-    pub async fn flow_check(&self, flow: Value, known: Vec<String>) -> Result<Value> {
-        let mut flows = self.flow_map()?;
+    /// Problems that would stop the flow from running, each with the step it is in. `extra`: flows not saved yet that
+    /// it may run.
+    pub async fn flow_check(&self, flow: Value, known: Vec<String>, extra: &[Value]) -> Result<Value> {
+        let mut flows = self.flow_map(extra)?;
         if let Some(id) = flow["id"].as_str().filter(|s| !s.is_empty()) {
             flows[id] = flow.clone();
         }
@@ -292,12 +325,12 @@ impl Core {
         }
         let flow_id = flow["id"].as_str().unwrap_or("").to_string();
         let known: Vec<String> = req.vars.keys().cloned().chain(req.rows.values().flat_map(|r| r.keys().cloned())).collect();
-        let problems = self.flow_check(flow.clone(), known).await?;
+        let problems = self.flow_check(flow.clone(), known, &req.extra_flows).await?;
         if let Some(list) = problems.as_array().filter(|l| !l.is_empty()) {
             let more = if list.len() > 1 { format!(" (and {} more)", list.len() - 1) } else { String::new() };
             bail!("This flow can't run yet. {}{more}", list[0]["message"].as_str().unwrap_or("It has a problem."));
         }
-        let mut flows = self.flow_map()?;
+        let mut flows = self.flow_map(&req.extra_flows)?;
         if !flow_id.is_empty() {
             flows[flow_id.as_str()] = flow.clone();
         }
@@ -316,14 +349,16 @@ impl Core {
         };
         // Everything that can fail comes before the run is shown as going, so a failure never leaves one "running".
         let data = if flow_id.is_empty() { HashMap::new() } else { self.flow_inputs(&flow_id).unwrap_or_default() };
-        let globals = serde_json::to_value(&self.settings()?.global_vars).unwrap_or_default();
+        let settings = self.settings()?;
+        let globals = serde_json::to_value(&settings.global_vars).unwrap_or_default();
+        let ai = if uses_ai(&flow, &flows) { ai_config(&settings) } else { Value::Null };
         self.with_db(|c| automation::save_run(c, &run))?;
         let run_id = run.id.clone();
         let limit = run.concurrency;
         self.active.lock().unwrap().insert(run_id.clone(), run);
         self.runs_changed(&run_id);
 
-        let shared = Arc::new(Shared { flow, flows, req, data, globals });
+        let shared = Arc::new(Shared { flow, flows, req, data, globals, ai });
         let core = self.clone();
         let id = run_id.clone();
         tokio::spawn(async move { core.drive(id, ids, limit, shared).await });
@@ -444,7 +479,7 @@ impl Core {
             "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
             "vars": automation::run_vars(&sh.flow, data, &sh.req.vars, sh.req.rows.get(pid)),
             "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
-            "logins": logins, "logins_error": logins_error,
+            "logins": logins, "logins_error": logins_error, "ai": sh.ai,
             "from_step": sh.req.from_step, "mode": sh.req.mode,
             "share": { "index": place.0, "of": place.1 },
         });
@@ -630,7 +665,7 @@ impl Core {
             "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
             "vars": automation::run_vars(&sh.flow, data, &sh.req.vars, sh.req.rows.get(pid)),
             "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
-            "logins": {}, "logins_error": no_logins,
+            "logins": {}, "logins_error": no_logins, "ai": sh.ai,
             "from_step": sh.req.from_step, "mode": sh.req.mode,
             "share": { "index": place.0, "of": place.1 },
         });
@@ -795,6 +830,62 @@ impl Core {
         }
         let cmd = if detect { json!({ "cmd": "scrape_detect" }) } else { json!({ "cmd": "scrape_preview", "scraper": scraper }) };
         self.sup.command_within(id, cmd, Duration::from_secs(45)).await
+    }
+
+    /// For the AI flow maker: runs some steps in a profile's open browser now, in the tab in front, and returns how it
+    /// went. Not a run: nothing is kept in the history. `run_id` names it in the flow events that stream out (the AI
+    /// reads its log from them) and lets `ai_stop` end it.
+    pub async fn ai_try(self: &Arc<Self>, id: &str, run_id: &str, flow: Value, vars: Map<String, Value>, extra: Vec<Value>) -> Result<Value> {
+        let p = self.get(id)?;
+        if !self.sup.is_active(id) {
+            bail!("{} isn't open.", p.fields.name);
+        }
+        if run_id.is_empty() || run_id.contains(':') {
+            bail!("A try needs a name without a colon.");
+        }
+        let _claim = self.claim(id, Role::Flow)?;
+        let mut flows = self.flow_map(&extra)?;
+        if let Some(fid) = flow["id"].as_str().filter(|s| !s.is_empty()) {
+            flows[fid] = flow.clone();
+        }
+        let flow_id = flow["id"].as_str().unwrap_or("").to_string();
+        let data = if flow_id.is_empty() { None } else { self.flow_inputs(&flow_id).ok().and_then(|mut d| d.remove(id)) };
+        let settings = self.settings()?;
+        let (logins, logins_error) = {
+            let (core, pid) = (self.clone(), id.to_string());
+            match tokio::task::spawn_blocking(move || core.logins_for_flow(&pid)).await {
+                Ok(Ok(l)) => (l, Value::Null),
+                Ok(Err(e)) => (json!({}), json!(format!("{e:#}"))),
+                Err(e) => (json!({}), json!(e.to_string())),
+            }
+        };
+        let ai = if uses_ai(&flow, &flows) { ai_config(&settings) } else { Value::Null };
+        let msg = json!({
+            "cmd": "flow_run", "run_id": format!("{run_id}:{id}"), "flow": flow, "flows": flows,
+            "vars": automation::run_vars(&flow, data.as_ref(), &vars, None),
+            "store": data.as_ref().map(|d| d.store.clone()).unwrap_or_default(),
+            "globals": serde_json::to_value(&settings.global_vars).unwrap_or_default(),
+            "logins": logins, "logins_error": logins_error, "ai": ai,
+        });
+        self.sup.command_within(id, msg, Duration::from_secs(15 * 60)).await
+    }
+
+    /// Ends an AI try that is still going.
+    pub async fn ai_stop(&self, id: &str, run_id: &str) -> Result<()> {
+        if self.sup.is_active(id) {
+            self.sup.command(id, json!({ "cmd": "flow_ctl", "run_id": format!("{run_id}:{id}"), "op": "stop" })).await?;
+        }
+        Ok(())
+    }
+
+    /// For the AI flow maker: what the tab in front of a profile's browser shows. Its address and title, the other
+    /// tabs, the elements a flow can use (each with a way to find it again), the page's text, and a picture of it.
+    pub async fn ai_look(&self, id: &str, shot: bool) -> Result<Value> {
+        let p = self.get(id)?;
+        if !self.sup.is_active(id) {
+            bail!("{} isn't open.", p.fields.name);
+        }
+        self.sup.command_within(id, json!({ "cmd": "ai_look", "shot": shot }), Duration::from_secs(45)).await
     }
 
     pub async fn pick_cancel(&self, id: &str) -> Result<()> {
