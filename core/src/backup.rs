@@ -52,7 +52,7 @@ fn skipped(name: &str) -> bool {
     const OTHER: &[&str] = &[
         "SingletonLock", "SingletonSocket", "SingletonCookie", "lockfile", "parent.lock", ".parentlock", "lock", "Crashpad",
         "BrowserMetrics", "component_crx_cache", "extensions_crx_cache", "optimization_guide_model_store", "Safe Browsing",
-        "CacheStorage", "ScriptCache", "runner.log",
+        "CacheStorage", "ScriptCache", "runner.log", "runner.old.log",
     ];
     crate::clear::CACHE_DEFAULT.contains(&name) || crate::clear::CACHE_ROOT.contains(&name) || crate::clear::FF_CACHE.contains(&name) || OTHER.contains(&name)
 }
@@ -1328,6 +1328,7 @@ mod tests {
         std::fs::create_dir_all(here.paths.state_dir(&p.id)).unwrap();
         std::fs::write(here.paths.state_dir(&p.id).join("tabs.json"), b"[]").unwrap();
         std::fs::write(here.paths.state_dir(&p.id).join("runner.log"), b"log").unwrap();
+        std::fs::write(here.paths.state_dir(&p.id).join("runner.old.log"), b"older log").unwrap();
         here.login_save(LoginInput { profile_id: p.id.clone(), site: "example.com".into(), username: "ann".into(), password: Some("pa55word".into()), ..Default::default() }).unwrap();
         let plan = json!({"timezone": "Europe/Athens", "locale": "el-GR", "lang": "el", "country": "GR", "persona": {}, "sessions": [{"at": "2026-12-06T10:00:00Z", "minutes": 10}]});
         let w = warmup::Warmup::from_plan(&p.id, 14, true, vec![], &[], &plan).unwrap();
@@ -1355,6 +1356,7 @@ mod tests {
         assert_eq!(std::fs::read(udd2.join("Default/Cookies")).unwrap(), b"cookie rows");
         assert!(!udd2.join("Default/Cache").exists() && !udd2.join("SingletonLock").exists() && !udd2.join("Default/link").exists());
         assert!(there.paths.state_dir(&q.id).join("tabs.json").exists() && !there.paths.state_dir(&q.id).join("runner.log").exists());
+        assert!(!there.paths.state_dir(&q.id).join("runner.old.log").exists(), "nor the log kept before it");
         assert_eq!(there.login_reveal(&there.logins(&q.id).unwrap()[0].id).unwrap()["password"], "pa55word");
         let w2 = there.with_db(|c| warmup::get(c, &q.id)).unwrap().unwrap();
         assert_eq!(w2.state, warmup::State::Paused);
