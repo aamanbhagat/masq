@@ -85,7 +85,7 @@ Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
 
 ![The flow editor](docs/images/24-flow-editor.png)
 
-- **100 actions** in 14 groups: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, Phone, Variables and
+- **101 actions** in 15 groups: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Phone, Variables and
   data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
   Stop flow), Errors and retries (Retry, Try, Fail), and Custom and debug (sub-flows, JavaScript, Pause for me,
   stop points). Every one is described with all its settings in
@@ -213,7 +213,7 @@ The guide in 14 parts:
 | 7 | Flows: the editor, steps, timing and errors, conditions, running and debugging, stop points, recording, variables, per-profile data, schedules, run history, pictures, blocks, the Scraper action |
 | 8 | Scrapers |
 | 9 | Nine lessons from beginner to expert |
-| 10 | Action reference: all 100 actions with every setting, its options and default, and an example |
+| 10 | Action reference: all 101 actions with every setting, its options and default, and an example |
 | 11 | Expressions: values, operators and every function |
 | 12 | Keyboard shortcuts |
 | 13 | Troubleshooting and FAQ |
