@@ -500,3 +500,19 @@ def test_a_launch_whose_build_an_update_deleted_meanwhile_starts_the_new_one(tmp
     with pytest.raises(Started) as got:
         asyncio.run(engines.launch({**BASE, "engine": engines.CHROMIUM, "user_data_dir": str(tmp_path / "udd")}, str(tmp_path), tmp_path))
     assert got.value.args[0] == new
+
+
+def test_an_update_never_deletes_a_build_a_browser_still_runs_from(tmp_path):
+    old, older, new = (f"aliasmode-chromium-{v}-aliasmode.1" for v in ("158.0.1", "150.0.1", "159.0.1"))
+    for d in (old, older, new):
+        (tmp_path / d).mkdir()
+    (tmp_path / f".{older}.part").write_text("x")
+    running = [str(tmp_path / older / "Chromium.app" / "Contents" / "MacOS" / "Chromium").lower()]
+    engines._prune(tmp_path, engines.CHROMIUM, {new, old}, running=lambda: running)
+    assert (tmp_path / older).is_dir(), "a profile still runs from it: it goes at a later start"
+    assert not (tmp_path / f".{older}.part").exists(), "leftovers go all the same"
+    (tmp_path / "aliasmode-chromium-140.0.1-aliasmode.1").mkdir()
+    engines._prune(tmp_path, engines.CHROMIUM, {new, old}, running=lambda: None)
+    assert (tmp_path / "aliasmode-chromium-140.0.1-aliasmode.1").is_dir(), "running browsers unknown: no build goes"
+    engines._prune(tmp_path, engines.CHROMIUM, {new, old}, running=lambda: [])
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([old, new])

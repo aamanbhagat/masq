@@ -589,14 +589,24 @@ async def _smoke(engine: str, build: Build, exe: Path) -> None:
             await ctx.close()
 
 
-def _prune(root: Path, engine: str, keep: set[str]) -> None:
-    """Removes this engine's older builds, keeping `keep` (the new one and the one before it,
-    which profiles that are open right now may still be running from)."""
+def _prune(root: Path, engine: str, keep: set[str], running: Callable[[], list[str] | None] | None = None) -> None:
+    """Removes this engine's older builds, keeping `keep` (the new one and the one before it, which profiles that are
+    open right now may still be running from) and any other a browser on this computer still runs from: those go
+    at a later start (oldbuilds). When the running browsers can't be listed, no build folder goes."""
+    import oldbuilds
+
     prefix = f"{engine}-"  # build folders are named after their engine
+    procs: list[str] | None = None
+    listed = False
     for entry in root.iterdir():
         name = entry.name.lstrip(".")
         if name.startswith(prefix) and not any(name.startswith(k) for k in keep):
             if entry.is_dir():
+                if not entry.name.startswith("."):          # a build (not a half-unpacked leftover)
+                    if not listed:
+                        procs, listed = (running or oldbuilds.running_executables)(), True
+                    if procs is None or oldbuilds._in_use(entry, procs):
+                        continue
                 shutil.rmtree(entry, ignore_errors=True)
             else:
                 entry.unlink(missing_ok=True)

@@ -136,6 +136,12 @@ OUR_SIDE = re.compile(r"ERR_(PROXY_CONNECTION_FAILED|INTERNET_DISCONNECTED|NETWO
                       r"|NS_ERROR_(PROXY_CONNECTION_REFUSED|OFFLINE|UNKNOWN_PROXY_HOST)")
 
 
+# A host that has no address, or nothing listening, at that name: tried once more with www. before it.
+NO_HOST = re.compile(r"ERR_(NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED|CONNECTION_REFUSED|CONNECTION_TIMED_OUT|ADDRESS_UNREACHABLE"
+                     r"|TUNNEL_CONNECTION_FAILED|SOCKS_CONNECTION_FAILED|SOCKS_CONNECTION_HOST_UNREACHABLE|CERT_COMMON_NAME_INVALID)"
+                     r"|NS_ERROR_(UNKNOWN_HOST|CONNECTION_REFUSED|NET_TIMEOUT)")
+
+
 def pack_site(text: str) -> str:
     """A persona pack's site as an address's host (and port, if it has one): "https://www.Example.com/a" and
     "example.com" are both "example.com". Anything that isn't one is ""."""
@@ -1188,12 +1194,23 @@ class Session:
         host = self.rng.choice(left)
         self.been.add(host)
         before = len(self.log)
-        if not await self.goto(self.site_url(host), "hobby"):
+
+        def failure() -> str:
             bad = next((e for e in reversed(self.log[before:]) if e["kind"] in ("refused", "challenge", "error")), None)
-            why = (bad or {}).get("detail") or "didn't open"
-            if not OUR_SIDE.search(why):   # the proxy or this computer's connection failing isn't the site's doing
-                self.hobby_failed.append({"site": host, "why": why})
-            return
+            return (bad or {}).get("detail") or "didn't open"
+        if not await self.goto(self.site_url(host), "hobby"):
+            why = failure()
+            # A pack names a site without its www. (pack_site takes it off), and some sites answer only with it.
+            if NO_HOST.search(why) and "." in host and ":" not in host and not host.startswith("www."):
+                before = len(self.log)
+                if await self.goto(self.site_url("www." + host), "hobby"):
+                    why = ""
+                else:
+                    why = failure()
+            if why:
+                if not OUR_SIDE.search(why):   # the proxy or this computer's connection failing isn't the site's doing
+                    self.hobby_failed.append({"site": host, "why": why})
+                return
         if not await self.look_around(self.rng.uniform(15, 45), "feed"):
             return
         for _ in range(self.rng.choice([1, 1, 2, 3])):

@@ -30,6 +30,11 @@ def test_only_a_valid_sign_in_cookie_on_google_com_is_a_sign_in():
     ("https://accounts.google.com/v3/signin/challenge/pwd?TL=x", "verify"),
     ("https://accounts.google.com/signin/v2/disabled/explanation", "disabled"),
     ("https://accounts.google.com/b/0/AddMailService", "no_gmail"),
+    # Google turning the proxy's IP away is about the IP, not the account.
+    ("https://www.google.com/sorry/index?continue=https://mail.google.com/mail/u/0/", "blocked_ip"),
+    ("https://www.google.co.uk/sorry/index?q=x", "blocked_ip"),
+    ("https://accounts.google.com/v3/signin/challenge/recaptcha?TL=x", "blocked_ip"),
+    ("https://www.google.com/search?q=sorry", "verify"),
 ])
 def test_where_google_leaves_the_account(url, state):
     assert googlecheck.where(gmail.SITE, url)[0] == state
@@ -85,3 +90,32 @@ def test_a_profile_nobody_signed_in_to_is_answered_without_opening_any_page(tmp_
                "extension_paths": [], "start_urls": ["https://example.com/"], "restore_tabs": True}
     got = asyncio.run(googlecheck.check({"profile": profile, "settings": {}, "state_dir": str(tmp_path / "state"), "engines_dir": ENGINES}))
     assert got == {"state": "none", "title": "No Google sign-in", "detail": "Nobody has signed in to Google in this profile.", "email": ""}
+
+
+def test_an_ip_google_blocks_fails_the_check_instead_of_reporting_the_account(monkeypatch):
+    import asyncio
+    import sys
+    import types
+
+    class Page:
+        url = "about:blank"
+
+        async def goto(self, url, **_):
+            self.url = "https://www.google.com/sorry/index?continue=" + url
+
+    class Ctx:
+        pages = [Page()]
+
+    class Dom:
+        def __init__(self, *_a):
+            pass
+
+        async def start(self):
+            pass
+
+        async def call(self, *_a):
+            return "ready"
+    monkeypatch.setitem(sys.modules, "dom", types.SimpleNamespace(Dom=Dom))
+
+    with pytest.raises(RuntimeError, match="blocking this proxy's IP"):
+        asyncio.run(googlecheck.inspect(Ctx(), "cloak", wait=5))

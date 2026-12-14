@@ -293,6 +293,12 @@ def test_replies_hide_proxy_logins_and_never_carry_nan(capsys):
     # A password with an @ in it is hidden to its end, with or without a scheme before the login.
     assert runner.redact("http://user:p@ss@1.2.3.4:8080 failed") == "http://•••@1.2.3.4:8080 failed"
     assert runner.redact("proxy user:p@ss@1.2.3.4:8080 failed") == "proxy •••@1.2.3.4:8080 failed"
+    # A password with a / in it is hidden whole too; an address with an @ in its path stays as it is.
+    assert runner.redact("http://user:pa/ss@1.2.3.4:8080 failed") == "http://•••@1.2.3.4:8080 failed"
+    assert runner.redact("socks5://u:a/b@c@h.example:1080, retrying") == "socks5://•••@h.example:1080, retrying"
+    assert runner.redact("proxy user:pa/s@s@1.2.3.4:8080 failed") == "proxy •••@1.2.3.4:8080 failed"
+    assert runner.redact("at https://www.tiktok.com:443/@name and https://x.com/a@b") == "at https://www.tiktok.com:443/@name and https://x.com/a@b"
+    assert runner.redact("'http://u:p/w@h:1' and 'http://v:q@g:2'") == "'http://•••@h:1' and 'http://•••@g:2'"
     # Clearcote's engine takes the login in a switch of its own, which a launch error repeats.
     assert runner.redact("chrome --socks5-credentials=user:secret --proxy-auth=u:p@ss --lang=en") == "chrome --socks5-credentials=••• --proxy-auth=••• --lang=en"
     out = io.StringIO()

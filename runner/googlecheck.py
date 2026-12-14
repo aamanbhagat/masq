@@ -12,6 +12,9 @@ stands:
   - "signed_out": Google's sign-in page. The profile had a sign-in, but Google no longer takes it;
   - "none": the profile has no Google sign-in at all (nothing was opened then).
 
+Google turning the proxy's IP away (its "unusual traffic" page, a robot check) says nothing about the account: the
+check fails then, saying so, and the last answer stands.
+
 Pages are read from Masq's own script world, never the page's (see dom.py).
 """
 from __future__ import annotations
@@ -36,6 +39,12 @@ STEADY = 3       # one address seen this many seconds running is where Google me
 
 # A Google account with no Gmail: Gmail offers to add it.
 NO_GMAIL = r"^accounts\.google\.com/(b/\d+/)?AddMailService"
+
+# Google's "unusual traffic" page (www.google.com/sorry/…, on any of its country sites) and its robot checks: Google
+# refusing this proxy's IP, which says nothing about the account. Never shown as "wants verification".
+BLOCKED_IP = r"^([\w-]+\.)*google\.[a-z]{2,3}(\.[a-z]{2})?/(sorry/|(.*/)?recaptcha\b)"
+BLOCKED_SAYS = ("Google is blocking this proxy's IP for unusual traffic, so the account couldn't be checked. "
+                "Change the proxy's IP (or the proxy), then check again.")
 
 # Google's account page: someone signed out is sent to its "about" page.
 ACCOUNT_SITE: dict[str, Any] = {**gmail.SITE, "name": "Google Account", "hosts": ("myaccount.google.com",),
@@ -91,8 +100,11 @@ def email_in(texts: list[str]) -> str:
 
 
 def where(site: dict, url: str) -> tuple[str, str]:
-    """Where an address leaves the account: ("working" | "verify" | "disabled" | "signed_out" | "no_gmail", why)."""
+    """Where an address leaves the account: ("working" | "verify" | "disabled" | "signed_out" | "no_gmail" |
+    "blocked_ip", why)."""
     u = urlparse(url)
+    if re.search(BLOCKED_IP, (u.hostname or "").lower() + (u.path or "/"), re.I):
+        return "blocked_ip", BLOCKED_SAYS
     if re.search(NO_GMAIL, (u.hostname or "").lower() + (u.path or "/"), re.I):
         return "no_gmail", "This Google account has no Gmail"
     state, why = gmail.judge(site, url)
@@ -165,12 +177,17 @@ async def inspect(ctx: Any, engine: str, *, home: str = GMAIL, site: dict | None
     if state in ("signed_out", "no_gmail"):
         await page.goto(account, wait_until="commit", timeout=60_000)
         there, why_there = await settle(page, d, account_site or ACCOUNT_SITE, probe=PAGE_JS, wait=wait)
+        if there == "blocked_ip":
+            state = there
         if there == "working":
             state, why = "working", "Signed in to Google, but this account has no Gmail"
         elif there != "signed_out":
             state, why = there, why_there
         elif state == "no_gmail":
             state, why = "signed_out", why_there
+    if state == "blocked_ip":
+        # Not a state of the account: the check failed, and the last answer (if any) stands.
+        raise RuntimeError(BLOCKED_SAYS)
     email = await email_of(d) if state == "working" else ""
     return {"state": state, "detail": why, "email": email}
 
