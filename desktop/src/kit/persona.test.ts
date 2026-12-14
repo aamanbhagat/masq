@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { choiceGone, emptyPersona, MAX_INTERESTS, packTemplate, PERSONA_SCHEMA, personaCounts, personaFromClaude, personaMaxTokens, personaProblem, siteHost, tidySites, tidyWords } from "./persona.ts";
+import { choiceGone, emptyPersona, MAX_INTERESTS, packTemplate, PERSONA_SCHEMA, personaCounts, personaFromClaude, personaMaxTokens, personaProblem, personaRequest, siteHost, tidySites, tidyWords } from "./persona.ts";
 
 describe("PersonaTests", () => {
   test("Claude's answer becomes a tidy pack", () => {
@@ -101,5 +101,14 @@ describe("PersonaTests", () => {
       if (s.type === "array") walk(s.items as Record<string, unknown>);
     };
     walk(PERSONA_SCHEMA as unknown as Record<string, unknown>);
+  });
+});
+
+describe("personaRequest", () => {
+  test("says today's date and the years a search may name", () => {
+    const r = personaRequest("  A fisher in Texas  ", new Date(2026, 11, 15));
+    assert.match(r, /^Today is 15 December 2026\./);
+    assert.match(r, /\(2026, or 2027 for what's coming\)/);
+    assert.ok(r.endsWith("Make a persona pack for this person:\n\nA fisher in Texas"));
   });
 });

@@ -18,6 +18,7 @@ import {
 import { flowIsScraper } from "../kit/scraper";
 import { googleSummary, mergeGoogle, type GoogleInfo, type GoogleState } from "../kit/google";
 import { FlowModel } from "./FlowModel";
+import { claudeKeyProblem } from "./claudeKey";
 import { PhonesModel } from "./PhonesModel";
 import { CloudModel } from "./CloudModel";
 
@@ -971,6 +972,14 @@ export class AppModel {
     try {
       const before = this.settingsSaved;
       const sent = cloneJSON(s);
+      const key = sent.claude_api_key.trim();
+      if (key !== "" && (key !== before?.claude_api_key.trim() || sent.ai_model !== before?.ai_model)) {
+        const why = await claudeKeyProblem(key, sent.ai_model, (this.api.backend as { aiBaseURL?: string }).aiBaseURL);
+        if (why) {
+          this.settingsError = why;
+          return false;
+        }
+      }
       const kept = await this.api.saveSettings(sent);
       const newKey = (now: string[], was: string[] | undefined) => now.some((k) => !(was ?? []).includes(k));
       if (newKey(kept.license_keys, before?.license_keys) || newKey(kept.clearcote_keys, before?.clearcote_keys)) {

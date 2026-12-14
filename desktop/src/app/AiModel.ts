@@ -9,7 +9,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaContentBlockParam, BetaMessage, BetaMessageParam, BetaToolResultBlockParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { ref } from "../store";
-import { applyEdits, claudeError, claudeErrorInSettings, costOfReply, dollars, EditError, flowForAI, formProblems, Stash, trialFlow } from "../kit/aiFlow";
+import { applyEdits, claudeError, claudeErrorInSettings, costOfReply, dollars, EditError, emptySecrets, flowForAI, formProblems, Stash, trialFlow } from "../kit/aiFlow";
 import { historyTurn, outline, systemPrompt, TOOLS, trimPictures } from "../kit/aiPrompt";
 import type { AiLook, AiTryResult } from "../kit/api";
 import { walk, type Flow } from "../kit/flowTree";
@@ -580,7 +580,7 @@ export class AiModel {
 
       case "check_flow": {
         const f = this.flowFor(a.flow_id);
-        const mine = formProblems(f, cat).map((p) => ({ step: p.step, message: p.message }));
+        const mine = [...formProblems(f, cat), ...emptySecrets(f)].map((p) => ({ step: p.step, message: p.message }));
         const extra = this.flows.pendingFlows.filter((p) => p.id !== f.id);
         let core: { step?: string | null; message: string }[] = [];
         try {

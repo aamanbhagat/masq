@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { applyEdits, catalogReference, claudeError, claudeErrorInSettings, costOf, costOfReply, describeChanges, dollars, EditError, flowForAI, formProblems, Stash, trialFlow } from "./aiFlow.ts";
+import { applyEdits, catalogReference, claudeError, claudeErrorInSettings, costOf, costOfReply, describeChanges, dollars, EditError, emptySecrets, flowForAI, formProblems, Stash, trialFlow } from "./aiFlow.ts";
 import { Catalog } from "./catalog.ts";
 import { findStep, makeStep, newFlow, walk, type Flow, type Step } from "./flowTree.ts";
 
@@ -228,6 +228,34 @@ describe("formProblems", () => {
     const probs = formProblems(f, cat);
     assert.deepEqual(probs.map((p) => p.step), ["go", "zz"]);
     assert.deepEqual(formProblems(sample(), cat), []);
+  });
+});
+
+describe("emptySecrets", () => {
+  function withPassword(v: Partial<import("./flowTree.ts").FlowVar>): Flow {
+    const f = sample();
+    f.vars = [{ name: "password", type: "secret", ...v }];
+    f.steps.push(makeStep({ id: "pw", type: "type", p: { target: { by: [{ css: "#pass" }] }, text: "{{ password }}" } }));
+    return f;
+  }
+  test("a used secret with no value is reported", () => {
+    assert.equal(emptySecrets(withPassword({})).length, 1);
+    assert.equal(emptySecrets(withPassword({ default: "" })).length, 1);
+    assert.match(emptySecrets(withPassword({}))[0].message, /password has no value/);
+  });
+  test("a value, an input, per-profile values or no use: nothing to report", () => {
+    assert.deepEqual(emptySecrets(withPassword({ default: "demo123" })), []);
+    assert.deepEqual(emptySecrets(withPassword({ default: "[secret #1]" })), []);
+    assert.deepEqual(emptySecrets(withPassword({ per_profile: true })), []);
+    const input = withPassword({});
+    input.inputs = ["password"];
+    assert.deepEqual(emptySecrets(input), []);
+    const unused = withPassword({});
+    unused.steps = unused.steps.filter((s) => s.id !== "pw");
+    assert.deepEqual(emptySecrets(unused), []);
+    const other = withPassword({});
+    other.vars.push({ name: "password2", type: "secret" });
+    assert.equal(emptySecrets(other).length, 1, "password2 isn't used: {{ password }} doesn't count for it");
   });
 });
 

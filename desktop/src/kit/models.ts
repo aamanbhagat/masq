@@ -376,7 +376,7 @@ export const aiModels: { id: string; name: string; note: string; input: number; 
   { id: "claude-opus-5-5", name: "Claude Opus 5.5", note: "Best for most flows", input: 4, output: 20, cacheRead: 0.2 },
   { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", note: "Faster, costs half as much", input: 2, output: 10, cacheRead: 0.1 },
   { id: "claude-fable-5-2", name: "Claude Fable 5.2", note: "Most capable, costs twice as much", input: 8, output: 40, cacheRead: 0.2 },
-  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", note: "Fastest and cheapest, for simple flows", input: 0.1, output: 0.5, cacheRead: 0.01 },
+  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", note: "Cheapest: fine for Ask AI steps and simple flows, misses things on harder ones", input: 0.1, output: 0.5, cacheRead: 0.01 },
 ];
 
 export const aiEfforts: { value: string; label: string }[] = [

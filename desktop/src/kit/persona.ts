@@ -55,9 +55,12 @@ export const PERSONA_SCHEMA = {
   },
 } as const;
 
-/** The person's description as Claude reads it. */
-export function personaRequest(brief: string): string {
-  return `Make a persona pack for this person:\n\n${brief.trim()}`;
+/** The person's description as Claude reads it, with today's date: without it, searches about seasons, events and
+ *  new products come out dated to the year the model last read about (a pack made in 2026 searched "ipl 2025"). */
+export function personaRequest(brief: string, today = new Date()): string {
+  const date = today.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  const year = today.getFullYear();
+  return `Today is ${date}. Searches that name a year, a season or an event should fit now (${year}, or ${year + 1} for what's coming), never an earlier year.\n\nMake a persona pack for this person:\n\n${brief.trim()}`;
 }
 
 function oneLine(s: unknown): string {

@@ -387,7 +387,7 @@ function AISettings({ settings }: { settings: AppSettings }) {
     <>
       <Panel
         title="Claude API key"
-        note="The AI flow maker builds and fixes flows for you with Claude. Make a key at platform.claude.com under API Keys. Masq keeps it on this computer and sends it only to Anthropic, for your own requests; Anthropic bills your account for what you use."
+        note="The AI flow maker builds and fixes flows for you with Claude. Make a key at platform.claude.com under API Keys. Masq keeps it on this computer and sends it only to Anthropic, for your own requests; Anthropic bills your account for what you use. Save checks that Claude takes the key."
       >
         <ApiKey value={settings.claude_api_key} onChange={(v) => (settings.claude_api_key = v)} prompt="Paste an sk-ant- key" name="Claude API key" />
       </Panel>
