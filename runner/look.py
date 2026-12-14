@@ -52,7 +52,7 @@ LOOK_JS = r"""(opts) => {
       box: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
     };
     // A field named for a password (or a code, a PIN) is one, whatever its type says now ("show password").
-    const secret = d.secret || (d.field && /passw|pass ?code|pass ?phrase|\bpin\b|\bpwd\b/i.test([d.target.name, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('name'), el.id].join(' ')));
+    const secret = d.secret || (d.field && /passw|pass ?code|pass ?phrase|\bpin\b(?![\s_-]*code)|\bpwd\b/i.test([d.target.name, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('name'), el.id].join(' ')));
     if (secret) item.secret = true;
     if (d.field && !secret && d.value) item.value = d.value.slice(0, 80);
     if (d.option) item.option = d.option.slice(0, 60);
