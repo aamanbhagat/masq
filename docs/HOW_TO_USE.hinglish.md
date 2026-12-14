@@ -323,7 +323,9 @@ Profile band hona chahiye.
 | No sign-in | Is profile mein kisi ne Google mein sign in nahi kiya. |
 
 Pura jawab aur kab check hua, ye dekhne ke liye button par pointer rakho. Har check profile ki proxy se Gmail
-kholta hai, jaise profile kholne par hota, isliye ek hi account ko baar baar check mat karo.
+kholta hai, jaise profile kholne par hota, isliye ek hi account ko baar baar check mat karo. Agar
+Google proxy ke IP ko block kar raha hai (uska *unusual traffic* page), check yahi batata hai aur pichhla jawab
+rehta hai: proxy ka IP badlo, phir dobara check karo.
 
 ### 2.6 Back up, restore aur doosre computer par le jaana
 
@@ -1077,7 +1079,9 @@ with sync_playwright() as p:
 - **Back Up Everything…** ek password-locked file likhta hai jisme is Masq ka sab kuch hota hai: profiles unki
   cookies, sign-ins aur history ke saath, groups, flows aur schedules, run history, proxies, warm-ups, saved logins,
   extensions aur settings. Yeh **New Profile** ke bagal wale arrow mein bhi hai.
-- **Restore from Backup…** kuch profiles ka backup (2.6) ya poore Masq ka backup restore karta hai.
+- **Restore from Backup…** kuch profiles ka backup (2.6) ya poore Masq ka backup restore karta hai. Backup ka
+  Telegram bot band aata hai (token aur linked accounts ke saath), kyunki ek bot do computer nahi padh sakte: purana
+  computer use chalana band kar de, tab **Settings → Telegram** mein on karo.
 
 ### 6.5 AI
 
@@ -1114,8 +1118,8 @@ ke messages khud le aata hai, isliye internet se kisi ko aapke computer tak pahu
    Tab mein **Connected as @aapkabot** dikhega.
 3. **Link a Telegram Account** dabao. Masq chhe ankon ka code dikhata hai. **Open in Telegram** dabao (ya code
    khud apne bot ko bhejo). Code ek hi baar, 10 minute tak chalta hai; paanch galat code use cancel kar dete hain.
-   Bot **Linked** jawab deta hai. Doosra account bhi aise hi link karo. **Remove** account ko turant list se hata
-   deta hai.
+   Bot **Linked** jawab deta hai. Doosra account bhi aise hi link karo. **Remove…** pehle poochta hai, phir account ko
+   list se hata deta hai.
 
 Sirf linked accounts bot use kar sakte hain. Koi aur bot dhoondh le to use sirf link karne ka tareeka bataya jaata
 hai. Bot sirf private chat mein jawab deta hai, group mein kabhi nahi. Jo aap bhejte ho aur screenshots, Telegram
@@ -1145,14 +1149,15 @@ Koi aur text aapke profiles aur flows ko naam se dhoondhta hai.
 - **Ek profile:** Open ya Close, **Screenshot**, **Run a flow**, **Edit**, **Clone**, **Delete**. **Edit** se naam,
   proxy, notes, tags, start pages, screen size, time zone, language aur group badalte hain, aur human typing, zone
   from IP, open with Masq aur reopen last tabs on/off hote hain. **Other setting** koi bhi setting us naam se leta
-  hai jo Automation API (6.3) use karta hai, `name = value` ki tarah. Proxy mein sirf host aur port dikhte hain,
+  hai jo Automation API (6.3) use karta hai, `name = value` ki tarah, sirf launch arguments aur extension folders nahi:
+  woh sirf Masq mein badalte hain. Proxy mein sirf host aur port dikhte hain,
   login kabhi nahi. Khula profile badlaav agli baar khulne par use karta hai. **Delete** pehle poochta hai, aur
   browser data Trash mein jaata hai.
 - **Ek flow:** **Run…** (profiles chuno, is run ki values do, phir **Run now** ya **Schedule…**), **Edit** (naam,
   description, values, steps on/off, pace, step fail hone par kya ho), **Schedules**, **Runs**, **Duplicate**,
   **Delete** (pehle poochta hai). Naye steps Masq ke flow editor mein bante hain. Secret values Telegram se na
   dikhti hain na set hoti hain. Chalte hue flow ko badla nahi ja sakta.
-- **Schedule…** yeh leta hai: `daily 09:30`, `weekdays 18:00`, `mon,wed,fri 07:15`, `every 90` (minute),
+- **Schedule…** yeh leta hai: `daily 09:30`, `weekdays 18:00`, `mon,wed,fri 07:15`, `mon-fri 07:15`, `every 90` (minute),
   `every 2 hours` ya `once 2026-12-24 10:00`, aapke computer ke time mein.
 - **Ek run:** har profile ki state, uski error aur usne kya lautaya (secret values nahi), **Stop run**, bot check
   par ruke profile ke liye **Continue**, aur **Failure pictures**.

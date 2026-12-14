@@ -1011,7 +1011,7 @@ export class MockBackend implements Backend {
         return sleep(1200).then(() => {
           if (a.password !== "correct horse") throw new Error("The password is wrong, or the backup is damaged.");
           if (this.screen === "restore-all") {
-            return { app: true, profiles: 12, flows: 4, missing_extensions: ["wallet-dev"], paused_warmups: 2, paused_schedules: 3, api_error: "Port 35100 is in use by another program." };
+            return { app: true, profiles: 12, flows: 4, missing_extensions: ["wallet-dev"], paused_warmups: 2, paused_schedules: 3, telegram_off: true, api_error: "Port 35100 is in use by another program." };
           }
           return { ids: ["p1"], missing_extensions: ["Order Helper"], paused_warmups: 1 };
         });
