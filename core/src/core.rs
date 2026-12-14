@@ -320,6 +320,10 @@ impl Core {
 
     fn delete_one(&self, id: &str) -> Result<()> {
         let p = self.get(id)?;
+        // Not while a browser is starting on its folder, or a backup or a hidden browser (cookies, Google check) is
+        // reading it: the folder would go to the Trash under it, and a backup would quietly lack its files.
+        let _idle = self.begin_launch(id, "is starting, or its files are being read (a backup, cookies, a Google check). Delete it once that is done.")
+            .map_err(|e| anyhow!("{} {e}", p.fields.name))?;
         let dirs = self.dirs(&p)?;
         let trash: Vec<&Path> = [Some(dirs.0.as_path()), dirs.1.as_deref(), Some(dirs.2.as_path())]
             .into_iter()
@@ -1404,6 +1408,22 @@ mod e2e {
         }
         drop(first);
         open().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_profile_whose_files_are_in_use_is_not_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+                              Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let (a, b) = (core.create(ProfileFields { name: "Shop A".into(), ..Default::default() }).unwrap(),
+                      core.create(ProfileFields { name: "Shop B".into(), ..Default::default() }).unwrap());
+        let held = core.begin_launch(&a.id, "x").unwrap();
+        let said = core.delete(&[a.id.clone(), b.id.clone()]).await.unwrap_err().to_string();
+        assert!(said.contains("1 of 2") && said.contains("Shop A is starting"), "{said}");
+        assert_eq!(core.list().unwrap().iter().map(|p| p.id.clone()).collect::<Vec<_>>(), vec![a.id.clone()], "the other one goes");
+        drop(held);
+        core.delete(std::slice::from_ref(&a.id)).await.unwrap();
+        assert!(core.list().unwrap().is_empty());
     }
 
     #[tokio::test]

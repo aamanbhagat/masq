@@ -289,7 +289,11 @@ fn write_sealed(path: &str, password: &str, manifest: &[u8], fill: impl FnOnce(&
             return Err(e);
         }
     };
-    std::fs::rename(&partial, &target).with_context(|| format!("{} couldn't be written", target.display()))?;
+    // Refused (on Windows, another program has a file of that name open): the whole backup beside it goes too.
+    if let Err(e) = std::fs::rename(&partial, &target) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(e).with_context(|| format!("{} couldn't be written", target.display()));
+    }
     Ok(bytes)
 }
 
@@ -1663,6 +1667,11 @@ mod tests {
         let there = open(&b.path().join("there"));
         assert_eq!(there.restore(file.to_str().unwrap(), "correct horse").unwrap()["ids"].as_array().unwrap().len(), 1);
         std::fs::remove_file(&file).unwrap();
+        // A name that can't be taken (a folder is there): no whole backup is left beside it under another name.
+        let taken = b.path().join("taken");
+        std::fs::create_dir(&taken).unwrap();
+        assert!(here.backup(std::slice::from_ref(&p.id), taken.to_str().unwrap(), "correct horse", &Carried::default()).is_err());
+        std::fs::remove_dir(&taken).unwrap();
 
         here.begin_quit();
         let all = b.path().join("all.masqbackup");
