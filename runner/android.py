@@ -78,6 +78,10 @@ def _download(into: Path) -> Path:
         if not (got / EXE).is_file():
             raise RuntimeError("Google's platform-tools download has no adb in it.")
         (got / EXE).chmod(0o755)  # zip files don't carry the permission to run
+        if into.is_dir() and not exe.is_file():
+            # What is left of an earlier copy without its adb (one taken away, say): a folder that isn't empty
+            # can't be replaced, so the download failed every time with "Directory not empty".
+            shutil.rmtree(into, ignore_errors=True)
         try:
             os.replace(got, into)
         except OSError:
@@ -87,10 +91,11 @@ def _download(into: Path) -> Path:
 
 
 def adb_path(engines_dir: str | Path) -> Path:
+    """The computer's own adb, also when Masq downloaded one before the computer got it (Android Studio installed
+    later): two adb versions on one computer each stop the other's server, which drops the phones of the person's own
+    tools. Masq's copy only when the computer has none."""
     own = Path(engines_dir) / "platform-tools"
-    if (own / EXE).is_file():
-        return own / EXE
-    return _known_adb() or _download(own)
+    return _known_adb() or (own / EXE if (own / EXE).is_file() else _download(own))
 
 
 def _run(adb: Path, *args: str, timeout: float = 20) -> str:

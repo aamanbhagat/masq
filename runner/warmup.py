@@ -130,6 +130,12 @@ def persona(seed: int, country: str = "US", lang: str | None = None) -> dict:
     return p
 
 
+# Errors of the connection itself, not of the site asked for: the proxy didn't answer (a rotating or mobile one
+# changing its IP, say) or this computer was offline. A persona site that met one isn't counted as failing.
+OUR_SIDE = re.compile(r"ERR_(PROXY_CONNECTION_FAILED|INTERNET_DISCONNECTED|NETWORK_CHANGED|NETWORK_IO_SUSPENDED|NETWORK_ACCESS_DENIED)"
+                      r"|NS_ERROR_(PROXY_CONNECTION_REFUSED|OFFLINE|UNKNOWN_PROXY_HOST)")
+
+
 def pack_site(text: str) -> str:
     """A persona pack's site as an address's host (and port, if it has one): "https://www.Example.com/a" and
     "example.com" are both "example.com". Anything that isn't one is ""."""
@@ -1184,7 +1190,9 @@ class Session:
         before = len(self.log)
         if not await self.goto(self.site_url(host), "hobby"):
             bad = next((e for e in reversed(self.log[before:]) if e["kind"] in ("refused", "challenge", "error")), None)
-            self.hobby_failed.append({"site": host, "why": (bad or {}).get("detail") or "didn't open"})
+            why = (bad or {}).get("detail") or "didn't open"
+            if not OUR_SIDE.search(why):   # the proxy or this computer's connection failing isn't the site's doing
+                self.hobby_failed.append({"site": host, "why": why})
             return
         if not await self.look_around(self.rng.uniform(15, 45), "feed"):
             return

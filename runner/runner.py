@@ -208,11 +208,17 @@ def _norm_cookie(c: dict) -> dict | None:
         "secure": bool(c.get("secure", False)),
     }
     expires = c.get("expires", c.get("expirationDate"))
-    if c.get("session") or expires in (None, "", -1):
+    try:
+        when = float(expires) if expires not in (None, "") and not isinstance(expires, bool) else -1.0
+    except (TypeError, ValueError):
+        when = -1.0      # a date written some other way: kept for this browser session rather than failing the import
+    if c.get("session") or not when > 0:
+        # Some exporters write a session cookie's expiry as 0, as cookies.txt does: taken as a time, it was one long
+        # past, and the browser dropped the cookie the moment it went in.
         out["expires"] = -1
     else:
         # Browsers keep a cookie 400 days at most: Chromium shortens a longer one, Firefox drops it.
-        out["expires"] = min(float(expires), time.time() + MAX_COOKIE_AGE)
+        out["expires"] = min(when, time.time() + MAX_COOKIE_AGE)
     same =_SAMESITE.get(str(c.get("sameSite", "")).lower())
     if same == "None" and not out["secure"]:
         same = "Lax"  # Chromium rejects SameSite=None without Secure

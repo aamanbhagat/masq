@@ -523,6 +523,24 @@ def test_a_persona_site_that_wont_open_is_reported_for_the_warm_up_to_leave_out(
     assert not s.can("hobby"), "each site once a session"
 
 
+def test_a_persona_site_isnt_blamed_for_a_proxy_that_didnt_answer():
+    # A rotating proxy changing its IP, or one down for a moment: two of those and the site was left out for good.
+    class Page:
+        url = "about:blank"
+
+        async def goto(self, url, **_):
+            raise RuntimeError(f"Page.goto: net::ERR_PROXY_CONNECTION_FAILED at {url}")
+
+    s = warmup.Session(None, {"seed": 7, "country": "GR", "lang": "el", "pack": {**PACK, "interests": [PACK["interests"][1]]}})
+    s.page = Page()
+
+    async def no_pause(lo, hi):
+        pass
+    s.pause = no_pause
+    run(s.interest_site())
+    assert s.hobby_failed == [] and s.log[-1]["kind"] == "error"
+
+
 # ---- a session in a real (hidden) browser: every bit of input is Masq's own hands ------------------
 
 WATCH = """() => { const w = window.__w = { jumps: 0, wheel: 0, bare: 0, fake: 0, last: null, wheeled: -1e9 };

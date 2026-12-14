@@ -78,8 +78,9 @@ def test_clearcote_keeps_its_newest_whole_build_and_anything_newer(tmp_path):
     make(cache / "pro-159.0.8154.59-r72", ".verified", "bin")
     make(cache / "pro-159.0.8154.59-r73", ".verified", "bin")
     make(cache / "pro-160.0.1.1-r1", "partial")            # still downloading: no .verified yet
+    make(cache / "pro-158.0.1.1-r2", ".install-lock")      # an older one another key asked for, downloading now
     oldbuilds.prune(str(tmp_path), {}, running=lambda: [])
-    assert names(cache) == {"geoip", "pro-159.0.8154.59-r73", "pro-160.0.1.1-r1"}
+    assert names(cache) == {"geoip", "pro-159.0.8154.59-r73", "pro-160.0.1.1-r1", "pro-158.0.1.1-r2"}
 
 
 def test_cloakbrowser_only_older_builds_than_the_one_it_launches(tmp_path, monkeypatch):
