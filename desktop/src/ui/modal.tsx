@@ -39,16 +39,19 @@ function onStrayKey(e: KeyboardEvent): void {
 }
 
 /** While any layer is open the window behind takes neither the pointer nor the keyboard (`inert`); layers and
- *  popups are drawn outside it, in <body>, and stay live. */
+ *  popups are drawn outside it, in <body>, and stay live. A layer over another (a sheet opened from a sheet, an
+ *  alert over one) makes the one under it inert too, until it closes. */
 function enterLayer(panel: HTMLElement): () => void {
   if (openPanels.length === 0) {
     document.getElementById("root")?.setAttribute("inert", "");
     document.addEventListener("keydown", onStrayKey, true);
   }
+  openPanels[openPanels.length - 1]?.parentElement?.setAttribute("inert", "");
   openPanels.push(panel);
   return () => {
     const i = openPanels.indexOf(panel);
     if (i >= 0) openPanels.splice(i, 1);
+    openPanels[openPanels.length - 1]?.parentElement?.removeAttribute("inert");
     if (openPanels.length === 0) {
       document.getElementById("root")?.removeAttribute("inert");
       document.removeEventListener("keydown", onStrayKey, true);

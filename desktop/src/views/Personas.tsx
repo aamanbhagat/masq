@@ -301,7 +301,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
     return (
       <Sheet open={true} onCancel={busy ? undefined : leave}>
         <SheetLayout
-          title={again ? "Make the Persona Again" : "New Persona"}
+          title={again ? "Make the persona again" : "New persona"}
           message="Describe who this profile is. Claude writes what they search for, watch and read; you can change all of it before you save."
           width={560}
           actions={
@@ -365,7 +365,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
   return (
     <Sheet open={true} onCancel={busy ? undefined : () => onDone()}>
       <SheetLayout
-        title={isNew && id === "" ? "New Persona" : "Edit Persona"}
+        title={isNew && id === "" ? "New persona" : "Edit persona"}
         message={cost !== undefined ? `Made by ${modelName} for ${dollars(cost)}. Change anything you like, then save.` : "One search, video or site per line."}
         width={680}
         actions={

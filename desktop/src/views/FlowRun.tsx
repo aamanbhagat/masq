@@ -1197,7 +1197,7 @@ export function ScheduleSheet({ schedule: start, busy, onSave, dismiss }: { sche
 
   return (
     <SheetLayout
-      title={schedule.id === "" ? "New Schedule" : "Edit Schedule"}
+      title={schedule.id === "" ? "New schedule" : "Edit schedule"}
       width={520}
       actions={
         <>

@@ -8,7 +8,7 @@ import { maskKey, plural } from "../kit/format";
 import { openUrl, platform } from "../native";
 import { useStore } from "../store";
 import {
-  Alert, Button, CopyButton, Disabled, Dropdown, Explained, FormPage, InlineNotice, Input, Panel, PanelRow, Paint, Pill, Row, SaveBar,
+  Alert, Button, CopyButton, Disabled, Dropdown, Explained, FormPage, InlineNotice, Input, InputBox, Panel, PanelRow, Paint, Pill, Row, SaveBar,
   Segmented, Spacer, StackedField, Switch, TopBar,
 } from "../ui";
 import { useApp } from "./context";
@@ -413,7 +413,12 @@ function AISettings({ settings }: { settings: AppSettings }) {
           />
         </Row>
         <Row label={<Explained title="Spend limit per chat" hint="In US dollars, at Anthropic's prices." />}>
-          <Input aria-label="Spend limit per chat, in US dollars" value={budget} onChange={takeBudget} width={100} prompt="No limit" onBlur={() => setBudget(shown(settings.ai_budget))} />
+          <InputBox width={100}>
+            <span className="m-field-unit" aria-hidden="true">
+              $
+            </span>
+            <Input plain aria-label="Spend limit per chat, in US dollars" value={budget} onChange={takeBudget} prompt="No limit" onBlur={() => setBudget(shown(settings.ai_budget))} />
+          </InputBox>
         </Row>
       </Panel>
       <Panel>

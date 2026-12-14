@@ -29,6 +29,8 @@ import { AiModel } from "./AiModel";
 import { commitEditing, type AppModel } from "./AppModel";
 import { readTextFile, writeTextFile } from "./files";
 
+const PHONE_RECORDING_NOTICE = "Recording. Use the phone on the right, then press Stop Recording.";
+
 export type FlowTab = "steps" | "variables" | "data" | "schedule" | "runs";
 /** Swift `FlowTab.allCases`. */
 export const flowTabCases: FlowTab[] = ["steps", "variables", "data", "schedule", "runs"];
@@ -1358,7 +1360,10 @@ export class FlowModel {
     if (!rec) return;
     this.recording = undefined;
     // A phone's recording is the live view's, here in the window: nothing in the core to stop.
-    if (rec.profileId.startsWith("phone:")) return;
+    if (rec.profileId.startsWith("phone:")) {
+      this.appRef?.().unnotify(PHONE_RECORDING_NOTICE);
+      return;
+    }
     this.api.recordStop(rec.profileId).catch(() => {});
   }
 
@@ -1380,7 +1385,7 @@ export class FlowModel {
       await app.phones.load();
     }
     this.recording = { profileId: `phone:${id}`, at: this.placeAfterSelection(), paused: false, after: this.primary, trail: [] };
-    this.notify("Recording. Use the phone on the right, then press Stop Recording.");
+    this.notify(PHONE_RECORDING_NOTICE);
   }
 
   /** An edit the phone recorder made (kit/phoneRecord.ts), for the phone being recorded on. */

@@ -44,8 +44,7 @@
 //   profile-warmup-new, profile-mobilerun-proxy, profile-check, profile-check-running
 //   persona-new, persona-edit                 the persona editor over the warm-up sheet
 //   logins, logins-none, logins-add, logins-edit                  a profile's saved logins
-//   backup, backup-several, restore           backing up profiles, restoring a backup (backup-running and
-//                                             backup-all-running/-locked need a save dialog, so draw as their start)
+//   backup, backup-several, backup-running, restore   backing up profiles (and at work), restoring a backup
 //   proxies, proxies-none, proxies-add, proxies-link, proxies-phone, proxies-phone-looking, proxies-phone-none,
 //   proxies-mobilerun, proxies-mobilerun-nokey, proxies-mobilerun-new, proxy-sheet-pool
 //   phones, phones-nokey, phone, phone-stopped, phone-own, phone-iphone, sheet-newphone, sheet-phonesameip,
@@ -65,6 +64,7 @@ import {
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
 import type { CloudLogin, CloudRun, CloudSession, NewCloudBrowser, NewCloudRun } from "./kit/cloud";
+import { browserDialogs } from "./native";
 import { openSettingsAt } from "./views/SettingsView";
 import { personaScreen } from "./views/Personas";
 import { emptyPersona } from "./kit/persona";
@@ -1005,7 +1005,7 @@ export class MockBackend implements Backend {
         }));
       case "backup_app":
         return sleep(this.screen === "backup-all-running" ? 600000 : 1200).then(() => ({
-          profiles: this.profiles.length, bytes: 1_840_000_000, locked_cookies: this.screen === "backup-all-locked" ? ["Shop C"] : [],
+          profiles: this.profiles.length, bytes: 1_840_000_000, locked_cookies: this.screen === "backup-all-locked" ? ["Client Contoso"] : [],
         }));
       case "restore_backup":
         return sleep(1200).then(() => {
@@ -1598,6 +1598,20 @@ function sampleLogins(): (Login & { password: string; totp: string | null })[] {
   ];
 }
 
+/** Types into the open sheet's field with this accessible name, as a person would (React sees an input event). */
+function typeInSheet(label: string, text: string): void {
+  const field = document.querySelector<HTMLInputElement>(`.m-sheet input[aria-label="${label}"]`);
+  if (!field) return;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, text);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/** Presses the open sheet's button with these words. */
+function pressInSheet(words: string): void {
+  const button = [...document.querySelectorAll<HTMLButtonElement>(".m-sheet button")].find((b) => b.textContent?.trim() === words);
+  button?.click();
+}
+
 /** Sets up a named screen once the app has loaded (MasqShots's screens). */
 export async function applyScreen(app: AppModel, name: string): Promise<void> {
   const backend = app.api.backend as MockBackend;
@@ -1647,7 +1661,25 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.sheet = { kind: "restore", file: "/Users/ana/Documents/Masq 2026-12-10.masqbackup" };
       app.restoring = true;
       app.quitAfterRestore = () => {};
-    } else app.sheet = { kind: "restore" };
+    } else if (name === "restore-all") app.sheet = { kind: "restore", file: "/Users/ana/Documents/Masq 2026-12-10.masqbackup" };
+    else app.sheet = { kind: "restore" };
+    // Running, and what a whole backup or restore tells at the end: typed in and pressed as a person would, the
+    // save dialog answered with a made-up path.
+    if (name === "backup-running" || name === "backup-all-running" || name === "backup-all-locked") {
+      browserDialogs.savePath = (fallback) => `/Users/ana/Documents/${fallback ?? "Masq.masqbackup"}`;
+      await sleep(200);
+      typeInSheet("Password", "correct horse");
+      typeInSheet("Password again", "correct horse");
+      await sleep(100);
+      pressInSheet("Choose Where to Save…");
+      if (name === "backup-all-locked") await sleep(1500);
+    } else if (name === "restore-all") {
+      await sleep(200);
+      typeInSheet("Password", "correct horse");
+      await sleep(100);
+      pressInSheet("Restore");
+      await sleep(1500);
+    }
     return;
   }
   if (name.startsWith("logins")) {
@@ -1853,10 +1885,7 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.phones.startRecording(id);
       for (const e of recordedPhoneSteps()) app.phones.recorded(e);
       app.phones.noteSkipped("keys");
-      if (name === "sheet-saverecording") {
-        app.phones.stopRecording();
-        app.notice = undefined; // the "Recording…" notice, long out of date by the time steps are saved
-      }
+      if (name === "sheet-saverecording") app.phones.stopRecording();
       return;
     }
     case "sheet-autostop":

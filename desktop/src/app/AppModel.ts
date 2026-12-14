@@ -474,6 +474,11 @@ export class AppModel {
     }, error ? 8000 : 3000);
   }
 
+  /** Takes down the notice showing, if it is this one: a "Recording…" notice once the recording has ended. */
+  unnotify(text: string): void {
+    if (this.notice?.text === text) this.notice = undefined;
+  }
+
   /** Runs a request and shows what went wrong, if anything did. Resolves to whether it worked. */
   async attempt(work: () => Promise<void>): Promise<boolean> {
     try {
