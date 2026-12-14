@@ -346,7 +346,7 @@ aapko ijazat hai.
 | `scripts/docs-shots.py` | `docs/images` ke screenshots dobara banata hai |
 | `docs/` | User guide English aur Hinglish mein, aur uski images |
 | `.github/workflows/release.yml` | GitHub par teeno systems ke installers banata hai |
-| `app/`, `src/`, `retired/` | Purane versions (native Swift app aur pehla web UI), reference ke liye rakhe hain |
+| `app/` | Purana native Swift app, reference ke liye rakha hai |
 
 ### Source se chalana
 

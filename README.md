@@ -333,7 +333,7 @@ fill forms, buy, post or download. Automate only accounts and sites you are allo
 | `scripts/docs-shots.py` | Regenerates the screenshots in `docs/images` |
 | `docs/` | The user guide in English and Hinglish, and its images |
 | `.github/workflows/release.yml` | Builds installers for all three systems on GitHub |
-| `app/`, `src/`, `retired/` | Earlier versions (the native Swift app and the first web UI), kept for reference |
+| `app/` | The earlier native Swift app, kept for reference |
 
 ### Run from source
 
