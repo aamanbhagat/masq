@@ -179,6 +179,10 @@ class World:
         self.ai: dict | None = None                  # the Claude key and model for Ask AI steps (ai_step.py)
         self.captcha: dict | None = None             # the captcha service from Settings → Captcha (captcha.py)
         self.paid = 0                                # service solves this run has asked for (capped by captcha.max_paid)
+        self.signup: dict | None = None              # the sign-up engine's part of the run message (signup.py)
+        self.out: Any = None
+        self.run_id: str | None = None
+        self.state_dir = state_dir
 
     @property
     def page(self) -> Any:
@@ -1670,7 +1674,8 @@ HANDLERS: dict[str, Handler] = {name[3:]: fn for name, fn in list(globals().item
 
 
 async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine: str, msg: dict, emit: Any, *,
-                   persona: handslib.Persona | None = None, page: Any = None, phone: Any = None) -> tuple[Run, World]:
+                   persona: handslib.Persona | None = None, page: Any = None, phone: Any = None,
+                   out: Any = None) -> tuple[Run, World]:
     """Builds the run for a `flow_run` command. The caller awaits `run.run()` and keeps `run` for flow_ctl."""
     from flow import CORE
     from logins import Logins
@@ -1689,6 +1694,10 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
     await world.start()
     world.ai = msg.get("ai") or None    # the Claude key and model for Ask AI steps, when the flow has one
     world.captcha = msg.get("captcha") or None   # Settings → Captcha, when a service is set up
+    world.signup = msg.get("signup") or None     # the sign-up engine's settings, details, accounts and routes (signup.py)
+    world.out = out                              # raw lines to the core (the sign-up engine's accounts: never redacted)
+    world.run_id = msg.get("run_id")
+    world.state_dir = state_dir
     values = {d["name"]: d.get("default") for d in flow.get("vars") or [] if d.get("name")}
     values.update(msg.get("vars") or {})
     secrets = [to_text(values.get(d["name"])) for d in flow.get("vars") or [] if d.get("type") == "secret" and values.get(d.get("name"))]
@@ -1700,7 +1709,8 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
     import ai_step
     import captcha
     import phone as phonelib
-    run = Run(flow, handlers={**CORE, **HANDLERS, **phonelib.HANDLERS, **ai_step.HANDLERS, **captcha.HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
+    import signup
+    run = Run(flow, handlers={**CORE, **HANDLERS, **phonelib.HANDLERS, **ai_step.HANDLERS, **captcha.HANDLERS, **signup.HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
               step_mode=msg.get("mode") == "step", from_step=msg.get("from_step"), world=world)
     world.run_stopping = lambda: run.stop_requested
     logins.keep_secret = run.keep_secret

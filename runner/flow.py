@@ -706,6 +706,7 @@ class Scope:
     def __init__(self, values: dict | None = None, fixed: dict | None = None):
         self.values: dict[str, Any] = dict(values or {})
         self.fixed: dict[str, Any] = dict(fixed or {})
+        self.answer: str | None = None          # the person's answer to a question the run paused on (control "answer")
 
     def lookup(self, name: str) -> Any:
         if name in self.values:
@@ -838,7 +839,10 @@ class Run:
         self.emit("vars", changed={name: self.preview(value)})
 
     # ---- pause, resume, stop ----
-    def control(self, op: str) -> None:
+    def control(self, op: str, value: Any = None) -> None:
+        if op == "answer":                    # an answer to a question the run paused on (the sign-up engine's AI rescue)
+            self.answer = str(value or "")
+            op = "resume"
         if op == "pause":
             self.pause_reason, self.paused = "user", True
         elif op in ("resume", "step"):

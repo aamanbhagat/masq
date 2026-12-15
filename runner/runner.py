@@ -665,7 +665,8 @@ async def read_stdin_lines(session: Session) -> None:
             await session.browser_for(msg.get("flow") or {}, msg.get("flows") or {})
         # In the tab in front, even on a profile someone has open: a run never opens a tab of its own.
         run, world = await actions.run_flow(session.ctx, session.profile, session.state_dir, engine_of(session.profile), msg,
-                                            lambda e: emit({"event": "flow", "run": run_id, **redact_errors(e)}), phone=device)
+                                            lambda e: emit({"event": "flow", "run": run_id, **redact_errors(e)}), phone=device,
+                                            out=emit)
         flows[run_id] = run
         if run_id in early_stops:
             early_stops.discard(run_id)
@@ -809,7 +810,7 @@ async def read_stdin_lines(session: Session) -> None:
             run_id, op = str(msg.get("run_id") or ""), str(msg.get("op") or "")
             run = flows.get(run_id)
             if run:
-                run.control(op)
+                run.control(op, msg.get("value"))
             elif op == "stop" and run_id:
                 early_stops.add(run_id)  # its flow_run is still being set up
             known = bool(run) or op == "stop"
