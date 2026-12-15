@@ -157,6 +157,10 @@ The runner pauses the run with reason `"rescue"` and a JSON message
 `do` = carry out the suggestion, `self` = the person finishes this screen by hand then presses Resume, `stop` =
 stop the sign-up with needs_you. Core rpc `run_answer {run, profile, value}`; UI shows **Do it** / **I'll do it** /
 **Stop** on a paused item whose reason is `rescue`; Telegram the same as inline buttons.
+The core keeps a pause's reason/message in the run item's `note` as `"<label>: <message>"`; the desktop finds the
+rescue by parsing the JSON after the first `{` of that note (`desktop/src/kit/accounts.ts` `parseRescue`), so the
+message must stay one JSON object with no `{` in the label. `suggestion` may be empty when the AI has no idea; the
+UI then turns **Do it** off and keeps **I'll do it** / **Stop**.
 
 ### 4.4 Oneshots (runner `oneshot <cmd>`), via core rpc of the same name
 - `ai_test {connection}` → `{ok, error, json_mode, vision, models:[…], reply_ms}`
@@ -207,6 +211,11 @@ async def ask(conns: list[dict], *, system: str, parts: list[dict], schema: dict
     # 5xx/format; raises AiError("none") when the chain is empty, last error otherwise.
 async def test(conn: dict) -> dict ; async def models(conn: dict) -> list[str]
 ```
+Provider presets must match the desktop list in `desktop/src/kit/aiConnections.ts` (`aiProviders`), all style
+`openai` unless noted: `openai` https://api.openai.com/v1 · `gemini` https://generativelanguage.googleapis.com/v1beta/openai
+· `xai` https://api.x.ai/v1 · `deepseek` https://api.deepseek.com/v1 · `mistral` https://api.mistral.ai/v1 · `groq`
+https://api.groq.com/openai/v1 · `openrouter` https://openrouter.ai/api/v1 · `ollama` http://localhost:11434/v1 (no
+key) · `lmstudio` http://localhost:1234/v1 (no key) · `custom` (address, style and headers typed by the person).
 Claude prices: the table in `desktop/src/kit/aiFlow.ts` (`costOfReply`). Others: `price_in/out` per 1M, else None.
 No SDK needed: plain httpx (Anthropic Messages `POST {base}/v1/messages`, `x-api-key`, `anthropic-version:
 2023-06-01`; OpenAI style `POST {base}/chat/completions`, `Authorization: Bearer`). JSON: anthropic →
