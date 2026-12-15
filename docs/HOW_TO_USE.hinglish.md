@@ -21,6 +21,8 @@ wahi dikhte hain.
 | Bina code likhe website automate karni hai | Part 7, phir Part 9 ke Lesson 1 se 4 (Level 2) |
 | Kaam apne shabdon mein batao aur AI flow banaye ya theek kare | 7.16 aur 6.5 |
 | Mazboot, reusable, scheduled automations banani hain | Part 8 aur 9, Lesson 5 se 8 (Level 3) |
+| Bahut saare profiles par flows rounds mein chalane hain, beech mein wait ke saath, schedule par | 7.17 Run Plans aur 7.10 Schedules |
+| Flow ke beech profile ko naya fingerprint ya proxy dena hai | 7.18 |
 | Lagbhag har action ek hi complex automation mein saath kaam karte dekhna hai | Lesson 9 (Level 4) |
 | Ek action aur uski har setting dekhni hai | Part 10, action reference |
 | Cloud phones, cloud browsers ya AI agent runs use karne hain | 2.7 aur Part 14 |
@@ -35,10 +37,10 @@ wahi dikhte hain.
 - [Part 4. Warm-up](#part-4-warm-up)
 - [Part 5. Synchronizer (ek browser ko doosron mein mirror karna)](#part-5-synchronizer)
 - [Part 6. Settings: licenses, browsers, AI, captcha, Telegram, automation API](#part-6-settings) (6.5.1 [Captcha](#651-captcha), 6.6 [Telegram](#66-telegram))
-- [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation) (7.16 [AI flow maker](#716-ai-flow-maker))
+- [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation) (7.16 [AI flow maker](#716-ai-flow-maker), 7.17 [Run Plans](#717-run-plans-bahut-saare-profiles-rounds-mein), 7.18 [Flow ke beech naya fingerprint ya proxy](#718-flow-ke-beech-naya-fingerprint-ya-proxy))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, beginner se advanced tak](#part-9-lessons-beginner-se-advanced-tak)
-- [Part 10. Action reference: saare 102 actions aur har setting](#part-10-action-reference)
+- [Part 10. Action reference: saare 105 actions aur har setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions aur built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
@@ -1427,11 +1429,14 @@ karte hain:
    ko).
 5. Ek **Secret** variable.
 6. **Add Variable**.
-7. Poore flow ka **How it runs**: **Pace** (Careful, Normal, Quick: steps ke beech ke pause; input har pace par
-   insaan jaisa), **Wait for the page up to** (step apne element ka kitne second wait kare), **When a step fails**
+7. Poore flow ka **How it runs**: **Pace** (Careful, Normal, Quick, Distracted: steps ke beech ke pause; input har
+   pace par insaan jaisa; Distracted Normal se thoda slow hai, typing mein zyada ruk-ruk ke, zyada galtiyan, aur
+   kabhi-kabhi element se aage scroll karke wapas aata hai), **Wait for the page up to** (step apne element ka kitne second wait kare), **When a step fails**
    (Stop the flow ya Carry on), **When a bot check shows** (Pause for me, default, ya Try to solve it: reCAPTCHA ya
    Turnstile run rukne se pehle solve hota hai; 6.5.1 dekho), **Leave browsers open when it ends** (run ne jo
-   browsers khud khole sirf wahi band hote hain).
+   browsers khud khole sirf wahi band hote hain), **Look at each new page first** (default on: page load hone ke
+   baad pehla click lagbhag 1 se 4 second rukta hai, jaise insaan page padhta hai; zyada text wale page par zyada;
+   flow ne page ke liye jo time pehle hi wait kiya woh bhi gina jaata hai).
 8. **Shared with every flow**: values jo har flow `{{ globals.name }}` se padhta hai, jaise site ka address.
    **Save Shared Values** se alag save hoti hain.
 
@@ -1464,9 +1469,22 @@ Flow profile ke saved logins (3.9) bhi `{{ logins["example.com"].password }}` se
 3. **Days**: koi tick nahi = har din.
 4. Kin **Profiles** mein.
 5. **At the same time**: ek saath kitne.
-6. **Save Schedule**.
+6. **Spread the start**: har baar run upar wale time ke baad itne minute ke andar kisi random pal par shuru hota hai,
+   taaki runs theek ghadi ke kaante par na chalein. `0` = bilkul time par. Neeche wali line window batati hai, jaise
+   *between 08:00 and 10:00*. Har baar naya random pal chuna jaata hai.
+7. **If Masq was closed then**: *Run it when Masq opens* ya *Skip it*. Time "missed" tab maana jaata hai jab Masq
+   us tak 5 minute se zyada late pahunche (Masq band tha, ya computer so raha tha). *Run it* use ek hi baar chalata
+   hai, chahe kitni baar miss hua ho.
+8. **Save Schedule**.
 
-Masq khula ho tab scheduled runs shuru karta hai. Pichhla run abhi chal raha ho to naya skip hota hai.
+Masq khula ho tab scheduled runs shuru karta hai. Pichhla run abhi chal raha ho to naya skip hota hai. Skip hua time
+schedule ke neeche likha aata hai.
+
+**Saare schedules ek page par.** Sidebar ka **Schedules** page (Automations ke neeche) har flow aur har run plan
+(7.17) ke schedules dikhata hai: on/off switch, agla aur pichhla time, **Edit…** aur bin. Uska **New Schedule**
+button pehle poochta hai ki schedule kya chalayega: ek flow ya ek run plan.
+
+![Schedules page](images/50-schedules.png)
 
 ### 7.11 Runs (history)
 
@@ -1630,6 +1648,94 @@ hai, us profile ka browser khula ho to use dekhta hai, flow theek karta hai aur 
   jo kar sakta hai woh offer karta hai.
 - Kharcha: simple flow aam taur par kuch cents ka hota hai; bahut saare tries aur page pictures wali lambi chat
   zyada ki. Spend limit (6.5) chat ko surprise kharche se pehle rok deti hai.
+
+### 7.17 Run Plans: bahut saare profiles rounds mein
+
+Run plan flows ko bahut saare profiles par **stages** mein chalata hai, ek baar mein kuch profiles, aapke chune
+wait ke saath. Example: 20 profiles par 3-3 karke log in karo, groups ke beech 5 se 10 minute ruko; sab ho jaaye to
+30 minute ruko; phir *Restock check* sirf un profiles par chalao jinka log in kaam kar gaya.
+
+Sidebar mein **Run Plans** kholo (Automations ke neeche).
+
+![Run Plans page](images/48-run-plans.png)
+
+- Har plan mein **Run Now** (chalte waqt **Stop**), **Edit…**, aur **⋯** menu (Add Schedule…, Delete Plan…).
+- Har stage ki line uska flow, profiles, groups aur waits batati hai, aur plan chalte waqt: *Waiting*, *Running*,
+  *Done*, *Skipped*, *Stopped* ya *Failed*. Neela note batata hai ki abhi kaunsa stage chal raha hai.
+- Stages ke neeche plan ke schedules, aur naya jodne ke liye **+ Schedule**.
+
+**New Plan** (ya **Edit…**) plan kholta hai:
+
+![Run plan edit karna](images/49-run-plan-edit.png)
+
+- **Name**.
+- Har **stage** ka ek box. Arrows stage ko upar-neeche karte hain; bin use hata deta hai. **Add Stage** sabse neeche.
+- **Flow**: ye stage kaunsa flow chalayega.
+- **Runs on**:
+  - *Profiles I choose*: list mein tick karo. **Jis order mein tick karoge usi order mein chalenge**: pehle wale
+    abhi, baaki baad mein.
+  - *The same profiles as the stage before*: pichhle stage wale hi profiles.
+  - *The ones that passed the stage before*: sirf woh profiles jinka run bina error ke khatam hua.
+  - *The ones that failed the stage before*: jaise ek stage jo *fix it* flow chalata hai.
+- **At once**: ek saath kitne profiles flow chalayein (1 se 20), aur group kaise shuru ho:
+  - *Whole group, then the next*: 2 at once ho to pehle 2 shuru; jab **dono** khatam ho jaayein, plan **Between
+    groups** jitna rukta hai, phir agle 2. Neeche ki line batati hai kitne groups bante hain.
+  - *Keep that many going*: 2 at once ho to pehle 2 shuru; jab bhi ek khatam ho, agla **Before each next one**
+    ke baad shuru hota hai. Yaani hamesha 2 chal rahe hote hain, aur starts phaile rehte hain.
+- Wait minutes ki range hai, jaise `5` se `10`: har wait us range ka naya random time. `0` se `0` = koi wait nahi.
+- **If one fails**: *Carry on*, ya *End the plan after this stage* (ye stage apne saare profiles par poora hota hai,
+  phir aage ke stages nahi chalte).
+- **Then wait**: ye stage khatam hone ke baad agla stage shuru hone tak kitna rukna hai (range, minutes mein).
+- **Save Plan**. Save kiye bina kuch nahi badalta.
+
+**Kaise chalta hai**
+
+- Har stage uske flow ka ek normal run hai, isliye uski progress, har profile ka log aur failures ke screenshots us
+  flow ke **Runs** (7.11) mein milte hain, *by a run plan* likha hua. Flow ki apni settings (variables, data, *Leave
+  browsers open*) lagti hain.
+- Plan par **Stop** chalta hua stage aur uske baad ke stages rok deta hai. Flow ke Runs mein stage ka run rokne se
+  bhi plan ruk jaata hai.
+- Jis stage ki profile list khaali nikle (jaise *The ones that failed* jab koi fail hi na hua ho) woh *Skipped* hota
+  hai, aur plan aage badhta hai.
+- Ek plan ek waqt mein ek hi baar chalta hai. Uska schedule plan chalte waqt aaya time skip karta hai.
+- Plan chalte waqt Masq band ho jaaye to plan khatam ho jaata hai (*Cut off when Masq closed*). Woh wahin se dobara
+  shuru nahi hota.
+- Kisi stage ka flow delete ho gaya ho to stage *A deleted flow* dikhata hai aur jab tak doosra flow na chuno plan
+  shuru nahi hoga. Delete hue profiles chhod diye jaate hain; jis stage mein koi na bache woh *Skipped* hota hai.
+- **Plan ko schedule karo**: plan par **+ Schedule**, ya Schedules page par **New Schedule**. Isme wahi kinds,
+  spread aur *If Masq was closed then* hain jo flow ke schedule mein (7.10); profiles plan se aate hain.
+- **Delete Plan…** uske schedules bhi delete karta hai. Uske flows ke purane runs har flow ke Runs mein rehte hain.
+
+### 7.18 Flow ke beech naya fingerprint ya proxy
+
+Palette ke group **Profile and proxy** mein teen steps hain jo us profile ko badalte hain jisme flow chal raha hai:
+
+- **New fingerprint**: naya fingerprint seed, jaise profile settings mein **New Seed** karta hai. Browser ek alag
+  device ki tarah dobara khulta hai (screen, fonts, graphics card, mouse chalane ka tareeka). Cookies aur saved data
+  wahi rehte hain.
+- **Change proxy**: **Proxies** se doosra proxy, aapki list se ek random (sirf jo koi aur profile use nahi karta,
+  sirf jo check mein pass hue, sirf ek country ke), aapka likha ya variable se liya address, **usi proxy par nayi IP**
+  (uska change-IP link, ya woh Android phone jis par woh chalta hai), ya koi proxy nahi.
+- **New Mobilerun proxy**: aapke Mobilerun account (Settings → Licenses) par chuni hui country mein naya
+  residential proxy banata hai, use **Proxies** mein jodta hai aur is profile par laga deta hai. Har ek nayi IP hai.
+  Mobilerun traffic ka paisa leta hai.
+
+![Change proxy step](images/51-change-proxy.png)
+
+**Open the browser again with it now** (default on): browser band hokar badlaav ke saath dobara khulta hai, aur flow
+**agle step se aage chalta hai**, apne saare variables aur loops mein apni jagah ke saath. Off karo to badlaav sirf
+save hota hai; agli baar browser khulne par lagta hai.
+
+Dhyaan rakhne wali baatein:
+
+- *Repeat 10 times: Change proxy (random), Go to…, …* jaisa loop har round ko nayi IP deta hai.
+- Badlaav profile mein save hota hai, jaise aapne settings mein kiya ho. Random pick kabhi woh proxy nahi leta jo
+  profile par abhi hai.
+- Naya proxy jawab na de to step purana browser band hone se pehle fail ho jaata hai; profile agle launch ke liye
+  naya proxy rakhta hai. Doosra try karne ke liye step ko **Retry** (Part 10) mein rakho.
+- **Save … into** naya seed, ya proxy ka naam (ya host aur port, login kabhi nahi) ek variable mein rakhta hai.
+- Ye steps is computer ke profiles par flow runs mein kaam karte hain. Phones aur cloud browsers par fail hote hain.
+- Step ki apni koi time limit nahi: naya browser ya naya Mobilerun proxy ek-do minute le sakta hai.
 
 ---
 
@@ -2180,15 +2286,15 @@ jo app mein dikhte hain.
 4. **Schedule**: *On days, at a time*, `07:30`, Mon-Fri, saare profiles, *At the same time:* 3.
 5. Outputs (`checked`, `failed`) **Runs** mein padho, ya API se `GET /v1/runs/<id>`.
 
-**Coverage:** upar ke steps Masq ke 87 browser actions mein se 85 use karte hain; sub-flow *Get emailed code*
+**Coverage:** upar ke steps Masq ke 90 browser actions mein se 85 use karte hain; sub-flow *Get emailed code*
 (step 27) **Scraper** jodta hai. Bacha hua ek, **Double click and hold**, Lesson 5 mein hai, aur Scraper ka *rows*
-mode Part 8 aur Lesson 8 mein. 12 phone actions Part 7.15 mein hain.
+mode Part 8 aur Lesson 8 mein. Teen *Profile and proxy* actions 7.18 mein hain, aur 12 phone actions Part 7.15 mein.
 
 ---
 
 ## Part 10. Action reference
 
-Saare 102 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
+Saare 105 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
 setting tabhi aati hai jab koi doosri setting woh value rakhe. *Seconds or a range* wali settings `2` ya `2-5`
 leti hain (range mein random time). Har text setting mein `{{ }}` expressions chal sakte hain (Part 11). Har step
 mein **Timing, errors and notes** bhi hota hai (Part 7.4). Field ke naam aur options app jaise English mein hi
@@ -2290,6 +2396,53 @@ Is run mein page jo files download kare, woh kis folder mein save hon, ye set ka
 | Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
 |---|---|---|---|---|
 | Folder | File ya folder | haan |  |  |
+
+### Profile and proxy (3)
+
+Ye steps us profile ko badalte hain jisme flow chal raha hai, phir badlaav ke saath browser dobara kholte hain; flow
+agle step se aage chalta hai (7.18). Phones aur cloud browsers par ye fail hote hain.
+
+#### New fingerprint
+
+Is profile ko naya fingerprint seed deta hai (pehle wala kabhi nahi), jaise profile settings mein New Seed. Browser ek alag device ki tarah dobara khulta hai: nayi screen, fonts, graphics card waghera, aur mouse chalane ka naya tareeka. Cookies aur saved data wahi rehte hain.
+
+**Example:** New fingerprint; Open the browser again with it now: on; Save the new seed into: `seed`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Open the browser again with it now | On/off |  | **On** |  |
+| Save the new seed into | Variable ka naam |  |  |  |
+
+#### Change proxy
+
+Is profile par doosra proxy lagata hai, Proxies se ya yahan likha hua, aur browser us proxy se dobara kholta hai. Random pick kabhi woh proxy nahi leta jo profile par abhi hai. *A new IP on the same proxy* uska change-IP link use karta hai, ya woh Android phone jis par woh chalta hai (Proxies mein set up kiya hua).
+
+**Example:** Change proxy; Change to: A random proxy from my list; Only ones no other profile uses: on; Only ones in this country: `DE`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Change to | Ek option |  | **A random proxy from my list**, A proxy from my list, This proxy address, A new IP on the same proxy, No proxy |  |
+| Proxy | Proxies se ek proxy | haan |  | Change to = A proxy from my list |
+| Only ones no other profile uses | On/off |  | **On** | Change to = A random proxy from my list |
+| Only ones that passed their last check | On/off |  |  | Change to = A random proxy from my list |
+| Only ones in this country | Text |  | jaise `US` | Change to = A random proxy from my list |
+| Proxy address | Text | haan | jaise `socks5://user:pass@host:1080` | Change to = This proxy address |
+| Open the browser again with it now | On/off |  | **On** |  |
+| Save which proxy into | Variable ka naam |  |  |  |
+
+#### New Mobilerun proxy
+
+Aapke Mobilerun account (Settings → Licenses) par us country mein naya residential proxy banata hai, Proxies mein jodta hai, aur is profile par lagata hai. Har ek nayi IP hai. Mobilerun traffic ka paisa leta hai: 1 GB free, phir har GB ka.
+
+**Example:** New Mobilerun proxy; Country: `US`; Use it for this profile: on
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Country | Country (list se chuno ya code likho) | haan | jaise `US` |  |
+| Use it for this profile | On/off |  | **On** |  |
+| Open the browser again with it now | On/off |  | **On** | Use it for this profile = on |
+| Wait for Mobilerun up to | Seconds ya range (2-5) |  | jaise `120` (300 tak) |  |
+| Save which proxy into | Variable ka naam |  |  |  |
 
 ### Mouse (9)
 

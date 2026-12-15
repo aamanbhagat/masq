@@ -5,6 +5,7 @@
 //! limit keeps only so many going at once; a profile whose license key or seat isn't free waits.
 use crate::automation::{self, ItemStatus, ProfileData, Rule, Run, RunItem, Schedule};
 use crate::core::{Core, Role};
+use crate::plans::{GroupMode, Groups};
 use crate::runner::{self, Purpose};
 use anyhow::{anyhow, bail, Result};
 use chrono::{Local, Utc};
@@ -62,6 +63,12 @@ pub struct RunRequest {
     /// The schedule starting it, so that schedule (and only it) waits for this run to end before its next.
     #[serde(skip)]
     pub schedule_id: Option<String>,
+    /// Profiles taken in groups, with waits between (a run plan's stage). Without it, `concurrency` keep going.
+    #[serde(default)]
+    pub groups: Option<Groups>,
+    /// The run plan this run is a stage of.
+    #[serde(skip)]
+    pub plan_run: Option<String>,
 }
 
 struct Shared {
@@ -170,9 +177,19 @@ impl Core {
     }
 
     pub fn save_schedule(&self, mut s: Schedule) -> Result<Schedule> {
-        self.with_db(|c| automation::get_flow(c, &s.flow_id))?;
+        match s.plan_id.as_deref() {
+            Some(plan) => {
+                self.with_db(|c| crate::plans::get(c, plan))?;
+                s.flow_id.clear();
+                s.profile_ids.clear();
+                s.phone_ids.clear();
+            }
+            None => {
+                self.with_db(|c| automation::get_flow(c, &s.flow_id))?;
+            }
+        }
         automation::check_rule(&s.rule)?;
-        s.next = if s.enabled { automation::next_due(&s.rule, Local::now()) } else { None };
+        s.next = if s.enabled { automation::next_for(&s, Local::now(), automation::chance()) } else { None };
         if s.enabled && s.next.is_none() {
             bail!("That time has already passed.");
         }
@@ -196,9 +213,18 @@ impl Core {
         }
         let Ok(all) = self.schedules() else { return };
         for s in all.into_iter().filter(|s| s.enabled && s.next.map(|n| n <= now).unwrap_or(false)) {
-            let still_going = self.active.lock().unwrap().values().any(|r| r.schedule_id.as_deref() == Some(s.id.as_str()));
-            let (started, note) = if still_going {
+            let still_going = self.active.lock().unwrap().values().any(|r| r.schedule_id.as_deref() == Some(s.id.as_str())) || self.plan_going(&s.id);
+            let missed = s.missed == automation::Missed::Skip && s.next.map(|n| now - n > automation::MISSED_AFTER).unwrap_or(false);
+            let (started, note) = if missed {
+                let due = s.next.map(|n| n.with_timezone(&Local).format("%-d %b %H:%M").to_string()).unwrap_or_default();
+                (false, Some(format!("Skipped the run due {due}: Masq wasn't open then.")))
+            } else if still_going {
                 (false, Some("Skipped a run: the one before it was still going.".to_string()))
+            } else if let Some(plan) = s.plan_id.as_deref() {
+                match self.plan_start(plan, "schedule", Some(s.id.clone())).await {
+                    Ok(_) => (true, None),
+                    Err(e) => (false, Some(format!("Didn't run: {e:#}"))),
+                }
             } else {
                 let req = RunRequest {
                     flow_id: Some(s.flow_id.clone()), profile_ids: s.profile_ids.clone(), phone_ids: s.phone_ids.clone(), concurrency: Some(s.concurrency),
@@ -221,7 +247,7 @@ impl Core {
                     return automation::turn_off(c, cur, &format!("{e:#}"));
                 }
                 if cur.next == s.next {
-                    cur.next = automation::next_due(&cur.rule, Local::now());
+                    cur.next = automation::next_for(&cur, Local::now(), automation::chance());
                     if matches!(cur.rule, Rule::Once { .. }) {
                         cur.enabled = false;
                         cur.next = None;
@@ -346,11 +372,13 @@ impl Core {
             trigger: req.trigger.clone().unwrap_or_else(|| "manual".into()),
             started_at: Utc::now(),
             ended_at: None,
-            concurrency: req.concurrency.unwrap_or(3).clamp(1, 20),
+            concurrency: req.groups.as_ref().map(|g| g.size).or(req.concurrency).unwrap_or(3).clamp(1, 20),
             status: "running".into(),
             items,
             flow: flow.clone(),
             schedule_id: req.schedule_id.clone(),
+            groups: req.groups.clone(),
+            plan_run_id: req.plan_run.clone(),
         };
         // Everything that can fail comes before the run is shown as going, so a failure never leaves one "running".
         let data = if flow_id.is_empty() { HashMap::new() } else { self.flow_inputs(&flow_id).unwrap_or_default() };
@@ -374,12 +402,13 @@ impl Core {
     async fn drive(self: Arc<Self>, run_id: String, ids: Vec<String>, limit: usize, shared: Arc<Shared>) {
         let gate = Arc::new(tokio::sync::Semaphore::new(limit));
         let scheduled = shared.req.trigger.as_deref() == Some("schedule");
-        let mut tasks = Vec::new();
         let of = ids.len();
-        for (index, pid) in ids.into_iter().enumerate() {
-            let (core, gate, shared, run_id) = (self.clone(), gate.clone(), shared.clone(), run_id.clone());
-            tasks.push(tokio::spawn(async move {
-                let _slot = gate.acquire_owned().await;
+        let groups = shared.req.groups.clone();
+        // Each profile holds a place (`slot`) for as long as its part runs.
+        let spawn = |index: usize, pid: String, slot: Option<tokio::sync::OwnedSemaphorePermit>| {
+            let (core, shared, run_id) = (self.clone(), shared.clone(), run_id.clone());
+            tokio::spawn(async move {
+                let _slot = slot;
                 if scheduled {
                     // Profiles on one schedule don't all start in the same second.
                     let jitter = (uuid::Uuid::new_v4().as_u128() % 25_000) as u64;
@@ -387,10 +416,38 @@ impl Core {
                 }
                 core.run_item(&run_id, &pid, (index, of), &shared).await;
                 core.persist(&run_id);
-            }));
-        }
-        for t in tasks {
-            let _ = t.await;
+            })
+        };
+        match groups.as_ref().filter(|g| g.mode == GroupMode::Waves) {
+            // Waves: a whole group ends, then the wait, then the next group.
+            Some(g) => {
+                let size = g.size.clamp(1, 20);
+                for (n, group) in ids.chunks(size).enumerate() {
+                    if n > 0 {
+                        self.gap(&run_id, &ids[n * size..], g.gap(automation::chance()), "Next group starts").await;
+                    }
+                    let tasks: Vec<_> = group.iter().enumerate().map(|(k, pid)| spawn(n * size + k, pid.clone(), None)).collect();
+                    for t in tasks {
+                        let _ = t.await;
+                    }
+                }
+            }
+            None => {
+                // Places are taken here, in the order the profiles were given, so they start in that order.
+                let rolling = groups.filter(|g| g.mode == GroupMode::Rolling);
+                let mut tasks = Vec::new();
+                for (index, pid) in ids.iter().enumerate() {
+                    let Ok(slot) = gate.clone().acquire_owned().await else { break };
+                    // Rolling groups: past the first few, each waits its gap once a place is free.
+                    if let Some(g) = rolling.as_ref().filter(|g| index >= g.size) {
+                        self.gap(&run_id, &ids[index..], g.gap(automation::chance()), "Next one starts").await;
+                    }
+                    tasks.push(spawn(index, pid.clone(), Some(slot)));
+                }
+                for t in tasks {
+                    let _ = t.await;
+                }
+            }
         }
         let stopped = self.stopping.lock().unwrap().remove(&run_id);
         let done = self.active.lock().unwrap().remove(&run_id).map(|mut run| {
@@ -409,6 +466,28 @@ impl Core {
             }
         }
         self.runs_changed(&run_id);
+    }
+
+    /// Waits `secs` between groups, or less when the run is stopped, with a note on the profiles waiting.
+    async fn gap(&self, run_id: &str, waiting: &[String], secs: u64, what: &str) {
+        if secs == 0 || self.stop_asked(run_id) {
+            return;
+        }
+        let until = Utc::now() + chrono::Duration::seconds(secs as i64);
+        let note = format!("{what} at {}", until.with_timezone(&Local).format("%H:%M:%S"));
+        for pid in waiting {
+            self.item(run_id, pid, |i| i.note = Some(note.clone()));
+        }
+        while Utc::now() < until && !self.stop_asked(run_id) && !self.quitting() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        for pid in waiting {
+            self.item(run_id, pid, |i| {
+                if i.note.as_deref() == Some(note.as_str()) {
+                    i.note = None;
+                }
+            });
+        }
     }
 
     fn persist(&self, run_id: &str) {

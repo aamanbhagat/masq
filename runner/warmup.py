@@ -557,6 +557,7 @@ class Session:
             self.flow, self.world = await actions.run_flow(self.ctx, profile, self.plan.get("state_dir"), self.plan.get("engine") or "cloak",
                                                            {"flow": {"steps": []}, "run_id": "warmup"}, lambda _e: None, page=self.page)
             self.world.leaves_bot_checks = True    # no one is here to deal with one: the site is left
+            self.world.look_first = False          # a session reads pages its own way (browse.py)
         # Each press is a step of its own, as in a flow: an element that never shows or stays covered is given up on
         # after 12 s of waiting for it. The waiting of the presses before must not count, or once a session had
         # waited 12 s in all, every press after it was given up on at once.

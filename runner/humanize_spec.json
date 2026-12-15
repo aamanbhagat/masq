@@ -514,6 +514,46 @@
    "unit": "count",
    "basis": "real capture on this Mac"
   },
+  "pad_shape": {
+   "area": "scroll",
+   "label": "Trackpad steps: whole pixels, in swipes",
+   "lo": 0.9,
+   "hi": null,
+   "unit": "share",
+   "basis": "real Mac trackpad capture (PG7M4C): 0.95-0.98; a wheel's notches with a trackpad's wheelDelta: 0"
+  },
+  "pad_start": {
+   "area": "scroll",
+   "label": "A trackpad swipe starts small",
+   "lo": 0.8,
+   "hi": null,
+   "unit": "share",
+   "basis": "real Mac trackpad capture (PG7M4C): 0.91-0.96"
+  },
+  "pad_glide": {
+   "area": "scroll",
+   "label": "A trackpad swipe glides down after its peak",
+   "lo": 0.85,
+   "hi": null,
+   "unit": "share",
+   "basis": "real Mac trackpad capture (PG7M4C): 1.0"
+  },
+  "pad_frame_steps": {
+   "area": "scroll",
+   "label": "Trackpad steps one screen frame apart",
+   "lo": 0.85,
+   "hi": null,
+   "unit": "share",
+   "basis": "real Mac trackpad capture (PG7M4C): 0.94-0.96"
+  },
+  "pad_same_instant": {
+   "area": "scroll",
+   "label": "Trackpad steps at the same instant",
+   "lo": null,
+   "hi": 0.03,
+   "unit": "share",
+   "basis": "real trackpad captures: PG7M4C (Mac) 0.016, PF7B8P 0.009"
+  },
   "scroll_without_cause": {
    "area": "scroll",
    "label": "Scrolling with no wheel, key or click",

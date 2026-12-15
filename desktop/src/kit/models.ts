@@ -1116,7 +1116,10 @@ export function decodeRule(raw: unknown): Rule {
 
 export interface Schedule {
   id: string;
+  /** The flow it runs; empty when it starts a run plan. */
   flow_id: string;
+  /** The run plan it starts instead of a flow: its profiles come from the plan. */
+  plan_id?: string | null;
   profile_ids: string[];
   /** Mobilerun phones it runs on too, by their Mobilerun ids. */
   phone_ids: string[];
@@ -1126,20 +1129,176 @@ export interface Schedule {
   last_run?: string | null;
   next?: string | null;
   note?: string | null;
+  /** Each time starts at a random moment up to this many minutes after the rule's time. */
+  spread_minutes: number;
+  /** A time that came while Masq was closed: run it as soon as Masq can, or skip it. */
+  missed: "run" | "skip";
 }
 
 /** Swift `Schedule(flowId:)`. */
 export function newSchedule(flowId: string): Schedule {
-  return { id: "", flow_id: flowId, profile_ids: [], phone_ids: [], rule: { kind: "daily", time: "09:00", days: [] }, enabled: true, concurrency: 3 };
+  return { id: "", flow_id: flowId, profile_ids: [], phone_ids: [], rule: { kind: "daily", time: "09:00", days: [] }, enabled: true, concurrency: 3, spread_minutes: 0, missed: "run" };
+}
+
+// MARK: Run plans
+
+export type GroupMode = "waves" | "rolling";
+
+/** How a stage takes its profiles: so many at once, with a wait (seconds, a random time in the range) between. */
+export interface Groups {
+  mode: GroupMode;
+  size: number;
+  gap_min: number;
+  gap_max: number;
+}
+
+/** Which profiles a stage runs on: its own, or those of the stage before (all, the ones that passed, or that failed). */
+export type StageWho = "chosen" | "same" | "passed" | "failed";
+
+export interface Stage {
+  flow_id: string;
+  who: StageWho;
+  profile_ids: string[];
+  groups: Groups;
+  /** Seconds to wait after this stage, before the next: a random time in the range. */
+  after_min: number;
+  after_max: number;
+  /** "stop": the plan ends after this stage if any profile failed it. */
+  on_fail: "go_on" | "stop";
+}
+
+export interface Plan {
+  id: string;
+  name: string;
+  stages: Stage[];
+}
+
+export interface StageRun {
+  flow_id: string;
+  flow_name: string;
+  /** waiting, running, done, skipped, stopped or failed. */
+  status: string;
+  run_id?: string | null;
+  ids: string[];
+  passed: string[];
+  failed: string[];
+  note?: string | null;
+}
+
+export interface PlanRun {
+  id: string;
+  plan_id: string;
+  plan_name: string;
+  trigger: string;
+  schedule_id?: string | null;
+  started_at: string;
+  ended_at?: string | null;
+  /** running, done, stopped, failed or interrupted. */
+  status: string;
+  stage: number;
+  stages: StageRun[];
+  waiting_until?: string | null;
+  note?: string | null;
+}
+
+export function newStage(first: boolean): Stage {
+  return { flow_id: "", who: first ? "chosen" : "passed", profile_ids: [], groups: { mode: "waves", size: 3, gap_min: 0, gap_max: 0 }, after_min: 0, after_max: 0, on_fail: "go_on" };
+}
+
+export function newPlan(): Plan {
+  return { id: "", name: "", stages: [newStage(true)] };
+}
+
+export function decodePlan(raw: unknown): Plan {
+  const p = (raw ?? {}) as Partial<Plan>;
+  return {
+    id: String(p.id ?? ""),
+    name: String(p.name ?? ""),
+    stages: (p.stages ?? []).map((s, i) => {
+      const d = newStage(i === 0);
+      return { ...d, ...s, profile_ids: s.profile_ids ?? [], groups: { ...d.groups, ...(s.groups ?? {}) } };
+    }),
+  };
+}
+
+export function decodePlanRun(raw: unknown): PlanRun {
+  const r = raw as PlanRun;
+  return { ...r, stages: (r.stages ?? []).map((s) => ({ ...s, ids: s.ids ?? [], passed: s.passed ?? [], failed: s.failed ?? [] })) };
+}
+
+/** A wait in seconds as people say it: "2 min", "1 h 30 min", "45 s". */
+export function waitText(secs: number): string {
+  const s = Math.max(0, Math.round(secs));
+  if (s < 60) return `${s} s`;
+  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  if (h === 0) return `${m} min`;
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+/** A wait between two times: "no wait", "5 min", "5 to 10 min". */
+export function rangeText(min: number, max: number): string {
+  if (max <= 0) return "no wait";
+  if (min === max) return waitText(min);
+  return `${waitText(Math.min(min, max))} to ${waitText(Math.max(min, max))}`;
+}
+
+/** What a stage's groups do: "3 at a time, 5 to 10 min between groups". */
+export function groupsText(g: Groups): string {
+  const at = g.mode === "waves" ? `${g.size} at a time` : `${g.size} going at once`;
+  const between = g.gap_max <= 0 ? "" : g.mode === "waves" ? `, ${rangeText(g.gap_min, g.gap_max)} between groups` : `, ${rangeText(g.gap_min, g.gap_max)} before each next one`;
+  return at + between;
+}
+
+export function whoText(s: Stage): string {
+  switch (s.who) {
+    case "chosen":
+      return s.profile_ids.length === 1 ? "1 profile" : `${s.profile_ids.length} profiles`;
+    case "same":
+      return "the same profiles as the stage before";
+    case "passed":
+      return "the profiles that passed the stage before";
+    case "failed":
+      return "the profiles that failed the stage before";
+  }
+}
+
+/** A new schedule that starts run plan `planId`. */
+export function newPlanSchedule(planId: string): Schedule {
+  return { ...newSchedule(""), plan_id: planId };
 }
 
 export function decodeSchedule(raw: unknown): Schedule {
   const s = raw as Schedule;
-  return { ...s, profile_ids: s.profile_ids ?? [], phone_ids: s.phone_ids ?? [], rule: decodeRule(s.rule) };
+  return {
+    ...s,
+    flow_id: s.flow_id ?? "",
+    profile_ids: s.profile_ids ?? [],
+    phone_ids: s.phone_ids ?? [],
+    rule: decodeRule(s.rule),
+    spread_minutes: Number(s.spread_minutes ?? 0),
+    missed: s.missed === "skip" ? "skip" : "run",
+  };
+}
+
+/** When a schedule runs, with its spread: "Every day between 09:00 and 11:00", "Every 60 to 90 minutes". */
+export function scheduleWhen(s: Schedule, ruleText: (r: Rule) => string): string {
+  const spread = s.spread_minutes;
+  if (spread <= 0) return ruleText(s.rule);
+  const r = s.rule;
+  if (r.kind === "every") return `Every ${r.minutes} to ${r.minutes + spread} minutes`;
+  if (r.kind === "daily") {
+    const [h, m] = r.time.split(":").map((x) => parseInt(x, 10));
+    const end = (Number.isNaN(h) ? 9 : h) * 60 + (Number.isNaN(m) ? 0 : m) + spread;
+    const p = (n: number) => String(n).padStart(2, "0");
+    const until = end >= 24 * 60 ? `${p(Math.floor(end / 60) % 24)}:${p(end % 60)} the next day` : `${p(Math.floor(end / 60))}:${p(end % 60)}`;
+    return ruleText(r).replace(/ at (\S+)$/, ` between $1 and ${until}`);
+  }
+  return `${ruleText(r)}, or up to ${spread} minutes later`;
 }
 
 /** What a schedule runs in: "2 profiles", "1 phone", "2 profiles and 1 phone". */
 export function scheduleTargets(s: Schedule): string {
+  if (s.plan_id) return "the plan's profiles";
   const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
   const parts = [s.profile_ids.length > 0 ? n(s.profile_ids.length, "profile", "profiles") : "", s.phone_ids.length > 0 ? n(s.phone_ids.length, "phone", "phones") : ""];
   return parts.filter((x) => x !== "").join(" and ") || "nothing";

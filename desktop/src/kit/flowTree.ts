@@ -49,12 +49,14 @@ export interface FlowVar {
 }
 
 export interface FlowSettings {
-  /** careful, normal or quick */
+  /** careful, normal, quick or distracted */
   pace?: string;
   step_timeout?: number;
   /** stop or continue */
   on_error?: string;
   keep_open?: boolean;
+  /** false: no look at a page that has just loaded before the first click on it (on when missing) */
+  look_first?: boolean;
   /** pause (for the person, the default) or solve (a reCAPTCHA or Turnstile, before pausing) */
   bot_checks?: string;
 }
@@ -176,6 +178,7 @@ function decodeSettings(o: JSONObject): FlowSettings {
   if (typeof o.step_timeout === "number") s.step_timeout = o.step_timeout;
   if (typeof o.on_error === "string") s.on_error = o.on_error;
   if (typeof o.keep_open === "boolean") s.keep_open = o.keep_open;
+  if (typeof o.look_first === "boolean") s.look_first = o.look_first;
   if (typeof o.bot_checks === "string") s.bot_checks = o.bot_checks;
   return s;
 }

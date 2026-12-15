@@ -10,7 +10,7 @@ import {
 import { errorText, isoString, parseDate, parseTable, plural, ruleText, timeAgo, weekdayNames, whenText } from "../kit/format";
 import { textOf, type JSONValue } from "../kit/json";
 import {
-  engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, runTargets, scheduleTargets, type ItemStatus,
+  engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, runTargets, scheduleTargets, scheduleWhen, type ItemStatus,
   type Phone, type Profile, type Run, type RunSummary, type Schedule,
 } from "../kit/models";
 import { flowIsScraper, scrapeSummary } from "../kit/scraper";
@@ -641,7 +641,7 @@ export function VariablesTab({ flow }: { flow: Flow }) {
       }),
   });
 
-  const paces: [string, string][] = [["careful", "Careful (slower)"], ["normal", "Normal"], ["quick", "Quick"]];
+  const paces: [string, string][] = [["careful", "Careful (slower)"], ["normal", "Normal"], ["quick", "Quick"], ["distracted", "Distracted"]];
   const pace = flow.settings.pace ?? "normal";
 
   return (
@@ -748,7 +748,7 @@ export function VariablesTab({ flow }: { flow: Flow }) {
       </Panel>
 
       <Panel title="How it runs">
-        <Row label={<Explained title="Pace" hint="How long it pauses between steps, as a person does. Mouse, typing and scrolling stay human-like at every pace." />}>
+        <Row label={<Explained title="Pace" hint="How long it pauses between steps, as a person does. Mouse, typing and scrolling stay human-like at every pace. Distracted: a little slower than Normal, with more stops mid-typing, more slips, and now and then scrolling past what it looks for." />}>
           <Dropdown
             title="Pace"
             value={pace}
@@ -826,6 +826,20 @@ export function VariablesTab({ flow }: { flow: Flow }) {
           }
         >
           <Explained title="Leave browsers open when it ends" hint="Only browsers the run opened itself are ever closed." />
+        </Switch>
+        <Switch
+          checked={flow.settings.look_first !== false}
+          onChange={(on) =>
+            flows.edit((f) => {
+              if (on) delete f.settings.look_first;
+              else f.settings.look_first = false;
+            })
+          }
+        >
+          <Explained
+            title="Look at each new page first"
+            hint="After a page loads, the first click waits as a person reading it would: about 1 to 4 seconds, longer on a page with more text. Time the flow already spent waiting for the page counts."
+          />
         </Switch>
       </Panel>
 
@@ -1149,7 +1163,7 @@ export function ScheduleTab({ flow }: { flow: Flow }) {
                 />
                 <div className="fr-vstack" style={{ gap: 1 }}>
                   <span>
-                    {ruleText(s.rule)} <span style={{ color: Paint.text2 }}>{`in ${scheduleTargets(s)}`}</span>
+                    {scheduleWhen(s, ruleText)} <span style={{ color: Paint.text2 }}>{`in ${scheduleTargets(s)}`}</span>
                   </span>
                   <span className="fr-callout" style={{ color: Paint.text2 }}>
                     {`${s.enabled && s.next != null ? `Next: ${whenText(s.next) ?? ""}` : "Off"}${last !== undefined ? `. Last ran ${last}` : ""}${s.note != null ? `. ${s.note}` : ""}`}
@@ -1202,12 +1216,19 @@ function localInput(d: Date): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-/** `dismiss` stands in for SwiftUI's environment dismiss: the sheet's owner closes it. */
-export function ScheduleSheet({ schedule: start, busy, onSave, dismiss }: { schedule: Schedule; busy: boolean; onSave: (s: Schedule) => void; dismiss: () => void }) {
+/** `dismiss` stands in for SwiftUI's environment dismiss: the sheet's owner closes it. `choose`: what it runs can be
+ *  picked here, among flows and run plans (a new schedule made on the Schedules page). */
+export function ScheduleSheet({ schedule: start, busy, onSave, dismiss, choose = false }: { schedule: Schedule; busy: boolean; onSave: (s: Schedule) => void; dismiss: () => void; choose?: boolean }) {
   useStore();
   const app = useApp();
   const phones = app.phones;
   const [schedule, setSchedule] = useState<Schedule>(start);
+  const forPlan = schedule.plan_id != null && schedule.plan_id !== "";
+  const runs = forPlan ? `plan:${schedule.plan_id}` : schedule.flow_id !== "" ? `flow:${schedule.flow_id}` : "";
+  const runChoices = [
+    ...app.flows.flows.filter((f) => f.id !== "").map((f) => ({ value: `flow:${f.id}`, label: f.name || "Untitled flow" })),
+    ...app.plans.plans.map((p) => ({ value: `plan:${p.id}`, label: `Run plan: ${p.name}` })),
+  ];
   const rule = schedule.rule;
   const kind = rule.kind;
   const setRule = (r: Schedule["rule"]) => setSchedule((s) => ({ ...s, rule: r }));
@@ -1230,12 +1251,27 @@ export function ScheduleSheet({ schedule: start, busy, onSave, dismiss }: { sche
           <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
             Cancel
           </Button>
-          <Button kind="primary" keyboardShortcut="defaultAction" onClick={() => onSave(schedule)} disabled={busy || schedule.profile_ids.length + schedule.phone_ids.length === 0}>
+          <Button kind="primary" keyboardShortcut="defaultAction" onClick={() => onSave(schedule)} disabled={busy || runs === "" || (!forPlan && schedule.profile_ids.length + schedule.phone_ids.length === 0)}>
             {busy ? "Saving…" : "Save Schedule"}
           </Button>
         </>
       }
     >
+      {choose && (
+        <Row label="Runs">
+          <Dropdown
+            title="Runs"
+            value={runs}
+            onChange={(v) =>
+              setSchedule((s) =>
+                v.startsWith("plan:") ? { ...s, plan_id: v.slice(5), flow_id: "", profile_ids: [], phone_ids: [] } : { ...s, plan_id: null, flow_id: v.slice(5) },
+              )
+            }
+            current={runChoices.find((c) => c.value === runs)?.label ?? "Choose a flow or run plan"}
+            options={[{ value: "", label: "Choose a flow or run plan" }, ...runChoices]}
+          />
+        </Row>
+      )}
       <HStack>
         <Dropdown
           title="How often"
@@ -1308,6 +1344,26 @@ export function ScheduleSheet({ schedule: start, busy, onSave, dismiss }: { sche
           })}
         </div>
       )}
+      <Row label={<Explained title="Spread the start" hint="Each time starts at a random moment up to this many minutes after the time above, so runs don't start on the dot. 0 starts on the dot." />}>
+        <HStack gap={6}>
+          <NumberField label="Spread the start" value={schedule.spread_minutes} min={0} max={10080} width={70} onChange={(n) => setSchedule((s) => ({ ...s, spread_minutes: Math.max(0, Math.round(n)) }))} />
+          <span>minutes</span>
+        </HStack>
+      </Row>
+      {schedule.spread_minutes > 0 && <span className="fr-callout" style={{ color: Paint.text2, marginTop: -4 }}>{scheduleWhen(schedule, ruleText)}</span>}
+      <Row label={<Explained title="If Masq was closed then" hint="Masq runs schedules only while it is open. A time that came while it was closed, or while the computer slept, is run when Masq opens again, or skipped." />}>
+        <Segmented<Schedule["missed"]>
+          aria-label="If Masq was closed then"
+          value={schedule.missed}
+          onChange={(m) => setSchedule((s) => ({ ...s, missed: m }))}
+          options={[
+            { value: "run", label: "Run it when Masq opens" },
+            { value: "skip", label: "Skip it" },
+          ]}
+        />
+      </Row>
+      {forPlan && <InlineNotice tone="info" text="Each time, the plan runs its stages in order, on the profiles each stage says, in groups with its waits." />}
+      {!forPlan && (
       <ProfilePicker
         profiles={app.profiles}
         chosen={schedule.profile_ids}
@@ -1315,7 +1371,8 @@ export function ScheduleSheet({ schedule: start, busy, onSave, dismiss }: { sche
         isRunning={isRunningIn(app)}
         engineShort={shortOf}
       />
-      {phoneList.length > 0 && (
+      )}
+      {!forPlan && phoneList.length > 0 && (
         <ProfilePicker
           profiles={phoneList.map((p) => ({ ...p, name: p.name || "Unnamed phone", tags: [] }))}
           chosen={schedule.phone_ids.filter((id) => phoneList.some((p) => p.id === id))}
@@ -1344,9 +1401,11 @@ export function ScheduleSheet({ schedule: start, busy, onSave, dismiss }: { sche
           }
         />
       )}
-      <Row label="At the same time">
-        <NumberField label="At the same time" value={schedule.concurrency} min={1} max={20} width={64} onChange={(n) => setSchedule((s) => ({ ...s, concurrency: n }))} />
-      </Row>
+      {!forPlan && (
+        <Row label="At the same time">
+          <NumberField label="At the same time" value={schedule.concurrency} min={1} max={20} width={64} onChange={(n) => setSchedule((s) => ({ ...s, concurrency: n }))} />
+        </Row>
+      )}
     </SheetLayout>
   );
 }
@@ -1426,7 +1485,7 @@ export function RunsTab() {
                 </span>
               </div>
               <span className="fr-callout fr-oneline" style={{ color: Paint.text2 }}>
-                {`${runTargets(r.items)}${good > 0 ? `, ${good} done` : ""}, ${r.trigger === "schedule" ? "by schedule" : r.trigger === "api" ? "from the API" : r.trigger === "telegram" ? "from Telegram" : "started by you"}`}
+                {`${runTargets(r.items)}${good > 0 ? `, ${good} done` : ""}, ${r.trigger === "schedule" ? "by schedule" : r.trigger === "api" ? "from the API" : r.trigger === "telegram" ? "from Telegram" : r.trigger === "plan" ? "by a run plan" : "started by you"}`}
               </span>
             </button>
           );

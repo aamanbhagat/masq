@@ -6,6 +6,10 @@
    "label": "Browser"
   },
   {
+   "id": "profile",
+   "label": "Profile and proxy"
+  },
+  {
    "id": "mouse",
    "label": "Mouse"
   },
@@ -211,6 +215,191 @@
    "summary": "Close the browser",
    "fields": [],
    "hint": "Ends the flow here for this profile and closes its browser, even one that was open before the run or that the run was told to keep open. Steps after this one don't run."
+  },
+  {
+   "type": "new_seed",
+   "group": "profile",
+   "label": "New fingerprint",
+   "summary": "New fingerprint",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "reopen",
+     "label": "Open the browser again with it now",
+     "kind": "bool",
+     "default": true,
+     "hint": "The browser closes and opens again, and the flow carries on at the next step with all its values. Turned off, the change waits for the browser's next launch."
+    },
+    {
+     "key": "into",
+     "label": "Save the new seed into",
+     "kind": "var"
+    }
+   ],
+   "hint": "Gives this profile a new fingerprint seed, never the one it had, as New Seed does in the profile's settings. The browser opens again as a different device: new screen, fonts, graphics card and the rest, with a new way of moving the mouse. Its cookies and saved data stay."
+  },
+  {
+   "type": "set_proxy",
+   "group": "profile",
+   "label": "Change proxy",
+   "summary": "Change proxy: {use}",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "use",
+     "label": "Change to",
+     "kind": "choice",
+     "default": "random",
+     "options": [
+      [
+       "random",
+       "A random proxy from my list"
+      ],
+      [
+       "pool",
+       "A proxy from my list"
+      ],
+      [
+       "address",
+       "This proxy address"
+      ],
+      [
+       "ip",
+       "A new IP on the same proxy"
+      ],
+      [
+       "none",
+       "No proxy"
+      ]
+     ]
+    },
+    {
+     "key": "proxy",
+     "label": "Proxy",
+     "kind": "proxy",
+     "required": true,
+     "when": {
+      "key": "use",
+      "in": [
+       "pool"
+      ]
+     }
+    },
+    {
+     "key": "unused",
+     "label": "Only ones no other profile uses",
+     "kind": "bool",
+     "default": true,
+     "when": {
+      "key": "use",
+      "in": [
+       "random"
+      ]
+     }
+    },
+    {
+     "key": "working",
+     "label": "Only ones that passed their last check",
+     "kind": "bool",
+     "default": false,
+     "when": {
+      "key": "use",
+      "in": [
+       "random"
+      ]
+     },
+     "hint": "Check proxies under Proxies first: an unchecked proxy doesn't count as passed."
+    },
+    {
+     "key": "country",
+     "label": "Only ones in this country",
+     "kind": "text",
+     "placeholder": "Any country, or a code like US",
+     "when": {
+      "key": "use",
+      "in": [
+       "random"
+      ]
+     },
+     "hint": "Two letters, as the proxy's last check found its exit IP."
+    },
+    {
+     "key": "address",
+     "label": "Proxy address",
+     "kind": "text",
+     "required": true,
+     "placeholder": "socks5://user:pass@host:1080",
+     "when": {
+      "key": "use",
+      "in": [
+       "address"
+      ]
+     },
+     "hint": "Use {{ }} for one from a variable, a list or a file."
+    },
+    {
+     "key": "reopen",
+     "label": "Open the browser again with it now",
+     "kind": "bool",
+     "default": true,
+     "hint": "The browser closes and opens again, and the flow carries on at the next step with all its values. Turned off, the change waits for the browser's next launch."
+    },
+    {
+     "key": "into",
+     "label": "Save which proxy into",
+     "kind": "var",
+     "hint": "Its name, or its host and port: never its login."
+    }
+   ],
+   "hint": "Puts another proxy on this profile, from Proxies or as written here, and opens the browser again through it. A random pick never takes the proxy the profile has now. A new IP on the same proxy uses its change-IP link, or the Android phone it runs on, set up under Proxies."
+  },
+  {
+   "type": "mobilerun_proxy",
+   "group": "profile",
+   "label": "New Mobilerun proxy",
+   "summary": "New Mobilerun proxy in {country}",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "country",
+     "label": "Country",
+     "kind": "country",
+     "required": true,
+     "placeholder": "US"
+    },
+    {
+     "key": "use",
+     "label": "Use it for this profile",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "reopen",
+     "label": "Open the browser again with it now",
+     "kind": "bool",
+     "default": true,
+     "when": {
+      "key": "use",
+      "in": [
+       true
+      ]
+     },
+     "hint": "The browser closes and opens again through the new proxy, and the flow carries on at the next step with all its values."
+    },
+    {
+     "key": "wait",
+     "label": "Wait for Mobilerun up to",
+     "kind": "seconds",
+     "placeholder": "120",
+     "hint": "Seconds, up to 300, for Mobilerun to set the proxy up. Longer fails the step."
+    },
+    {
+     "key": "into",
+     "label": "Save which proxy into",
+     "kind": "var"
+    }
+   ],
+   "hint": "Makes a new residential proxy in the country on your Mobilerun account (Settings → Licenses), adds it to Proxies, and puts it on this profile. Each one is a new IP. Mobilerun bills its traffic: 1 GB free, then by the GB."
   },
   {
    "type": "dialog",
