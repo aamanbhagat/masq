@@ -60,7 +60,7 @@ def _raw() -> dict[str, Any]:
 
     names = ("bounding_box", "count", "inner_text", "text_content", "get_attribute", "input_value", "is_visible", "is_enabled",
              "is_checked", "is_editable", "all_inner_texts", "inner_html", "screenshot", "scroll_into_view_if_needed", "select_option",
-             "set_input_files", "evaluate")
+             "set_input_files", "evaluate", "fill")
     return {n: Locator.__dict__[n] for n in names}
 
 

@@ -155,6 +155,13 @@ export class AccountsModel {
     await this.load();
   }
 
+  /** Starts sign-ups on several sites in one run of one profile, one after another. */
+  async signupSites(profile: string, urls: string[], options: SignupOptions): Promise<void> {
+    await this.api.signupSitesStart(profile, urls, options);
+    this.notify(`Signing up on ${urls.length} sites, one after another. The accounts show here as they go.`);
+    await this.load();
+  }
+
   check(a: AccountItem): void {
     this.act(a, async () => {
       await this.api.accountCheckStart(a.id);

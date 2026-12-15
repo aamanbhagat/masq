@@ -407,23 +407,32 @@ export function SignupSheet({ profileId, url: givenUrl }: { profileId?: string; 
     };
   }, [app]);
 
-  const full = siteUrl(url);
-  const host = full ? siteHost(full) : undefined;
-  const blocked = host !== undefined && siteBlocked(host, blockList);
+  const typed = url.split(/[\s,]+/).filter((t) => t !== "");
+  const fulls = typed.map((t) => siteUrl(t));
+  const wrong = typed.filter((_t, i) => fulls[i] === undefined);
+  const urls = fulls.filter((f): f is string => f !== undefined);
+  const hosts = urls.map((f) => siteHost(f));
+  const many = typed.length > 1;
+  const twice = hosts.find((h, i) => hosts.indexOf(h) !== i);
+  const blockedHosts = hosts.filter((h) => siteBlocked(h, blockList));
+  const host = many ? undefined : hosts[0];
+  const blocked = blockedHosts.length > 0;
   const profile = app.profile(ids[0] ?? "");
   const missing = detailsMissing(profile, opts.mail);
+  // one site: a profile with an account there can't be chosen; several: those sites are skipped (or as the options say)
   const hasOne = (p: Profile) =>
     host !== undefined && app.accounts.accounts.some((a) => a.profile_id === p.id && a.site === host && a.status !== "failed") ? `Has an account on ${host}` : null;
-  const ready = full !== undefined && profile !== undefined && !blocked && hasOne(profile) === null;
+  const ready = typed.length > 0 && typed.length <= 20 && wrong.length === 0 && twice === undefined && profile !== undefined && !blocked && hasOne(profile) === null;
   const set = <K extends keyof SignupOptions>(k: K, v: SignupOptions[K]) => setOpts((o) => ({ ...o, [k]: v }));
 
   const start = () => {
-    if (!ready || !full || !profile) return;
+    if (!ready || !profile) return;
     setBusy(true);
     setError(undefined);
     void (async () => {
       try {
-        await app.accounts.signup(profile.id, full, opts);
+        if (many) await app.accounts.signupSites(profile.id, urls, opts);
+        else await app.accounts.signup(profile.id, urls[0], opts);
         dismiss();
       } catch (e) {
         setError(errorText(e));
@@ -436,7 +445,7 @@ export function SignupSheet({ profileId, url: givenUrl }: { profileId?: string; 
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
         title="Sign up on a site"
-        message="Makes one account on the site with one profile: its own email, name and birthday, in whatever order the site's screens come. The account shows on the Accounts page as it goes."
+        message="Makes one account on the site with one profile: its own email, name and birthday, in whatever order the site's screens come. Several sites are done one after another in one run. Accounts show on the Accounts page as they go."
         width={600}
         actions={
           <>
@@ -461,12 +470,15 @@ export function SignupSheet({ profileId, url: givenUrl }: { profileId?: string; 
         }
       >
         <Panel>
-          <Row label={<Explained title="Site" hint="Its home page or its sign-up page." />}>
-            <Input value={url} onChange={setUrl} onCommit={start} prompt="https://example.com" aria-label="Site" width={300} mono data-autofocus />
+          <Row label={<Explained title="Site" hint="Its home page or its sign-up page. For several sites, put commas between them (up to 20)." />}>
+            <Input value={url} onChange={setUrl} onCommit={start} prompt="example.com, other.org" aria-label="Site" width={340} mono data-autofocus />
           </Row>
         </Panel>
-        {url.trim() !== "" && full === undefined && <InlineNotice tone="caution" text="That isn't a site's address. Type it as example.com or https://example.com." />}
-        {blocked && <InlineNotice tone="caution" text={`${host} is on your block list (Settings → Sign up), so Masq won't sign up there.`} />}
+        {wrong.length > 0 && <InlineNotice tone="caution" text={`${wrong.join(", ")} ${wrong.length > 1 ? "aren't sites' addresses" : "isn't a site's address"}. Type it as example.com or https://example.com.`} />}
+        {twice !== undefined && <InlineNotice tone="caution" text={`${twice} is in the list twice.`} />}
+        {typed.length > 20 && <InlineNotice tone="caution" text="One run signs up on at most 20 sites. Split the list." />}
+        {blocked && <InlineNotice tone="caution" text={`${blockedHosts.join(", ")} ${blockedHosts.length > 1 ? "are" : "is"} on your block list (Settings → Sign up), so Masq won't sign up there.`} />}
+        {many && wrong.length === 0 && <InlineNotice tone="info" text={`${typed.length} sites, one after another with a short pause between them. A site that stops for you doesn't hold up the rest.`} />}
         <ProfilePicker
           profiles={app.profiles}
           chosen={ids}

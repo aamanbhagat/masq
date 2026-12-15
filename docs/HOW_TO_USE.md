@@ -23,6 +23,7 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 | Use cloud phones, cloud browsers or AI agent runs | 2.7 and Part 14 |
 | Use your own Android phone as a mobile proxy (ADB) | [ANDROID_ADB.md](ANDROID_ADB.md) |
 | Keep Gmail accounts healthy | [GMAIL_ACCOUNTS.md](GMAIL_ACCOUNTS.md) |
+| Sign a profile up on a site with its own email, and the Accounts page | [SIGNUPS.md](SIGNUPS.md) |
 
 ## Contents
 
@@ -35,13 +36,13 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 7. Flows: automations without code](#part-7-flows-automations-without-code) (7.16 [The AI flow maker](#716-the-ai-flow-maker))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, from beginner to advanced](#part-9-lessons-from-beginner-to-advanced)
-- [Part 10. Action reference: all 102 actions and every setting](#part-10-action-reference)
+- [Part 10. Action reference: all 108 actions and every setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions and built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
 - [Part 14. Cloud Browsers: hosted browsers, take control, agent runs](#part-14-cloud-browsers)
 
-**Other guides:** [Gmail accounts: keep them healthy](GMAIL_ACCOUNTS.md) · [Android and ADB, A to Z (your own phone as a mobile proxy)](ANDROID_ADB.md)
+**Other guides:** [Sign-ups and the Accounts page](SIGNUPS.md) · [Gmail accounts: keep them healthy](GMAIL_ACCOUNTS.md) · [Android and ADB, A to Z (your own phone as a mobile proxy)](ANDROID_ADB.md)
 
 ---
 
@@ -1066,6 +1067,14 @@ API key**: Anthropic bills your account for what they use.
   Leave it empty for no limit. The chat's cost so far shows at its top.
 - **Ask before using a browser** (on by default). The AI asks you before it opens a profile's browser or tries
   steps in it.
+- **Other AIs.** **Add an AI** adds OpenAI (ChatGPT), Google Gemini, xAI Grok, DeepSeek, Mistral, Groq, OpenRouter,
+  Ollama or LM Studio (both on this computer), or a **Custom** one with its own address. Each has a key, a model
+  (**List** fetches them), optional prices for the spend caps, and **Test**.
+- **Which AI does what.** The AI for **Sign up** (the stuck-screen helper), the **Ask AI** step and **Persona packs**.
+  The AI flow maker always uses Claude. **If it fails, try** lists backups, tried in order when an AI refuses its key,
+  is rate-limited, out of credit or unreachable.
+
+The **Sign up** tab next to it holds the sign-up settings. Both are described in [SIGNUPS.md](SIGNUPS.md).
 
 ### 6.5.1 Captcha
 
@@ -2135,7 +2144,7 @@ and Lesson 8. The 12 phone actions are in Part 7.15.
 
 ## Part 10. Action reference
 
-All 102 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
+All 108 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
 only after another setting has that value. Settings marked *Seconds or a range* take `2` or `2-5` (a random time
 in the range). Every text setting can hold `{{ }}` expressions (Part 11). Every step also has **Timing, errors
 and notes** (Part 7.4).
@@ -2774,9 +2783,10 @@ The step's time limit does not apply (it runs as long as it needs).
 
 #### Ask AI
 
-Asks Claude a question while the flow runs, with your own API key (6.5), and saves the answer into a variable.
-Good for reading a messy page, choosing between options, sorting, or writing a reply. It only reads: it never
-presses or types in the page. Billed to your Anthropic account.
+Asks an AI a question while the flow runs, and saves the answer into a variable. It uses the AI chosen for
+**Ask AI step** in Settings → AI (6.5): Claude with your own API key unless you picked another. Good for reading a
+messy page, choosing between options, sorting, or writing a reply. It only reads: it never presses or types in the
+page. Billed to that AI's account. The **Model** setting applies to Claude only.
 
 **Example:** Ask AI; Question or job: `Is this product in stock? Reply yes or no.`; Show it the page: The page's
 text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
@@ -2791,6 +2801,95 @@ text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
 | Save the answer into | Variable name | yes | e.g. `answer` |  |  |
 | Model | One choice |  | **The one in Settings**, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5 (fastest), Claude Fable 5.2 |  |  |
 | Thinking | One choice |  | Quick, **Normal**, Careful |  |  |
+
+### Accounts (6)
+
+These steps make and use the profile's own accounts on sites. The whole story, with the rules that are always on, is
+in [SIGNUPS.md](SIGNUPS.md). They run in the profile's own browser, not on phones or cloud browsers, and a run with
+a Sign up step runs on one profile.
+
+#### Sign up
+
+Makes an account on the site with the profile's own email, name and birthday, screen by screen, and saves the login.
+Stops for you on a phone number, card or ID check.
+
+**Example:** Sign up; Site: `example.com`; Save the account into: `account`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Site | Text | yes | e.g. `https://example.com` |  | The site's home page or its sign-up page. |
+| Email | One choice |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  | Set the address, name and birthday in the profile's Sign-up details. Gmail is read in this profile's own browser. |
+| If this profile already has an account there | One choice |  | **Finish it, or log in**, Stop with an error, Do nothing |  |  |
+| Use Continue with Google when offered | On/off |  | **on** |  |  |
+| Look round the site first | On/off |  | **on** |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
+| Save the account into | Variable name |  | e.g. `account` |  | {{ account.email }}, {{ account.username }}, {{ account.password }}, {{ account.status }}. |
+
+#### Log in
+
+Logs in to the site with the profile's saved login, typing the 2FA code when one is saved.
+
+**Example:** Log in; Site: `https://example.com`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Site | Text | yes | e.g. `https://example.com` |  |  |
+| If the password is refused | One choice |  | **Reset it by email and save the new one**, Stop with an error |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Save how it went into | Variable name |  | e.g. `login` |  |  |
+
+#### Get email code
+
+Waits for the site's mail in the profile's inbox and reads the code (or the link) out of it, after checking it's the
+right mail. Use it after your own steps made the site send one.
+
+**Example:** Get email code; From site: `example.com`; Put it in the page: on
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| From site | Text |  | e.g. The page's own site |  | Only mails from this site count. Empty: the site of the page in front. |
+| The site sends | One choice |  | **Whatever the site sends**, Numbers, Letters and numbers, Words, A link |  |  |
+| Mails sent since | One choice |  | **This step started**, A number of minutes ago |  |  |
+| Minutes | Number |  | e.g. `10` | Mails sent since is A number of minutes ago |  |
+| Wait for it up to | Seconds |  | e.g. `300` |  |  |
+| Put it in the page | On/off |  | **on** |  | Types the code into the page's code box, or opens the link in this tab. |
+| Email | One choice |  | **The profile's own**, The profile's IMAP mailbox |  |  |
+| Save the code into | Variable name |  | e.g. `code` |  |  |
+
+#### Get 2FA code
+
+The current code from the 2FA secret saved in the profile's login for the site.
+
+**Example:** Get 2FA code; Site: `example.com`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Site | Text |  | e.g. The page's own site |  |  |
+| Type it into the page's code box | On/off |  | **on** |  |  |
+| Save the code into | Variable name |  | e.g. `code` |  |  |
+
+#### Check account
+
+Opens the site and tells whether the profile is still logged in.
+
+**Example:** Check account; Site: `https://example.com/app`; Save the result into: `health`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Site | Text | yes | e.g. `https://example.com` |  |  |
+| Save the result into | Variable name |  | e.g. `health` |  | logged_in, logged_out, needs_verification or locked. |
+
+#### Close tutorials
+
+Closes welcome tours, "what's new" boxes and other pop-ups until the page has been clear for a few seconds.
+
+**Example:** Close tutorials; Keep looking for up to: `20`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Keep looking for up to | Seconds |  | e.g. `20` |  |  |
+| Save how many it closed into | Variable name |  |  |  |  |
 
 ### Phone (11)
 

@@ -26,6 +26,7 @@ wahi dikhte hain.
 | Cloud phones, cloud browsers ya AI agent runs use karne hain | 2.7 aur Part 14 |
 | Apna Android phone mobile proxy ki tarah use karna hai (ADB) | [ANDROID_ADB.hinglish.md](ANDROID_ADB.hinglish.md) |
 | Gmail accounts healthy rakhne hain | [GMAIL_ACCOUNTS.hinglish.md](GMAIL_ACCOUNTS.hinglish.md) |
+| Profile ka site par sign-up uske apne email se, aur Accounts page | [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md) |
 
 ## Contents
 
@@ -38,13 +39,13 @@ wahi dikhte hain.
 - [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation) (7.16 [AI flow maker](#716-ai-flow-maker))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, beginner se advanced tak](#part-9-lessons-beginner-se-advanced-tak)
-- [Part 10. Action reference: saare 102 actions aur har setting](#part-10-action-reference)
+- [Part 10. Action reference: saare 108 actions aur har setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions aur built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
 - [Part 14. Cloud Browsers: hosted browsers, take control, agent runs](#part-14-cloud-browsers)
 
-**Aur guides:** [Gmail accounts: inhe healthy rakhna](GMAIL_ACCOUNTS.hinglish.md) · [Android aur ADB, A se Z (apna phone mobile proxy ki tarah)](ANDROID_ADB.hinglish.md)
+**Aur guides:** [Sign-up aur Accounts page](SIGNUPS.hinglish.md) · [Gmail accounts: inhe healthy rakhna](GMAIL_ACCOUNTS.hinglish.md) · [Android aur ADB, A se Z (apna phone mobile proxy ki tarah)](ANDROID_ADB.hinglish.md)
 
 ---
 
@@ -1107,6 +1108,14 @@ with sync_playwright() as p:
   Khaali chhodo to koi limit nahi. Chat ka ab tak ka kharcha uske upar dikhta hai.
 - **Ask before using a browser** (default on). Kisi profile ka browser kholne ya usme steps try karne se pehle AI
   aapse poochta hai.
+- **Other AIs.** **Add an AI** se OpenAI (ChatGPT), Google Gemini, xAI Grok, DeepSeek, Mistral, Groq, OpenRouter,
+  Ollama ya LM Studio (dono isi computer par), ya apne address wala **Custom** AI add hota hai. Har ek ki key, model
+  (**List** se laayein), spend cap ke liye optional prices, aur **Test**.
+- **Which AI does what.** **Sign up** (atki screen ka helper), **Ask AI** step aur **Persona packs** ke liye AI. AI
+  flow maker hamesha Claude use karta hai. **If it fails, try** backup list hai, jab koi AI key reject kare,
+  rate-limit ho, credit khatam ho ya na mile to order mein try hoti hai.
+
+Bagal wale **Sign up** tab mein sign-up settings hain. Dono [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md) mein samjhaye gaye hain.
 
 ### 6.5.1 Captcha
 
@@ -2188,7 +2197,7 @@ mode Part 8 aur Lesson 8 mein. 12 phone actions Part 7.15 mein hain.
 
 ## Part 10. Action reference
 
-Saare 102 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
+Saare 108 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
 setting tabhi aati hai jab koi doosri setting woh value rakhe. *Seconds or a range* wali settings `2` ya `2-5`
 leti hain (range mein random time). Har text setting mein `{{ }}` expressions chal sakte hain (Part 11). Har step
 mein **Timing, errors and notes** bhi hota hai (Part 7.4). Field ke naam aur options app jaise English mein hi
@@ -2828,9 +2837,10 @@ Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
 
 #### Ask AI
 
-Flow chalte waqt Claude se sawaal poochta hai, aapki apni API key se (6.5), aur jawab variable mein save karta hai.
-Gande page ko padhne, options mein se chunne, sort karne ya reply likhne ke liye achha hai. Yeh sirf padhta hai:
-page mein kabhi kuch dabata ya type nahi karta. Aapke Anthropic account par bill hota hai.
+Flow chalte waqt AI se sawaal poochta hai aur jawab variable mein save karta hai. Settings → AI (6.5) mein **Ask AI
+step** ke liye chuna AI use hota hai: jab tak aap doosra na chunein, aapki apni key wala Claude. Gande page ko padhne,
+options mein se chunne, sort karne ya reply likhne ke liye achha hai. Yeh sirf padhta hai: page mein kabhi kuch dabata
+ya type nahi karta. Us AI ke account par bill hota hai. **Model** setting sirf Claude par lagti hai.
 
 **Example:** Ask AI; Question or job: `Is this product in stock? Reply yes or no.`; Show it the page: The page's
 text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
@@ -2847,6 +2857,95 @@ text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
 | Thinking | Ek option |  | Quick, **Normal**, Careful |  |
 
 **Values to give back** ka jawab ek object hota hai, dots se padho: `{{ answer.price }}`.
+
+### Accounts (6)
+
+Yeh steps sites par profile ke apne accounts banate aur use karte hain. Poori baat, hamesha lagu rehne wale rules ke
+saath, [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md) mein hai. Yeh profile ke apne browser mein chalte hain, phone ya cloud
+browser par nahi, aur Sign up step wala run ek hi profile par chalta hai.
+
+#### Sign up
+
+Site par profile ke apne email, naam aur birthday se account banata hai, screen dar screen, aur login save karta hai.
+Phone number, card ya ID check par aapke liye rukta hai.
+
+**Example:** Sign up; Site: `example.com`; Save the account into: `account`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Site | Text | haan | e.g. `https://example.com` |  | The site's home page or its sign-up page. |
+| Email | Ek option |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  | Set the address, name and birthday in the profile's Sign-up details. Gmail is read in this profile's own browser. |
+| If this profile already has an account there | Ek option |  | **Finish it, or log in**, Stop with an error, Do nothing |  |  |
+| Use Continue with Google when offered | On/off |  | **on** |  |  |
+| Look round the site first | On/off |  | **on** |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
+| Save the account into | Variable ka naam |  | e.g. `account` |  | {{ account.email }}, {{ account.username }}, {{ account.password }}, {{ account.status }}. |
+
+#### Log in
+
+Profile ke saved login se site par login karta hai, 2FA code save ho to woh bhi type karta hai.
+
+**Example:** Log in; Site: `https://example.com`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Site | Text | haan | e.g. `https://example.com` |  |  |
+| If the password is refused | Ek option |  | **Reset it by email and save the new one**, Stop with an error |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Save how it went into | Variable ka naam |  | e.g. `login` |  |  |
+
+#### Get email code
+
+Profile ke inbox mein site ke mail ka intezaar karta hai, check karta hai ki sahi mail hai, phir usse code (ya link)
+padhta hai. Tab use karein jab aapke apne steps ne site se mail bhejwaya ho.
+
+**Example:** Get email code; From site: `example.com`; Put it in the page: on
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| From site | Text |  | e.g. The page's own site |  | Only mails from this site count. Empty: the site of the page in front. |
+| The site sends | Ek option |  | **Whatever the site sends**, Numbers, Letters and numbers, Words, A link |  |  |
+| Mails sent since | Ek option |  | **This step started**, A number of minutes ago |  |  |
+| Minutes | Number |  | e.g. `10` | Mails sent since is A number of minutes ago |  |
+| Wait for it up to | Seconds |  | e.g. `300` |  |  |
+| Put it in the page | On/off |  | **on** |  | Types the code into the page's code box, or opens the link in this tab. |
+| Email | Ek option |  | **The profile's own**, The profile's IMAP mailbox |  |  |
+| Save the code into | Variable ka naam |  | e.g. `code` |  |  |
+
+#### Get 2FA code
+
+Site ke liye profile ke login mein saved 2FA secret se abhi ka code.
+
+**Example:** Get 2FA code; Site: `example.com`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Site | Text |  | e.g. The page's own site |  |  |
+| Type it into the page's code box | On/off |  | **on** |  |  |
+| Save the code into | Variable ka naam |  | e.g. `code` |  |  |
+
+#### Check account
+
+Site kholkar batata hai ki profile abhi bhi logged in hai ya nahi.
+
+**Example:** Check account; Site: `https://example.com/app`; Save the result into: `health`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Site | Text | haan | e.g. `https://example.com` |  |  |
+| Save the result into | Variable ka naam |  | e.g. `health` |  | logged_in, logged_out, needs_verification or locked. |
+
+#### Close tutorials
+
+Welcome tours, "what's new" boxes aur doosre pop-ups band karta hai, jab tak page kuch second khaali na rahe.
+
+**Example:** Close tutorials; Keep looking for up to: `20`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Keep looking for up to | Seconds |  | e.g. `20` |  |  |
+| Save how many it closed into | Variable ka naam |  |  |  |  |
 
 ### Phone (11)
 

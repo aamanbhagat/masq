@@ -15,6 +15,7 @@ them without a mailbox."""
 from __future__ import annotations
 
 import asyncio
+import datetime
 import email
 import email.header
 import email.utils
@@ -98,8 +99,52 @@ class Mail:
     owner: str = ""               # the mailbox's own address, when the mailbox itself says it (Gmail's title)
 
 
-def matches(m: Mail, *, site: str, address: str, since: float, used: set[str] | frozenset = frozenset()) -> list[str]:
-    """Why a mail doesn't count (empty when it does)."""
+# Hosted sign-up systems: the hosts their sign-up pages are on, and the domains their own mails come from. Their
+# mails often don't name the site (Cognito's "Your verification code" from verificationemail.com), so a mail from one
+# counts only when the engine saw that system's page in this sign-up.
+HOSTED: dict[str, dict[str, tuple[str, ...]]] = {
+    "Auth0": {"hosts": ("auth0.com",), "senders": ("auth0user.net", "auth0.com")},
+    "Amazon Cognito": {"hosts": ("amazoncognito.com",), "senders": ("verificationemail.com",)},
+    "Okta": {"hosts": ("okta.com", "oktapreview.com", "okta-emea.com"), "senders": ("okta.com", "oktapreview.com", "okta-emea.com")},
+    "Clerk": {"hosts": ("accounts.dev", "clerk.com", "clerk.dev"), "senders": ("clerk.dev", "clerk.com", "accounts.dev")},
+    "Stytch": {"hosts": ("stytch.com",), "senders": ("stytch.com",)},
+    "Firebase": {"hosts": ("firebaseapp.com",), "senders": ("firebaseapp.com",)},
+    "Supabase": {"hosts": ("supabase.co",), "senders": ("supabase.io", "supabase.co")},
+    "WorkOS": {"hosts": ("authkit.app", "workos.com"), "senders": ("workos.com", "workos.dev")},
+    "Descope": {"hosts": ("descope.com",), "senders": ("descope.com",)},
+    "Kinde": {"hosts": ("kinde.com",), "senders": ("kinde.com",)},
+    "FusionAuth": {"hosts": ("fusionauth.io",), "senders": ("fusionauth.io",)},
+    "Microsoft Entra": {"hosts": ("b2clogin.com", "ciamlogin.com"), "senders": ("microsoftonline.com", "accountprotection.microsoft.com")},
+}
+
+
+def hosted_of(url: str) -> str | None:
+    """The hosted sign-up system a page or frame is on, by its address."""
+    host = (urlparse(url).hostname or "").lower() if "://" in (url or "") else (url or "").lower()
+    for name, h in HOSTED.items():
+        if any(host == d or host.endswith("." + d) for d in h["hosts"]):
+            return name
+    return None
+
+
+def hosted_senders(names: set[str] | list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(d for n in names for d in HOSTED.get(n, {}).get("senders", ()))
+
+
+def _from_site(m: Mail, site: str, hosted: tuple[str, ...] = ()) -> bool:
+    s, brand = site_of(site), brand_of(site)
+    sender_site = domain_of(m.sender)
+    if not s or sender_site == s or sender_site in hosted:
+        return True
+    return bool(brand and len(brand) >= 3 and (brand in words.norm(m.sender) or brand in words.norm(m.sender_name)
+                                               or brand in words.norm(m.subject) or brand in words.norm(m.text[:1500])
+                                               or any(brand in (l.get("href") or "").lower() for l in m.links)))
+
+
+def matches(m: Mail, *, site: str, address: str, since: float, used: set[str] | frozenset = frozenset(),
+            hosted: tuple[str, ...] = ()) -> list[str]:
+    """Why a mail doesn't count (empty when it does). `hosted`: sender domains of hosted sign-up systems the site
+    was seen using in this sign-up."""
     why: list[str] = []
     if m.key in used:
         why.append("Masq has used this mail already")
@@ -112,14 +157,8 @@ def matches(m: Mail, *, site: str, address: str, since: float, used: set[str] | 
             why.append(f"it was sent to {', '.join(to[:2])}, not {want}")
         elif not to and m.owner and m.owner.lower() != want:
             why.append(f"it is in {m.owner}'s mailbox, not {want}'s")
-    s, brand = site_of(site), brand_of(site)
-    sender_site = domain_of(m.sender)
-    if s and sender_site != s:
-        named = brand and len(brand) >= 3 and (brand in words.norm(m.sender) or brand in words.norm(m.sender_name)
-                                                 or brand in words.norm(m.subject) or brand in words.norm(m.text[:1500])
-                                                 or any(brand in (l.get("href") or "").lower() for l in m.links))
-        if not named:
-            why.append(f"it is from {m.sender or 'someone else'}, not {s}")
+    if not _from_site(m, site, hosted):
+        why.append(f"it is from {m.sender or 'someone else'}, not {site_of(site)}")
     if not words.has(m.subject + " " + m.text[:2000], MAIL_WORDS) and not codes(m):
         why.append("it doesn't read like a sign-up mail")
     return why
@@ -401,7 +440,10 @@ def parse_message(raw: bytes, key_prefix: str = "imap:") -> Mail:
     name, sender = email.utils.parseaddr(_decode(msg.get("From")))
     to = [a for _n, a in email.utils.getaddresses([_decode(msg.get(h)) for h in ("To", "Cc", "Delivered-To", "X-Original-To") if msg.get(h)])]
     try:
-        at = email.utils.parsedate_to_datetime(msg.get("Date")).timestamp() if msg.get("Date") else 0.0
+        when = email.utils.parsedate_to_datetime(msg.get("Date")) if msg.get("Date") else None
+        if when is not None and when.tzinfo is None:
+            when = when.replace(tzinfo=datetime.timezone.utc)     # "-0000": UTC, the sender's zone unknown
+        at = when.timestamp() if when is not None else 0.0
     except Exception:
         at = 0.0
     mid = (msg.get("Message-ID") or "").strip() or f"{sender}|{msg.get('Date')}|{_decode(msg.get('Subject'))}"
@@ -483,7 +525,8 @@ class _ImapTunnel(imaplib.IMAP4_SSL):
         return self.ssl_context.wrap_socket(raw, server_hostname=self.host)
 
 
-def _imap_fetch(cfg: dict, since: float, site: str, address: str, used: set[str], proxy: str | None) -> list[Mail]:
+def _imap_fetch(cfg: dict, since: float, site: str, address: str, used: set[str], proxy: str | None,
+                hosted: tuple[str, ...] = ()) -> list[Mail]:
     """Mails in the inbox and the spam folder since `since` (newest first) that are from the site, read in full."""
     host, port = cfg.get("imap_host") or "", int(cfg.get("imap_port") or 993)
     if not host or not cfg.get("imap_user"):
@@ -532,7 +575,7 @@ def _imap_fetch(cfg: dict, since: float, site: str, address: str, used: set[str]
                 m.__dict__["_uid"], m.__dict__["_folder"] = uid, folder
                 if m.at and m.at < since - 90:
                     continue
-                if domain_of(m.sender) == site_of(site) or brand_of(site) in (m.sender + m.subject + m.text[:1500]).lower():
+                if _from_site(m, site, hosted):
                     out.append(m)
         out.sort(key=lambda m: -m.at)
         return out
@@ -660,7 +703,10 @@ class Gmail:
         last: dict = {}
         for n in range(3):
             url = self.base.format(n=n) + "#search/" + quote(query, safe="")
-            await do_goto(self.run, {}, {"url": url, "wait": "load"})
+            if self.page is not None and self.page.url == url:
+                await self.page.reload(wait_until="load")         # the same search again: only a reload asks Gmail anew
+            else:
+                await do_goto(self.run, {}, {"url": url, "wait": "load"})
             for _ in range(40):
                 await self.run.sleep(0.5)
                 last = await self._call(GMAIL_ROWS_JS) or {}
@@ -705,18 +751,21 @@ class Gmail:
     async def archive(self) -> None:
         """Archives the open conversation by its Archive button (only mails the engine used)."""
         from actions import _click
+        import screen as screenlib
         try:
-            await _click(self.run, {"target": {"by": [{"css": "[act='7'], div[aria-label^='Archive'][role=button], div[data-tooltip^='Archive']"}],
-                                               "name": "Archive button"}})
+            await screenlib.act(self.run, _click(self.run, {"target": {"by": [{"css": "[act='7'], div[aria-label^='Archive'][role=button], div[data-tooltip^='Archive']"}],
+                                                                       "name": "Archive button"}}), wait=6.0)
         except Exception:
-            pass
+            pass                      # tidying is a nicety: the mail stays in the inbox
 
 
 def gmail_mail(got: dict, row: dict) -> Mail:
     at = 0.0
     if got.get("date"):
         try:
-            at = email.utils.parsedate_to_datetime(got["date"]).timestamp()
+            when = email.utils.parsedate_to_datetime(got["date"])
+            # no zone ("-0000", or Gmail's own wording in the profile's zone): the search's after: vouches instead
+            at = when.timestamp() if when.tzinfo is not None else 0.0
         except Exception:
             at = 0.0          # Gmail writes it in the profile's language: the search's after: has vouched for the time
     return Mail(key="gmail:" + (got.get("id") or row.get("thread") or row.get("subject", "")), sender=(got.get("sender") or row.get("sender") or "").lower(),
@@ -740,7 +789,7 @@ class Found:
 
 async def wait_for_mail(run: Any, w: Any, *, kind: str, cfg: dict, address: str, site: str, since: float, used: set[str],
                         wait: float, proxy: str | None, log: Callable[[str], None], gmail_base: str | None = None,
-                        tidy: bool = False, on_gmail: Callable[[Gmail], Any] | None = None) -> Mail | None:
+                        tidy: bool = False, on_gmail: Callable[[Gmail], Any] | None = None, hosted: tuple[str, ...] = ()) -> Mail | None:
     """Looks every 10-15 seconds until a mail that passes every check comes, or `wait` seconds pass."""
     end = time.monotonic() + wait
     seen_why: dict[str, list[str]] = {}
@@ -751,7 +800,7 @@ async def wait_for_mail(run: Any, w: Any, *, kind: str, cfg: dict, address: str,
             got: list[Mail] = []
             if kind == "imap":
                 try:
-                    got = await asyncio.to_thread(_imap_fetch, cfg, since, site, address, used, proxy)
+                    got = await asyncio.to_thread(_imap_fetch, cfg, since, site, address, used, proxy, hosted)
                 except MailError:
                     raise
             else:
@@ -761,12 +810,16 @@ async def wait_for_mail(run: Any, w: Any, *, kind: str, cfg: dict, address: str,
                 after = int(since - 120)
                 q = f"in:anywhere after:{after}" + (f" to:({address})" if address else "")
                 listing = await gm.search(q)
-                rows = [r for r in listing.get("rows") or [] if _row_from_site(r, site)]
+                rows = [r for r in listing.get("rows") or [] if _row_from_site(r, site, hosted)]
                 for row in rows[:3]:
                     content = await gm.read(row)
+                    if not content.get("open"):
+                        log("A mail in Gmail didn't open; trying again.")
+                        await gm.back()
+                        continue
                     m = gmail_mail(content, row)
                     got.append(m)
-                    if not matches(m, site=site, address=address or gm.owner, since=since, used=used):
+                    if not matches(m, site=site, address=address or gm.owner, since=since, used=used, hosted=hosted):
                         if on_gmail is not None:
                             await on_gmail(gm)          # while Gmail is open: the account's name, for the profile
                         if tidy:
@@ -774,7 +827,7 @@ async def wait_for_mail(run: Any, w: Any, *, kind: str, cfg: dict, address: str,
                         break
                     await gm.back()
             for m in got:
-                why = matches(m, site=site, address=address or m.owner, since=since, used=used)
+                why = matches(m, site=site, address=address or m.owner, since=since, used=used, hosted=hosted)
                 if not why:
                     return m
                 if m.key not in seen_why:
@@ -788,7 +841,7 @@ async def wait_for_mail(run: Any, w: Any, *, kind: str, cfg: dict, address: str,
             await gm.close()
 
 
-def _row_from_site(row: dict, site: str) -> bool:
+def _row_from_site(row: dict, site: str, hosted: tuple[str, ...] = ()) -> bool:
     """A conversation in Gmail's list that may be from the site (its sender's domain or its name in the row)."""
     s, brand = site_of(site), brand_of(site)
-    return domain_of(row.get("sender")) == s or (len(brand) >= 3 and brand in (row.get("text") or "").lower() + (row.get("sender") or "").lower())
+    return domain_of(row.get("sender")) in (s, *hosted) or (len(brand) >= 3 and brand in (row.get("text") or "").lower() + (row.get("sender") or "").lower())

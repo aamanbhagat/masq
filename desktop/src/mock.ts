@@ -1708,6 +1708,21 @@ export class MockBackend implements Backend {
         this.emit("accounts-changed", { profile: pid });
         return run;
       }
+      case "signup_sites_start": {
+        const pid = String(a.profile);
+        const now = ago(0);
+        for (const url of (a.urls as string[]) ?? []) {
+          const site = url.replace(/^[a-z]+:\/\//, "").replace(/[/?#].*$/, "").replace(/^www\./, "");
+          if (this.accounts.some((x) => x.profile_id === pid && x.site === site && x.status !== "failed")) continue;
+          this.accounts.unshift({
+            id: this.id("a"), profile_id: pid, profile_name: this.profiles.find((p) => p.id === pid)?.name ?? pid, site, url, email: "", username: "", status: "working",
+            note: "Waiting its turn", screen: "", suggestion: "", country: "US", trail: [], health: "", checked_at: "", verified_at: "", has_totp: false, shots: [],
+            created_at: now, updated_at: now,
+          });
+        }
+        this.emit("accounts-changed", { profile: pid });
+        return this.id("r");
+      }
       case "account_check_start":
       case "login_start":
         return this.id("r");

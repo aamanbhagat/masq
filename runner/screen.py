@@ -251,7 +251,8 @@ class Screen:
 
     def progress_key(self) -> str:
         """Changes whenever the screen moves on, or shows a new message: the signature, plus errors and text size."""
-        return self.signature() + "|" + hashlib.sha1(json.dumps([self.errors, self.headings, len(self.text) // 80]).encode()).hexdigest()[:8]
+        pops = [(p.get("text") or "")[:300] for p in self.pops]       # a tour's "Step 2 of 3"
+        return self.signature() + "|" + hashlib.sha1(json.dumps([self.errors, self.headings, len(self.text) // 80, pops]).encode()).hexdigest()[:8]
 
     def for_ai(self, budget: int = 9000) -> str:
         """The screen as plain text for the AI: numbered elements it may name, the headings, errors and page text.

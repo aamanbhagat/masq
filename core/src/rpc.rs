@@ -53,7 +53,7 @@ pub const METHODS: &[&str] = &[
     "cloud_list", "cloud_get", "cloud_create", "cloud_stop", "cloud_label", "cloud_attach", "cloud_live_start", "cloud_live_send", "cloud_live_stop",
     "cloud_tabs", "cloud_tab", "cloud_share", "cloud_events", "cloud_save_recording", "cloud_profiles", "cloud_profile_delete",
     "cloud_import_cookies", "cloud_cookies_to_profile", "cloud_runs", "cloud_run_create", "cloud_run_get", "cloud_run_cancel", "cloud_handoff_done",
-    "list_accounts", "delete_account", "account_password", "export_accounts", "signup_start", "account_check_start", "login_start",
+    "list_accounts", "delete_account", "account_password", "export_accounts", "signup_start", "signup_sites_start", "account_check_start", "login_start",
     "signup_routes", "signup_route_delete", "run_answer", "ai_test", "ai_models", "ai_ask",
 ];
 
@@ -331,6 +331,8 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         }
         "signup_start" => json!(core.signup_start(&arg::<String>(&p, "profile")?, &arg::<String>(&p, "url")?,
                                                   arg::<Option<Value>>(&p, "options")?.unwrap_or(Value::Null), "manual").await?),
+        "signup_sites_start" => json!(core.signup_sites_start(&arg::<String>(&p, "profile")?, &arg::<Vec<String>>(&p, "urls")?,
+                                                              arg::<Option<Value>>(&p, "options")?.unwrap_or(Value::Null), "manual").await?),
         "account_check_start" => json!(core.account_check_start(&arg::<String>(&p, "id")?, "manual").await?),
         "login_start" => json!(core.login_start(&arg::<String>(&p, "id")?, "manual").await?),
         "signup_routes" => json!(core.signup_routes()?),

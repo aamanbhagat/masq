@@ -236,6 +236,8 @@ class Engine:
         self.w = run.world
         if self.w is None or self.w.ctx is None:
             raise FlowError("failed", "This step needs a browser.")
+        if getattr(self.w, "signup", None) is None:
+            raise FlowError("failed", "The Accounts steps work in a profile's own browser, not on a phone or a cloud browser.")
         self.cfg: dict = getattr(self.w, "signup", None) or {}
         self.settings: dict = self.cfg.get("settings") or {}
         self.details: dict = dict(self.cfg.get("details") or {})
@@ -252,6 +254,7 @@ class Engine:
         self.country = ""
         self.trail: list[str] = []
         self.sent_at = time.time()
+        self.hosted: set[str] = set()      # hosted sign-up systems seen (mailbox.HOSTED)
         self.rescues = 0
         self.rescue_on_screen: dict[str, int] = {}
         self.same: dict[str, int] = {}
@@ -268,6 +271,8 @@ class Engine:
         self.google_used = False
         self.google_failed = False
         self.reset_done = False
+        self.want_reset = False            # taking over an address that already has an account: reset by mail
+        self.went_home = False
         self.resent: set[str] = set()
         self.code_tries = 0
         self.shots: list[str] = []
@@ -296,7 +301,7 @@ class Engine:
                              "status": status, "note": note, "screen": screen, "suggestion": suggestion, "country": self.country,
                              "trail": self.trail[-40:], "has_totp": bool(self.totp), "shots": self.shots[-30:]})
         if status == "verified":
-            self.account["verified_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            self.account["verified_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         self.out({"kind": "account", "account": dict(self.account), "password": self.password, "totp": self.totp,
                   "login_name": self.login_name or self.email})
 
@@ -306,7 +311,7 @@ class Engine:
         route = {"site": self.site, "screens": self.trail[-30:],
                  "words": {"create": self.create_words[-8:], "next": list(self.route.get("words", {}).get("next") or [])[-8:]},
                  "fixes": [{"sig": k, "action": v} for k, v in list(fixes.items())[-40:]], "closed": self.closed[-20:],
-                 "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+                 "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         self.out({"kind": "route", "site": self.site, "route": route})
 
     async def shot(self, kind: str) -> None:
@@ -333,7 +338,7 @@ class Engine:
         self._sweep_shots()
         accounts = [a for a in self.cfg.get("accounts") or [] if a.get("site") == self.site]
         self.account = dict(accounts[0]) if accounts else {}
-        logins = self.run.fixed.get("logins") or {}
+        logins = self.run.scope.fixed.get("logins") or {}
         saved = logins.get(self.site) if self.site in logins else None
         if saved:
             self.login_name, self.password = saved["username"], saved["password"] or None
@@ -458,11 +463,8 @@ class Engine:
         return await self.loop()
 
     async def browse_first(self) -> None:
-        from actions import do_browse, do_consent
-        try:
-            await screenlib.act(self.run, do_consent(self.run, {}, {"wait": 2}))
-        except Exception:
-            pass
+        from actions import do_browse
+        await tutorials.consent(self.run, self.w, wait=2)
         try:
             await asyncio.wait_for(do_browse(self.run, {}, {"site": "any", "seconds": round(self.rng.uniform(10, 22)), "do": ["scroll", "mouse", "hover"]}), 60)
         except (asyncio.TimeoutError, FlowError):
@@ -514,18 +516,24 @@ class Engine:
                 break
             await self.run.sleep(1.0)
             s = await screenlib.read(self.w)
+        for where in [s.url] + [f.get("src") or "" for f in s.frames]:
+            name = mailbox.hosted_of(where)
+            if name and name not in self.hosted:
+                self.hosted.add(name)
+                self.log(f"This site's sign-up is run by {name}; its mails may come from {name} instead of {self.site}.")
         return s
 
     # ---- what kind of screen ----
     def classify(self, s: screenlib.Screen) -> str:
         text = s.all_text
         heads = words.norm(" ".join(s.headings + [s.title]))
-        roles = [f["role"] for f in s.fields if f.get("area") != "footer"]
+        pops = tutorials.blocking(s)
+        aside = {i for p in pops if tutorials.newsletter(p, s) for i in p.get("fields") or []}    # a newsletter box's own fields
+        roles = [f["role"] for f in s.fields if f.get("area") != "footer" and f["id"] not in aside]
         form_roles = {"email", "password", "confirm_password", "current_password", "first_name", "last_name", "full_name",
                       "username", "birthday", "birth_day", "birth_month", "birth_year", "country", "confirm_email"}
         if s.note:
             return "unknown"
-        pops = tutorials.blocking(s)
         if pops and pops[0].get("cover") and not any(r in form_roles or r == "code" for r in roles if r):
             return "popup"
         if "card" in roles or (words.has(heads, words.PAYMENT) and any(f["type"] not in ("checkbox", "radio") for f in s.fields)):
@@ -551,7 +559,7 @@ class Engine:
             return "check_email"
         if self.goal == "login" and words.has(heads + " " + text[:1500], words.CHECK_EMAIL) and "email" not in roles:
             return "check_email"
-        filled_form = [f for f in s.fields if f["role"] in form_roles and f.get("area") != "footer" and not f.get("disabled")]
+        filled_form = [f for f in s.fields if f["role"] in form_roles and f.get("area") != "footer" and not f.get("disabled") and f["id"] not in aside]
         if filled_form and not self._newsletter_only(s, filled_form):
             if self.goal == "check":
                 return "logged_out"
@@ -611,18 +619,25 @@ class Engine:
 
     # ---- screen kinds ----
     async def on_popup(self, s: screenlib.Screen) -> bool:
-        from actions import do_consent
-        try:
-            await screenlib.act(self.run, do_consent(self.run, {}, {"wait": 1}))
-        except Exception:
-            pass
+        await tutorials.consent(self.run, self.w, s)
+        s = await screenlib.read(self.w, text=1500)       # the banner closer may have taken it away already
         pops = tutorials.blocking(s)
         if not pops:
             return True
         b, kind = tutorials.pick(pops[0], s, (self.settings.get("extra_words") or {}).get("skip"), self.tried.setdefault(s.signature(), set()))
-        if b is not None and kind != "next":
-            await self.press(b)
-            self.closed.append(b.get("text") or b.get("aria") or kind)
+        if b is not None:
+            label = b.get("text") or b.get("aria") or b.get("title") or kind
+            try:
+                await self.press(b)
+            except FlowError as e:
+                if e.kind != "not_found":
+                    raise
+                return True                              # it went by itself: look again
+            if kind == "next":
+                self.log(f"Paging through a tour ({label}).")    # one with no Skip: Next until it ends
+            else:
+                self.log(f"Closed a pop-up ({label}).")
+                self.closed.append(label)
             return True
         _page, hands, _d = await self.w.tools()
         await hands.shortcut("Escape")
@@ -704,6 +719,8 @@ class Engine:
             if g is not None and len(self.trail) <= 4:
                 if await self.with_google(g):
                     return True
+        if self.want_reset and not self.reset_done and any(f["role"] in ("password", "current_password") for f in s.fields):
+            return await self.start_reset(s)          # the log-in form: its Forgot password link
         group = self.active_form(s)
         if not group:
             return False
@@ -1076,7 +1093,8 @@ class Engine:
             return await mailbox.wait_for_mail(self.run, self.w, kind=self.mail_kind, cfg=details, address=self.email, site=self.site,
                                                since=self.sent_at, used=self.used, wait=self.wait_mail,
                                                proxy=(self.w.profile or {}).get("proxy") or None, log=self.log,
-                                               gmail_base=self.cfg.get("gmail_url"), tidy=tidy and self.mail_kind == "gmail")
+                                               gmail_base=self.cfg.get("gmail_url"), tidy=tidy and self.mail_kind == "gmail",
+                                               hosted=mailbox.hosted_senders(self.hosted))
         except mailbox.MailError as e:
             raise NeedsYou(str(e), self.trail[-1] if self.trail else "")
 
@@ -1207,6 +1225,7 @@ class Engine:
             self.log("Resetting the password by email to take the account over.")
             self.goal = "login"
             self.password = None
+            self.want_reset = True
             return await self.start_reset(s)
         raise NeedsYou(f"{self.email} already has an account on {self.site}.", "already")
 
@@ -1221,6 +1240,11 @@ class Engine:
             login = self.find_entry(s, login=True)
             if login is not None:
                 await self.press(login, nav=True)
+                return True
+            if not self.went_home:                    # no way on from here: the log-in link is on the page the run began
+                self.went_home = True
+                from actions import do_goto
+                await screenlib.act(self.run, do_goto(self.run, {}, {"url": self.url, "wait": "load"}), 30)
                 return True
             raise NeedsYou("No 'Forgot password' link to reset the password with.", "wrong_password")
         self.reset_done = True
@@ -1545,7 +1569,7 @@ class Engine:
         if self.goal == "login":
             status = self.account.get("status") if self.account.get("status") in ("verified", "created", "existing") else "existing"
             self.account["health"] = "logged_in"
-            self.account["checked_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            self.account["checked_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         self.save(status, "Signed up with Google" if self.google_used else "", "")
         self.save_route()
         self.log({"verified": f"Account on {self.site} made and confirmed.", "created": f"Account on {self.site} made.",
@@ -1688,7 +1712,7 @@ async def do_account_check(run: Run, step: dict, p: dict) -> None:
         health = "logged_out"
     run.log(f"{eng.site}: {health.replace('_', ' ')}.")
     if eng.account:
-        eng.account.update({"health": health, "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+        eng.account.update({"health": health, "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
         eng.out({"kind": "account", "account": eng.account, "password": None, "totp": None, "login_name": eng.account.get("email") or eng.email})
     into = to_text(p.get("into")).strip() or "health"
     run.set_var(into, health)
@@ -1734,7 +1758,7 @@ async def do_totp_code(run: Run, step: dict, p: dict) -> None:
     import logins as loginslib
     w = run.world
     site = mailbox.site_of(to_text(p.get("site")).strip() or (w.page.url if w and w.ctx else ""))
-    saved = run.fixed.get("logins") or {}
+    saved = run.scope.fixed.get("logins") or {}
     login = saved.get(site) if site in saved else None
     totp = getattr(login, "_totp", None) if login is not None else None
     if not totp:

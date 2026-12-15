@@ -49,7 +49,7 @@ class State:
 
     def mail(self, to: str, site: str, subject: str, body_html: str, sender: str | None = None) -> None:
         mid = secrets.token_hex(8)
-        self.outbox.append({"id": mid, "thread": secrets.token_hex(6), "to": to, "from": sender or f"no-reply@{site}.test",
+        self.outbox.append({"id": mid, "thread": secrets.token_hex(6), "to": to, "from": sender or f"no-reply@{site}",
                             "name": site.title(), "subject": subject, "html": body_html, "at": time.time(), "unread": True})
 
 
@@ -371,8 +371,8 @@ def iframe(step: str, q: dict, st: State, ck: str) -> Any:
         return page("Sign up - Framed", "<h1>Sign up</h1><iframe src='/su/iframe/inner' name=auth width=460 height=320></iframe>")
     if step == "inner":
         body, js = _form("<label for=em>Email</label><input id=em type=email>", "Continue", "/su/iframe/email", "{email: $('#em').value}")
-        js = js.replace("location.href = got.next", "top.location.href = got.next")
-        return f"<!doctype html><meta charset=utf-8>{CSS}<script>{POST_JS}</script>{body}<script>{POST_JS}{js}</script>"
+        helpers = POST_JS.replace("location.href = got.next", "top.location.href = got.next")    # the whole page moves on
+        return f"<!doctype html><meta charset=utf-8>{CSS}{body}<script>{helpers}{js}</script>"
     return emailfirst(step, q, st, ck, site="iframe")
 
 
@@ -427,7 +427,7 @@ GMAIL_PAGE = """<!doctype html><meta charset=utf-8><title>Inbox - OWNER - Gmail<
 const main = document.getElementById('main');
 const draw = async () => {
   const h = decodeURIComponent(location.hash.slice(1));
-  if (h.startsWith('search/')) {
+  if (h.startsWith('search/') && h.split('/').length === 2) {
     const r = await fetch('/mail/api/search?q=' + encodeURIComponent(h.slice(7))); const rows = await r.json();
     if (!rows.length) { main.innerHTML = '<table><tr><td class=TC>No messages matched your search</td></tr></table>'; return; }
     main.innerHTML = '<table>' + rows.map((m) => `<tr class="zA ${m.unread ? 'zE' : ''}" data-id="${m.id}"><td><span class="zF" email="${m.from}" name="${m.name}">${m.name}</span></td>`

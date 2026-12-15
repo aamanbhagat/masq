@@ -642,6 +642,9 @@ export class API {
   signupStart(profile: string, url: string, options: SignupOptions): Promise<string> {
     return this.get("signup_start", { profile, url, options: wire(options) });
   }
+  signupSitesStart(profile: string, urls: string[], options: SignupOptions): Promise<string> {
+    return this.get("signup_sites_start", { profile, urls, options: wire(options) });
+  }
   accountCheckStart(id: string): Promise<string> {
     return this.get("account_check_start", { id });
   }

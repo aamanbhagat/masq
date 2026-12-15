@@ -1090,6 +1090,7 @@ async def do_select(run: Run, _s: dict, p: dict) -> None:
         index = int(to_number(want)) - 1
     elif by == "value":
         values = [await RAW["get_attribute"](options.nth(i), "value") for i in range(len(labels))]
+        values = [labels[i] if v is None else v for i, v in enumerate(values)]     # <option>14</option>: its text is its value
         index = values.index(want) if want in values else -1
     else:
         low = [x.lower() for x in labels]

@@ -860,20 +860,22 @@ impl Bot {
         self.show(here, self.draft(chat)?).await
     }
 
-    /// `/signup site.com Shop 1`: signs the profile up on the site, and tells this chat how it went.
+    /// `/signup site.com Shop 1`: signs the profile up on the site, and tells this chat how it went. Several sites
+    /// go with commas and no spaces: `/signup a.com,b.org Shop 1`.
     async fn signup(&self, chat: i64, arg: &str) -> Result<()> {
         let Some((site, name)) = arg.split_once(char::is_whitespace).map(|(s, n)| (s.trim(), n.trim())).filter(|(_, n)| !n.is_empty()) else {
             bail!("Send the site and the profile, like <code>/signup example.com Shop 1</code>.");
         };
+        let sites: Vec<String> = site.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
         let id = match self.find_profile(name)? {
             Found::One(id) => id,
             Found::None => bail!("No profile is called {name:?}."),
             Found::Many(_) => bail!("More than one profile matches {name:?}. Use its whole name."),
         };
-        let run = self.core.signup_start(&id, site, Value::Null, "telegram").await?;
+        let run = self.core.signup_sites_start(&id, &sites, Value::Null, "telegram").await?;
         self.tg().started.lock().unwrap().insert(run.clone(), chat);
         let p = self.core.get(&id)?;
-        self.show(Where { chat, edit: None }, view(format!("▶️ Signing <b>{}</b> up on <b>{}</b>. I'll tell you here when it ends, or if it needs you.", esc(&p.fields.name), esc(site)),
+        self.show(Where { chat, edit: None }, view(format!("▶️ Signing <b>{}</b> up on <b>{}</b>. I'll tell you here when it ends, or if it needs you.", esc(&p.fields.name), esc(&sites.join(", "))),
                                                   vec![vec![b("Run details", format!("r:{run}")), b("Menu", "m")]])).await
     }
 
@@ -1723,7 +1725,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("open", "Open a profile: /open name"),
     ("close", "Close a profile: /close name"),
     ("run", "Run a flow: /run Flow on Profile 1, Profile 2"),
-    ("signup", "Sign up on a site: /signup example.com Profile name"),
+    ("signup", "Sign up on sites: /signup example.com,other.org Profile name"),
     ("accounts", "Accounts made by Sign up: /accounts, or /accounts Profile name"),
     ("new", "New profile: /new name"),
     ("cancel", "Stop what I asked for"),

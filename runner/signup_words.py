@@ -195,6 +195,18 @@ MARKETING = ["newsletter", "marketing", "offers", "promotions", "promotional", "
              "tips", "product updates", "emails about", "send me", "keep me updated", "keep me informed", "subscribe",
              "angebote", "werbung", "offres", "promociones", "ofertas", "novità", "aanbiedingen", "oferty", "рассылк", "kampanya",
              "penawaran", "khuyến mãi", "お知らせ", "优惠", "광고"]
+# The page mentions cookies or consent: only then is the cookie-banner closer used (it takes any dialog's "Got it").
+COOKIES = ["cookie", "cookies", "consent", "gdpr", "privacy settings", "privacy preferences", "tracking", "datenschutz",
+           "einwilligung", "témoins", "rgpd", "privacidad", "consentimiento", "privacidade", "consentimento", "consenso",
+           "toestemming", "zgoda", "prywatność", "куки", "çerez", "kuki", "クッキー", "缓存", "쿠키"]
+
+# A pop-up that only wants an address for mail or a discount: closed, never filled.
+NEWSLETTER = ["newsletter", "subscribe", "% off", "discount", "deals", "special offers", "exclusive offers", "join our list",
+              "join our mailing list", "mailing list", "stay in the loop", "stay updated", "don't miss", "before you go",
+              "first order", "coupon", "abonnieren", "rabatt", "s'abonner", "réduction", "suscríbete", "suscribirse", "descuento",
+              "inscreva-se", "desconto", "iscriviti", "sconto", "nieuwsbrief", "korting", "subskrybuj", "rabat", "подпиш", "скидк",
+              "abone ol", "indirim", "berlangganan", "diskon", "đăng ký nhận tin", "giảm giá", "メルマガ", "割引", "订阅", "折扣",
+              "구독", "할인"]
 REFERRAL = ["referral", "referred by", "invite code", "invitation code", "promo code", "promotion code", "coupon", "voucher",
             "discount code", "ref code", "empfehlungscode", "gutschein", "code promo", "parrainage", "código de referido",
             "código promocional", "codice promozionale", "kode referal", "mã giới thiệu", "紹介コード", "邀请码", "추천인"]

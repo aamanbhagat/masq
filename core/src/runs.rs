@@ -215,6 +215,9 @@ fn site_url(typed: &str) -> Result<(String, String)> {
 /// At most this many new accounts on one site in a day, every profile counted (a rule, not a setting).
 pub const SIGNUPS_PER_SITE_A_DAY: i64 = 3;
 
+/// At most this many sites in one "sign up on these sites" run.
+pub const SIGNUP_SITES_A_RUN: usize = 20;
+
 fn item_stopped(i: &mut RunItem) {
     i.status = ItemStatus::Stopped;
     i.note = None;
@@ -850,23 +853,57 @@ impl Core {
     /// Signs a profile up on a site, in a run of its own (a one-step flow). `options`: the Sign up step's other
     /// fields (catalog.json), as the step takes them.
     pub async fn signup_start(self: &Arc<Self>, profile_id: &str, url: &str, options: Value, trigger: &str) -> Result<String> {
+        self.signup_sites_start(profile_id, &[url.to_string()], options, trigger).await
+    }
+
+    /// Signs one profile up on several sites in one run, one after another with a pause between them. A site that
+    /// fails or needs the person doesn't stop the others; a site the profile already has an account on is skipped
+    /// unless the options say otherwise.
+    pub async fn signup_sites_start(self: &Arc<Self>, profile_id: &str, urls: &[String], options: Value, trigger: &str) -> Result<String> {
         self.get(profile_id)?;
-        let (url, site) = site_url(url)?;
+        let typed: Vec<&str> = urls.iter().map(|u| u.trim()).filter(|u| !u.is_empty()).collect();
+        if typed.is_empty() {
+            bail!("Write the site to sign up on, like example.com.");
+        }
+        if typed.len() > SIGNUP_SITES_A_RUN {
+            bail!("One run signs up on at most {SIGNUP_SITES_A_RUN} sites. Split the list.");
+        }
         let settings = self.settings()?;
-        if settings.signup.block_list.iter().any(|b| *b == site || site.ends_with(&format!(".{b}"))) {
-            bail!("{site} is on your block list (Settings → Sign up).");
-        }
         let made = self.with_db(|c| crate::accounts::site_counts(c, Utc::now() - chrono::Duration::hours(24)))?;
-        if made.get(&site).and_then(Value::as_i64).unwrap_or(0) >= SIGNUPS_PER_SITE_A_DAY {
-            bail!("Masq has made {SIGNUPS_PER_SITE_A_DAY} accounts on {site} in the last 24 hours. Try again tomorrow.");
-        }
-        let mut step = match options {
+        let base = match options {
             Value::Object(o) => Value::Object(o),
             Value::Null => json!({}),
             _ => bail!("The sign-up's options are a set of named values."),
         };
-        step["url"] = json!(url);
-        let flow = one_step_flow(&format!("Sign up on {site}"), "signup", step);
+        let mut sites: Vec<String> = Vec::new();
+        let mut steps: Vec<Value> = Vec::new();
+        for t in &typed {
+            let (url, site) = site_url(t)?;
+            if settings.signup.block_list.iter().any(|b| *b == site || site.ends_with(&format!(".{b}"))) {
+                bail!("{site} is on your block list (Settings → Sign up).");
+            }
+            if made.get(&site).and_then(Value::as_i64).unwrap_or(0) >= SIGNUPS_PER_SITE_A_DAY {
+                bail!("Masq has made {SIGNUPS_PER_SITE_A_DAY} accounts on {site} in the last 24 hours. Try again tomorrow.");
+            }
+            if sites.contains(&site) {
+                bail!("{site} is in the list twice.");
+            }
+            let mut step = base.clone();
+            step["url"] = json!(url);
+            if typed.len() > 1 && step.get("exists").is_none() {
+                step["exists"] = json!("skip");
+            }
+            if !steps.is_empty() {
+                steps.push(json!({ "id": format!("w{}", steps.len() + 1), "type": "wait", "p": { "seconds": "30-90" } }));
+            }
+            steps.push(json!({ "id": format!("s{}", steps.len() + 1), "type": "signup", "p": step }));
+            sites.push(site);
+        }
+        let flow = if sites.len() == 1 {
+            json!({ "id": "", "name": format!("Sign up on {}", sites[0]), "vars": [], "settings": {}, "steps": steps })
+        } else {
+            json!({ "id": "", "name": format!("Sign up on {} sites", sites.len()), "vars": [], "settings": { "on_error": "continue" }, "steps": steps })
+        };
         self.run_start(RunRequest { flow: Some(flow), profile_ids: vec![profile_id.to_string()], concurrency: Some(1), trigger: Some(trigger.into()), ..Default::default() }).await
     }
 
@@ -1210,6 +1247,12 @@ mod tests {
         assert!(core.signup_start(&a.id, "nodots", Value::Null, "manual").await.is_err());
         assert!(core.signup_start(&a.id, "x.com", json!("fast"), "manual").await.is_err());
         assert!(core.signup_start("no-such-profile", "x.com", Value::Null, "manual").await.unwrap_err().downcast_ref::<crate::db::Missing>().is_some());
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(core.signup_sites_start(&a.id, &list(&["a.com", "shop.blocked.com"]), Value::Null, "manual").await.unwrap_err().to_string().contains("block list"));
+        assert!(core.signup_sites_start(&a.id, &list(&["a.com", "https://www.a.com/join"]), Value::Null, "manual").await.unwrap_err().to_string().contains("twice"));
+        assert!(core.signup_sites_start(&a.id, &list(&["", " "]), Value::Null, "manual").await.is_err());
+        let many: Vec<String> = (0..21).map(|i| format!("site{i}.com")).collect();
+        assert!(core.signup_sites_start(&a.id, &many, Value::Null, "manual").await.unwrap_err().to_string().contains("at most 20"));
         core.with_db(|c| {
             for p in ["p1", "p2", "p3"] {
                 crate::accounts::upsert(c, p, &json!({ "site": "busy.com", "status": "created" }))?;

@@ -46,6 +46,16 @@ def pick(pop: dict, s: screenlib.Screen, extra_skip: list[str] | None = None, tr
     return None, ""
 
 
+def newsletter(pop: dict, s: screenlib.Screen) -> bool:
+    """A pop-up that only asks for an address for mail or a discount (no password, no code): one to close."""
+    roles = [(s.by_id(i) or {}).get("role") for i in pop.get("fields") or []]
+    if any(r in ("password", "confirm_password", "current_password", "code", "username") for r in roles):
+        return False
+    said = " ".join([pop.get("text") or ""] + [(s.by_id(i) or {}).get("text") or "" for i in pop.get("buttons") or []])
+    return words.has(said, words.NEWSLETTER) and not words.has(said, words.LOGIN + ["create account", "create an account", "create your account",
+                                                                                   "password", "konto erstellen", "créer un compte", "crear cuenta"])
+
+
 def blocking(s: screenlib.Screen) -> list[dict]:
     """The pop-ups that are over the page: dialogs and fixed boxes with something to press in them, biggest first.
     One that holds the form being filled (a sign-up window) isn't one to close."""
@@ -55,11 +65,24 @@ def blocking(s: screenlib.Screen) -> list[dict]:
             continue
         holds_form = any((s.by_id(i) or {}).get("role") in ("email", "password", "username", "first_name", "full_name", "code")
                          for i in p.get("fields") or [])
-        if holds_form:
+        if holds_form and not newsletter(p, s):
             continue
         out.append(p)
     out.sort(key=lambda p: -(p["box"][2] * p["box"][3]))
     return out
+
+
+async def consent(run: Any, w: Any, s: screenlib.Screen | None = None, wait: float = 1.0) -> None:
+    """Accepts a cookie banner, when the page talks about cookies or consent at all (the banner closer on its own
+    takes any dialog with a "Got it" for one)."""
+    import actions
+    try:
+        s = s or await screenlib.read(w, text=3000)
+        if not words.has(s.all_text + " " + " ".join(p.get("text") or "" for p in s.pops), words.COOKIES):
+            return
+        await screenlib.act(run, actions.do_consent(run, {}, {"wait": wait}))
+    except Exception:
+        pass
 
 
 async def close_all(run: Any, w: Any, seconds: float = 20.0, *, extra_skip: list[str] | None = None, log=None) -> list[str]:
@@ -73,10 +96,7 @@ async def close_all(run: Any, w: Any, seconds: float = 20.0, *, extra_skip: list
     pressed: list[str] = []
     stuck: dict[str, int] = {}
     tried: set = set()
-    try:
-        await actions.do_consent(run, {}, {"wait": 1})
-    except Exception:
-        pass
+    await consent(run, w)
     while time.monotonic() < end:
         run.check()
         s = await screenlib.read(w, text=1500)
