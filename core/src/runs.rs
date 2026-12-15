@@ -72,6 +72,8 @@ struct Shared {
     globals: Value,
     /// The Claude key and model for the flow's Ask AI steps; null when it has none (the key goes nowhere it isn't needed).
     ai: Value,
+    /// The captcha service, when the flow can solve a captcha (captcha.rs); null otherwise.
+    captcha: Value,
 }
 
 /// Does a flow, or a flow it may run, have an Ask AI step?
@@ -355,13 +357,14 @@ impl Core {
         let settings = self.settings()?;
         let globals = serde_json::to_value(&settings.global_vars).unwrap_or_default();
         let ai = if uses_ai(&flow, &flows) { ai_config(&settings) } else { Value::Null };
+        let captcha = if crate::captcha::used_by(&flow, &flows) { crate::captcha::config(&settings) } else { Value::Null };
         self.with_db(|c| automation::save_run(c, &run))?;
         let run_id = run.id.clone();
         let limit = run.concurrency;
         self.active.lock().unwrap().insert(run_id.clone(), run);
         self.runs_changed(&run_id);
 
-        let shared = Arc::new(Shared { flow, flows, req, data, globals, ai });
+        let shared = Arc::new(Shared { flow, flows, req, data, globals, ai, captcha });
         let core = self.clone();
         let id = run_id.clone();
         tokio::spawn(async move { core.drive(id, ids, limit, shared).await });
@@ -482,7 +485,7 @@ impl Core {
             "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
             "vars": automation::run_vars(&sh.flow, data, &sh.req.vars, sh.req.rows.get(pid)),
             "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
-            "logins": logins, "logins_error": logins_error, "ai": sh.ai,
+            "logins": logins, "logins_error": logins_error, "ai": sh.ai, "captcha": sh.captcha,
             "from_step": sh.req.from_step, "mode": sh.req.mode,
             "share": { "index": place.0, "of": place.1 },
         });
@@ -668,7 +671,7 @@ impl Core {
             "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
             "vars": automation::run_vars(&sh.flow, data, &sh.req.vars, sh.req.rows.get(pid)),
             "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
-            "logins": {}, "logins_error": no_logins, "ai": sh.ai,
+            "logins": {}, "logins_error": no_logins, "ai": sh.ai, "captcha": sh.captcha,
             "from_step": sh.req.from_step, "mode": sh.req.mode,
             "share": { "index": place.0, "of": place.1 },
         });
@@ -863,12 +866,13 @@ impl Core {
             }
         };
         let ai = if uses_ai(&flow, &flows) { ai_config(&settings) } else { Value::Null };
+        let captcha = if crate::captcha::used_by(&flow, &flows) { crate::captcha::config(&settings) } else { Value::Null };
         let msg = json!({
             "cmd": "flow_run", "run_id": format!("{run_id}:{id}"), "flow": flow, "flows": flows,
             "vars": automation::run_vars(&flow, data.as_ref(), &vars, None),
             "store": data.as_ref().map(|d| d.store.clone()).unwrap_or_default(),
             "globals": serde_json::to_value(&settings.global_vars).unwrap_or_default(),
-            "logins": logins, "logins_error": logins_error, "ai": ai,
+            "logins": logins, "logins_error": logins_error, "ai": ai, "captcha": captcha,
         });
         self.sup.command_within(id, msg, Duration::from_secs(15 * 60)).await
     }
@@ -913,6 +917,8 @@ impl Core {
                 }
             }
             Some("record") => (self.notify)("flow-recorded", json!({ "profile": profile_id, "event": ev })),
+            // Solve captchas while I browse: what it did, for a notice.
+            Some("captcha") => (self.notify)("captcha-notice", json!({ "profile": profile_id, "text": ev["text"], "error": ev["error"] })),
             _ => {}
         }
     }

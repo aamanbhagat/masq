@@ -395,7 +395,9 @@ async def challenged(page: Any) -> str | None:
         if CHALLENGE_TITLE.search(title or ""):
             return title.strip()[:60]
         for f in page.frames:
-            if any(s in f.url for s in CHALLENGE_FRAMES):
+            # Not the page itself: its own address may hold "/captcha" (a sign-up page), and the main frame has no
+            # element, so asking for one threw and hid every check on that page.
+            if f is not page.main_frame and any(s in f.url for s in CHALLENGE_FRAMES):
                 el = await f.frame_element()
                 if await el.is_visible():
                     return urlparse(f.url).netloc

@@ -379,11 +379,15 @@ impl Core {
         s.mobilerun_key = crate::phones::check_key(&s.mobilerun_key)?;
         s.clearcote_api_key = crate::cloud::check_key(&s.clearcote_api_key)?;
         profiles::check_ai(&mut s)?;
+        crate::captcha::check(&mut s)?;
         s.telegram_token = crate::telegram::check_token(&s.telegram_token)?;
         if s.telegram_enabled && s.telegram_token.is_empty() {
             bail!("Paste your bot's token from @BotFather to turn on Telegram.");
         }
         let before = self.settings()?;
+        if !s.captcha_provider.is_empty() && (before.captcha_provider != s.captcha_provider || before.captcha_key != s.captcha_key) {
+            crate::captcha::balance(&s.captcha_provider, &s.captcha_key).await?;   // a new key is checked once: the call is free
+        }
         self.with_db(|c| profiles::save_settings(c, &s))?;
         if let Err(e) = self.restart_api().await {
             // The port is taken: nothing was saved, and the API goes on as it was, rather than stored settings
@@ -394,6 +398,18 @@ impl Core {
         }
         if (before.telegram_enabled, &before.telegram_token) != (s.telegram_enabled, &s.telegram_token) {
             self.restart_telegram().await;
+        }
+        let watch = crate::captcha::watch(&s);
+        if crate::captcha::watch(&before) != watch {
+            // Open profiles take the switch (and the service) at once. Each runner keeps it to a browser the person
+            // opened: one opened for a warm-up or a flow ignores it.
+            for id in self.sup.running_ids().into_iter().filter(|id| !crate::runner::is_remote(id)) {
+                let core = self.clone();
+                let msg = json!({ "cmd": "captcha_watch", "watch": watch.clone() });
+                tokio::spawn(async move {
+                    let _ = core.sup.command_within(&id, msg, std::time::Duration::from_secs(10)).await;
+                });
+            }
         }
         if before.clearcote_api_key != s.clearcote_api_key {
             // Another key may be another account: Masq lets go of the browsers it held with the old one, as when it

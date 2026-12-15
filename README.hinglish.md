@@ -92,7 +92,7 @@ mein wahi dikhte hain.
 
 ![Flow editor](docs/images/24-flow-editor.png)
 
-- **101 actions**, 15 groups mein: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Phone, Variables and
+- **102 actions**, 15 groups mein: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Phone, Variables and
   data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
   Stop flow), Errors and retries (Retry, Try, Fail), aur Custom and debug (sub-flows, JavaScript, Pause for me,
   stop points). Har ek ki saari settings [guide ke Part 10](docs/HOW_TO_USE.hinglish.md#part-10-action-reference)
@@ -224,7 +224,7 @@ Guide ke 14 parts:
 | 7 | Flows: editor, steps, timing aur errors, conditions, chalana aur debug, stop points, recording, variables, har profile ka data, schedules, run history, pictures, blocks, Scraper action |
 | 8 | Scrapers |
 | 9 | Beginner se expert tak nau lessons |
-| 10 | Action reference: saare 101 actions, har setting, uske options aur default, aur ek example |
+| 10 | Action reference: saare 102 actions, har setting, uske options aur default, aur ek example |
 | 11 | Expressions: values, operators aur har function |
 | 12 | Keyboard shortcuts |
 | 13 | Problems aur FAQ |
@@ -302,8 +302,12 @@ hai jo pehle wala Swift version use karta tha, isliye sab kuch saath aa jaata ha
 
 ## Masq ye kabhi nahi karega
 
-Jaan bujh kar, Masq CAPTCHA ya bot checks solve nahi karta: run ko ek mile to woh rukta hai aur aapko batata hai,
-aap khud solve karke **Resume** daba sakte ho. Ye kabhi ads click nahi karta. Warm-up aur *Browse like a person*
+Jaan bujh kar, Masq captcha sirf wahan solve karta hai jahan aap kaho: us flow mein jo iske liye kahe (**Solve
+captcha** step, ya flow ki setting *When a bot check shows: Try to solve it*), ya *Solve captchas while I browse* on
+hone par (Settings → Captcha) aapke khud khole profiles mein, aur sirf reCAPTCHA v2 aur Cloudflare Turnstile: pehle profile
+ke apne browser mein free, phir aapki apni captcha service se agar set ki ho. Baaki har bot check, aur warm-up,
+Browse aur scrapers mein har captcha par run rukta hai aur aapko batata hai; khud solve karke **Resume** dabao. Ye
+kabhi ads click nahi karta. Warm-up aur *Browse like a person*
 kabhi sign in, form bharna, kharidna, post ya download nahi karte. Sirf woh accounts aur sites automate karo jinki
 aapko ijazat hai.
 

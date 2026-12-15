@@ -277,6 +277,7 @@ function settings(): AppSettings {
     mobilerun_key: "dr_sk_demo000000000000000000m7q2", clearcote_api_key: "cc_live_demo0000000000000000k4v8",
     claude_api_key: "", ai_model: "claude-opus-5-5", ai_effort: "high", ai_budget: 5, ai_ask_first: true,
     telegram_enabled: false, telegram_token: "", telegram_notify: true,
+    captcha_provider: "2captcha", captcha_key: "demo0000000000000000000000c4p7", captcha_max_paid: 10, captcha_share_proxy: false, captcha_auto: true,
   };
 }
 
@@ -1100,6 +1101,9 @@ export class MockBackend implements Backend {
       case "save_settings":
         this.settings = cloneJSON(a.settings as AppSettings);
         return this.settings;
+      case "captcha_balance":
+        if (this.settings.captcha_provider === "") throw new Error("Choose a captcha service.");
+        return 4.82;
       case "regenerate_token":
         return `demo-token-${Math.random().toString(16).slice(2, 22)}`;
       case "telegram_state":
@@ -1758,7 +1762,7 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     return;
   }
   if (name.startsWith("settings") && name !== "settings-unsaved") {
-    const tab = name.includes("browsers") ? "browsers" : name === "settings-ai" ? "ai" : name.includes("api") ? "api" : name.includes("backup") ? "backup" : "licenses";
+    const tab = name.includes("browsers") ? "browsers" : name === "settings-ai" ? "ai" : name === "settings-captcha" ? "captcha" : name.includes("api") ? "api" : name.includes("backup") ? "backup" : "licenses";
     openSettingsAt(tab);
     app.show({ kind: "settings" });
     return;

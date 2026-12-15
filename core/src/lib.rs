@@ -9,6 +9,7 @@
 mod api;
 mod automation;
 mod backup;
+mod captcha;
 mod checkup;
 mod clear;
 mod cloud;

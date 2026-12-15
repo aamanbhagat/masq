@@ -177,6 +177,8 @@ class World:
         self.owned: list[Any] = []                   # tabs this run opened
         self.listeners: list[tuple[Any, str, Any]] = []
         self.ai: dict | None = None                  # the Claude key and model for Ask AI steps (ai_step.py)
+        self.captcha: dict | None = None             # the captcha service from Settings → Captcha (captcha.py)
+        self.paid = 0                                # service solves this run has asked for (capped by captcha.max_paid)
 
     @property
     def page(self) -> Any:
@@ -456,10 +458,22 @@ class World:
         check = await challenged(self.page)
         if check and self.leaves_bot_checks:
             raise FlowError("challenge", f"bot check ({check})")
+        if not check:
+            return
+        import captcha
+
+        _page, _hands, d = await self.tools()
+        check = await captcha.still_checking(self.page, d, check)
+        if check:
+            done = await captcha.on_bot_check(run, self)   # solved here, or left for the flow's own Solve captcha step
+            if done == "left":
+                return
+            if done == "solved":
+                check = await captcha.still_checking(self.page, d)
         while check:
-            run.log(f"A bot check is showing ({check}). Masq doesn't solve these: deal with it in the browser, then resume.", "warn")
+            run.log(f"A bot check is showing ({check}): deal with it in the browser, then resume.", "warn")
             await run.pause_for("challenge", f"Bot check: {check}")
-            check = await challenged(self.page)
+            check = await captcha.still_checking(self.page, d)   # a reCAPTCHA ticked by hand no longer counts
 
     # ---- conditions and loops over elements (called by flow.Run) ----
     async def test(self, run: Run, op: str, row: dict) -> bool:
@@ -1674,15 +1688,19 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
                   phone=phone)
     await world.start()
     world.ai = msg.get("ai") or None    # the Claude key and model for Ask AI steps, when the flow has one
+    world.captcha = msg.get("captcha") or None   # Settings → Captcha, when a service is set up
     values = {d["name"]: d.get("default") for d in flow.get("vars") or [] if d.get("name")}
     values.update(msg.get("vars") or {})
     secrets = [to_text(values.get(d["name"])) for d in flow.get("vars") or [] if d.get("type") == "secret" and values.get(d.get("name"))]
     secrets += logins.secrets()
     if world.ai and world.ai.get("key"):
         secrets.append(to_text(world.ai["key"]))   # never shown in a log or an error
+    if world.captcha and world.captcha.get("key"):
+        secrets.append(to_text(world.captcha["key"]))
     import ai_step
+    import captcha
     import phone as phonelib
-    run = Run(flow, handlers={**CORE, **HANDLERS, **phonelib.HANDLERS, **ai_step.HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
+    run = Run(flow, handlers={**CORE, **HANDLERS, **phonelib.HANDLERS, **ai_step.HANDLERS, **captcha.HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
               step_mode=msg.get("mode") == "step", from_step=msg.get("from_step"), world=world)
     world.run_stopping = lambda: run.stop_requested
     logins.keep_secret = run.keep_secret

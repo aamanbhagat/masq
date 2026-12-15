@@ -387,6 +387,7 @@ export class AppModel {
       case "phones-changed":
         void this.phones.load(); // a new phone's auto-stop took, after it came up
         break;
+      case "captcha-notice": // Solve captchas while I browse
       case "phone-notice": {
         const text = member(payload, "text");
         if (typeof text === "string" && text !== "") this.notify(text, member(payload, "error") === true);

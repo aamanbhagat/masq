@@ -432,7 +432,54 @@ REVEAL = STYLE + """<title>Reveal - Test Site</title><h1>Reveal</h1>
   f.type = f.type === 'password' ? 'text' : 'password'; });</script>"""
 
 
-PAGES = {"/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/probe": PROBE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL, "/dnd": DND, "/longpress": LONG_PRESS, "/reveal": REVEAL}
+# Captcha stand-ins (test_captcha.py): a form with a reCAPTCHA-shaped widget (anchor and challenge frames at
+# reCAPTCHA's paths, an audio challenge that speaks fixtures/captcha/phrase.wav; mode=misclick closes the challenge
+# once, as a click outside it does; window.expire() unticks a solved box, as reCAPTCHA does after two minutes) and a Turnstile-shaped one (its frame
+# under /fake-turnstile/, which the test makes captcha.py take for challenges.cloudflare.com). Both take only
+# trusted input and call the page's callback like the real ones.
+CAPTCHA_FORM = STYLE + """<title>Sign up - Test Shop</title><h1>Sign up</h1>
+<form id="f" onsubmit="event.preventDefault()"><label for="name">Name</label><input id="name">
+<div class="g-recaptcha" data-sitekey="6LeTESTKEY" data-callback="onCaptcha" data-s="SVALUE"></div>
+<iframe id="anchor" title="reCAPTCHA" width="304" height="78" style="border:0"></iframe>
+<textarea name="g-recaptcha-response" id="g-recaptcha-response" style="display:none"></textarea>
+<button id="send">Send</button><p id="result"></p></form>
+<iframe id="bframe" style="display:none;position:absolute;top:150px;left:40px;width:400px;height:300px;border:1px solid #ccc;background:#fff"></iframe>
+<script>const mode = new URLSearchParams(location.search).get('mode') || 'audio';
+document.getElementById('anchor').src = '/recaptcha/api2/anchor?k=6LeTESTKEY&size=normal&mode=' + mode;
+window.onCaptcha = (t) => { document.getElementById('result').textContent = 'callback:' + t; };
+window.openChallenge = () => { const b = document.getElementById('bframe'); b.src = '/recaptcha/api2/bframe?k=6LeTESTKEY&mode=' + mode + '&n=' + Math.random(); b.style.display = 'block'; };
+window.shut = () => { document.getElementById('bframe').style.display = 'none'; window.shuts = (window.shuts || 0) + 1; };
+window.expire = () => { document.getElementById('g-recaptcha-response').value = ''; document.getElementById('result').textContent = '';
+  const a = document.getElementById('anchor').contentDocument.getElementById('recaptcha-anchor'); a.setAttribute('aria-checked', 'false'); a.textContent = ''; };
+window.passed = () => { document.getElementById('bframe').style.display = 'none'; document.getElementById('g-recaptcha-response').value = 'LOCAL-TOKEN';
+  const a = document.getElementById('anchor').contentDocument.getElementById('recaptcha-anchor'); a.setAttribute('aria-checked', 'true'); a.textContent = '✔'; window.onCaptcha('LOCAL-TOKEN'); };</script>"""
+RC_ANCHOR = """<div id="recaptcha-anchor" role="checkbox" aria-checked="false" tabindex="0" style="width:28px;height:28px;border:2px solid #555;margin:20px 12px;display:inline-block;vertical-align:middle"></div> I'm not a robot
+<script>const mode = new URLSearchParams(location.search).get('mode');
+document.getElementById('recaptcha-anchor').addEventListener('click', (e) => { if (!e.isTrusted) return; if (mode === 'pass') parent.passed(); else if (mode !== 'dead') parent.openChallenge(); });</script>"""
+RC_BFRAME = """<style>button,input{font:15px Arial;padding:6px 10px;margin:6px}</style>
+<div id="rc-imageselect"><p>Select all images with buses</p><button id="recaptcha-audio-button">Get an audio challenge</button></div>
+<div class="rc-audiochallenge" style="display:none"><audio id="audio-source"></audio><p>Type what you hear</p><input id="audio-response" autocomplete="off">
+<button id="recaptcha-verify-button">Verify</button><button id="recaptcha-reload-button">New clip</button><div class="rc-audiochallenge-error-message"></div></div>
+<script>const $ = (id) => document.getElementById(id); let n = 0; const clip = () => { $('audio-source').src = '/captcha/clip.wav?n=' + (++n); };
+$('recaptcha-audio-button').onclick = (e) => { if (!e.isTrusted) return; if (location.search.includes('mode=misclick') && !parent.misclicked) { parent.misclicked = true; parent.shut(); return; } $('rc-imageselect').style.display = 'none'; document.querySelector('.rc-audiochallenge').style.display = 'block'; clip(); };
+$('recaptcha-verify-button').onclick = (e) => { if (!e.isTrusted) return; if (location.search.includes('mode=shut')) { parent.shut(); return; } const got = $('audio-response').value.toLowerCase().replace(/[^a-z]/g, '');
+  if (got === 'greenapplesonthetable') parent.passed(); else { document.querySelector('.rc-audiochallenge-error-message').textContent = 'Multiple correct solutions required'; $('audio-response').value = ''; clip(); } };
+$('recaptcha-reload-button').onclick = () => clip();</script>"""
+BADGE_FORM = STYLE + """<title>Newsletter - Test Shop</title><h1>Newsletter</h1>
+<iframe title="reCAPTCHA" src="/recaptcha/api2/anchor?k=6LeTESTKEY&size=invisible" width="256" height="60" style="border:0;position:fixed;right:0;bottom:14px"></iframe>"""
+TURNSTILE_FORM = STYLE + """<title>Contact - Test Shop</title><h1>Contact</h1>
+<form onsubmit="event.preventDefault()"><div class="cf-turnstile" data-sitekey="0x4AAAAAAATESTKEY" data-callback="onT" data-action="contact" data-cdata="CD">
+<iframe id="ts" width="300" height="65" style="border:1px solid #ddd"></iframe><input type="hidden" name="cf-turnstile-response"></div>
+<button>Send</button><p id="result"></p></form>
+<script>document.getElementById('ts').src = '/fake-turnstile/0x4AAAAAAATESTKEY/box' + location.search;
+window.onT = (t) => { document.getElementById('result').textContent = 'callback:' + t; };
+window.tsPassed = (t) => { document.querySelector('[name=cf-turnstile-response]').value = t; window.onT(t); };</script>"""
+TS_BOX = """<body style="margin:0;font:14px Arial"><div id="cb" style="position:absolute;left:18px;top:20px;width:24px;height:24px;border:2px solid #666;box-sizing:border-box"></div><span style="position:absolute;left:56px;top:22px">Verify you are human</span>
+<script>const mode = new URLSearchParams(location.search).get('mode') || 'press';
+if (mode === 'auto') setTimeout(() => parent.tsPassed('TS-AUTO'), 800);
+document.getElementById('cb').addEventListener('click', (e) => { if (e.isTrusted && mode === 'press') parent.tsPassed('TS-PRESSED'); });</script></body>"""
+
+PAGES = {"/captchaform": CAPTCHA_FORM, "/recaptcha/api2/anchor": RC_ANCHOR, "/recaptcha/api2/bframe": RC_BFRAME, "/turnstileform": TURNSTILE_FORM, "/badgeform": BADGE_FORM, "/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/probe": PROBE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL, "/dnd": DND, "/longpress": LONG_PRESS, "/reveal": REVEAL}
 
 
 # A social site, signed in: a feed of posts with everything a warm-up must never set off (a like button, a double
@@ -552,6 +599,11 @@ def serve() -> tuple[ThreadingHTTPServer, int]:
                 port = self.server.server_address[1]
                 other = "localhost" if (self.headers.get("Host") or "").startswith("127.0.0.1") else "127.0.0.1"
                 self.send(("<!doctype html><meta charset=utf-8>" + cross_page(f"http://{other}:{port}")).encode(), "text/html; charset=utf-8")
+            elif u.path.startswith("/fake-turnstile/"):
+                self.send(("<!doctype html><meta charset=utf-8>" + TS_BOX).encode(), "text/html; charset=utf-8")
+            elif u.path == "/captcha/clip.wav":
+                from pathlib import Path
+                self.send((Path(__file__).resolve().parent / "fixtures" / "captcha" / "phrase.wav").read_bytes(), "audio/wav")
             elif u.path == "/robots.txt":
                 self.send(ROBOTS.encode(), "text/plain")
             elif u.path.startswith("/img/"):

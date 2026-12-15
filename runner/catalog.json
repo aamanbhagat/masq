@@ -1354,6 +1354,70 @@
    "hint": "Presses Accept on a cookie or consent banner if the page shows one. A page without one is fine: the flow carries on."
   },
   {
+   "type": "captcha",
+   "group": "human",
+   "label": "Solve captcha",
+   "summary": "Solve captcha",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "kind",
+     "label": "Captcha",
+     "kind": "choice",
+     "options": [
+      [
+       "auto",
+       "Whichever shows"
+      ],
+      [
+       "recaptcha",
+       "reCAPTCHA"
+      ],
+      [
+       "turnstile",
+       "Cloudflare Turnstile"
+      ]
+     ],
+     "default": "auto"
+    },
+    {
+     "key": "method",
+     "label": "Solve it",
+     "kind": "choice",
+     "options": [
+      [
+       "auto",
+       "In the browser first, then my captcha service"
+      ],
+      [
+       "local",
+       "Only in the browser (free)"
+      ],
+      [
+       "service",
+       "Only with my captcha service"
+      ]
+     ],
+     "default": "auto",
+     "hint": "In the browser: Masq presses the box like a person and, for reCAPTCHA, answers the audio challenge with speech-to-text on this computer. The service is the one in Settings → Captcha, paid per solve."
+    },
+    {
+     "key": "wait",
+     "label": "Wait for it up to",
+     "kind": "seconds",
+     "placeholder": "5",
+     "hint": "Seconds. No captcha by then is fine: the flow carries on."
+    },
+    {
+     "key": "into",
+     "label": "Save how it went into",
+     "kind": "var",
+     "hint": "local, service, or none when no captcha showed."
+    }
+   ],
+   "hint": "Solves a reCAPTCHA v2 or Cloudflare Turnstile on the page, in this profile's own browser. Put it where the captcha is, usually just before the form's send button. Fails the step if it can't be solved, so a Retry or Try block can take over."
+  },
+  {
    "type": "type",
    "group": "keyboard",
    "label": "Type text",

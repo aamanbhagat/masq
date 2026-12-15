@@ -1219,6 +1219,9 @@ impl Core {
         if s.claude_api_key.is_empty() {
             s.claude_api_key = ours.claude_api_key;
         }
+        if s.captcha_key.is_empty() {
+            (s.captcha_provider, s.captcha_key, s.captcha_share_proxy) = (ours.captcha_provider, ours.captcha_key, ours.captcha_share_proxy);
+        }
         // Their Telegram bot comes over turned off, with its token and linked accounts, as their schedules do: the
         // old computer may still answer with it, and two Masqs asking for one bot's messages make Telegram refuse
         // both. A bot this Masq already runs stays as it is.
