@@ -162,7 +162,8 @@ stop the sign-up with needs_you. Core rpc `run_answer {run, profile, value}`; UI
 - `ai_test {connection}` → `{ok, error, json_mode, vision, models:[…], reply_ms}`
 - `ai_models {connection}` → `{models:[…]}`
 - `ai_ask {connection_ids?, job, system, prompt, schema?, max_tokens}` with the core adding `ai` (4.1 form) →
-  `{value, text, provider, model, cost}` (used by the persona maker when its job isn't Claude)
+  `{value, text, provider, model, cost, name, conn_id}` (used by the persona maker when its job isn't Claude);
+  optional `effort` (default low). `connection_ids`, when given, replaces the job's chain.
 
 ## 5. Core rpc (new)
 ```
@@ -207,6 +208,14 @@ async def ask(conns: list[dict], *, system: str, parts: list[dict], schema: dict
     # 5xx/format; raises AiError("none") when the chain is empty, last error otherwise.
 async def test(conn: dict) -> dict ; async def models(conn: dict) -> list[str]
 ```
+Also in `llm.py` (built): `Answer.provider: str = ""` (last field, defaulted); `async ask_one(conn, …, start_mode=None)`
+(one connection, no fallbacks); `pick(ai, ids)` (usable conns by id, in order); `connections(ai)`; `label(conn)` →
+"OpenAI (gpt-5)"; `scrub(text, conn)` (removes the key, header values and key-like strings); `Budget.add(cost)` and
+`Budget.over()`; `async ask_once(cfg)` (the `ai_ask` oneshot). `ask` charges the budget itself, also for failed replies
+that were billed (AiError.cost). AiError also has `status`, `cost`, `conn_id`, `name`, `model`. A 400 ("bad") does
+not move on to the next connection; out of credit/quota (402, or a 400/403/429 saying so) is kind `auth` and does.
+OpenAI style remembers per run in the conn: `json_mode` (when it was ""), `_effort` (False once refused),
+`_max_key` (`max_tokens` vs `max_completion_tokens`; provider openai starts with the latter).
 Claude prices: the table in `desktop/src/kit/aiFlow.ts` (`costOfReply`). Others: `price_in/out` per 1M, else None.
 No SDK needed: plain httpx (Anthropic Messages `POST {base}/v1/messages`, `x-api-key`, `anthropic-version:
 2023-06-01`; OpenAI style `POST {base}/chat/completions`, `Authorization: Bearer`). JSON: anthropic →
