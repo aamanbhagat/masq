@@ -85,7 +85,7 @@ Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
 
 ![The flow editor](docs/images/24-flow-editor.png)
 
-- **108 actions** in 16 groups: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Accounts (Sign up, Log in, email and 2FA codes), Phone, Variables and
+- **111 actions** in 17 groups: Browser, Profile and proxy (new fingerprint, change proxy, new Mobilerun proxy, mid-flow), Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Accounts (Sign up, Log in, email and 2FA codes), Phone, Variables and
   data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
   Stop flow), Errors and retries (Retry, Try, Fail), and Custom and debug (sub-flows, JavaScript, Pause for me,
   stop points). Every one is described with all its settings in
@@ -101,7 +101,10 @@ Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
   set stop points, run from a step, skip a step. Every run keeps a log and a screenshot of the moment it failed.
 - **Record** a flow by using the browser: the Standard recorder, or the Adaptive recorder that avoids
   per-visit ids so the flow keeps working tomorrow. Passwords you type become secret variables.
-- **Schedules**: on chosen days at a time, every N minutes, or once.
+- **Schedules**: on chosen days at a time, every N minutes, or once, with a random spread and skip-if-missed;
+  every flow's and plan's schedules on one Schedules page.
+- **Run Plans**: flows on many profiles in stages, N at a time (whole groups or keep N going), random waits between
+  groups and stages, later stages on the profiles that passed or failed.
 - **AI flow maker**: describe a task in your own words and Claude, with your own API key, looks at the real page,
   builds the flow, tries it and fixes what fails. It also changes, explains and repairs flows you made, makes
   sub-flows, and finds out why a run failed (**Fix with AI**). Nothing is saved until you press Save. The **Ask
@@ -214,7 +217,7 @@ The guide in 14 parts:
 | 7 | Flows: the editor, steps, timing and errors, conditions, running and debugging, stop points, recording, variables, per-profile data, schedules, run history, pictures, blocks, the Scraper action |
 | 8 | Scrapers |
 | 9 | Nine lessons from beginner to expert |
-| 10 | Action reference: all 108 actions with every setting, its options and default, and an example |
+| 10 | Action reference: all 111 actions with every setting, its options and default, and an example |
 | 11 | Expressions: values, operators and every function |
 | 12 | Keyboard shortcuts |
 | 13 | Troubleshooting and FAQ |

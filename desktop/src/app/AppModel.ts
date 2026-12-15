@@ -23,6 +23,7 @@ import { PhonesModel } from "./PhonesModel";
 import { CloudModel } from "./CloudModel";
 import { AccountsModel } from "./AccountsModel";
 import { connectionsProblem } from "../kit/aiConnections";
+import { PlansModel } from "./PlansModel";
 
 /** Ends typing in the page, so what was typed counts before it is saved or left. (In Swift a number field took what
  *  was typed only on Return or when it lost the keyboard; here fields commit as they are typed, so this only takes
@@ -44,6 +45,8 @@ export type SidebarItem =
   | { kind: "flows" }
   | { kind: "scrapers" }
   | { kind: "accounts" }
+  | { kind: "plans" }
+  | { kind: "schedules" }
   | { kind: "proxies" }
   | { kind: "phones" }
   | { kind: "cloud" }
@@ -207,6 +210,7 @@ export class AppModel {
   readonly phones: PhonesModel;
   readonly cloud: CloudModel;
   readonly accounts: AccountsModel;
+  readonly plans: PlansModel;
 
   // What the core holds.
   profiles: Profile[] = [];
@@ -298,6 +302,7 @@ export class AppModel {
     this.phones = new PhonesModel(this.api);
     this.cloud = new CloudModel(this.api);
     this.accounts = new AccountsModel(this.api);
+    this.plans = new PlansModel(this.api);
   }
 
   get settingsDirty(): boolean {
@@ -327,7 +332,12 @@ export class AppModel {
   }
   /** A page that isn't the profiles' is showing: a profile opened from elsewhere goes back to the profile list. */
   get awayFromProfiles(): boolean {
-    return this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud || this.inAccounts;
+    return this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud || this.inAccounts || this.inPlans;
+  }
+
+  /** The Run Plans or Schedules page is the one showing. */
+  get inPlans(): boolean {
+    return this.sidebar.kind === "plans" || this.sidebar.kind === "schedules";
   }
 
   // MARK: Start
@@ -353,6 +363,7 @@ export class AppModel {
     });
     await this.flows.load();
     void this.accounts.load(); // the sidebar counts the accounts that need the person
+    void this.plans.load().catch(() => undefined); // the sidebar counts plans and schedules
     try {
       this.showUpdate(await this.api.browserUpdates());
     } catch {
@@ -436,7 +447,10 @@ export class AppModel {
         break;
       default:
         if (event.name.startsWith("cloud-")) this.cloud.handle(event.name, event.payload);
-        else if (!this.accounts.handle(event.name, event.payload)) this.flows.handle(event);
+        else if (!this.accounts.handle(event.name, event.payload)) {
+          if (event.name === "plans-changed" || event.name === "schedules-changed") this.plans.handle(event.name);
+          this.flows.handle(event);
+        }
     }
   }
 
@@ -833,6 +847,8 @@ export class AppModel {
       case "flows": return this.flows.plainFlows.length;
       case "scrapers": return this.flows.scrapers.length;
       case "accounts": return this.accounts.accounts.filter((a) => a.status === "needs_you").length;
+      case "plans": return this.plans.plans.length;
+      case "schedules": return this.plans.schedules.length;
       case "proxies": return this.proxyPool.length;
       case "phones": return this.phones.phones.length;
       case "cloud": return this.cloud.sessions.filter((x) => x.masq_held !== undefined).length;
@@ -851,6 +867,8 @@ export class AppModel {
       case "flows": return "Flows";
       case "scrapers": return "Scrapers";
       case "accounts": return "Accounts";
+      case "plans": return "Run Plans";
+      case "schedules": return "Schedules";
       case "proxies": return "Proxies";
       case "phones": return "Phones";
       case "cloud": return "Cloud Browsers";
@@ -1103,6 +1121,7 @@ export class AppModel {
         this.cloud.openRun = undefined;
         void this.cloud.load();
       }
+      if (item.kind === "plans" || item.kind === "schedules") void this.plans.load();
     });
   }
 
@@ -1317,7 +1336,7 @@ export class AppModel {
         if (preset?.proxy) void this.attempt(() => this.loadProxyPool()); // which profiles use each proxy changed
         const k = this.sidebar.kind;
         // Pages with no profile list: the new profile is shown in All Profiles.
-        if (k === "running" || k === "warming" || k === "settings" || k === "proxies" || k === "phones" || k === "cloud" || this.inAutomations) this.sidebar = { kind: "all" };
+        if (k === "running" || k === "warming" || k === "settings" || k === "proxies" || k === "phones" || k === "cloud" || this.inAutomations || this.inPlans) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.search = "";
         this.open = p.id;
@@ -1421,5 +1440,6 @@ export function createApp(backend: Backend): AppModel {
   app.phones.connect(app);
   app.cloud.connect(app);
   app.accounts.connect(app);
+  app.plans.connect(app);
   return app;
 }

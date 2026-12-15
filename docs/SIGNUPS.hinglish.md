@@ -2,7 +2,7 @@
 
 > **Bhasha:** Hinglish · [English version](SIGNUPS.md)
 
-16 December 2026 tak (Masq 0.4.31).
+16 December 2026 tak (Masq 0.4.32).
 
 ## Saaransh
 

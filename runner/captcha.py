@@ -982,6 +982,7 @@ class Watcher:
         from flow import Stopped
 
         world = World(self.ctx, self.profile, self.state_dir, engine=self.engine, page=page, persona=self.persona, pace="quick")
+        world.look_first = False     # the person is the one looking at the page
         service = (self.cfg or {}).get("service") or None
         world.captcha, world.paid = service, self.paid
         run = _WatchRun(WATCH_FLOW, handlers={}, emit=self._log, world=world,

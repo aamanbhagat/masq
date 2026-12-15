@@ -1093,13 +1093,13 @@ impl Core {
         let in_use: i64 = self.with_db(|c| {
             Ok(c.query_row(
                 "SELECT (SELECT COUNT(*) FROM profiles) + (SELECT COUNT(*) FROM groups) + (SELECT COUNT(*) FROM flows)
-                      + (SELECT COUNT(*) FROM schedules) + (SELECT COUNT(*) FROM proxies)",
+                      + (SELECT COUNT(*) FROM schedules) + (SELECT COUNT(*) FROM proxies) + (SELECT COUNT(*) FROM plans)",
                 [],
                 |r| r.get(0),
             )?)
         })?;
         if in_use > 0 {
-            bail!("This is a backup of a whole Masq. It can only be restored into a Masq with nothing in it yet, such as a new install on the new computer: this one already has profiles, groups, flows, schedules or proxies.");
+            bail!("This is a backup of a whole Masq. It can only be restored into a Masq with nothing in it yet, such as a new install on the new computer: this one already has profiles, groups, flows, run plans, schedules or proxies.");
         }
         let staging = self.paths.root.join(".restoring");
         let mut journal = Journal::new("app");
@@ -1110,7 +1110,7 @@ impl Core {
                 Journal::remove(&self.paths.root)?;
                 let _ = self.with_db(|c| Ok(c.execute("DELETE FROM settings WHERE key = ?1", [DONE_KEY])?));
                 let _ = remove_tree(&staging); // what wasn't moved (an extension this Masq has too)
-                for event in ["profiles-changed", "flows-changed", "schedules-changed", "runs-changed", "proxies-changed", "extensions-changed", "warmup-changed"] {
+                for event in ["profiles-changed", "flows-changed", "plans-changed", "schedules-changed", "runs-changed", "proxies-changed", "extensions-changed", "warmup-changed"] {
                     (self.notify)(event, Value::Null);
                 }
                 Ok(v)
@@ -1287,6 +1287,7 @@ impl Core {
             ["Restored from a backup and turned off. Turn it on once the profiles' proxies work on this computer, and once the old computer no longer runs it."],
         )?;
         automation::interrupt_stale(&tx)?; // runs that were going on the old computer when it was backed up
+        crate::plans::interrupt_stale(&tx)?;
         if let Some(key) = key {
             crate::logins::import(&tx, key, app.logins.clone(), None)?;
         }
@@ -1499,7 +1500,7 @@ mod tests {
         here.with_db(|c| warmup::save(c, &warmup::Warmup::from_plan(&p.id, 14, true, vec![], &[], &plan).unwrap())).unwrap();
         let flow = here.with_db(|c| automation::save_flow(c, json!({ "name": "Check orders", "steps": [] }))).unwrap();
         here.with_db(|c| automation::save_schedule(c, automation::Schedule { id: String::new(), flow_id: flow["id"].as_str().unwrap().into(),
-            profile_ids: vec![p.id.clone()], phone_ids: vec![], rule: automation::Rule::Every { minutes: 60 }, enabled: true, concurrency: 1, last_run: None, next: None, note: None })).unwrap();
+            profile_ids: vec![p.id.clone()], phone_ids: vec![], rule: automation::Rule::Every { minutes: 60 }, enabled: true, concurrency: 1, last_run: None, next: None, note: None, ..Default::default() })).unwrap();
         here.proxies_add(&["socks5://u:p@gr.example:1080".into()]).unwrap();
         here.with_db(|c| Ok(c.execute("INSERT INTO runs (id, flow_id, started_at, data) VALUES ('r1', ?1, '2026-12-01T00:00:00Z', '{}')", [flow["id"].as_str().unwrap()])?)).unwrap();
 

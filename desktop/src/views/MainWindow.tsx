@@ -12,6 +12,7 @@ import { useCommands } from "./Commands";
 import { useApp } from "./context";
 import { SetupScreen } from "./FirstSetup";
 import { FlowsArea } from "./FlowEditor";
+import { PlansArea } from "./Plans";
 import { ProfileEditor } from "./ProfileEditor";
 import { ProfilesPage } from "./ProfileList";
 import { BackupSheet, RestoreSheet } from "./Backup";
@@ -172,6 +173,7 @@ function Page() {
   if (model.inCloud) return <CloudArea />;
   if (model.inAccounts) return <AccountsPage />;
   if (model.inAutomations) return <FlowsArea />;
+  if (model.inPlans) return <PlansArea />;
   const profile = model.selected, fields = model.fields;
   if (profile && fields) return <ProfileEditor key={profile.id} profile={profile} fields={fields} />;
   return <ProfilesPage />;
@@ -333,6 +335,8 @@ export function Sidebar() {
           {row({ kind: "flows" }, "Flows", "arrow.triangle.branch")}
           {row({ kind: "scrapers" }, "Scrapers", "tablecells")}
           {row({ kind: "accounts" }, "Accounts", "person.badge.plus", model.count({ kind: "accounts" }) === 0 ? undefined : warm)}
+          {row({ kind: "plans" }, "Run Plans", "list.number")}
+          {row({ kind: "schedules" }, "Schedules", "calendar.badge.clock")}
 
           <Heading title="Network" />
           {row({ kind: "proxies" }, "Proxies", "network")}

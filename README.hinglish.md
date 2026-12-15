@@ -92,7 +92,7 @@ mein wahi dikhte hain.
 
 ![Flow editor](docs/images/24-flow-editor.png)
 
-- **102 actions**, 15 groups mein: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Phone, Variables and
+- **105 actions**, 16 groups mein: Browser, Profile and proxy (flow ke beech naya fingerprint, proxy badlo, naya Mobilerun proxy), Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Phone, Variables and
   data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
   Stop flow), Errors and retries (Retry, Try, Fail), aur Custom and debug (sub-flows, JavaScript, Pause for me,
   stop points). Har ek ki saari settings [guide ke Part 10](docs/HOW_TO_USE.hinglish.md#part-10-action-reference)
@@ -110,7 +110,10 @@ mein wahi dikhte hain.
   ke pal ka screenshot rehta hai.
 - Browser use karke flow **Record** karo: Standard recorder, ya Adaptive recorder jo har visit pe badalne wali ids
   se bachta hai taaki flow kal bhi chale. Aap jo password type karte ho woh secret variable ban jaata hai.
-- **Schedules**: chune hue dinon par ek time, har N minute, ya ek baar.
+- **Schedules**: chune hue dinon par ek time, har N minute, ya ek baar, random spread aur miss hua to skip ke saath;
+  har flow aur plan ke schedules ek Schedules page par.
+- **Run Plans**: bahut saare profiles par flows stages mein, ek baar mein N (poora group ya N chalte raho), groups
+  aur stages ke beech random wait, aage ke stages pass ya fail hue profiles par.
 - **AI flow maker**: kaam apne shabdon mein batao aur Claude, aapki apni API key se, asli page dekhta hai, flow
   banata hai, try karta hai aur jo fail ho use theek karta hai. Aapke banaye flows ko badalta, samjhata aur repair
   bhi karta hai, sub-flows banata hai, aur run kyun fail hua pata lagata hai (**Fix with AI**). Save dabane tak kuch
@@ -224,7 +227,7 @@ Guide ke 14 parts:
 | 7 | Flows: editor, steps, timing aur errors, conditions, chalana aur debug, stop points, recording, variables, har profile ka data, schedules, run history, pictures, blocks, Scraper action |
 | 8 | Scrapers |
 | 9 | Beginner se expert tak nau lessons |
-| 10 | Action reference: saare 102 actions, har setting, uske options aur default, aur ek example |
+| 10 | Action reference: saare 105 actions, har setting, uske options aur default, aur ek example |
 | 11 | Expressions: values, operators aur har function |
 | 12 | Keyboard shortcuts |
 | 13 | Problems aur FAQ |

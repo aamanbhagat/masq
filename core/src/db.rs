@@ -77,6 +77,18 @@ pub(crate) const MIGRATIONS: &[&str] = &[r#"
         data TEXT NOT NULL
     );
 "#, r#"
+    CREATE TABLE plans (
+        id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+    );
+    CREATE TABLE plan_runs (
+        id TEXT PRIMARY KEY,
+        plan_id TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX plan_runs_by_plan ON plan_runs (plan_id, started_at);
+"#, r#"
     CREATE TABLE accounts (
         id TEXT PRIMARY KEY,
         profile_id TEXT NOT NULL,

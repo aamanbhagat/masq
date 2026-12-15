@@ -5,7 +5,7 @@ import type { Backend } from "../backend.ts";
 import { decodeFlow, type Flow } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, member, asInt, type JSONObject, type JSONValue } from "./json.ts";
 import {
-  decodeSchedule, profileFields, type AppSettings, type TelegramState, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
+  decodeSchedule, decodePlan, decodePlanRun, type Plan, type PlanRun, profileFields, type AppSettings, type TelegramState, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
   type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
   withSettingsDefaults, type AccountItem, type AccountSecret, type AiAnswer, type AiConnection, type AiTestResult, type SignupOptions, type SignupRoute,
@@ -548,6 +548,24 @@ export class API {
   }
   deleteSchedule(id: string): Promise<void> {
     return this.run("delete_schedule", { id });
+  }
+  async listPlans(): Promise<Plan[]> {
+    return ((await this.get<unknown[]>("list_plans")) ?? []).map(decodePlan);
+  }
+  async savePlan(plan: Plan): Promise<Plan> {
+    return decodePlan(await this.get<unknown>("save_plan", { plan: wire(plan) }));
+  }
+  deletePlan(id: string): Promise<void> {
+    return this.run("delete_plan", { id });
+  }
+  async startPlan(id: string): Promise<string> {
+    return (await this.get<string>("start_plan", { id })) ?? "";
+  }
+  stopPlan(runId: string): Promise<void> {
+    return this.run("stop_plan", { run_id: runId });
+  }
+  async listPlanRuns(planId?: string): Promise<PlanRun[]> {
+    return ((await this.get<unknown[]>("list_plan_runs", { plan_id: planId ?? null })) ?? []).map(decodePlanRun);
   }
   /** `taken`: the flow's variable names, so a password recorded now gets a name none of them has.
    *  `adaptive`: the Adaptive Recorder, which keeps nothing a site made up for one visit (tokens, ids, row order). */

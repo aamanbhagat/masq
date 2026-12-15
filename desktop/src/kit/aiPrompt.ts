@@ -39,7 +39,7 @@ Talk to the person in plain, short sentences, without technical words they don't
 
 const FORMAT = `## Flow format
 
-A flow: {"id", "name", "description"?, "vars": [{"name", "type": "text"|"number"|"bool"|"list"|"object"|"secret", "default"?, "per_profile"?}], "inputs": [var names a caller passes in], "outputs": [var names it hands back], "settings": {"pace": "careful"|"normal"|"quick", "step_timeout"?: seconds, "on_error": "stop"|"continue", "keep_open"?: bool, "bot_checks"?: "pause"|"solve"}, "steps": [...]}.
+A flow: {"id", "name", "description"?, "vars": [{"name", "type": "text"|"number"|"bool"|"list"|"object"|"secret", "default"?, "per_profile"?}], "inputs": [var names a caller passes in], "outputs": [var names it hands back], "settings": {"pace": "careful"|"normal"|"quick"|"distracted", "step_timeout"?: seconds, "on_error": "stop"|"continue", "keep_open"?: bool, "look_first"?: bool (false: no pause to look at a page that has just loaded), "bot_checks"?: "pause"|"solve"}, "steps": [...]}.
 
 A step: {"id", "type", "p": {its values}, "branches"?: [...], "note"?, "disabled"?, "timeout"?: seconds, "on_error"?: {"mode": "stop"|"continue"|"retry", "attempts"?, "delay"?, "backoff"?: "fixed"|"grow"|"random"}}. Ids are short and stay the same across edits; leave "id" out on new steps and Masq gives one.
 
@@ -59,7 +59,7 @@ Functions: len lower upper title trim replace split lines join contains starts_w
 
 ## Actions
 
-Each line: the type, what it does, its fields as key (kind, choices, default, when it applies) "label", and its branches. Kinds: text (may use {{ }}), number, seconds ("2" or a random range "2-5"), choice, choices (a list of choices), bool, var (a variable's name), vars ({"output": "variable"}), map ({"name": "value"}), target, cond, flow (a flow's id), block (a block's name), file, keys, code.
+Each line: the type, what it does, its fields as key (kind, choices, default, when it applies) "label", and its branches. Kinds: text (may use {{ }}), number, seconds ("2" or a random range "2-5"), choice, choices (a list of choices), bool, var (a variable's name), vars ({"output": "variable"}), map ({"name": "value"}), target, cond, flow (a flow's id), block (a block's name), file, keys, code, proxy (a proxy's id from the person's list, which you can't see: leave it for them, or use another way), country (two letters, such as US).
 `;
 
 /** The system prompt: the same text for the same catalogue, so every request in every chat can read it from the cache. */

@@ -91,6 +91,29 @@ def _bursts(vs: list[float], vmax: float) -> int:
 EXTRA = ("words", "read", "shop", "more")
 
 
+def trackpad(wh: list[dict]) -> dict[str, Any]:
+    """A Mac trackpad's wheel stream (measured, fixtures/people PG7M4C): swipes of steps one screen frame apart, in whole
+    pixels with a wheelDelta 3 times as large, that start small, peak, and glide down."""
+    swipes, cur = [], []
+    for e in wh:
+        if cur and (e["ts"] - cur[-1]["ts"] > 40 or (e["dy"] > 0) != (cur[-1]["dy"] > 0) and e["dy"] and cur[-1]["dy"]):
+            swipes.append(cur)
+            cur = []
+        cur.append(e)
+    swipes.append(cur)
+    real = [sw for sw in swipes if len(sw) >= 3]
+    shaped = sum(1 for sw in real for e in sw if abs(e["dy"] - round(e["dy"])) < 0.01 and abs(abs(e["wy"]) - 3 * abs(e["dy"])) <= 0.6)
+    glides = []
+    for sw in real:
+        d = [abs(e["dy"]) for e in sw]
+        tail = d[d.index(max(d)):]
+        if len(tail) >= 6:
+            glides.append(sum(1 for a, b in zip(tail, tail[1:]) if b <= a) / (len(tail) - 1))
+    gaps = [b["ts"] - a["ts"] for sw in real for a, b in zip(sw, sw[1:])]
+    return {"pad_shape": shaped / len(wh), "pad_start": _frac(sum(1 for sw in real if abs(sw[0]["dy"]) <= 8), len(real)),
+            "pad_glide": _med(glides), "pad_frame_steps": _frac(sum(1 for g in gaps if 10 <= g <= 24), len(gaps))}
+
+
 def spans(cap: dict) -> list[tuple[str, float, float]]:
     """(part, start, end) in page ms for each part of a session, in the order they were done."""
     tasks = [m for m in cap.get("marks") or [] if m.get("n") == "task"]
@@ -351,7 +374,15 @@ def features(cap: dict) -> dict[str, Any]:
     # ---- scrolling ----
     wh = by.get("wh", [])
     small = 16.0 if gecko else 4.0           # the slow wheel step: this Mac's mouse gives 4 px in Chromium, one 16 px line in Firefox
-    if len(wh) >= 6:
+    ratios = [abs(e["wy"]) / abs(e["dy"]) for e in wh if e.get("wy") is not None and e["dy"]]
+    if len(wh) >= 6 and not gecko and ratios and 2.9 <= (_med(ratios) or 0) <= 3.1:
+        # A Mac trackpad's steps (the page's wheelDelta is 3 x the pixels): held to a trackpad's shape, not a wheel's.
+        f["wheel_mode_pixels"] = _frac(sum(1 for e in wh if e["dm"] == 0), len(wh))
+        f.update(trackpad(wh))
+        # Two trackpad steps taken in at once happen to people too (1.6 % and 0.9 % of steps in the two captures):
+        # held to a share, not to none as a mouse wheel is.
+        f["pad_same_instant"] = _frac(sum(1 for a, b in zip(wh, wh[1:]) if b["ts"] - a["ts"] < 4), len(wh) - 1)
+    elif len(wh) >= 6:
         f["wheel_mode_pixels"] = _frac(sum(1 for e in wh if e["dm"] == 0), len(wh))
         shaped = first_small = bursts = 0
         gaps = []

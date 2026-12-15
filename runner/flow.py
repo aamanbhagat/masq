@@ -729,7 +729,7 @@ class Scope:
 # ---------------------------------------------------------------------------
 
 _CATALOG: dict | None = None
-RAW_KINDS = {"var", "cond", "code", "flow", "choice", "bool", "vars", "image"}  # fields that are not `{{ }}` templates
+RAW_KINDS = {"var", "cond", "code", "flow", "choice", "bool", "vars", "image", "proxy"}  # fields that are not `{{ }}` templates
 
 
 def catalog() -> dict:

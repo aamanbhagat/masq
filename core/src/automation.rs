@@ -219,6 +219,26 @@ pub enum Rule {
     },
 }
 
+impl Default for Rule {
+    fn default() -> Self {
+        Rule::Every { minutes: 60 }
+    }
+}
+
+/// What a schedule does about a time that came and went while Masq was closed (or the computer asleep).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Missed {
+    /// Runs as soon as Masq can.
+    #[default]
+    Run,
+    /// Leaves it, and waits for the next time.
+    Skip,
+}
+
+/// A time is missed when it is found this late: the scheduler looks every 20 seconds while Masq is open.
+pub const MISSED_AFTER: Duration = Duration::minutes(5);
+
 fn yes() -> bool {
     true
 }
@@ -227,11 +247,16 @@ fn three() -> usize {
     3
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Schedule {
     #[serde(default)]
     pub id: String,
+    /// The flow it runs; empty when it runs a plan.
+    #[serde(default)]
     pub flow_id: String,
+    /// The run plan it starts instead of a flow (plans.rs). Its profiles come from the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
     #[serde(default)]
     pub profile_ids: Vec<String>,
     /// Mobilerun phones it runs on too, by their Mobilerun id: each runs as a manual run's phone does.
@@ -250,7 +275,27 @@ pub struct Schedule {
     /// Why the last attempt didn't run (the profiles were busy, the flow has a problem).
     #[serde(default)]
     pub note: Option<String>,
+    /// Each time starts at a random moment up to this many minutes after the rule's time, so runs don't start on
+    /// the dot: daily 09:00 with 120 is between 09:00 and 11:00, every 60 minutes with 30 is 60 to 90 minutes apart.
+    #[serde(default)]
+    pub spread_minutes: u32,
+    #[serde(default)]
+    pub missed: Missed,
 }
+
+/// A number in [0, 1) for a schedule's spread.
+pub fn chance() -> f64 {
+    (uuid::Uuid::new_v4().as_u128() % 1_000_000) as f64 / 1_000_000.0
+}
+
+/// When the schedule runs next after `after`: the rule's time, plus `pick` (0 to 1) of its spread.
+pub fn next_for<Tz: TimeZone>(s: &Schedule, after: DateTime<Tz>, pick: f64) -> Option<DateTime<Utc>> {
+    let spread = (s.spread_minutes.min(MAX_SPREAD) as f64 * 60.0 * pick.clamp(0.0, 1.0)) as i64;
+    next_due(&s.rule, after).map(|t| t + Duration::seconds(spread))
+}
+
+/// A week, in minutes: more would let one time run past the next.
+pub const MAX_SPREAD: u32 = 7 * 24 * 60;
 
 /// The first time after `after` the rule asks for, or None when a one-off is past.
 pub fn next_due<Tz: TimeZone>(rule: &Rule, after: DateTime<Tz>) -> Option<DateTime<Utc>> {
@@ -313,10 +358,13 @@ pub fn save_schedule(conn: &Connection, mut s: Schedule) -> Result<Schedule> {
     if s.id.is_empty() {
         s.id = uuid::Uuid::new_v4().to_string();
     }
-    if s.profile_ids.is_empty() && s.phone_ids.is_empty() {
+    if s.plan_id.is_none() && s.profile_ids.is_empty() && s.phone_ids.is_empty() {
         bail!("Choose at least one profile or phone for the schedule.");
     }
     check_rule(&s.rule)?;
+    if s.spread_minutes > MAX_SPREAD {
+        bail!("Spread the start over a week at most.");
+    }
     s.concurrency = s.concurrency.clamp(1, 20);
     conn.execute(
         "INSERT INTO schedules (id, data) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
@@ -503,6 +551,12 @@ pub struct Run {
     /// The schedule that started it, if one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule_id: Option<String>,
+    /// How it took its profiles in groups, when it did (a run plan's stage).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<crate::plans::Groups>,
+    /// The run plan it is a stage of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_run_id: Option<String>,
 }
 
 impl Run {
@@ -518,7 +572,7 @@ impl Run {
     pub fn summary(&self) -> Value {
         json!({
             "id": self.id, "flow_id": self.flow_id, "flow_name": self.flow_name, "trigger": self.trigger, "started_at": self.started_at,
-            "ended_at": self.ended_at, "status": self.status, "concurrency": self.concurrency,
+            "ended_at": self.ended_at, "status": self.status, "concurrency": self.concurrency, "plan_run_id": self.plan_run_id,
             "items": self.items.iter().map(|i| json!({
                 "profile_id": i.profile_id, "profile_name": i.profile_name, "status": i.status, "note": i.note, "step": i.step,
                 "error": i.error.as_ref().map(|e| e["message"].clone()), "rescue": i.rescue,
@@ -627,7 +681,7 @@ mod tests {
         let conn = crate::db::memory();
         let id = save_flow(&conn, flow("Search")).unwrap()["id"].as_str().unwrap().to_string();
         let mk = |ids: &[&str]| Schedule { id: String::new(), flow_id: id.clone(), profile_ids: ids.iter().map(|s| s.to_string()).collect(), phone_ids: vec![],
-                                           rule: Rule::Every { minutes: 30 }, enabled: true, concurrency: 3, last_run: None, next: Some(Utc::now()), note: None };
+                                           rule: Rule::Every { minutes: 30 }, enabled: true, concurrency: 3, last_run: None, next: Some(Utc::now()), note: None, ..Default::default() };
         let both = save_schedule(&conn, mk(&["p1", "p2"])).unwrap();
         let alone = save_schedule(&conn, mk(&["p2"])).unwrap();
         forget_profile(&conn, "p2").unwrap();
@@ -647,7 +701,7 @@ mod tests {
         let id = save_flow(&conn, flow("Search")).unwrap()["id"].as_str().unwrap().to_string();
         let mk = |profiles: &[&str], phones: &[&str]| Schedule { id: String::new(), flow_id: id.clone(),
             profile_ids: profiles.iter().map(|s| s.to_string()).collect(), phone_ids: phones.iter().map(|s| s.to_string()).collect(),
-            rule: Rule::Every { minutes: 30 }, enabled: true, concurrency: 3, last_run: None, next: Some(Utc::now()), note: None };
+            rule: Rule::Every { minutes: 30 }, enabled: true, concurrency: 3, last_run: None, next: Some(Utc::now()), note: None, ..Default::default() };
         assert!(save_schedule(&conn, mk(&[], &[])).unwrap_err().to_string().contains("profile or phone"));
         let phones = save_schedule(&conn, mk(&[], &["ph1"])).unwrap();
         let mixed = save_schedule(&conn, mk(&["p1"], &["ph1", "ph2"])).unwrap();
@@ -681,7 +735,7 @@ mod tests {
 
         save_inputs(&conn, &id, &HashMap::from([("p1".to_string(), json!({ "q": "shoes" }).as_object().unwrap().clone())])).unwrap();
         save_schedule(&conn, Schedule { id: String::new(), flow_id: id.clone(), profile_ids: vec!["p1".into()], phone_ids: vec![], rule: Rule::Every { minutes: 30 },
-                                        enabled: true, concurrency: 3, last_run: None, next: None, note: None }).unwrap();
+                                        enabled: true, concurrency: 3, last_run: None, next: None, note: None, ..Default::default() }).unwrap();
         delete_flow(&conn, &id).unwrap();
         assert!(get_flow(&conn, &id).is_err() && flow_data(&conn, &id).unwrap().is_empty() && list_schedules(&conn).unwrap().is_empty());
     }
@@ -748,11 +802,33 @@ mod tests {
     }
 
     #[test]
+    fn a_spread_moves_each_time_later_by_up_to_its_minutes() {
+        let tz = FixedOffset::east_opt(3600).unwrap();
+        let monday_ten = DateTime::parse_from_rfc3339("2026-11-30T10:00:00+01:00").unwrap().with_timezone(&tz);
+        let utc = |s: &str| Some(DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc));
+        let daily = Schedule { rule: Rule::Daily { time: "09:00".into(), days: vec![] }, spread_minutes: 120, ..Default::default() };
+        assert_eq!(next_for(&daily, monday_ten, 0.0), utc("2026-12-01T09:00:00+01:00"));
+        assert_eq!(next_for(&daily, monday_ten, 0.5), utc("2026-12-01T10:00:00+01:00"), "daily 09:00 spread 2 h: between 09:00 and 11:00");
+        // Run at 10:30 inside today's window: the next is tomorrow's window, never again today.
+        let after_run = DateTime::parse_from_rfc3339("2026-12-01T10:30:00+01:00").unwrap().with_timezone(&tz);
+        assert_eq!(next_for(&daily, after_run, 0.0), utc("2026-12-02T09:00:00+01:00"));
+        let every = Schedule { rule: Rule::Every { minutes: 60 }, spread_minutes: 30, ..Default::default() };
+        assert_eq!(next_for(&every, monday_ten, 0.999_999), utc("2026-11-30T11:29:59+01:00"), "every 60 spread 30: 60 to 90 minutes apart");
+        assert_eq!(next_for(&Schedule { spread_minutes: MAX_SPREAD * 9, ..every.clone() }, monday_ten, 1.0), next_for(&Schedule { spread_minutes: MAX_SPREAD, ..every }, monday_ten, 1.0));
+        // An old stored schedule, without the new fields, reads as no spread and run-when-missed.
+        let old: Schedule = serde_json::from_value(json!({ "flow_id": "f", "rule": { "kind": "every", "minutes": 5 } })).unwrap();
+        assert_eq!((old.spread_minutes, old.missed, old.plan_id), (0, Missed::Run, None));
+        let conn = crate::db::memory();
+        assert!(save_schedule(&conn, Schedule { flow_id: "f".into(), profile_ids: vec!["p".into()], spread_minutes: MAX_SPREAD + 1, ..Default::default() }).is_err());
+        assert!(save_schedule(&conn, Schedule { plan_id: Some("plan".into()), ..Default::default() }).is_ok(), "a plan's schedule takes its profiles from the plan");
+    }
+
+    #[test]
     fn schedules_are_checked_and_listed_by_what_runs_next() {
         let conn = crate::db::memory();
         let mk = |minutes, next: Option<&str>| Schedule {
             id: String::new(), flow_id: "f".into(), profile_ids: vec!["p".into()], phone_ids: vec![], rule: Rule::Every { minutes }, enabled: true, concurrency: 99,
-            last_run: None, next: next.map(|s| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)), note: None,
+            last_run: None, next: next.map(|s| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)), note: None, ..Default::default()
         };
         let later = save_schedule(&conn, mk(60, Some("2026-12-02T00:00:00Z"))).unwrap();
         let sooner = save_schedule(&conn, mk(5, Some("2026-12-01T00:00:00Z"))).unwrap();
@@ -808,7 +884,7 @@ mod tests {
         let mk = |n: i64, flow_id: &str, status: &str| Run {
             id: format!("r{n}"), flow_id: flow_id.into(), flow_name: "Search".into(), trigger: "manual".into(),
             started_at: DateTime::parse_from_rfc3339("2026-11-29T00:00:00Z").unwrap().with_timezone(&Utc) + Duration::minutes(n), ended_at: None,
-            concurrency: 3, status: status.into(), items: vec![RunItem::new("p1", "One")], flow: flow("Search"), schedule_id: None,
+            concurrency: 3, status: status.into(), items: vec![RunItem::new("p1", "One")], flow: flow("Search"), schedule_id: None, groups: None, plan_run_id: None,
         };
         for n in 0..(RUNS_KEPT as i64 + 5) {
             save_run(&conn, &mk(n, if n % 2 == 0 { "f" } else { "g" }, "done")).unwrap();
@@ -835,7 +911,7 @@ mod tests {
     #[test]
     fn the_api_never_shows_secret_values() {
         let mut run = Run { id: "r".into(), flow_id: "f".into(), flow_name: "S".into(), trigger: "api".into(), started_at: Utc::now(), ended_at: None,
-                            concurrency: 1, status: "done".into(), items: vec![RunItem::new("p1", "One")], flow: flow("S"), schedule_id: None };
+                            concurrency: 1, status: "done".into(), items: vec![RunItem::new("p1", "One")], flow: flow("S"), schedule_id: None, groups: None, plan_run_id: None };
         run.items[0].outputs = json!({ "pw": "hunter2", "total": 3 });
         let shown = run.public().to_string();
         assert!(!shown.contains("hunter2") && shown.contains("\"total\":3"));

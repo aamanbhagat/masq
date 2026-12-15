@@ -27,12 +27,13 @@ import { ProgressView } from "../ui";
 const groupSymbols: Record<string, string> = {
   browser: "globe", mouse: "cursorarrow.click", human: "person", keyboard: "keyboard", wait: "clock", read: "text.viewfinder", data: "curlybraces",
   files: "doc.text", web: "paperplane", site: "tray.full", logic: "arrow.triangle.branch", errors: "exclamationmark.shield", custom: "wrench.and.screwdriver", phone: "iphone",
-  ai: "wand.and.stars", accounts: "person.badge.plus",
+  ai: "wand.and.stars", accounts: "person.badge.plus", profile: "fingerprint",
 };
 const typeSymbols: Record<string, string> = {
   loop: "repeat", js: "chevron.left.forwardslash.chevron.right", breakpoint: "ladybug", store: "cylinder", recall: "cylinder",
   browse: "eyeglasses", social: "person.2", mouse_move: "cursorarrow.motionlines", consent: "checkmark.shield", captcha: "person.badge.shield.checkmark",
   close_browser: "xmark.rectangle", sometimes: "dice", one_of: "shuffle",
+  new_seed: "fingerprint", set_proxy: "network", mobilerun_proxy: "network",
   hold: "hand.tap", dblhold: "hand.tap", image: "photo",
   wait_picture: "photo.badge.checkmark", if_picture: "photo.on.rectangle", define: "square.stack.3d.up", run_block: "play.square.stack",
   phone_tap: "hand.tap", phone_type: "keyboard", phone_link: "link", phone_wait: "clock", phone_read: "text.viewfinder",
@@ -44,7 +45,7 @@ const typeSymbols: Record<string, string> = {
 const groupTints: Record<string, string> = {
   browser: "#2C9BD6", mouse: "#8D5BE0", human: "#86A52F", keyboard: "#3FA6A0", wait: "#D9822B", read: "#1FA97A", data: "#D6557A",
   files: "#B8922A", web: "#4C8DF0", site: "#7C8798", logic: "#5B67F1", errors: "#E0554E", custom: "#7C8798", phone: "#C25BB0",
-  ai: "#7C6CF6", accounts: "#2E9E8F",
+  ai: "#7C6CF6", accounts: "#2E9E8F", profile: "#C0703A",
 };
 
 /** The symbol for a kind of step. */

@@ -10,6 +10,7 @@ import { asArray, asBool, asObject, asString, isJSONObject, jsonText, member, te
 import type { ElementTest } from "../kit/models";
 import { StepPicture } from "../kit/picture";
 import { stepScraperSpec } from "../kit/scraper";
+import { proxyLabel } from "../kit/format";
 import { isMac, platform } from "../native";
 import {
   Button, ChoiceDropdown, Chip, ControlSize, Dropdown, EmptyState, Explained, Icon, InlineNotice, Input, Menu, SearchField, Segmented, Switch, TextArea,
@@ -513,6 +514,10 @@ export function FieldEditor({ field, step }: { field: Field; step: Step }) {
         </div>
       );
     }
+    case "proxy":
+      return <ProxyChooser label={field.label} value={textOf(value)} onChange={(v) => setValue(v)} />;
+    case "country":
+      return <CountryField label={field.label} value={textOf(value)} onChange={(v) => setValue(v)} vars={flows.vars} placeholder={field.placeholder ?? ""} />;
     case "cond":
       return <CondEditor value={value} onChange={setValue} />;
     case "var":
@@ -581,6 +586,62 @@ export function FieldEditor({ field, step }: { field: Field; step: Step }) {
     default:
       return <VarText text={textOf(value)} onChange={(t) => setValue(t)} vars={flows.vars} placeholder={field.placeholder ?? ""} long={field.long === true} />;
   }
+}
+
+/** A proxy from Proxies, by its id: shown by its name or where it is, never its login. */
+function ProxyChooser({ label, value, onChange }: { label: string; value: string; onChange: (id: string) => void }) {
+  useStore();
+  const app = useApp();
+  useEffect(() => {
+    if (app.proxyPool.length === 0) void app.loadProxyPool().catch(() => undefined);
+  }, [app]);
+  const name = (p: { name: string; address: string; check?: { country?: string | null } | null }) => {
+    const where = p.name.trim() !== "" ? p.name.trim() : (proxyLabel(p.address)?.host ?? "Proxy");
+    const country = p.check?.country;
+    return country ? `${where} · ${country}` : where;
+  };
+  const chosen = app.proxyPool.find((p) => p.id === value);
+  return (
+    <div className="fi-field fi-gap4">
+      <Dropdown
+        title={label}
+        value={value}
+        onChange={onChange}
+        current={value === "" ? "Choose a proxy" : chosen ? name(chosen) : "A proxy no longer in your list"}
+        options={[{ value: "", label: "Choose a proxy" }, ...app.proxyPool.map((p) => ({ value: p.id, label: name(p) }))]}
+      />
+      {app.proxyPool.length === 0 && <div className="fi-caption fi-text2">Your proxy list is empty. Add proxies under Proxies first.</div>}
+    </div>
+  );
+}
+
+/** A country for Mobilerun, by its two letters: typed (or from a variable), or picked from Mobilerun's list. */
+function CountryField({ label, value, onChange, vars, placeholder }: { label: string; value: string; onChange: (v: string) => void; vars: string[]; placeholder: string }) {
+  useStore();
+  const app = useApp();
+  const phones = app.phones;
+  const countries = phones.countries ?? [];
+  const known = countries.find((c) => c.code.toLowerCase() === value.trim().toLowerCase());
+  return (
+    <div className="fi-field fi-gap4">
+      <div className="fi-hstack fi-gap4">
+        <div className="fi-grow">
+          <VarText text={value} onChange={onChange} vars={vars} placeholder={placeholder} />
+        </div>
+        <IconMenu
+          symbol="globe"
+          help={`Choose the ${label.toLowerCase()} from Mobilerun's list`}
+          items={() => {
+            void phones.loadCountries();
+            return countries.length === 0
+              ? [{ label: "Loading Mobilerun's countries… (add your Mobilerun key in Settings if this stays empty)", disabled: true, action: () => undefined }]
+              : countries.map((c) => ({ label: `${c.name} (${c.code.toUpperCase()})`, action: () => onChange(c.code.toUpperCase()) }));
+          }}
+        />
+      </div>
+      {known && <div className="fi-caption fi-text2">{known.name}</div>}
+    </div>
+  );
 }
 
 /** A small picture that opens a menu. */

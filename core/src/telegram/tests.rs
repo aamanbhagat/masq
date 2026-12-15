@@ -337,7 +337,7 @@ async fn linked_chats_hear_when_a_run_waits_on_a_bot_check_and_when_it_ends() {
     item.note = Some("A bot check needs you".into());
     let mut run = automation::Run {
         id: "run-1".into(), flow_id: "f1".into(), flow_name: "Checkout".into(), trigger: "schedule".into(), started_at: Utc::now(), ended_at: None,
-        concurrency: 1, status: "running".into(), items: vec![item], flow: json!({}), schedule_id: None,
+        concurrency: 1, status: "running".into(), items: vec![item], flow: json!({}), schedule_id: None, groups: None, plan_run_id: None,
     };
     core.with_db(|c| automation::save_run(c, &run)).unwrap();
     let said = w.answer_after(0, "a bot check needs you").await;
@@ -533,7 +533,7 @@ async fn a_flows_runs_page_and_a_phone_in_a_run_has_no_screenshot_button() {
         item.status = automation::ItemStatus::Paused;
         let run = automation::Run {
             id: format!("run-{n}"), flow_id: fid.into(), flow_name: "Login".into(), trigger: "manual".into(), started_at: Utc::now() - chrono::Duration::minutes(n),
-            ended_at: None, concurrency: 1, status: "running".into(), items: vec![item], flow: json!({}), schedule_id: None,
+            ended_at: None, concurrency: 1, status: "running".into(), items: vec![item], flow: json!({}), schedule_id: None, groups: None, plan_run_id: None,
         };
         core.with_db(|c| automation::save_run(c, &run)).unwrap();
     }
@@ -620,7 +620,7 @@ async fn sign_ups_are_started_listed_and_answered_from_a_chat() {
     item.apply(&json!({ "t": "paused", "reason": "rescue", "message": { "screen": "survey", "why": "A survey with no Skip.", "suggestion": "Answer “Other”", "action": {} } }));
     let run = automation::Run {
         id: "run-r".into(), flow_id: String::new(), flow_name: "Sign up on example.com".into(), trigger: "manual".into(), started_at: Utc::now(), ended_at: None,
-        concurrency: 1, status: "running".into(), items: vec![item], flow: json!({}), schedule_id: None,
+        concurrency: 1, status: "running".into(), items: vec![item], flow: json!({}), schedule_id: None, groups: None, plan_run_id: None,
     };
     core.with_db(|c| automation::save_run(c, &run)).unwrap();
     for _ in 0..4 {

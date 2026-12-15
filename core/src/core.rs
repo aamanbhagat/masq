@@ -117,6 +117,8 @@ pub struct Core {
     pub(crate) active: Mutex<HashMap<String, automation::Run>>,
     /// Runs that were asked to stop.
     pub(crate) stopping: Mutex<HashSet<String>>,
+    /// Run plans going on, and those asked to stop.
+    pub(crate) plan_state: crate::plans::PlanState,
     pub(crate) notify: Notify,
     /// The key that locks saved logins, once read (the keychain is asked once a session).
     pub(crate) logins_key: Mutex<Option<crate::logins::Key>>,
@@ -161,6 +163,7 @@ impl Core {
         crate::backup::sweep(&paths);
         profiles::rehome(&db, &paths)?;
         automation::interrupt_stale(&db)?;
+        crate::plans::interrupt_stale(&db)?;
         let engines = paths.engines();
         let (events, mut incoming) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
         let claims: Arc<Mutex<HashMap<String, Role>>> = Default::default();
@@ -198,6 +201,7 @@ impl Core {
             claims,
             active: Default::default(),
             stopping: Default::default(),
+            plan_state: Default::default(),
             notify,
             logins_key: Mutex::new(None),
             http: reqwest::Client::builder()
@@ -213,6 +217,11 @@ impl Core {
         tokio::spawn(async move {
             while let Some((profile_id, ev)) = incoming.recv().await {
                 let Some(core) = listener.upgrade() else { break };
+                if ev["event"] == "ask" {
+                    // A flow asking for its profile to be changed: answered on its own, the events go on meanwhile.
+                    tokio::spawn(async move { core.answer_ask(&profile_id, ev).await });
+                    continue;
+                }
                 if ev["event"] == "signup" {
                     // Saving a sign-up's password may wait on the system keychain: off the async threads, and still
                     // in order, so a later line about the same account never lands before an earlier one.
@@ -1483,7 +1492,7 @@ mod e2e {
         let flow = core.with_db(|c| automation::save_flow(c, json!({ "name": "Check", "steps": [] }))).unwrap();
         let fid = flow["id"].as_str().unwrap().to_string();
         let mk = |minutes| Schedule { id: String::new(), flow_id: fid.clone(), profile_ids: vec!["gone".into()], phone_ids: vec![], rule: Rule::Every { minutes },
-                                      enabled: true, concurrency: 1, last_run: None, next: None, note: None };
+                                      enabled: true, concurrency: 1, last_run: None, next: None, note: None, ..Default::default() };
         assert!(core.save_schedule(mk(0)).unwrap_err().to_string().contains("1 minute or more"));
         // As an older Masq could save it: written as it is, and due.
         let mut old = core.save_schedule(mk(5)).unwrap();
@@ -1796,7 +1805,7 @@ mod e2e {
 
         // A schedule that has come due starts a run and moves on to its next time.
         let sched = core.save_schedule(Schedule { id: String::new(), flow_id: fid.clone(), profile_ids: vec![ids[1].clone()], phone_ids: vec![], rule: Rule::Every { minutes: 30 },
-                                                  enabled: true, concurrency: 1, last_run: None, next: None, note: None }).unwrap();
+                                                  enabled: true, concurrency: 1, last_run: None, next: None, note: None, ..Default::default() }).unwrap();
         let mut due = sched.clone();
         due.next = Some(chrono::Utc::now() - chrono::Duration::seconds(5));
         core.with_db(|c| automation::save_schedule(c, due)).unwrap();
@@ -1857,6 +1866,117 @@ mod e2e {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
         assert!(!core.sup.is_active(&ids[0]), "the step closed a browser that was open before the run");
+        core.sup.stop_all().await;
+    }
+
+    /// A run plan in real hidden browsers: stage 1 in waves of 2 with a wait, each profile given a new fingerprint
+    /// mid-flow (the browser opened again, the flow carrying on), one failing on purpose; stage 2 rolling, on the
+    /// ones that passed. Then schedules on a plan: a missed time skipped, a due one started.
+    /// `MASQ_E2E_ENGINES=<dir with the engines installed> cargo test -- --ignored plan_e2e --nocapture`
+    #[cfg(unix)] // makes a symlink
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn plan_e2e() {
+        use crate::automation::{self, Missed, Rule, Schedule};
+        use crate::plans::{GroupMode, Groups, OnFail, Plan, Stage, Who};
+        let engines = std::env::var("MASQ_E2E_ENGINES").expect("set MASQ_E2E_ENGINES");
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("data"), tmp.path().join("cache"));
+        std::fs::create_dir_all(&paths.root).unwrap();
+        std::os::unix::fs::symlink(&engines, paths.engines()).unwrap();
+        let core = Core::open(paths, Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let mut ids = Vec::new();
+        for name in ["One", "Two", "Three"] {
+            ids.push(core.create(ProfileFields { name: name.into(), engine: profiles::ENGINE_CHROMIUM.into(), geoip: false, timezone: "Europe/Lisbon".into(),
+                                               locale: "en-US".into(), launch_args: vec!["--headless=new".into()], ..Default::default() }).unwrap().id);
+        }
+        let seeds_before: Vec<i64> = ids.iter().map(|id| core.get(id).unwrap().fields.fingerprint_seed).collect();
+        let step = |id: &str, kind: &str, p: Value| json!({ "id": id, "type": kind, "p": p });
+        let page = "data:text/html,<title>here</title>";
+        let two_fails = json!({ "id": "c1", "type": "if", "p": {}, "branches": [{ "k": "then", "steps": [step("c2", "fail", json!({ "message": "Two fails on purpose" }))],
+                                "cond": { "any": false, "rows": [{ "left": "{{ profile.name }}", "op": "eq", "right": "Two" }] } }] });
+        let reseed = core.save_flow(json!({ "name": "Reseed", "outputs": ["seed", "title"], "settings": { "pace": "quick" },
+            "steps": [step("a1", "goto", json!({ "url": page })), step("a2", "new_seed", json!({ "into": "seed" })),
+                      step("a3", "goto", json!({ "url": page })), step("a4", "page_info", json!({ "what": "title", "into": "title" })), two_fails] })).unwrap();
+        let after = core.save_flow(json!({ "name": "After", "settings": { "pace": "quick" }, "steps": [step("b1", "goto", json!({ "url": page }))] })).unwrap();
+        let fid = |f: &Value| f["id"].as_str().unwrap().to_string();
+        let plan = core.save_plan(Plan { id: String::new(), name: "Round".into(), stages: vec![
+            Stage { flow_id: fid(&reseed), who: Who::Chosen, profile_ids: ids.clone(), groups: Groups { mode: GroupMode::Waves, size: 2, gap_min: 2, gap_max: 2 },
+                    after_min: 1, after_max: 1, on_fail: OnFail::GoOn },
+            Stage { flow_id: fid(&after), who: Who::Passed, profile_ids: vec![], groups: Groups { mode: GroupMode::Rolling, size: 1, gap_min: 1, gap_max: 1 },
+                    ..Default::default() },
+        ] }).unwrap();
+
+        async fn plan_done(core: &Arc<Core>, id: &str) -> crate::plans::PlanRun {
+            for _ in 0..2400 {
+                let r = core.plan_runs(None).unwrap().into_iter().find(|r| r.id == id).unwrap();
+                if r.status != "running" { return r; }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            panic!("the plan didn't finish");
+        }
+        let started = std::time::Instant::now();
+        let pr = core.plan_start(&plan.id, "manual", None).await.unwrap();
+        assert!(core.plan_start(&plan.id, "manual", None).await.is_err(), "a plan runs once at a time");
+        let r = plan_done(&core, &pr).await;
+        println!("plan: {} in {:?}", serde_json::to_string(&r).unwrap(), started.elapsed());
+        assert_eq!(r.status, "done", "{:?}", r.note);
+        assert_eq!(r.stages[0].passed, [ids[0].clone(), ids[2].clone()]);
+        assert_eq!(r.stages[0].failed, [ids[1].clone()]);
+        assert_eq!(r.stages[1].ids, [ids[0].clone(), ids[2].clone()], "stage 2 runs on the ones that passed");
+        assert_eq!(r.stages[1].passed.len(), 2);
+
+        // Stage 1: two at once, then the third after the group ended and the wait; each browser opened again with a new seed.
+        let one = core.run(r.stages[0].run_id.as_deref().unwrap()).unwrap();
+        assert_eq!((one.trigger.as_str(), one.plan_run_id.as_deref()), ("plan", Some(pr.as_str())));
+        let at = |i: usize| one.items[i].started_at.unwrap();
+        let end = |i: usize| one.items[i].ended_at.unwrap();
+        assert!(at(2) >= end(0).max(end(1)) + chrono::Duration::milliseconds(1900), "the second group waits for the first and the gap");
+        for (i, id) in ids.iter().enumerate() {
+            let now = core.get(id).unwrap().fields.fingerprint_seed;
+            assert_ne!(now, seeds_before[i], "every profile got a new seed, the failing one too");
+            if i != 1 {
+                assert_eq!(one.items[i].outputs["seed"], json!(now), "the flow saw the seed it was given");
+                assert_eq!(one.items[i].outputs["title"], json!("here"), "the reopened browser loads pages");
+            }
+        }
+        assert!(one.items[1].error.as_ref().unwrap()["message"].as_str().unwrap().contains("on purpose"));
+        // Stage 2, rolling with one at once: the second starts a second after the first ends.
+        let two = core.run(r.stages[1].run_id.as_deref().unwrap()).unwrap();
+        assert!(two.items[1].started_at.unwrap() >= two.items[0].ended_at.unwrap() + chrono::Duration::milliseconds(900));
+        assert!(core.claims.lock().unwrap().is_empty() && ids.iter().all(|id| !core.sup.is_active(id)), "profiles are freed and closed");
+
+        // A profile not in a flow can't be changed by an ask.
+        assert!(core.profile_change(&ids[0], &json!({ "kind": "seed" })).await.unwrap_err().to_string().contains("Only a flow"));
+
+        // Schedules on a plan: a time missed long ago is skipped when asked, a due one starts the plan.
+        let small = core.save_plan(Plan { id: String::new(), name: "Small".into(), stages: vec![
+            Stage { flow_id: fid(&after), who: Who::Chosen, profile_ids: vec![ids[0].clone()], ..Default::default() }] }).unwrap();
+        let s = core.save_schedule(Schedule { plan_id: Some(small.id.clone()), rule: Rule::Every { minutes: 30 }, enabled: true, missed: Missed::Skip,
+                                             spread_minutes: 10, ..Default::default() }).unwrap();
+        let next = s.next.unwrap() - chrono::Utc::now();
+        assert!(next >= chrono::Duration::minutes(29) && next <= chrono::Duration::minutes(41), "every 30 spread 10: {next}");
+        let set_next = |mins: i64, missed: Missed| {
+            let mut cur = core.schedules().unwrap().into_iter().find(|x| x.id == s.id).unwrap();
+            cur.next = Some(chrono::Utc::now() - chrono::Duration::minutes(mins));
+            cur.missed = missed;
+            core.with_db(|c| automation::save_schedule(c, cur)).unwrap();
+        };
+        set_next(60, Missed::Skip);
+        core.automation_tick().await;
+        let cur = core.schedules().unwrap().into_iter().find(|x| x.id == s.id).unwrap();
+        assert!(cur.note.as_deref().unwrap_or("").starts_with("Skipped the run due"), "{:?}", cur.note);
+        assert!(cur.last_run.is_none() && cur.next.unwrap() > chrono::Utc::now());
+        assert!(core.plan_runs(Some(&small.id)).unwrap().is_empty());
+        set_next(60, Missed::Run);
+        core.automation_tick().await;
+        let runs = core.plan_runs(Some(&small.id)).unwrap();
+        assert_eq!(runs.len(), 1, "run when Masq can");
+        assert_eq!(runs[0].trigger, "schedule");
+        let r = plan_done(&core, &runs[0].id).await;
+        assert_eq!(r.status, "done", "{:?}", r.note);
+        core.delete_plan(&small.id).unwrap();
+        assert!(core.schedules().unwrap().iter().all(|x| x.id != s.id), "a plan's schedules go with it");
         core.sup.stop_all().await;
     }
 

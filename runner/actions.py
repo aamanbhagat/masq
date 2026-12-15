@@ -6,6 +6,7 @@ through `dom` (never the page's own script world). flow.py runs the steps and ca
 from __future__ import annotations
 
 import asyncio
+import math
 import csv
 import io
 import json
@@ -18,7 +19,7 @@ import time
 import weakref
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 import dom as domlib
 import hands as handslib
@@ -26,7 +27,16 @@ import picture
 from dom import RAW, Covered, describe
 from flow import MAX_ITEMS, ExprError, FlowError, Handler, Run, Stopped, first_line, lines_of, to_number, to_text, truthy
 
-PACE = {"careful": 1.5, "normal": 1.0, "quick": 0.6}
+PACE = {"careful": 1.5, "normal": 1.0, "quick": 0.6, "distracted": 1.25}
+# What a page shows, as far as reading it goes: its text, capped (a long page isn't read through before acting on it).
+PAGE_TEXT_JS = "() => Math.min(3000, ((document.body && document.body.innerText) || '').replace(/\\s+/g, ' ').length)"
+
+
+def look_pause(chars: int, think: float, rng: random.Random) -> float:
+    """Seconds a person looks at a page that has just loaded before using it: 0.8-4 s, longer the more text it shows
+   . The flow's pace scales it."""
+    base = 0.8 + 3.0 * min(1.0, max(0, chars) / 3000) ** 0.7
+    return min(4.5, max(0.6, base * math.exp(rng.gauss(0, 0.3)) * think))
 MAX_ELEMENTS = 5000   # elements one For each element loop goes through
 FIELDS = "input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]):not([type=file]), textarea, [contenteditable=''], [contenteditable=true]"
 
@@ -155,6 +165,7 @@ class World:
                  globals_: dict | None = None, downloads: Path | str | None = None, page: Any = None, pace: str = "normal",
                  persona: handslib.Persona | None = None, phone: Any = None):
         self.ctx, self.profile, self.engine = ctx, profile, engine
+        self.state_dir = state_dir
         # A run on a phone (phone.Phone): its phone steps go to Mobilerun. `ctx` is the phone's Chrome, or None when
         # the flow has no browser steps (or the phone is an iPhone, which has none to reach).
         self.phone = phone
@@ -168,6 +179,11 @@ class World:
         self.globals = dict(globals_ or {})
         self.downloads = Path(downloads) if downloads else Path.home() / "Downloads"
         self.pace = PACE.get(pace, 1.0)
+        self.persona = handslib.paced(self.persona, pace)
+        # A page that has just loaded is looked at before the first press, typing or scroll on it (flow setting "Look at
+        # each new page", on unless turned off). Warm-up reads pages its own way and turns it off.
+        self.look_first = True
+        self.loaded: dict[Any, float] = {}
         self.dialog = {"action": "dismiss", "text": ""}
         self.opened: deque = deque(maxlen=50)        # (time, page) for tabs the flow caused
         self.responses: deque = deque(maxlen=300)    # (time, response)
@@ -183,6 +199,10 @@ class World:
         self.out: Any = None
         self.run_id: str | None = None
         self.state_dir = state_dir
+        # Set by the runner for a flow in a profile's own browser (identity.py): `ask(what, payload)` asks Masq's core
+        # and returns its answer; `reopen(profile)` closes the browser and opens it again with that profile.
+        self.ask: Callable[[str, dict], Awaitable[dict]] | None = None
+        self.reopener: Callable[[dict], Awaitable[Any]] | None = None
 
     @property
     def page(self) -> Any:
@@ -220,6 +240,21 @@ class World:
                 asyncio.ensure_future(_quietly(d.cdp.detach()))
         self.kits.clear()
 
+    async def reopen(self, profile: dict) -> None:
+        """The browser is closed and opened again with `profile` (a new seed or proxy): the run carries on in the new
+        one, in its first tab, with new hands when the seed changed (the motor persona comes from it)."""
+        if self.reopener is None:
+            raise FlowError("failed", "This browser can't be opened again from a flow.")
+        self.stop()
+        ctx = await self.reopener(profile)
+        self.ctx, self.profile, self._page = ctx, profile, None
+        self.watched, self.owned = set(), []
+        self.opened.clear()
+        self.responses.clear()
+        self.saved.clear()
+        self.persona = handslib.load_persona(self.state_dir, int(profile.get("fingerprint_seed") or 0))
+        await self.start()
+
     def _on_page(self, page: Any) -> None:
         self.opened.append((time.monotonic(), page))
         self.watch(page)
@@ -230,7 +265,8 @@ class World:
         self.watched.add(page)
         for event, fn in (("dialog", lambda d: asyncio.ensure_future(self._dialog(d))),
                           ("response", lambda r: self.responses.append((time.monotonic(), r))),
-                          ("download", lambda d: self.saved.append((time.monotonic(), d)))):
+                          ("download", lambda d: self.saved.append((time.monotonic(), d))),
+                          ("load", lambda _p=None, page=page: self.loaded.__setitem__(page, time.monotonic()))):
             page.on(event, fn)
             self.listeners.append((page, event, fn))
 
@@ -264,7 +300,22 @@ class World:
             hands.pos = real                     # the person may have moved the mouse over the window meanwhile
         elif hands.pos is None:
             await hands.enter((view["w"], view["h"]))
+        await self.look(d)
         return view
+
+    async def look(self, d: domlib.Dom) -> None:
+        """Before the first action on a page that has just loaded: a look at it. The time since it loaded (the flow
+        waited for it, found the element) counts as looking."""
+        at = self.loaded.pop(self.page, None)
+        if at is None or not self.look_first:
+            return
+        try:
+            chars = int(await d.call(PAGE_TEXT_JS, timeout=3.0) or 0)
+        except Exception:
+            chars = 600
+        end = at + look_pause(chars, self.persona.think, self.rng) * self.pace
+        while time.monotonic() < end and not self.run_stopping():
+            await asyncio.sleep(min(0.2, end - time.monotonic()))
 
     async def breathe(self, hands: handslib.Hands, ms: float = 380.0) -> None:
         await hands.pause(ms * self.pace, 0.4, 60.0, 4000.0)
@@ -1692,6 +1743,7 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
     world = World(ctx, profile, state_dir, engine=engine, store=msg.get("store"), globals_=msg.get("globals"),
                   downloads=msg.get("downloads"), pace=(flow.get("settings") or {}).get("pace") or "normal", persona=persona, page=page,
                   phone=phone)
+    world.look_first = (flow.get("settings") or {}).get("look_first", True) is not False   # Flow settings → Look at each new page
     await world.start()
     world.ai = msg.get("ai") or None    # the Claude key and model for Ask AI steps, when the flow has one
     world.captcha = msg.get("captcha") or None   # Settings → Captcha, when a service is set up
@@ -1711,9 +1763,10 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
         secrets.append(to_text(world.captcha["key"]))
     import ai_step
     import captcha
+    import identity
     import phone as phonelib
     import signup
-    run = Run(flow, handlers={**CORE, **HANDLERS, **phonelib.HANDLERS, **ai_step.HANDLERS, **captcha.HANDLERS, **signup.HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
+    run = Run(flow, handlers={**CORE, **HANDLERS, **phonelib.HANDLERS, **ai_step.HANDLERS, **captcha.HANDLERS, **identity.HANDLERS, **signup.HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
               step_mode=msg.get("mode") == "step", from_step=msg.get("from_step"), world=world)
     world.run_stopping = lambda: run.stop_requested
     logins.keep_secret = run.keep_secret

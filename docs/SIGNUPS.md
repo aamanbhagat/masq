@@ -2,7 +2,7 @@
 
 > **Language:** English · [Hinglish version](SIGNUPS.hinglish.md)
 
-As of 16 December 2026 (Masq 0.4.31).
+As of 16 December 2026 (Masq 0.4.32).
 
 ## Summary
 

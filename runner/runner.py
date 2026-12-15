@@ -354,6 +354,94 @@ class Session:
         self.window_limit: tuple[int, int] | None = None
         self.opened_by_person = False
         self.captcha_watch: dict | None = None
+        # How it was launched (run_launch), so a flow can open it again with a new seed or proxy (reopen).
+        self.launch: dict = {}
+        self.reopening = False
+        self.broken = False                 # a reopen failed: no browser is left, and the runner ends after the flow
+        self.asks: dict[int, asyncio.Future] = {}
+        self._asked = 0
+
+    async def ask(self, what: str, payload: dict, timeout: float = 600) -> dict:
+        """Asks Masq's core something (an `ask` event) and waits for its answer, which comes in as an `answer` line."""
+        self._asked += 1
+        n = self._asked
+        fut = asyncio.get_running_loop().create_future()
+        self.asks[n] = fut
+        emit({"event": "ask", "id": n, "what": what, **payload})
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError:
+            raise RuntimeError("Masq didn't answer in time.") from None
+        finally:
+            self.asks.pop(n, None)
+
+    def answered(self, msg: dict) -> None:
+        fut = self.asks.get(msg.get("id"))
+        if fut is None or fut.done():
+            return
+        if msg.get("ok"):
+            fut.set_result(msg.get("data") or {})
+        else:
+            fut.set_exception(RuntimeError(str(msg.get("error") or "Masq refused.")))
+
+    async def reopen(self, profile: dict) -> Any:
+        """Closes the browser and opens it again with `profile` (a new fingerprint seed or proxy), in this same runner,
+        so a flow going on keeps its place. A proxy that doesn't answer is found before the old browser closes."""
+        cfg = self.launch.get("cfg") or {}
+        profile = for_launch(cfg, profile)
+        validate_profile(profile)
+        proxy = (profile.get("proxy") or "").strip()
+        if proxy:
+            await asyncio.get_running_loop().run_in_executor(None, check_proxy_reachable, proxy)
+        self.reopening = True
+        self.closing = True                 # its tabs closing must not stop the session or save an empty tab list
+        try:
+            try:
+                self.save_tabs_now()
+                await self.ctx.close()
+            except Exception:
+                pass
+            self.profile = profile
+            udd = profile["user_data_dir"]
+            stale = Path(udd) / "DevToolsActivePort"
+            if stale.exists():
+                stale.unlink()
+            import focus
+            front = focus.front_app()
+            try:
+                ctx = await open_context(profile, self.launch.get("settings") or {}, cfg, self.state_dir, cdp=self.launch.get("cdp", False),
+                                         progress=lambda m: emit({"event": "progress", "message": m}))
+            except Exception:
+                self.broken = True
+                raise
+            if front:
+                focus.hand_back(front)
+            self.ctx = ctx
+            ctx.on("close", self.on_close)
+            ctx.on("page", self.track)
+            for page in ctx.pages:
+                self.track(page)
+            if not ctx.pages:
+                await ctx.new_page()
+            if engine_of(profile) != "aliasmode-firefox":
+                import arrange
+                opened = await arrange.size_now(ctx) if engine_of(profile) == "clearcote" else None
+                self.window_limit = arrange.limit_for(profile, engine_of(profile), opened)
+            endpoint = await asyncio.get_running_loop().run_in_executor(None, read_cdp, udd) if self.launch.get("cdp") else None
+            emit({"event": "ready", **(endpoint or {})})
+            return ctx
+        finally:
+            self.reopening = False
+            self.closing = self.broken
+
+    def save_tabs_now(self) -> None:
+        if self._save_handle:
+            self._save_handle.cancel()
+        self.save_tabs()
+
+    def on_close(self, _ctx: Any = None) -> None:
+        if not self.reopening:
+            self.done.set()
 
     def track(self, page: Any) -> None:
         page.on("framenavigated", lambda frame: frame == page.main_frame and self.schedule_save())
@@ -376,7 +464,7 @@ class Session:
         self._save_handle = asyncio.get_event_loop().call_later(TAB_SAVE_DELAY, self.save_tabs)
 
     def save_tabs(self) -> None:
-        if self.closing:
+        if self.closing and not self.reopening:
             return
         urls = [p.url for p in self.ctx.pages if p.url and not p.url.startswith(SKIP_URL_PREFIXES)]
         if urls:
@@ -667,6 +755,14 @@ async def read_stdin_lines(session: Session) -> None:
         run, world = await actions.run_flow(session.ctx, session.profile, session.state_dir, engine_of(session.profile), msg,
                                             lambda e: emit({"event": "flow", "run": run_id, **redact_errors(e)}), phone=device,
                                             out=emit)
+        if isinstance(session, Session):
+            # A profile's own browser: a step may change the profile (identity.py) and open the browser again.
+            async def reopener(profile: dict) -> Any:
+                ctx = await session.reopen(profile)
+                if watcher is not None:
+                    watcher.ctx = ctx
+                return ctx
+            world.ask, world.reopener = session.ask, reopener
         flows[run_id] = run
         if run_id in early_stops:
             early_stops.discard(run_id)
@@ -691,6 +787,9 @@ async def read_stdin_lines(session: Session) -> None:
         finally:
             flows.pop(run_id, None)
             world.stop()
+            if getattr(session, "broken", False):
+                # A reopen failed and left no browser: the reply goes out first, then this runner ends.
+                asyncio.get_running_loop().call_later(1.0, session.done.set)
 
     while not session.done.is_set():
         try:
@@ -714,6 +813,10 @@ async def read_stdin_lines(session: Session) -> None:
             await shutdown()
             return
         cmd = msg.get("cmd")
+        if cmd == "answer":  # the core's answer to this runner's own `ask`
+            if isinstance(session, Session):
+                session.answered(msg)
+            continue
         if cmd == "sync_apply":  # high-volume, ordered, no reply
             follower().push(msg.get("action") or {})
             continue
@@ -869,12 +972,18 @@ async def open_context(profile: dict, settings: dict, cfg: dict, state_dir: Path
 OFFLINE_PROXY = "http://127.0.0.1:9"
 
 
-async def run_launch(cfg: dict) -> None:
-    profile, settings = cfg["profile"], cfg.get("settings") or {}
-    if cfg.get("warmup") and engine_of(profile) == "aliasmode-firefox":
-        # Warm-up is driven by Masq's own input, as a flow is: the same hand for this profile everywhere. Firefox's
+def for_launch(cfg: dict, profile: dict) -> dict:
+    """The profile as this launch opens it."""
+    if (cfg.get("warmup") or cfg.get("automation")) and engine_of(profile) == "aliasmode-firefox":
+        # Warm-up and flows are driven by Masq's own input: the same hand for this profile everywhere. Firefox's
         # built-in humanizing would re-path those moves, so it is off here (Chromium engines' only wraps calls we don't make).
         profile = {**profile, "humanize": False}
+    return profile
+
+
+async def run_launch(cfg: dict) -> None:
+    settings = cfg.get("settings") or {}
+    profile = for_launch(cfg, cfg["profile"])
     validate_profile(profile)
     proxy = (profile.get("proxy") or "").strip()
     if proxy:
@@ -900,18 +1009,17 @@ async def run_launch(cfg: dict) -> None:
         # they are doing.
         import focus
         front = focus.front_app()
-    if cfg.get("automation") and engine_of(profile) == "aliasmode-firefox":
-        profile = {**profile, "humanize": False}  # Masq's own input drives it: Firefox must not re-path those moves
     ctx = await open_context(profile, settings, cfg, state_dir, cdp=cdp,
                              progress=lambda m: emit({"event": "progress", "message": m}))
     if front:
         focus.hand_back(front)
     await put_carried_cookies(ctx, state_dir)  # before any page opens
     session = Session(ctx, profile, state_dir)
+    session.launch = {"cfg": cfg, "settings": settings, "cdp": cdp}
     # Opened by the person (not for a warm-up or a flow): Solve captchas while I browse may act in it.
     session.opened_by_person = not (cfg.get("warmup") or cfg.get("automation"))
     session.captcha_watch = cfg.get("captcha_watch")
-    ctx.on("close", lambda _c: session.done.set())
+    ctx.on("close", session.on_close)
     ctx.on("page", session.track)
     for page in ctx.pages:
         session.track(page)

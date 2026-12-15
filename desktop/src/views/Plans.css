@@ -1,0 +1,140 @@
+/* Plans.tsx: Run Plans and Schedules. */
+
+.pl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0 24px 24px;
+}
+.pl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border-radius: 11px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.pl-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pl-card-words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin-left: 3px;
+}
+.pl-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pl-card-sub {
+  font-size: 11.5px;
+  color: var(--text2);
+}
+.pl-stages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pl-stage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+.pl-stage-now {
+  background: var(--accent-soft);
+}
+.pl-stage-n {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text2);
+  background: var(--hover);
+}
+.pl-stage-words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.pl-schedules {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.pl-sched {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 0;
+  font-size: 12.5px;
+}
+.pl-sched + .pl-sched {
+  border-top: 1px solid var(--line);
+}
+.pl-sched-compact {
+  padding: 2px 0;
+}
+.pl-sched-compact + .pl-sched-compact {
+  border-top: none;
+}
+.pl-sched-words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.pl-foot {
+  padding: 0 4px;
+}
+.pl-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pl-edit-stages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pl-edit-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.pl-edit-stage-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
