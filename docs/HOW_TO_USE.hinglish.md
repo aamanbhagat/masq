@@ -34,11 +34,11 @@ wahi dikhte hain.
 - [Part 3. Profile settings, har tab](#part-3-profile-settings-har-tab)
 - [Part 4. Warm-up](#part-4-warm-up)
 - [Part 5. Synchronizer (ek browser ko doosron mein mirror karna)](#part-5-synchronizer)
-- [Part 6. Settings: licenses, browsers, AI, Telegram, automation API](#part-6-settings) (6.6 [Telegram](#66-telegram))
+- [Part 6. Settings: licenses, browsers, AI, captcha, Telegram, automation API](#part-6-settings) (6.5.1 [Captcha](#651-captcha), 6.6 [Telegram](#66-telegram))
 - [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation) (7.16 [AI flow maker](#716-ai-flow-maker))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, beginner se advanced tak](#part-9-lessons-beginner-se-advanced-tak)
-- [Part 10. Action reference: saare 101 actions aur har setting](#part-10-action-reference)
+- [Part 10. Action reference: saare 102 actions aur har setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions aur built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
@@ -1108,6 +1108,58 @@ with sync_playwright() as p:
 - **Ask before using a browser** (default on). Kisi profile ka browser kholne ya usme steps try karne se pehle AI
   aapse poochta hai.
 
+### 6.5.1 Captcha
+
+**Captcha** tab mein set hota hai ki Masq captcha kaise solve karta hai. Woh sirf wahan solve karta hai jahan aap
+kaho: flow mein, ek **Solve captcha** step (Part 10) ya flow ki setting **When a bot check shows: Try to solve it**
+(7.8) se; aur jo profiles aap khud kholte ho unme, jab **Solve captchas while I browse** on ho (neeche). Warm-up, Browse like a person, social warm-up aur scrapers kabhi solve nahi karte:
+woh pehle jaisa site chhod dete hain ya rukte hain.
+
+**Kya solve hota hai:** reCAPTCHA v2 ("I'm not a robot" wala box, invisible wala bhi) aur Cloudflare Turnstile.
+Baaki checks (hCaptcha, "Press & Hold", IP ko block karne wala page) par run pehle jaisa aapke liye rukta hai.
+
+**Kaise, is order mein:**
+1. **Profile ke apne browser mein, free.** Masq box ko usi insaan jaise mouse se dabata hai jo har step use karta
+   hai; achhi haalat wala profile aksar isi se pass ho jaata hai. Agar reCAPTCHA pictures dikhaye, to Masq uske
+   **audio challenge** par jaata hai, clip profile ke browser aur proxy se laata hai, use **isi computer par**
+   speech-to-text se sunta hai (Whisper, 145 MB ka model, pehli baar zaroorat padne par ek hi baar download hota
+   hai aur uske published checksum se match kiya jaata hai), aur shabd insaan ki tarah type karta hai. Turnstile
+   aksar khud pass ho jaata hai; na ho to Masq uska box dabata hai. Picture puzzles browser mein solve nahi hote.
+2. **Aapki captcha service, har solve ka paisa**, sirf tab jab step 1 kaam na kare. **2Captcha**, **Anti-Captcha**
+   ya **CapSolver** chuno aur wahan ke account ki API key paste karo. **Save** key check karta hai (free balance
+   check), phir tab mein aapka balance dikhta hai. Service ko page ka address aur captcha ki site key bheji jaati
+   hai, aapki cookies, logins ya page kabhi nahi. Jawab page ke form mein jaata hai aur site ka apna captcha
+   callback chalaya jaata hai, jaise box tick hua ho.
+
+- **Paid solves per run** (default 10): ek profile ka run (aur browse karte waqt ek khula profile) zyada se zyada
+  kitne service solves ka paisa de. `0` se key rakhte hue bhi service band ho jaati hai.
+- **Solve on the profile's proxy** (sirf 2Captcha, default off): 2Captcha ke workers profile ki apni proxy se solve
+  karte hain, taaki captcha ko profile ki IP dikhe. Tab 2Captcha ko us proxy ka address aur login diya jaata hai.
+- Key kabhi log ya run history mein nahi jaati, aur run ko tabhi bheji jaati hai jab uska flow captcha solve kar
+  sakta ho (aur aapke khole profile ko tabhi jab *Solve captchas while I browse* on ho). **Back Up Everything** file baaki settings ke saath ise bhi le jaati hai.
+
+**Solve captchas while I browse** (default off). Ise on karne par, har profile jo aap khud kholte ho, usme reCAPTCHA
+box ya Cloudflare Turnstile dikhte hi solve ho jaata hai, us browser ke kisi bhi tab mein, chahe aap window use kar
+rahe ho ya nahi. Solve flow jaisa hi hota hai: pehle browser mein, phir aapki captcha service agar set ki ho.
+- **Galat click.** Agar challenge ke bahar click se reCAPTCHA ka challenge band ho jaye, to Masq box dobara dabata hai
+  aur aage badhta hai. Agar solve hua box expire ho jaye (reCAPTCHA lagbhag do minute baad khud untick ho jaata
+  hai), to Masq use phir solve karta hai.
+- **Jab na ho paaye.** Har fail try ke baad woh thoda zyada rukta hai, aur ek page par 6 tries ke baad ruk kar aapko
+  batata hai; woh wala khud solve karo. Agle page par woh phir try karta hai.
+- **Kab rukta hai.** Jab us browser mein flow, warm-up, recording, Sync ya pick chal raha ho, tab kuch nahi karta
+  (flow ki apni setting hai). Warm-up ya flow ke liye khula profile ise kabhi use nahi karta. Invisible reCAPTCHA ko
+  tab tak nahi chhedta jab tak uska challenge na khule.
+- **Paid solves** profile khulne se gine jaate hain, **Paid solves per run** tak.
+- Har solve par ek notice dikhta hai ("Profile: solved reCAPTCHA on example.com."). On ya off karne ke liye badlo aur
+  **Save** dabao: khule profiles turant badlaav le lete hain.
+- Captcha dhoondhne ke liye Masq sirf dekhta hai ki tab mein kaunse frames hain; captcha dikhne tak page se kuch nahi
+  padhta.
+
+**Kya umeed rakho.** Sabse zyada farak IP se padta hai. Jin IPs ko Google ne flag kiya hai unhe woh audio challenge
+nahi deta ("Your computer or network may be sending automated queries"); tab sirf service madad kar sakti hai.
+Cloudflare ka poore page wala check ("Just a moment…") sirf browser mein hi pass ho sakta hai: service ka token use
+nahi kholta. Ek solve kuch second (box pass ho jaye) se ek do minute (service) tak leta hai.
+
 ### 6.6 Telegram
 
 **Telegram** tab se aap phone par Telegram se Masq chala sakte ho: profiles kholna aur band karna, browser mein
@@ -1377,8 +1429,9 @@ karte hain:
 6. **Add Variable**.
 7. Poore flow ka **How it runs**: **Pace** (Careful, Normal, Quick: steps ke beech ke pause; input har pace par
    insaan jaisa), **Wait for the page up to** (step apne element ka kitne second wait kare), **When a step fails**
-   (Stop the flow ya Carry on), **Leave browsers open when it ends** (run ne jo browsers khud khole sirf wahi band
-   hote hain).
+   (Stop the flow ya Carry on), **When a bot check shows** (Pause for me, default, ya Try to solve it: reCAPTCHA ya
+   Turnstile run rukne se pehle solve hota hai; 6.5.1 dekho), **Leave browsers open when it ends** (run ne jo
+   browsers khud khole sirf wahi band hote hain).
 8. **Shared with every flow**: values jo har flow `{{ globals.name }}` se padhta hai, jaise site ka address.
    **Save Shared Values** se alag save hoti hain.
 
@@ -1570,10 +1623,10 @@ hai, us profile ka browser khula ho to use dekhta hai, flow theek karta hai aur 
   mein nahi. Aapke steps ki pictures aur secret variables ki values Claude ko kabhi nahi bheji jaatin.
 - Jo step wapas nahi ho sakta (khareedna, bhejna, post karna, delete karna) usse pehle woh aapse poochta hai, aur
   flow mein uske pehle **Pause** step daalta hai, jab tak aap mana na karo.
-- Woh CAPTCHA ya bot check ko solve karne ya bypass karne ki koshish kabhi nahi karta: har run ki tarah Masq aapke
-  liye rukta hai.
+- Jab tak aap na kaho, woh captcha Masq ke rukne par chhod deta hai; kaho to woh **Solve captcha** step daalta hai
+  ya flow ki *When a bot check shows* setting badalta hai (6.5.1). Baaki bot checks par hamesha aapke liye rukta hai.
 - Claude un kaamon ko mana karta hai jo logon ko dhokha dene, nuksaan pahunchane ya accounts mein ghusne ke liye
-  hon (bulk fake sign-ups, fake reviews, spam, accounts par passwords try karna). Woh ek line mein bata deta hai aur
+  hon (bulk fake sign-ups, fake reviews, spam, accounts par passwords try karna), captcha solve ho ya na ho. Woh ek line mein bata deta hai aur
   jo kar sakta hai woh offer karta hai.
 - Kharcha: simple flow aam taur par kuch cents ka hota hai; bahut saare tries aur page pictures wali lambi chat
   zyada ki. Spend limit (6.5) chat ko surprise kharche se pehle rok deti hai.
@@ -1837,7 +1890,8 @@ ke liye ye use karo:
 
 **Jaanne layak rules:** step ka time limit sirf page ka wait ginta hai, uski apni typing ya scrolling nahi. Flow
 ki *When a step fails: Carry on* setting Retry ke andar ya error pakadne wale Try ke andar kabhi nahi lagti. Bot
-check ya CAPTCHA aaye to run rukta hai aur aapko batata hai; Masq use kabhi solve nahi karta.
+check ya CAPTCHA aaye to run rukta hai aur aapko batata hai, jab tak flow use solve na kare (Solve captcha step, ya
+*When a bot check shows: Try to solve it*; 6.5.1).
 
 ### Lesson 7 (Level 3). Reuse aur data: sub-flows, blocks, stored values, web requests, site data, JavaScript
 
@@ -2134,7 +2188,7 @@ mode Part 8 aur Lesson 8 mein. 12 phone actions Part 7.15 mein hain.
 
 ## Part 10. Action reference
 
-Saare 101 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
+Saare 102 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
 setting tabhi aati hai jab koi doosri setting woh value rakhe. *Seconds or a range* wali settings `2` ya `2-5`
 leti hain (range mein random time). Har text setting mein `{{ }}` expressions chal sakte hain (Part 11). Har step
 mein **Timing, errors and notes** bhi hota hai (Part 7.4). Field ke naam aur options app jaise English mein hi
@@ -2421,6 +2475,26 @@ Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
 | Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
 |---|---|---|---|---|
 | Wait for it up to | Seconds ya range (2-5) |  | e.g. `3` |  |
+
+#### Solve captcha
+
+Page par reCAPTCHA v2 ya Cloudflare Turnstile ko is profile ke apne browser mein solve karta hai: pehle browser mein
+free (box insaan ki tarah dabaya jaata hai, reCAPTCHA ka audio challenge isi computer par suna jaata hai), phir aapki
+captcha service se agar set hai (Settings → Captcha, 6.5.1). Ise wahan rakho jahan captcha hai, aam taur par form ke
+send button se theek pehle. Captcha na ho to bhi theek hai: flow aage chalta hai. Solve na ho sake to step fail hota
+hai, taaki **Retry** ya **Try** block sambhal le. Jis flow mein ye step hai woh page khulte hi dikhe captcha par nahi
+rukta: step use wahin sambhalta hai jahan aapne rakha.
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Solve captcha; Captcha: Whichever shows; Solve it: In the browser first, then my captcha service; Save how it went into: `how`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Captcha | Ek option |  | **Whichever shows**, reCAPTCHA, Cloudflare Turnstile |  |
+| Solve it | Ek option |  | **In the browser first, then my captcha service**, Only in the browser (free), Only with my captcha service |  |
+| Wait for it up to | Seconds ya range (2-5) |  | e.g. `5` |  |
+| Save how it went into | Variable ka naam |  |  |  |
 
 #### Warm up a social account
 
@@ -3501,7 +3575,10 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 | *The browser didn't start: the proxy didn't connect* | Network tab par **Test Proxy**; address ka format check karo; rotating proxy ke liye **New Session**. SOCKS4 supported nahi hai. |
 | Step kehta hai element *wasn't found* | Page kholo, step par **Test** karo; dobara **Pick** karo; aur way jodo; *Give up after* badhao; uske pehle **Wait for element** jodo. |
 | Click se kuch nahi hota | Element dhaka ho sakta hai ya abhi hil raha ho: **Wait for element** *Stops moving* ya *Can be used* jodo; navigate karta ho to *This opens a new page* on karo. |
-| Flow bot check / CAPTCHA par rukta hai | Jaan bujh kar: Masq rukta hai aur kabhi solve nahi karta. Browser mein khud solve karo, phir **Resume**. |
+| Flow bot check / CAPTCHA par rukta hai | Jab tak flow solve na kare (6.5.1), Masq rukta hai. Browser mein khud solve karo, phir **Resume**; ya **Solve captcha** step daalo, ya *When a bot check shows: Try to solve it* chuno. hCaptcha aur baaki checks par hamesha rukta hai. |
+| *Solve captcha* "Google refused the audio challenge" ke saath fail hota hai | Google ne proxy ki IP flag ki hai. Fallback ke liye captcha service set karo (Settings → Captcha), ya saaf IP use karo. |
+| *Solve captchas while I browse* solve nahi karta | Flow ya warm-up ke liye khule profiles mein yeh off hai, aur flow, warm-up, recording ya Sync ke dauran rukta hai. **Save** dabaya? Ek page par 6 fail tries ke baad woh wahan ruk kar wajah batata hai. |
+| *Solve captcha* kehta hai speech model ready nahi | Pehla audio challenge 145 MB ka model download karta hai; ek baar internet chahiye. Phir try karo; download wahin se chalta hai jahan ruka tha. |
 | Scheduled run nahi hua | Us time Masq khula hona chahiye; schedule on hona chahiye; pichhla run shayad abhi chal raha tha. |
 | Masq kehta hai already open hai | Ek data folder ko ek time par ek hi Masq use kar sakta hai. Doosri window band karo. |
 | Firefox follower jagah ke bagal mein click karta hai | Uski window apna size rakhti hai (Masq use resize nahi kar sakta): profile ko main window wala screen size do, ya window haath se resize karo, phir **Match Main Window**. |
@@ -3510,7 +3587,9 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 | macOS kehta hai app khul nahi sakta | System Settings → Privacy & Security → **Open Anyway** ([INSTALL.md](../INSTALL.md) dekho). |
 | Mera data kahan hai? | macOS `~/Library/Application Support/Masq`, Windows `%APPDATA%\Masq`, Linux `~/.local/share/Masq`. Har profile ka folder uske Data tab par hai. |
 
-**Masq ye kabhi nahi karta**, jaan bujh kar: CAPTCHA ya bot check solve karna, ads click karna, aur (warm-up aur
+**Masq ye kabhi nahi karta**, jaan bujh kar: us flow ke alawa, ya *Solve captchas while I browse* on hone par aapke
+khud khole profile ke alawa, kahin captcha solve karna (6.5.1),
+hCaptcha ya baaki bot checks solve karna, ads click karna, aur (warm-up aur
 Browse like a person mein) sign in, form bharna, kharidna, post ya download karna. Sirf woh accounts aur sites
 automate karo jinki aapko ijazat hai.
 

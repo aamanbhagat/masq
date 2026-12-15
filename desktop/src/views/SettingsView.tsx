@@ -3,7 +3,7 @@
 // The edits live in the app's model, so the Save shortcut and Revert reach them, and leaving the page, closing the
 // window or quitting asks (MainWindow shows that question).
 import { useEffect, useState } from "react";
-import { aiEfforts, aiModels, browserStateIsActive, engineName, type AppSettings, type Engine, type KeyStatus, type TelegramUser } from "../kit/models";
+import { aiEfforts, aiModels, browserStateIsActive, captchaServices, engineName, type AppSettings, type Engine, type KeyStatus, type TelegramUser } from "../kit/models";
 import { maskKey, plural } from "../kit/format";
 import { openUrl, platform } from "../native";
 import { useStore } from "../store";
@@ -15,7 +15,7 @@ import { useApp } from "./context";
 import "./SettingsView.css";
 import { ProgressView } from "../ui";
 
-export type SettingsTab = "licenses" | "browsers" | "ai" | "telegram" | "api" | "backup";
+export type SettingsTab = "licenses" | "browsers" | "ai" | "captcha" | "telegram" | "api" | "backup";
 
 /** Where CloakBrowser's own tools keep a license key, as this system writes the path. */
 const keyFile = platform === "windows" ? "%USERPROFILE%\\.cloakbrowser\\license.key" : "~/.cloakbrowser/license.key";
@@ -49,12 +49,13 @@ export function SettingsView() {
             <Segmented
               value={tab}
               onChange={setTab}
-              width={640}
+              width={720}
               aria-label="Settings"
               options={[
                 { value: "licenses", label: "Licenses" },
                 { value: "browsers", label: "Browsers" },
                 { value: "ai", label: "AI" },
+                { value: "captcha", label: "Captcha" },
                 { value: "telegram", label: "Telegram" },
                 { value: "api", label: "Automation API" },
                 { value: "backup", label: "Backup" },
@@ -67,6 +68,8 @@ export function SettingsView() {
                 <BrowserSettings settings={s} />
               ) : tab === "ai" ? (
                 <AISettings settings={s} />
+              ) : tab === "captcha" ? (
+                <CaptchaSettings settings={s} saved={model.settingsSaved} />
               ) : tab === "telegram" ? (
                 <TelegramSettings settings={s} saved={model.settingsSaved} />
               ) : tab === "api" ? (
@@ -426,6 +429,87 @@ function AISettings({ settings }: { settings: AppSettings }) {
           <Explained title="Ask before using a browser" hint="The AI asks you before it opens a profile's browser or tries steps in it. It never saves a flow by itself: its changes wait for you to press Save." />
         </Switch>
       </Panel>
+    </>
+  );
+}
+
+/** The person's own captcha service, the fallback for flows' Solve captcha steps (runner/captcha.py). */
+function CaptchaSettings({ settings, saved }: { settings: AppSettings; saved?: AppSettings }) {
+  const model = useApp();
+  const service = captchaServices.find((c) => c.id === settings.captcha_provider);
+  const savedService = saved?.captcha_provider ?? "";
+  const savedKey = saved?.captcha_key ?? "";
+  const [balance, setBalance] = useState<{ text: string; good: boolean } | undefined>(undefined);
+  // The balance of what is saved, asked once per saved service and key (the call is free, but a page left open
+  // shouldn't keep asking).
+  useEffect(() => {
+    setBalance(undefined);
+    if (savedService === "" || savedKey === "") return;
+    let live = true;
+    model.api.captchaBalance().then(
+      (b) => live && setBalance({ text: `Balance: $${b.toFixed(2)}`, good: true }),
+      (e: unknown) => live && setBalance({ text: e instanceof Error ? e.message : String(e), good: false }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [model, savedService, savedKey]);
+  const edited = settings.captcha_provider !== savedService || settings.captcha_key !== savedKey;
+  return (
+    <>
+      <Panel
+        title="How Masq solves captchas"
+        note="In flows, with a Solve captcha step or the flow setting “When a bot check shows: Try to solve it”, and in profiles you open yourself when the switch below is on. Warm-up, Browse and scrapers never solve captchas. reCAPTCHA v2 and Cloudflare Turnstile are first solved in the profile's own browser, for free: the box is pressed like a person, and a reCAPTCHA audio challenge is heard with speech-to-text on this computer (a 145 MB model, downloaded once, the first time it is needed). The service below is the fallback."
+      >
+        <Switch checked={settings.captcha_auto} onChange={(on) => (settings.captcha_auto = on)}>
+          <Explained
+            title="Solve captchas while I browse"
+            hint="In profiles you open yourself, a reCAPTCHA box or Cloudflare Turnstile is solved as soon as it shows, in any tab, whether you are using the window or not. If a click closes the challenge, or a solved box runs out, Masq presses the box again and solves it again. It waits while a flow, warm-up, recording or Sync is going on in that browser, and never acts in a warm-up. Paid solves count from when the profile opened. Open profiles take the change when you save."
+          />
+        </Switch>
+      </Panel>
+      <Panel
+        title="Captcha service"
+        note="Paid per solve, on your own account with the service. It is sent the page's address and the captcha's site key, never your cookies or logins. Save checks the key."
+      >
+        <Row label="Service">
+          <Dropdown
+            title="Service"
+            value={settings.captcha_provider}
+            current={service?.name ?? "None: only in the browser"}
+            width={240}
+            onChange={(v) => {
+              settings.captcha_provider = v;
+              if (v !== "2captcha") settings.captcha_share_proxy = false;
+            }}
+            options={[{ value: "", label: "None: only in the browser" }, ...captchaServices.map((c) => ({ value: c.id, label: c.name }))]}
+          />
+          {service && (
+            <Button kind="textLink" onClick={() => void openUrl(service.site)}>
+              Open {service.name}
+            </Button>
+          )}
+        </Row>
+        {service && (
+          <ApiKey value={settings.captcha_key} onChange={(v) => (settings.captcha_key = v)} prompt={`Paste your ${service.name} API key`} name={`${service.name} API key`} />
+        )}
+        {service && !edited && balance && <InlineNotice tone={balance.good ? "info" : "error"} text={balance.text} />}
+      </Panel>
+      {service && (
+        <Panel>
+          <Row label={<Explained title="Paid solves per run" hint="The most service solves one profile's run may ask for, and one open profile while you browse. 0: never use the service, only the browser." />}>
+            <NumberField label="Paid solves per run" value={settings.captcha_max_paid} onChange={(n) => (settings.captcha_max_paid = n)} width={80} min={0} max={1000} />
+          </Row>
+          {settings.captcha_provider === "2captcha" && (
+            <Switch checked={settings.captcha_share_proxy} onChange={(on) => (settings.captcha_share_proxy = on)}>
+              <Explained
+                title="Solve on the profile's proxy"
+                hint="2Captcha's workers solve through the profile's own proxy, so the captcha sees the same IP as the profile. 2Captcha is then given the proxy's address and login."
+              />
+            </Switch>
+          )}
+        </Panel>
+      )}
     </>
   );
 }

@@ -41,7 +41,7 @@ pub const METHODS: &[&str] = &[
     "reseed_profiles", "set_proxies",
     "list_groups", "save_group", "delete_group", "set_group", "statuses", "start_profiles", "stop_profiles", "stop_all", "clear_data",
     "export_cookies", "import_cookies", "test_proxy", "runtime_info", "browser_updates", "setup", "list_engines", "install_engine", "list_extensions", "add_extension", "update_extension", "remove_extension", "check_extensions", "get_preview",
-    "get_settings", "save_settings", "regenerate_token", "telegram_state", "telegram_link_code", "telegram_unlink", "list_warmups", "warmup_start", "warmup_pause", "warmup_resume", "warmup_stop", "warmup_set_upkeep", "warmup_set_follow_ip", "warmup_set_socials", "warmup_set_pack", "list_personas", "save_persona", "delete_persona",
+    "get_settings", "save_settings", "captcha_balance", "regenerate_token", "telegram_state", "telegram_link_code", "telegram_unlink", "list_warmups", "warmup_start", "warmup_pause", "warmup_resume", "warmup_stop", "warmup_set_upkeep", "warmup_set_follow_ip", "warmup_set_socials", "warmup_set_pack", "list_personas", "save_persona", "delete_persona",
     "warmup_delete", "warmup_run_now", "sync_state", "sync_start", "sync_stop", "sync_set_follower", "sync_align", "arrange_windows", "list_flows", "save_flow",
     "delete_flow", "check_flow", "ai_try", "ai_stop", "ai_look", "flow_inputs", "save_flow_inputs", "run_flow", "control_run", "stop_run", "list_runs", "get_run",
     "list_schedules", "save_schedule", "delete_schedule", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
@@ -187,6 +187,10 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "get_preview" => json!(core.preview(&arg::<String>(&p, "id")?)),
         "get_settings" => json!(core.settings()?),
         "save_settings" => json!(core.save_settings(arg(&p, "settings")?).await?),
+        "captcha_balance" => {
+            let s = core.settings()?;
+            json!(crate::captcha::balance(&s.captcha_provider, &s.captcha_key).await?)
+        }
         "regenerate_token" => json!(crate::profiles::new_token()),
         "telegram_state" => core.telegram_state()?,
         "telegram_link_code" => core.telegram_link_code()?,

@@ -524,6 +524,16 @@ pub struct Settings {
     pub telegram_token: String,
     /// Tell the linked accounts how every run ended (and when one waits on a bot check), not only runs started there.
     pub telegram_notify: bool,
+    /// The person's own captcha service for Solve captcha steps (captcha.rs): 2captcha, anticaptcha, capsolver; empty: none.
+    pub captcha_provider: String,
+    pub captcha_key: String,
+    /// The most service solves one run may pay for (each profile's run counts on its own). 0: none.
+    pub captcha_max_paid: u32,
+    /// 2Captcha only: it solves through the profile's own proxy, so it is given that proxy's address and login.
+    pub captcha_share_proxy: bool,
+    /// Solve captchas while I browse: in profiles the person opens, a reCAPTCHA or Turnstile that shows is solved
+    /// at once, and again after a mis-click closes it (runner/captcha.py Watcher). Never in warm-up or a flow's launch.
+    pub captcha_auto: bool,
 }
 
 impl Default for Settings {
@@ -549,6 +559,11 @@ impl Default for Settings {
             telegram_enabled: false,
             telegram_token: String::new(),
             telegram_notify: true,
+            captcha_provider: String::new(),
+            captcha_key: String::new(),
+            captcha_max_paid: crate::captcha::DEFAULT_MAX_PAID,
+            captcha_share_proxy: false,
+            captcha_auto: false,
         }
     }
 }

@@ -31,11 +31,11 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 3. Profile settings, tab by tab](#part-3-profile-settings-tab-by-tab)
 - [Part 4. Warm-up](#part-4-warm-up)
 - [Part 5. Synchronizer (mirror one browser into others)](#part-5-synchronizer)
-- [Part 6. Settings: licenses, browsers, AI, Telegram, automation API](#part-6-settings) (6.6 [Telegram](#66-telegram))
+- [Part 6. Settings: licenses, browsers, AI, captcha, Telegram, automation API](#part-6-settings) (6.5.1 [Captcha](#651-captcha), 6.6 [Telegram](#66-telegram))
 - [Part 7. Flows: automations without code](#part-7-flows-automations-without-code) (7.16 [The AI flow maker](#716-the-ai-flow-maker))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, from beginner to advanced](#part-9-lessons-from-beginner-to-advanced)
-- [Part 10. Action reference: all 101 actions and every setting](#part-10-action-reference)
+- [Part 10. Action reference: all 102 actions and every setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions and built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
@@ -1067,6 +1067,57 @@ API key**: Anthropic bills your account for what they use.
 - **Ask before using a browser** (on by default). The AI asks you before it opens a profile's browser or tries
   steps in it.
 
+### 6.5.1 Captcha
+
+The **Captcha** tab sets up how Masq solves captchas. It solves them only where you ask: in a flow, with a **Solve
+captcha** step (Part 10) or the flow setting **When a bot check shows: Try to solve it** (7.8); and in profiles you
+open yourself, when **Solve captchas while I browse** is on (below). Warm-up, Browse like a person, social warm-up
+and scrapers never solve one: they leave the site or pause, as before.
+
+**What it solves:** reCAPTCHA v2 (the "I'm not a robot" box, also the invisible kind) and Cloudflare Turnstile.
+Other checks (hCaptcha, "Press & Hold", a page that blocks the IP) still pause for you.
+
+**How, in order:**
+1. **In the profile's own browser, free.** Masq presses the box with the same human-like mouse as every step; a
+   profile in good shape often passes on that alone. If reCAPTCHA shows pictures, Masq switches to its **audio
+   challenge**, fetches the clip through the profile's browser and proxy, hears it with speech-to-text **on this
+   computer** (Whisper, a 145 MB model downloaded once, the first time it is needed, and checked against its
+   published checksum), and types the words like a person. Turnstile usually passes by itself; if not, Masq presses
+   its box. Picture puzzles are not solved in the browser.
+2. **Your captcha service, paid per solve**, only if step 1 didn't work. Choose **2Captcha**, **Anti-Captcha** or
+   **CapSolver** and paste the API key from your account there. **Save** checks the key (a free balance check),
+   and the tab then shows your balance. The service is sent the page's address and the captcha's site key, never
+   your cookies, logins or the page itself. The answer goes into the page's form and the site's own captcha
+   callback is called, as if the box had been ticked.
+
+- **Paid solves per run** (default 10): the most service solves one profile's run may pay for (and one open profile,
+  while you browse). `0` turns the service off while keeping the key.
+- **Solve on the profile's proxy** (2Captcha only, off by default): 2Captcha's workers solve through the profile's own
+  proxy, so the captcha sees the profile's IP. 2Captcha is then given that proxy's address and login.
+- The key never goes into a log or a run's history, and is sent to a run only when its flow can solve a captcha (and
+  to a profile you open only when *Solve captchas while I browse* is on). A
+  **Back Up Everything** file carries it with your other settings.
+
+**Solve captchas while I browse** (off by default). With it on, in every profile you open yourself, a reCAPTCHA box
+or Cloudflare Turnstile is solved as soon as it shows, in any tab of that browser, whether you are using the window
+or not. It is solved the same way as in a flow: in the browser first, then your captcha service if you set one up.
+- **A mis-click.** If a click outside reCAPTCHA's challenge closes it, Masq presses the box again and carries on. If
+  a solved box runs out (reCAPTCHA unticks itself after about two minutes), Masq solves it again.
+- **When it can't.** After a failed try it waits a little longer each time, and after 6 tries on one page it stops
+  and tells you; solve that one yourself. On the next page it tries again.
+- **When it waits.** While a flow, a warm-up, a recording, Sync or a pick is going on in that browser, it does
+  nothing (a flow has its own setting). A profile opened for a warm-up or a flow never uses it. An invisible
+  reCAPTCHA is left alone until its challenge opens.
+- **Paid solves** count from when the profile opened, up to **Paid solves per run**.
+- Each solve shows a notice ("Profile: solved reCAPTCHA on example.com."). To switch it on or off, change it and
+  press **Save**: open profiles take the change at once.
+- To look for a captcha, Masq only checks which frames a tab has; it reads nothing from the page until one shows.
+
+**What to expect.** Results depend most on the IP. Google refuses the audio challenge to IPs it has flagged ("Your
+computer or network may be sending automated queries"); then only the service can help. Cloudflare's full-page check
+("Just a moment…") can only pass in the browser itself: a service token can't open it. A solve takes from a few
+seconds (the box passes) to a minute or two (a service).
+
 ### 6.6 Telegram
 
 The **Telegram** tab lets you run Masq from Telegram on your phone: open and close profiles, get a screenshot of
@@ -1327,8 +1378,9 @@ Passwords you type become **secret variables**, never shown in the steps. Both r
 6. **Add Variable**.
 7. **How it runs** for the whole flow: **Pace** (Careful, Normal, Quick: pauses between steps; input stays
    human-like at every pace), **Wait for the page up to** (seconds a step waits for its element), **When a step
-   fails** (Stop the flow or Carry on), **Leave browsers open when it ends** (only browsers the run opened are
-   ever closed).
+   fails** (Stop the flow or Carry on), **When a bot check shows** (Pause for me, the default, or Try to solve it:
+   a reCAPTCHA or Turnstile is solved before the run would pause; see 6.5.1), **Leave browsers open when it ends**
+   (only browsers the run opened are ever closed).
 8. **Shared with every flow**: values every flow reads as `{{ globals.name }}`, such as a site address. Saved
    separately with **Save Shared Values**.
 
@@ -1518,9 +1570,10 @@ looks at that profile's browser if it is open, fixes the flow and tests the fix.
   step. The pictures in your steps and the values of secret variables are never sent to Claude.
 - Before a step that can't be undone (buying, sending, posting, deleting) it asks you, and adds a **Pause** step
   before it in the flow unless you say not to.
-- It never tries to solve or get around a CAPTCHA or bot check: Masq pauses for you, as in every run.
+- It leaves captchas to Masq's pause unless you ask it to solve them; then it adds a **Solve captcha** step or sets
+  the flow's *When a bot check shows* (6.5.1). Other bot checks always pause for you.
 - Claude declines jobs meant to deceive or harm people or break into accounts (mass fake sign-ups, fake reviews,
-  spam, trying passwords on accounts). It says so in a sentence and offers what it can do.
+  spam, trying passwords on accounts), captcha solving or not. It says so in a sentence and offers what it can do.
 - Cost: a simple flow is usually a few cents; a long chat with many tries and page pictures costs more. The spend
   limit (6.5) stops a chat before it surprises you.
 
@@ -1784,7 +1837,8 @@ speed, varied key timing with the odd corrected typo, and wheel scrolling in nat
 
 **Rules worth knowing:** a step's time limit counts only time spent waiting for the page, never its own typing or
 scrolling. The flow-wide *When a step fails: Carry on* never applies inside a Retry or a Try that catches. A run
-that meets a bot check or CAPTCHA pauses and tells you; Masq never solves it.
+that meets a bot check or CAPTCHA pauses and tells you, unless the flow solves it (a Solve captcha step, or *When
+a bot check shows: Try to solve it*; 6.5.1).
 
 ### Lesson 7 (Level 3). Reuse and data: sub-flows, blocks, stored values, web requests, site data, JavaScript
 
@@ -2081,7 +2135,7 @@ and Lesson 8. The 12 phone actions are in Part 7.15.
 
 ## Part 10. Action reference
 
-All 101 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
+All 102 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
 only after another setting has that value. Settings marked *Seconds or a range* take `2` or `2-5` (a random time
 in the range). Every text setting can hold `{{ }}` expressions (Part 11). Every step also has **Timing, errors
 and notes** (Part 7.4).
@@ -2365,6 +2419,26 @@ The step's time limit does not apply (it runs as long as it needs).
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
 | Wait for it up to | Seconds or a range (2-5) |  | e.g. `3` |  | Seconds. A banner often shows a moment after the page does. |
+
+#### Solve captcha
+
+Solves a reCAPTCHA v2 or Cloudflare Turnstile on the page, in this profile's own browser: first for free in the
+browser (the box pressed like a person, reCAPTCHA's audio challenge heard on this computer), then with your captcha
+service if one is set up (Settings → Captcha, 6.5.1). Put it where the captcha is, usually just before the form's
+send button. A page without a captcha is fine: the flow carries on. If it can't be solved, the step fails, so a
+**Retry** or **Try** block can take over. A flow with this step doesn't pause for a captcha its pages show on
+arrival: the step deals with it where you put it.
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Solve captcha; Captcha: Whichever shows; Solve it: In the browser first, then my captcha service; Save how it went into: `how`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Captcha | One choice |  | **Whichever shows**, reCAPTCHA, Cloudflare Turnstile |  |  |
+| Solve it | One choice |  | **In the browser first, then my captcha service**, Only in the browser (free), Only with my captcha service |  | In the browser: Masq presses the box like a person and, for reCAPTCHA, answers the audio challenge with speech-to-text on this computer. The service is the one in Settings → Captcha, paid per solve. |
+| Wait for it up to | Seconds or a range (2-5) |  | e.g. `5` |  | Seconds. No captcha by then is fine: the flow carries on. |
+| Save how it went into | Variable name |  |  |  | local, service, or none when no captcha showed. |
 
 #### Warm up a social account
 
@@ -3444,7 +3518,10 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | *The browser didn't start: the proxy didn't connect* | Use **Test Proxy** on the Network tab; check the address format; for rotating proxies press **New Session**. SOCKS4 is not supported. |
 | A step says the element *wasn't found* | Open the page, use **Test** on the step; **Pick** it again; add another way; raise *Give up after*; add a **Wait for element** before it. |
 | A click does nothing | The element may be covered or still moving: add **Wait for element** *Stops moving* or *Can be used*; turn on *This opens a new page* if it navigates. |
-| A flow stops with a bot check / CAPTCHA | By design: Masq pauses and never solves it. Solve it in the browser, then **Resume**. |
+| A flow stops with a bot check / CAPTCHA | Masq pauses unless the flow solves it (6.5.1). Solve it in the browser, then **Resume**; or add a **Solve captcha** step, or set *When a bot check shows: Try to solve it*. hCaptcha and other checks always pause. |
+| *Solve captcha* fails with "Google refused the audio challenge" | Google has flagged the proxy's IP. Set up a captcha service (Settings → Captcha) to fall back on, or use a cleaner IP. |
+| *Solve captchas while I browse* doesn't solve | It is off for profiles opened for a flow or a warm-up, and waits while a flow, warm-up, recording or Sync goes on. Did you press **Save**? After 6 failed tries on one page it stops there and tells you why. |
+| *Solve captcha* says the speech model isn't ready | The first audio challenge downloads a 145 MB model; it needs the internet once. Try again; the download picks up where it stopped. |
 | A scheduled run didn't happen | Masq must be open at that time; the schedule must be on; the run before it may still have been going. |
 | Masq says it is already open | Only one Masq can use a data folder at a time. Close the other window. |
 | A Firefox follower presses beside the spot | Its window keeps its own size (Masq can't resize it): give the profile the main window's screen size, or resize its window by hand, then **Match Main Window**. |
@@ -3459,8 +3536,10 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | macOS says the app can't be opened | System Settings → Privacy & Security → **Open Anyway** (see [INSTALL.md](../INSTALL.md)). |
 | Where is my data? | macOS `~/Library/Application Support/Masq`, Windows `%APPDATA%\Masq`, Linux `~/.local/share/Masq`. Each profile's folder is on its Data tab. |
 
-**What Masq never does**, by design: solve CAPTCHAs or bot checks, click ads, and (in warm-up and Browse like a
-person) sign in, fill in forms, buy, post or download. Automate only accounts and sites you are allowed to.
+**What Masq never does**, by design: solve a captcha anywhere but in a flow that asks for it or, with *Solve captchas
+while I browse* on, a profile you opened yourself (6.5.1), solve
+hCaptcha or other bot checks, click ads, and (in warm-up and Browse like a person) sign in, fill in forms, buy, post
+or download. Automate only accounts and sites you are allowed to.
 
 ---
 

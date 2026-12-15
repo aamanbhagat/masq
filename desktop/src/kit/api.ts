@@ -263,6 +263,10 @@ export class API {
   saveSettings(settings: AppSettings): Promise<AppSettings> {
     return this.get("save_settings", { settings: wire(settings) });
   }
+  /** The saved captcha service's balance in US dollars (a free call). */
+  captchaBalance(): Promise<number> {
+    return this.get("captcha_balance");
+  }
   regenerateToken(): Promise<string> {
     return this.get("regenerate_token");
   }

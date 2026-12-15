@@ -399,9 +399,10 @@ def test_check_knows_how_a_picture_is_looked_for():
 def test_catalogue_matches_what_the_runner_can_do():
     import actions
     import ai_step
+    import captcha
     import phone
     cat = flow.catalog()
-    known = set(flow.CORE) | set(flow.BLOCKS) | set(actions.HANDLERS) | set(phone.HANDLERS) | set(ai_step.HANDLERS) | {"comment"}
+    known = set(flow.CORE) | set(flow.BLOCKS) | set(actions.HANDLERS) | set(phone.HANDLERS) | set(ai_step.HANDLERS) | set(captcha.HANDLERS) | {"comment"}
     assert set(cat) - known == set(), "actions in the catalogue with no handler"
     assert known - set(cat) == set(), "handlers that the catalogue doesn't list"
     for a in cat.values():

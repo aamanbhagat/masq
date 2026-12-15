@@ -792,6 +792,31 @@ export function VariablesTab({ flow }: { flow: Flow }) {
             width={180}
           />
         </Row>
+        <Row
+          label={
+            <Explained
+              title="When a bot check shows"
+              hint="Try to solve it: a reCAPTCHA or Cloudflare Turnstile is solved in the browser first, then with your captcha service (Settings → Captcha). Other checks, or one that can't be solved, still pause for you."
+            />
+          }
+        >
+          <Dropdown
+            title="When a bot check shows"
+            value={flow.settings.bot_checks ?? "pause"}
+            onChange={(e) =>
+              flows.edit((f) => {
+                if (e === "solve") f.settings.bot_checks = e;
+                else delete f.settings.bot_checks;
+              })
+            }
+            current={flow.settings.bot_checks === "solve" ? "Try to solve it" : "Pause for me"}
+            options={[
+              { value: "pause", label: "Pause for me" },
+              { value: "solve", label: "Try to solve it" },
+            ]}
+            width={180}
+          />
+        </Row>
         <Switch
           checked={flow.settings.keep_open === true}
           onChange={(on) =>

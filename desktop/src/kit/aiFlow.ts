@@ -577,7 +577,7 @@ export function applyEdits(flow: Flow, ops: unknown, cat: Catalog, stash?: Stash
         if (op.inputs !== undefined) next.inputs = names(op.inputs, "inputs");
         if (op.outputs !== undefined) next.outputs = names(op.outputs, "outputs");
         if (op.settings !== undefined) {
-          if (!isJSONObject(op.settings)) throw new EditError(`${where}: "settings" is {"pace"?, "step_timeout"?, "on_error"?, "keep_open"?}.`);
+          if (!isJSONObject(op.settings)) throw new EditError(`${where}: "settings" is {"pace"?, "step_timeout"?, "on_error"?, "keep_open"?, "bot_checks"?}.`);
           const st = op.settings;
           const s = { ...next.settings };
           if (st.pace !== undefined) {
@@ -596,6 +596,11 @@ export function applyEdits(flow: Flow, ops: unknown, cat: Catalog, stash?: Stash
           if (st.keep_open !== undefined) {
             if (typeof st.keep_open !== "boolean") throw new EditError(`${where}: keep_open is true or false.`);
             s.keep_open = st.keep_open;
+          }
+          if (st.bot_checks !== undefined) {
+            if (st.bot_checks === null || textOf(st.bot_checks) === "pause") delete s.bot_checks;
+            else if (textOf(st.bot_checks) === "solve") s.bot_checks = "solve";
+            else throw new EditError(`${where}: bot_checks is pause or solve.`);
           }
           next.settings = s;
         }

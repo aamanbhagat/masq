@@ -1,0 +1,910 @@
+"""Solve captcha: reCAPTCHA v2 and Cloudflare Turnstile, in the profile's own browser: flows' Solve captcha steps
+and their "When a bot check shows" setting, and, when the person turns it on, browsers they opened (Watcher).
+
+Order (the step's "auto"): first on this computer, then the person's captcha service (Settings → Captcha) if one is
+set up.
+- reCAPTCHA, here: the checkbox is pressed with the flow's hands; a good profile often passes on that alone. When
+  a picture challenge comes, it switches to the audio challenge, fetches the clip inside Google's frame from an
+  isolated world (so through this browser and its proxy, with its cookies), hears it with Whisper on this
+  computer (speech.py) and types the words. Picture grids are not solved here.
+- Turnstile, here: waits for it to pass by itself, then presses its box like a person.
+- Service (2Captcha, Anti-Captcha, CapSolver): sends the page address and site key, gets a token back, puts it in
+  the page's field and calls the site's callback.
+
+Rules kept from the rest of Masq:
+- Never in warm-up, Browse or social steps (World.leaves_bot_checks; those never call this), and the Watcher
+  never in a browser opened for a warm-up or a flow.
+- Pages are read from Masq's isolated world or Playwright's own (frame locators), never the page's. The one
+  exception is the service path: the token goes in, and the site's callback is called, from the page's world,
+  because that is where the callback lives. It runs once, and only after a service solve.
+- The service key and the tokens are never logged (the key is one of the run's secrets).
+- A run spends on at most `max_paid` service solves (Settings → Captcha).
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+
+from flow import FlowError, Run, to_text
+
+ANCHOR = re.compile(r"/recaptcha/(api2|enterprise)/anchor")
+BFRAME = re.compile(r"/recaptcha/(api2|enterprise)/bframe")
+TURNSTILE_HOST = "challenges.cloudflare.com"
+TURNSTILE_KEY = re.compile(r"/(0x[0-9A-Za-z_-]{10,})/")
+AUDIO_ROUNDS = 4            # Google may ask for several clips in a row ("Multiple correct solutions required")
+SERVICE_LIMIT = 180.0       # seconds a service gets for one solve
+DEFAULT_MAX_PAID = 10
+
+PROVIDERS: dict[str, dict[str, Any]] = {
+    # Task names as each service's docs give them (read 2026-12-15). Only 2Captcha takes the person's own proxy.
+    "2captcha": {"name": "2Captcha", "base": "https://api.2captcha.com", "poll": 5.0,
+                 "recaptcha": "RecaptchaV2TaskProxyless", "recaptcha_proxy": "RecaptchaV2Task",
+                 "enterprise": "RecaptchaV2EnterpriseTaskProxyless", "enterprise_proxy": "RecaptchaV2EnterpriseTask",
+                 "turnstile": "TurnstileTaskProxyless", "turnstile_proxy": "TurnstileTask"},
+    "anticaptcha": {"name": "Anti-Captcha", "base": "https://api.anti-captcha.com", "poll": 5.0,
+                    "recaptcha": "RecaptchaV2TaskProxyless", "enterprise": "RecaptchaV2EnterpriseTaskProxyless",
+                    "turnstile": "TurnstileTaskProxyless"},
+    "capsolver": {"name": "CapSolver", "base": "https://api.capsolver.com", "poll": 2.0,
+                  "recaptcha": "ReCaptchaV2TaskProxyLess", "enterprise": "ReCaptchaV2EnterpriseTaskProxyLess",
+                  "turnstile": "AntiTurnstileTaskProxyLess"},
+}
+BAD_KEY = {"ERROR_KEY_DOES_NOT_EXIST", "ERROR_KEY_DENIED_ACCESS", "ERROR_WRONG_USER_KEY", "ERROR_IP_NOT_ALLOWED"}
+NO_MONEY = {"ERROR_ZERO_BALANCE"}
+
+# Read in Masq's isolated world: what the page's own markup says about its widget.
+PAGE_FACTS_JS = """() => { const g = document.querySelector('.g-recaptcha'), t = document.querySelector('.cf-turnstile');
+  const v = (sel) => { const e = document.querySelector(sel); return e ? (e.value || '') : ''; };
+  return {s: g ? g.getAttribute('data-s') || '' : '', action: t ? t.getAttribute('data-action') || '' : '',
+          cdata: t ? t.getAttribute('data-cdata') || '' : '', tkey: t ? t.getAttribute('data-sitekey') || '' : '',
+          rkey: g ? g.getAttribute('data-sitekey') || '' : '',
+          rvalue: v('textarea[name="g-recaptcha-response"]'), tvalue: v('input[name="cf-turnstile-response"]')}; }"""
+
+# Fetched inside Google's challenge frame from an isolated world: same origin as the clip, this browser's network.
+FETCH_JS = """async (u) => { const r = await fetch(u, {credentials: 'include'}); const b = new Uint8Array(await r.arrayBuffer());
+  let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+  return [r.status, btoa(s)]; }"""
+
+# The page's world (see the module notes): the token into the widget's field, then the site's callback.
+# On AliasMode Firefox this runs in Playwright's sandbox, where the page's own objects are window.wrappedJSObject.
+INJECT_JS = """(arg) => { const kind = arg[0], token = arg[1]; const W = window.wrappedJSObject || window; let called = false;
+  const call = (fn) => { if (typeof fn === 'string') fn = fn.split('.').reduce((o, k) => (o ? o[k] : undefined), W);
+    if (typeof fn === 'function') { fn(token); called = true; } };
+  if (kind === 'recaptcha') {
+    document.querySelectorAll('textarea[name="g-recaptcha-response"]').forEach((t) => { t.value = token; t.textContent = token; });
+    const host = document.querySelector('.g-recaptcha[data-callback]'); if (host) call(host.getAttribute('data-callback'));
+    const cfg = W.___grecaptcha_cfg; if (!called && cfg && cfg.clients) { const seen = new Set();
+      const walk = (o, d) => { if (called || !o || typeof o !== 'object' || d > 5 || seen.has(o)) return; seen.add(o);
+        for (const k of Object.keys(o)) { const x = o[k]; if (k === 'callback' && (typeof x === 'function' || typeof x === 'string')) call(x); else walk(x, d + 1); if (called) return; } };
+      walk(cfg.clients, 0); }
+  } else {
+    document.querySelectorAll('input[name="cf-turnstile-response"], input[name="g-recaptcha-response"]').forEach((i) => { i.value = token; });
+    const host = document.querySelector('.cf-turnstile[data-callback]'); if (host) call(host.getAttribute('data-callback'));
+  }
+  return called; }"""
+
+
+@dataclass
+class Found:
+    kind: str                       # "recaptcha" | "turnstile"
+    frame: Any                      # the widget's frame (reCAPTCHA's anchor, Turnstile's box)
+    box: dict | None                # where it is in the window, None when hidden (invisible reCAPTCHA)
+    sitekey: str = ""
+    invisible: bool = False
+    enterprise: bool = False
+    interstitial: bool = False      # Cloudflare's full-page check ("Just a moment…"), not a widget in a form
+    challenge_open: bool = False    # reCAPTCHA's picture/audio window is showing
+    facts: dict = field(default_factory=dict)
+
+    @property
+    def label(self) -> str:
+        if self.kind == "recaptcha":
+            return "reCAPTCHA" + (" (invisible)" if self.invisible else "") + (" Enterprise" if self.enterprise else "")
+        return "Cloudflare's full-page check" if self.interstitial else "Cloudflare Turnstile"
+
+
+# ---------------------------------------------------------------------------
+# Finding
+# ---------------------------------------------------------------------------
+
+async def _shown(frame: Any) -> dict | None:
+    try:
+        el = await frame.frame_element()
+        box = await el.bounding_box()
+        if box and box["width"] > 2 and box["height"] > 2 and await el.is_visible():
+            return box
+    except Exception:
+        pass
+    return None
+
+
+async def _attr(frame: Any, selector: str, name: str) -> str | None:
+    try:
+        loc = frame.locator(selector).first
+        return await loc.get_attribute(name, timeout=1500) if await loc.count() else None
+    except Exception:
+        return None
+
+
+async def _visible(frame: Any, selector: str) -> bool:
+    try:
+        return await frame.locator(selector).first.is_visible()
+    except Exception:
+        return False
+
+
+def bframe(page: Any) -> Any:
+    return next((f for f in page.frames if BFRAME.search(f.url)), None)
+
+
+async def find(page: Any, d: Any, want: str = "auto") -> Found | None:
+    """The captcha on the page that still needs solving, if any (the first one in frame order)."""
+    try:
+        facts = await d.call(PAGE_FACTS_JS)
+    except Exception:
+        facts = {}
+    facts = facts or {}
+    if want in ("auto", "recaptcha") and not facts.get("rvalue"):     # a token in the form: done (by hand or by a service)
+        bf = bframe(page)
+        open_ = bool(bf) and (await _shown(bf)) is not None and await _visible(bf, "#rc-imageselect, .rc-audiochallenge, .rc-doscaptcha-header")
+        for f in page.frames:
+            if not ANCHOR.search(f.url):
+                continue
+            q = parse_qs(urlparse(f.url).query)
+            sitekey, invisible = (q.get("k") or [""])[0], (q.get("size") or [""])[0] == "invisible"
+            box = await _shown(f)
+            if box and not invisible:
+                if await _attr(f, "#recaptcha-anchor", "aria-checked") == "true":
+                    continue                # this one is done
+            elif not open_ and not invisible:
+                continue                    # hidden and not asking anything now
+            return Found("recaptcha", f, box if not invisible else None, sitekey, invisible, "/enterprise/" in f.url,
+                         challenge_open=open_, facts=facts)
+    if want in ("auto", "turnstile"):
+        from warmup import CHALLENGE_TITLE
+
+        for f in page.frames:
+            if f is page.main_frame or TURNSTILE_HOST not in f.url:
+                continue
+            box = await _shown(f)
+            if not box:
+                continue
+            if facts.get("tvalue"):
+                return None                 # already passed
+            m = TURNSTILE_KEY.search(f.url)
+            try:
+                title = await page.title()
+            except Exception:
+                title = ""
+            interstitial = bool(CHALLENGE_TITLE.search(title or "")) or "__cf_chl" in page.url
+            return Found("turnstile", f, box, facts.get("tkey") or (m[1] if m else ""), interstitial=interstitial, facts=facts)
+    return None
+
+
+async def wait_for(run: Run, page: Any, d: Any, want: str, seconds: float) -> Found | None:
+    end = time.monotonic() + seconds
+    while True:
+        found = await find(page, d, want)
+        if found or time.monotonic() >= end:
+            return found
+        await run.sleep(0.4)
+
+
+def has_step(steps: list[dict] | None) -> bool:
+    """A Solve captcha step anywhere in these steps (inside blocks too)."""
+    for s in steps or []:
+        if s.get("type") == "captcha" and not s.get("disabled"):
+            return True
+        if any(has_step(b.get("steps")) for b in s.get("branches") or []):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# On this computer
+# ---------------------------------------------------------------------------
+
+async def _frame_world(w: Any, frame: Any) -> tuple[Any, Any, bool]:
+    """(how to call, its context or None, own session to detach) for an isolated world in `frame`.
+    A cross-site frame has its own CDP session; a same-site one is reached through the page's, by its frame id."""
+    _page, _hands, d = await w.tools()
+    if not d.chromium:
+        return frame, None, False
+    try:
+        s = await w.ctx.new_cdp_session(frame)
+        own = True
+    except Exception:
+        s, own = d.cdp, False
+    tree = await s.send("Page.getFrameTree")
+
+    def walk(n: dict) -> str | None:
+        if own or n["frame"].get("url") == frame.url:
+            return n["frame"]["id"]
+        for c in n.get("childFrames") or []:
+            got = walk(c)
+            if got:
+                return got
+        return None
+
+    fid = walk(tree["frameTree"])
+    if not fid:
+        raise FlowError("failed", "Couldn't reach reCAPTCHA's challenge window.")
+    made = await s.send("Page.createIsolatedWorld", {"frameId": fid, "worldName": "masq-captcha"})
+    return s, made["executionContextId"], own
+
+
+async def fetch_in_frame(w: Any, frame: Any, url: str) -> bytes:
+    how, ctx_id, own = await _frame_world(w, frame)
+    try:
+        if ctx_id is None:          # AliasMode Firefox: Playwright's evaluate is a sandbox the page can't see
+            status, data = await frame.evaluate(FETCH_JS, url)
+        else:
+            got = await how.send("Runtime.evaluate", {"expression": f"({FETCH_JS})({json.dumps(url)})", "contextId": ctx_id,
+                                                      "awaitPromise": True, "returnByValue": True})
+            if got.get("exceptionDetails"):
+                raise FlowError("failed", "Couldn't fetch the audio challenge.")
+            status, data = got["result"]["value"]
+    finally:
+        if own:
+            try:
+                await how.detach()
+            except Exception:
+                pass
+    if status != 200:
+        raise FlowError("failed", f"The audio challenge answered HTTP {status}.")
+    return base64.b64decode(data)
+
+
+async def _press(w: Any, run: Run, frame: Any, selector: str) -> bool:
+    page, hands, d = await w.tools()
+    try:
+        loc = frame.locator(selector).first
+        if not await loc.is_visible():
+            return False
+        box = await loc.bounding_box()
+    except Exception:
+        return False
+    if not box:
+        return False
+    await w.pointer(hands, d)
+    await hands.click(box)
+    await w.breathe(hands)
+    return True
+
+
+async def _settle_recaptcha(run: Run, found: Found, seconds: float) -> str:
+    """After a press: 'passed', 'challenge', 'blocked' or 'nothing' (still waiting when time ran out)."""
+    start = time.monotonic()
+    end = start + seconds
+    while True:
+        if found.box and await _attr(found.frame, "#recaptcha-anchor", "aria-checked") == "true":
+            return "passed"
+        bf = bframe(found.frame.page)
+        if bf and await _visible(bf, ".rc-doscaptcha-header"):
+            return "blocked"
+        if bf and await _visible(bf, "#rc-imageselect, .rc-audiochallenge"):
+            return "challenge"
+        # A challenge opened a second time can show its window a while before what's in it (seen live on Google's demo).
+        if bf and time.monotonic() - start > 4 and await _shown(bf) is not None:
+            return "challenge"
+        if time.monotonic() >= end:
+            return "nothing"
+        await run.sleep(0.3)
+
+
+async def _token_in_form(w: Any) -> bool:
+    try:
+        _page, _hands, d = await w.tools()
+        return bool((await d.call(PAGE_FACTS_JS) or {}).get("rvalue"))
+    except Exception:
+        return False
+
+
+async def _after_verify(run: Run, w: Any, found: Found, bf: Any, old_src: str, seconds: float = 10.0) -> str:
+    """What Verify led to: 'passed'; 'closed' (Google shut the window without ticking the box: it didn't accept the
+    answer, or this browser); 'blocked'; 'again' (an error under the answer, or a new clip); 'nothing'."""
+    end = time.monotonic() + seconds
+    hidden_since = None
+    while True:
+        if found.box and await _attr(found.frame, "#recaptcha-anchor", "aria-checked") == "true":
+            return "passed"
+        if await _token_in_form(w):
+            return "passed"
+        if await _visible(bf, ".rc-doscaptcha-header"):
+            return "blocked"
+        if await _shown(bf) is None:
+            # The window goes before the tick shows on a pass, so a moment's grace before calling it closed.
+            hidden_since = hidden_since or time.monotonic()
+            if time.monotonic() - hidden_since > 2.5:
+                return "closed"
+        else:
+            hidden_since = None
+            err = await _visible(bf, ".rc-audiochallenge-error-message")
+            src = await _attr(bf, "#audio-source", "src")
+            if (err and (await bf.locator(".rc-audiochallenge-error-message").first.inner_text()).strip()) or (src and src != old_src):
+                return "again"
+        if time.monotonic() >= end:
+            return "nothing"
+        await run.sleep(0.3)
+
+
+async def _anchor_says(found: Found) -> str:
+    """Google's own words under the box after it shut a challenge ("Verification expired…"), if any."""
+    try:
+        loc = found.frame.locator(".rc-anchor-error-msg").first
+        if await loc.count() and await loc.is_visible():
+            return (await loc.inner_text()).strip()
+    except Exception:
+        pass
+    return ""
+
+
+async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
+    import speech
+
+    if found.invisible and not found.challenge_open:
+        return False, "this is an invisible reCAPTCHA and its challenge isn't open (it opens when the form is sent)"
+    starts = 0
+
+    async def press_box() -> tuple[bool, str] | None:
+        """Presses the box: (True, why) passed, (False, why) failed, None: a challenge is showing."""
+        if not await _press(w, run, found.frame, "#recaptcha-anchor"):
+            return False, "the reCAPTCHA box couldn't be pressed"
+        state = await _settle_recaptcha(run, found, 10)
+        if state == "passed":
+            return True, "the box passed on its own"
+        if state == "blocked":
+            return False, "Google refused this browser a challenge (\"try again later\"): the IP is likely flagged"
+        if state == "nothing":
+            return False, "reCAPTCHA didn't answer the press"
+        return None
+
+    if not found.challenge_open:
+        run.log("Pressing the reCAPTCHA box.")
+        done = await press_box()
+        if done:
+            return done
+    missing = speech.available()
+    if missing:
+        return False, f"the speech-to-text part ({missing}) isn't in this Masq build"
+    loop = asyncio.get_running_loop()
+    try:
+        if not speech.ready():
+            run.log("Downloading the speech model once (about 145 MB)…")
+        folder = await loop.run_in_executor(None, speech.ensure)
+    except Exception as e:
+        return False, f"the speech model isn't ready ({e})"
+    clips = reopened = 0
+    while clips < AUDIO_ROUNDS:
+        bf = bframe(found.frame.page)
+        if not bf or await _shown(bf) is None:
+            if found.box and await _attr(found.frame, "#recaptcha-anchor", "aria-checked") == "true":
+                return True, "the box passed"
+            # A click outside the challenge closes it (a mis-click, or the page's own doing): the box is pressed
+            # again, as a person would, a couple of times at most.
+            if not found.box or reopened >= 2:
+                return False, "the challenge window went away"
+            reopened += 1
+            run.log("The challenge window closed (a click outside it closes it); pressing the box again.")
+            done = await press_box()
+            if done:
+                return done
+            continue
+        if not await _visible(bf, ".rc-audiochallenge") and await _visible(bf, "#recaptcha-audio-button"):
+            run.log("Switching to the audio challenge.")
+            await _press(w, run, bf, "#recaptcha-audio-button")
+        src = None
+        end = time.monotonic() + 12
+        while time.monotonic() < end:
+            if await _visible(bf, ".rc-doscaptcha-header"):
+                return False, "Google refused the audio challenge (\"your computer or network may be sending automated queries\"): the IP is likely flagged"
+            src = await _attr(bf, "#audio-source", "src")
+            if src:
+                break
+            await run.sleep(0.3)
+        if not src:
+            return False, "the audio challenge didn't load"
+        clips += 1
+        clip = await fetch_in_frame(w, bf, src)
+        try:
+            text = await loop.run_in_executor(None, speech.transcribe, clip, folder)
+        except Exception as e:      # a damaged model or a library error: the service, if any, can still take over
+            return False, f"the audio couldn't be heard ({str(e).splitlines()[0] if str(e) else type(e).__name__})"
+        answer = speech.as_answer(text)
+        if not answer:
+            run.log("Heard nothing clear; asking for another clip.")
+            await _press(w, run, bf, "#recaptcha-reload-button")
+            end = time.monotonic() + 6
+            while time.monotonic() < end and await _attr(bf, "#audio-source", "src") == src:
+                await run.sleep(0.3)
+            continue
+        run.log(f"Heard: \u201c{answer}\u201d.")
+        if not await _press(w, run, bf, "#audio-response"):
+            return False, "the answer box wasn't there"
+        _page, hands, _d = await w.tools()
+        await hands.type(answer)
+        await w.breathe(hands)
+        await _press(w, run, bf, "#recaptcha-verify-button")
+        state = await _after_verify(run, w, found, bf, src)
+        if state == "passed":
+            return True, f"audio challenge, {clips} clip{'s' if clips > 1 else ''}"
+        if state == "blocked":
+            return False, "Google refused further challenges from this browser"
+        if state == "closed":
+            said = await _anchor_says(found)
+            if starts >= 1 or not found.box:
+                return False, "Google closed the challenge without accepting the answer" + (f" (\u201c{said}\u201d)" if said else "") + \
+                    ": it may not trust this browser or its IP"
+            starts += 1
+            run.log("Google closed the challenge without accepting the answer" + (f" (\u201c{said}\u201d)" if said else "") + "; pressing the box again.")
+            done = await press_box()
+            if done:
+                return done
+            continue
+        if state == "nothing":
+            return False, "Google didn't answer the Verify press"
+        run.log("Google wanted another clip.")
+    return False, f"Google kept asking after {AUDIO_ROUNDS} clips"
+
+
+async def local_turnstile(run: Run, w: Any, found: Found, seconds: float = 25.0) -> tuple[bool, str]:
+    page, hands, d = await w.tools()
+
+    async def passed() -> bool:
+        if found.interstitial:
+            from warmup import challenged
+            return not await challenged(page)
+        try:
+            return bool((await d.call(PAGE_FACTS_JS) or {}).get("tvalue"))
+        except Exception:
+            return False
+
+    end = time.monotonic() + seconds
+    pressed_at = None
+    first_look = time.monotonic() + 3.5         # most pass by themselves within a few seconds
+    while time.monotonic() < end:
+        if await passed():
+            return True, "passed on its own" if pressed_at is None else "passed after a press"
+        if pressed_at is None and time.monotonic() >= first_look:
+            box = await _shown(found.frame)
+            if box:
+                await w.pointer(hands, d)
+                # The box sits near the widget's left edge, in the middle of its height (its insides can't be read:
+                # Cloudflare keeps them in a closed shadow root).
+                x = box["x"] + min(30.0, box["width"] * 0.12)
+                y = box["y"] + box["height"] / 2
+                run.log("Pressing the Turnstile box.")
+                await hands.click_at(x, y, 22.0)
+                await w.breathe(hands)
+                pressed_at = time.monotonic()
+        await run.sleep(0.4)
+    return False, "it didn't pass in the browser"
+
+
+# ---------------------------------------------------------------------------
+# Service
+# ---------------------------------------------------------------------------
+
+def proxy_fields(proxy: str) -> dict | None:
+    """2Captcha's proxy fields for the profile's proxy address, or None if it has none or of a kind they don't take."""
+    if not proxy:
+        return None
+    u = urlparse(proxy if "://" in proxy else f"http://{proxy}")
+    kind = {"http": "http", "https": "http", "socks5": "socks5", "socks5h": "socks5", "socks4": "socks4"}.get(u.scheme.lower())
+    if not kind or not u.hostname:
+        return None
+    out = {"proxyType": kind, "proxyAddress": u.hostname, "proxyPort": u.port or (1080 if kind.startswith("socks") else 80)}
+    if u.username:
+        out.update(proxyLogin=unquote(u.username), proxyPassword=unquote(u.password or ""))
+    return out
+
+
+def task_for(provider: str, found: Found, page_url: str, *, proxy: str = "", user_agent: str = "") -> dict:
+    spec = PROVIDERS[provider]
+    via = proxy_fields(proxy) if proxy and provider == "2captcha" else None
+    if found.kind == "recaptcha":
+        base = "enterprise" if found.enterprise else "recaptcha"
+        task: dict = {"type": spec[f"{base}_proxy" if via else base], "websiteURL": page_url, "websiteKey": found.sitekey}
+        if found.invisible:
+            task["isInvisible"] = True
+        if found.facts.get("s"):
+            if provider == "capsolver" and found.enterprise:
+                task["enterprisePayload"] = {"s": found.facts["s"]}
+            else:
+                task["recaptchaDataSValue"] = found.facts["s"]
+        if user_agent and provider == "2captcha":
+            task["userAgent"] = user_agent
+    else:
+        task = {"type": spec["turnstile_proxy" if via else "turnstile"], "websiteURL": page_url, "websiteKey": found.sitekey}
+        action, cdata = found.facts.get("action"), found.facts.get("cdata")
+        if provider == "capsolver":
+            meta = {k: v for k, v in (("action", action), ("cdata", cdata)) if v}
+            if meta:
+                task["metadata"] = meta
+        else:
+            if action:
+                task["action"] = action
+            if cdata:
+                task["data" if provider == "2captcha" else "cData"] = cdata
+    if via:
+        task.update(via)
+    return task
+
+
+class ServiceError(Exception):
+    pass
+
+
+def _explain(provider: str, reply: dict | None, status: int = 200) -> str:
+    name = PROVIDERS[provider]["name"]
+    code = to_text((reply or {}).get("errorCode"))
+    if status == 401 or code in BAD_KEY:
+        return f"{name} didn't accept your key. Check it in Settings → Captcha."
+    if code in NO_MONEY:
+        return f"Your {name} account is out of money. Add funds on their site."
+    if code == "ERROR_CAPTCHA_UNSOLVABLE":
+        return f"{name}'s workers couldn't solve this one."
+    desc = to_text((reply or {}).get("errorDescription")).strip()
+    return f"{name} answered {code or f'HTTP {status}'}" + (f": {desc}" if desc else "") + "."
+
+
+async def _post(client: Any, provider: str, path: str, body: dict) -> dict:
+    try:
+        r = await client.post(PROVIDERS[provider]["base"] + path, json=body)
+    except Exception as e:
+        raise ServiceError(f"Couldn't reach {PROVIDERS[provider]['name']}: {type(e).__name__}.") from None
+    try:
+        reply = r.json()
+    except ValueError:
+        reply = None
+    if r.status_code >= 400 or not isinstance(reply, dict) or reply.get("errorId"):
+        raise ServiceError(_explain(provider, reply if isinstance(reply, dict) else None, r.status_code))
+    return reply
+
+
+async def service_token(run: Run | None, cfg: dict, task: dict, *, limit: float = SERVICE_LIMIT, client: Any = None) -> str:
+    """Sends the task and waits for the token. `run` (when given) lets Stop end the wait."""
+    import httpx
+
+    provider, key = cfg.get("provider") or "", to_text(cfg.get("key")).strip()
+    if provider not in PROVIDERS:
+        raise ServiceError("No captcha service is chosen in Settings → Captcha.")
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=httpx.Timeout(30.0))
+    try:
+        made = await _post(client, provider, "/createTask", {"clientKey": key, "task": task})
+        task_id = made.get("taskId")
+        if not task_id:
+            raise ServiceError(_explain(provider, made))
+        poll = float(cfg.get("poll") or PROVIDERS[provider]["poll"])
+        end = time.monotonic() + limit
+        while True:
+            await (run.sleep(poll) if run else asyncio.sleep(poll))
+            got = await _post(client, provider, "/getTaskResult", {"clientKey": key, "taskId": task_id})
+            status = got.get("status")
+            if status == "ready":
+                sol = got.get("solution") or {}
+                token = sol.get("gRecaptchaResponse") or sol.get("token")
+                if not token:
+                    raise ServiceError(f"{PROVIDERS[provider]['name']} said it was done but sent no token.")
+                return to_text(token)
+            if status == "failed":
+                raise ServiceError(_explain(provider, got))
+            if time.monotonic() >= end:
+                raise ServiceError(f"{PROVIDERS[provider]['name']} hadn't solved it after {limit:g} seconds.")
+    finally:
+        if own:
+            await client.aclose()
+
+
+async def balance(cfg: dict, *, client: Any = None) -> float:
+    """The account's balance in US dollars (Settings' Save checks the key with this; it is free)."""
+    import httpx
+
+    provider = cfg.get("provider") or ""
+    if provider not in PROVIDERS:
+        raise ServiceError("Choose a captcha service.")
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=httpx.Timeout(20.0))
+    try:
+        got = await _post(client, provider, "/getBalance", {"clientKey": to_text(cfg.get("key")).strip()})
+        return float(got.get("balance") or 0)
+    finally:
+        if own:
+            await client.aclose()
+
+
+async def inject(w: Any, kind: str, token: str) -> bool:
+    """The token into the page and the site's callback called, in the page's world (see the module notes)."""
+    page, _hands, d = await w.tools()
+    if not d.chromium:
+        return bool(await page.evaluate(INJECT_JS, [kind, token]))
+    got = await d.cdp.send("Runtime.evaluate", {"expression": f"({INJECT_JS})({json.dumps([kind, token])})", "returnByValue": True})
+    if got.get("exceptionDetails"):
+        raise FlowError("failed", "The site's captcha callback failed after the token went in.")
+    return bool((got.get("result") or {}).get("value"))
+
+
+# ---------------------------------------------------------------------------
+# The step, and the flow setting
+# ---------------------------------------------------------------------------
+
+def max_paid(cfg: dict) -> int:
+    """Service solves one run may ask for: Settings' number, 0 = none; not set = DEFAULT_MAX_PAID."""
+    try:
+        return max(0, int(cfg["max_paid"])) if cfg.get("max_paid") not in (None, "") else DEFAULT_MAX_PAID
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_PAID
+
+
+async def solve(run: Run, want: str = "auto", method: str = "auto", wait: float = 5.0, found: Found | None = None) -> str:
+    """Solves the captcha showing (or that shows within `wait`). Returns how: 'local', 'service' or 'none' (none showed)."""
+    from actions import W
+
+    w = W(run)
+    if w.leaves_bot_checks:
+        raise FlowError("challenge", "Captchas are never solved here.")
+    page, _hands, d = await w.tools()
+    found = found or await wait_for(run, page, d, want, wait)
+    if not found:
+        run.log("No captcha showed.")
+        return "none"
+    cfg = w.captcha or {}
+    service = cfg.get("provider") in PROVIDERS and bool(to_text(cfg.get("key")).strip())
+    if method == "service" and not service:
+        raise FlowError("failed", "This step uses a captcha service, and none is set up. Add one in Settings → Captcha.")
+    run.log(f"Solving {found.label}.")
+    why: list[str] = []
+    if method in ("auto", "local"):
+        ok, note = await (local_recaptcha(run, w, found) if found.kind == "recaptcha" else local_turnstile(run, w, found))
+        if ok:
+            run.log(f"Solved {found.label} in the browser ({note}).")
+            return "local"
+        why.append(f"in the browser: {note}")
+        run.log(f"Couldn't solve it in the browser: {note}.", "warn")
+    if method in ("auto", "service"):
+        if not service:
+            why.append("no captcha service is set up in Settings → Captcha to fall back on")
+        elif found.interstitial:
+            why.append("Cloudflare's full-page check can only pass in the browser itself, not with a service's token")
+        elif not found.sitekey:
+            why.append("the captcha's site key couldn't be read, so a service can't be asked")
+        elif w.paid >= max_paid(cfg):
+            why.append("paid solves are off (Settings → Captcha)" if not max_paid(cfg) else
+                       f"this run already used its {max_paid(cfg)} paid solve{'s' if max_paid(cfg) > 1 else ''} (Settings → Captcha)")
+        else:
+            name = PROVIDERS[cfg["provider"]]["name"]
+            share = cfg.get("share_proxy") and cfg["provider"] == "2captcha"
+            run.log(f"Asking {name}" + (" on this profile's proxy" if share else "") + "…")
+            ua = ""
+            try:
+                ua = await page.evaluate("navigator.userAgent") if not d.chromium else (await d.call("() => navigator.userAgent"))
+            except Exception:
+                pass
+            task = task_for(cfg["provider"], found, page.url, proxy=to_text(w.profile.get("proxy")) if share else "", user_agent=ua)
+            w.paid += 1
+            try:
+                token = await service_token(run, cfg, task)
+            except ServiceError as e:
+                why.append(str(e))
+            else:
+                run.keep_secret(token)
+                called = await inject(w, found.kind, token)
+                run.log(f"Solved {found.label} with {name}" + ("; the site's callback ran." if called else
+                        "; the token is in the form (the site has no callback to call, so the form's own button sends it)."))
+                return "service"
+    raise FlowError("failed", f"Couldn't solve {found.label}: " + "; ".join(why) + ".")
+
+
+async def do_captcha(run: Run, _step: dict, p: dict) -> None:
+    how = await solve(run, p.get("kind") or "auto", p.get("method") or "auto", run.seconds(p.get("wait") or "5"))
+    if p.get("into"):
+        run.set_var(p["into"], how)
+
+
+async def still_checking(page: Any, d: Any, check: str | None = None) -> str | None:
+    """warmup.challenged, except that a reCAPTCHA or Turnstile already solved (ticked, or its token in the form)
+    no longer counts. Anything else it names (hCaptcha, a press-and-hold check, a blocked page) still does."""
+    from warmup import challenged
+
+    check = check if check is not None else await challenged(page)
+    if not check:
+        return None
+    ours = {urlparse(f.url).netloc for f in page.frames if ANCHOR.search(f.url) or BFRAME.search(f.url) or TURNSTILE_HOST in f.url}
+    if check not in ours:
+        return check
+    found = await find(page, d)
+    if found and found.invisible and not found.challenge_open:
+        return None     # an invisible reCAPTCHA (or v3's badge) asking nothing now: not a check to stop for
+    return check if found else None
+
+
+async def on_bot_check(run: Run, w: Any) -> str | None:
+    """Called where a flow meets a bot check (World.landed): 'solved', 'left' (for the flow's own step) or None.
+    - The flow's setting "When a bot check shows" is "Try to solve it": solve it, local first.
+    - Otherwise, when the flow has a Solve captcha step, a captcha widget inside a page is left for that step."""
+    if w.leaves_bot_checks:
+        return None
+    page, _hands, d = await w.tools()
+    found = await find(page, d)
+    if not found or (found.invisible and not found.challenge_open):
+        return None
+    if (run.settings.get("bot_checks") or "pause") == "solve":
+        try:
+            await solve(run, found=found)
+        except FlowError as e:
+            run.log(e.message, "warn")
+            return None
+        await run.sleep(1.0)
+        return "solved"
+    if not found.interstitial and has_step(run.flow.get("steps")):
+        run.log(f"{found.label} is on the page; the flow's Solve captcha step will deal with it.")
+        return "left"
+    return None
+
+
+HANDLERS = {"captcha": do_captcha}
+
+
+# ---------------------------------------------------------------------------
+# Solve captchas while I browse (Settings → Captcha)
+# ---------------------------------------------------------------------------
+
+WATCH_EVERY = 1.0                       # seconds between looks at the open tabs
+WATCH_BACKOFF = (2.0, 6.0, 15.0, 30.0, 60.0)   # after a failed try on a page: a mis-click is tried again at once
+WATCH_TRIES = 6                         # tries on one page address before it is left to the person (said once)
+WATCH_FLOW = {"id": "captcha-watch", "name": "Solve captchas while I browse", "steps": [], "settings": {}}
+
+
+def _has_widget(page: Any) -> bool:
+    """A reCAPTCHA box or a Turnstile in the tab, from the frames' addresses alone: nothing is asked of the page."""
+    try:
+        frames = page.frames
+        main = page.main_frame
+    except Exception:
+        return False
+    return any(ANCHOR.search(f.url) or (f is not main and TURNSTILE_HOST in f.url) for f in frames)
+
+
+class _WatchRun(Run):
+    """The run a watcher solves in: it stops the moment the switch goes off or something else takes the browser."""
+
+    watcher: "Watcher"
+
+    def check(self) -> None:
+        if self.watcher.cfg is None or self.watcher.busy():
+            self.stop_requested = True
+        super().check()
+
+
+class Watcher:
+    """"Solve captchas while I browse": in a browser the person opened, every tab is looked at once a second, from
+    its frames' addresses only. When a reCAPTCHA v2 box or a Turnstile that still needs solving shows (in any tab, the
+    person at the keyboard or not), it is solved as a Solve captcha step would: in the browser first, then the
+    captcha service, if one is set up. When a mis-click closes the challenge, or a solved box expires, the box is
+    pressed again and solved again.
+    - Never in a warm-up's or a flow's launch (runner.py starts it only for a browser the person opened), and it
+      waits while a flow, a warm-up, a recording, Sync or a pick is going on in the browser.
+    - An invisible reCAPTCHA (and v3's badge) is left alone until its challenge opens.
+    - Paid solves: the same limit as a run, counted from when the browser opened."""
+
+    def __init__(self, ctx: Any, profile: dict, state_dir: Any, engine: str, emit: Any, busy: Any = None, persona: Any = None):
+        self.ctx, self.profile, self.state_dir, self.engine, self.persona = ctx, profile, state_dir, engine, persona
+        self.emit = emit                 # {"event": "captcha", "text", "error"} for the app's notice
+        self.busy = busy or (lambda: False)
+        self.cfg: dict | None = None     # None: off; {"service": {...} | None}
+        self.paid = 0
+        self.pages: dict[Any, dict] = {}
+        self.task: asyncio.Task | None = None
+        self.solving = False
+
+    @property
+    def on(self) -> bool:
+        return self.cfg is not None
+
+    def set(self, watch: Any) -> dict:
+        self.cfg = watch if isinstance(watch, dict) else None
+        if self.cfg is not None and (self.task is None or self.task.done()):
+            self.task = asyncio.ensure_future(self._loop())
+        return {"on": self.on}
+
+    def close(self) -> None:
+        self.cfg = None
+        if self.task is not None:
+            self.task.cancel()
+
+    async def _loop(self) -> None:
+        import sys
+        while self.cfg is not None:
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                print(f"captcha watch: {type(e).__name__}: {e}", file=sys.stderr)
+            await asyncio.sleep(WATCH_EVERY)
+
+    def _tell(self, text: str, error: bool = False) -> None:
+        name = to_text(self.profile.get("name")) or "This profile"
+        try:
+            self.emit({"event": "captcha", "text": f"{name}: {text}", "error": error})
+        except Exception:
+            pass
+
+    def _log(self, e: dict) -> None:
+        import sys
+        if e.get("t") == "log" and e.get("message"):   # already without the key (the run's secret)
+            print(f"captcha watch: {e['message']}", file=sys.stderr)
+
+    async def tick(self) -> None:
+        if self.cfg is None or self.busy():
+            return
+        try:
+            pages = [p for p in self.ctx.pages if not p.is_closed()]
+        except Exception:
+            return
+        for gone in [p for p in self.pages if p not in pages]:
+            self.pages.pop(gone, None)
+        for page in pages:
+            if self.cfg is None or self.busy():
+                return
+            if not _has_widget(page):
+                continue
+            st = self.pages.get(page)
+            if st is None or st["url"] != page.url:     # a new page in this tab: a fresh count
+                st = self.pages[page] = {"url": page.url, "tries": 0, "next": 0.0}
+            if st["tries"] >= WATCH_TRIES or time.monotonic() < st["next"]:
+                continue
+            await self.attempt(page, st)
+
+    async def attempt(self, page: Any, st: dict) -> str | None:
+        """Solves the captcha in this tab if one needs it: 'local' / 'service', or None (nothing to do, or stopped)."""
+        import random
+        import sys
+
+        from actions import World
+        from flow import Stopped
+
+        world = World(self.ctx, self.profile, self.state_dir, engine=self.engine, page=page, persona=self.persona)
+        service = (self.cfg or {}).get("service") or None
+        world.captcha, world.paid = service, self.paid
+        run = _WatchRun(WATCH_FLOW, handlers={}, emit=self._log, world=world,
+                        secrets=[to_text(service.get("key"))] if service and service.get("key") else [])
+        run.watcher = self
+        world.run_stopping = lambda: run.stop_requested
+        host = urlparse(page.url).hostname or "this page"
+        self.solving = True
+        try:
+            _page, _hands, d = await world.tools()
+            found = await find(page, d)
+            if not found or (found.invisible and not found.challenge_open):
+                return None
+            await run.sleep(random.uniform(0.6, 1.5))   # as long as a person takes to see it; the widget finishes drawing
+            found = await find(page, d)
+            if not found or (found.invisible and not found.challenge_open):
+                return None
+            how = await solve(run, found=found)
+            if how == "none":
+                return None
+            st["tries"], st["next"] = 0, time.monotonic() + 3.0
+            self._tell(f"solved {found.label} on {host}" + (" with the captcha service." if how == "service" else "."))
+            return how
+        except Stopped:
+            return None             # switched off, or a flow (or warm-up, recording, Sync) took the browser
+        except FlowError as e:
+            st["tries"] += 1
+            st["next"] = time.monotonic() + WATCH_BACKOFF[min(st["tries"], len(WATCH_BACKOFF)) - 1]
+            print(f"captcha watch: {run.redact(e.message)}", file=sys.stderr)
+            if st["tries"] >= WATCH_TRIES:
+                self._tell(f"gave up on the captcha on {host} after {WATCH_TRIES} tries. {run.redact(e.message)} "
+                           "Solve it in the browser; on a new page Masq tries again.", True)
+            return None
+        finally:
+            self.solving = False
+            self.paid = world.paid
+            world.stop()            # lets go of the tab's CDP session: nothing of Masq's stays in the page

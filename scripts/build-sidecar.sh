@@ -33,6 +33,10 @@ rm -rf "$PYDEPS"
 # Ask AI steps: Anthropic's own Python SDK, used with the person's Claude API key (Settings → AI). On Python 3.9 pip
 # picks its newest 0.x release; runner/ai_step.py only calls what 0.x and current releases both have.
 "$PY" -m pip install --quiet --upgrade --target "$PYDEPS" anthropic
+# Solve captcha steps (reCAPTCHA's audio challenge, runner/speech.py): Whisper run by CTranslate2, its tokenizer and an
+# MP3 decoder. Without their dependencies: tokenizers would bring the Hugging Face hub client and ctranslate2 the
+# model converters' packages, none of which Masq uses (the model itself is downloaded on first use, checksummed).
+"$PY" -m pip install --quiet --upgrade --target "$PYDEPS" --no-deps ctranslate2 tokenizers miniaudio
 if [ "${1:-}" = "--deps" ]; then
   echo "runner packages: $PYDEPS/"
   exit 0
@@ -43,7 +47,7 @@ PYTHONPATH="$PYDEPS" "$PY" -m PyInstaller --noconfirm --clean --onedir --name ma
   --distpath build/sidecar --workpath build/pyinstaller --specpath build --paths "$PYDEPS" \
   --collect-all cloakbrowser --collect-all playwright --collect-all geoip2 --collect-all maxminddb \
   --collect-all camoufox --collect-all browserforge --collect-all apify_fingerprint_datapoints --collect-all language_tags \
-  --collect-all clearcote --collect-all tzdata --collect-submodules anthropic --copy-metadata anthropic --collect-submodules packaging --copy-metadata packaging --copy-metadata maxminddb \
+  --collect-all clearcote --collect-all tzdata --collect-all ctranslate2 --collect-all miniaudio --collect-submodules anthropic --copy-metadata anthropic --collect-submodules packaging --copy-metadata packaging --copy-metadata maxminddb \
   --copy-metadata playwright --copy-metadata httpx --copy-metadata cryptography --copy-metadata geoip2 --copy-metadata socksio \
   --add-data "$PWD/runner/catalog.json:." --add-data "$PWD/runner/humanize_spec.json:." --add-data "$PWD/runner/bench.html:." \
   --add-data "$PWD/runner/regions.json:." \

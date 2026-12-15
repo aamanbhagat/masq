@@ -11,7 +11,9 @@ describe("systemPrompt", () => {
   test("the same text every time, with the rules and every action", () => {
     const a = systemPrompt(cat);
     assert.equal(a, systemPrompt(cat));
-    assert.match(a, /never try to solve or get around them/);
+    assert.match(a, /Only when the person asks for captchas to be solved/);
+    assert.match(a, /solving captchas doesn't make any of these acceptable/);
+    assert.match(a, /- captcha: /);
     assert.match(a, /- goto: /);
     assert.match(a, /- call: /);
     assert.match(a, /Ctrl\+S on Windows and Linux/, "Masq runs off a Mac too: Save's key is named for both");

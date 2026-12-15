@@ -348,7 +348,23 @@ export interface AppSettings {
   telegram_token: string;
   /** Tell linked accounts how every run ended, not only runs started from Telegram. */
   telegram_notify: boolean;
+  /** The person's own captcha service for Solve captcha steps: one of `captchaServices`' ids, or "" for none. */
+  captcha_provider: string;
+  captcha_key: string;
+  /** The most service solves one profile's run may pay for. 0: none. */
+  captcha_max_paid: number;
+  /** 2Captcha only: it solves through the profile's own proxy (and is given its login). */
+  captcha_share_proxy: boolean;
+  /** Solve captchas while I browse: in profiles the person opens, a captcha that shows is solved at once (runner/captcha.py Watcher). */
+  captcha_auto: boolean;
 }
+
+/** The captcha services Masq can use (core/src/captcha.rs has the same list). */
+export const captchaServices = [
+  { id: "2captcha", name: "2Captcha", site: "https://2captcha.com" },
+  { id: "anticaptcha", name: "Anti-Captcha", site: "https://anti-captcha.com" },
+  { id: "capsolver", name: "CapSolver", site: "https://www.capsolver.com" },
+] as const;
 
 /** A Telegram account that may use the bot. */
 export interface TelegramUser {

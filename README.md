@@ -85,7 +85,7 @@ Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
 
 ![The flow editor](docs/images/24-flow-editor.png)
 
-- **101 actions** in 15 groups: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Phone, Variables and
+- **102 actions** in 15 groups: Browser, Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Phone, Variables and
   data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
   Stop flow), Errors and retries (Retry, Try, Fail), and Custom and debug (sub-flows, JavaScript, Pause for me,
   stop points). Every one is described with all its settings in
@@ -213,7 +213,7 @@ The guide in 14 parts:
 | 7 | Flows: the editor, steps, timing and errors, conditions, running and debugging, stop points, recording, variables, per-profile data, schedules, run history, pictures, blocks, the Scraper action |
 | 8 | Scrapers |
 | 9 | Nine lessons from beginner to expert |
-| 10 | Action reference: all 101 actions with every setting, its options and default, and an example |
+| 10 | Action reference: all 102 actions with every setting, its options and default, and an example |
 | 11 | Expressions: values, operators and every function |
 | 12 | Keyboard shortcuts |
 | 13 | Troubleshooting and FAQ |
@@ -291,8 +291,12 @@ earlier Swift version used, so everything carries over.
 
 ## What Masq will never do
 
-On purpose, Masq does not solve CAPTCHAs or bot checks: a run that meets one pauses and tells you, and you can
-solve it yourself and click **Resume**. It never clicks ads. Warm-up and *Browse like a person* never sign in,
+On purpose, Masq solves a captcha only where you ask: in a flow (a **Solve captcha** step, or the flow setting
+*When a bot check shows: Try to solve it*), or in profiles you open yourself with *Solve captchas while I browse*
+on (Settings → Captcha), and only reCAPTCHA v2 and Cloudflare Turnstile: first for free in the
+profile's own browser, then with your own captcha service if you set one up. Every other bot check, and every
+captcha in warm-up, Browse and scrapers, pauses the run and tells you; solve it yourself and click **Resume**. It
+never clicks ads. Warm-up and *Browse like a person* never sign in,
 fill forms, buy, post or download. Automate only accounts and sites you are allowed to.
 
 ---

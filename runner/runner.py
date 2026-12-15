@@ -352,6 +352,8 @@ class Session:
         self._save_handle: asyncio.TimerHandle | None = None
         # The largest this window may be made (Arrange Windows), from the screen the profile claims.
         self.window_limit: tuple[int, int] | None = None
+        self.opened_by_person = False
+        self.captcha_watch: dict | None = None
 
     def track(self, page: Any) -> None:
         page.on("framenavigated", lambda frame: frame == page.main_frame and self.schedule_save())
@@ -590,6 +592,20 @@ async def read_stdin_lines(session: Session) -> None:
     flows: dict[str, Any] = {}  # run id -> flow.Run, while it runs
     # Runs told to stop before they had started here (the stop overtook the run being set up): they stop at once.
     early_stops: set[str] = set()
+    warmups: set[asyncio.Task] = set()
+
+    def busy() -> bool:
+        """Something else drives this browser now: Solve captchas while I browse waits."""
+        rec = sync.get("recorder")
+        pick = sync.get("pick")
+        return bool(flows or warmups or "leader" in sync or "follower" in sync or (rec is not None and rec.on)
+                    or (pick is not None and not pick.done()))
+
+    watcher = None
+    if getattr(session, "opened_by_person", False):
+        import captcha
+        watcher = captcha.Watcher(session.ctx, session.profile, session.state_dir, engine_of(session.profile), emit, busy)
+        watcher.set(getattr(session, "captcha_watch", None))
 
     def spawn(coro: Any) -> None:
         task = asyncio.ensure_future(coro)
@@ -612,6 +628,8 @@ async def read_stdin_lines(session: Session) -> None:
             return None
 
     async def shutdown() -> None:
+        if watcher is not None:
+            watcher.close()
         for t in background:  # a warm-up in progress stops with the browser
             t.cancel()
         if "follower" in sync:
@@ -806,6 +824,13 @@ async def read_stdin_lines(session: Session) -> None:
             task = asyncio.ensure_future(reply(rid, run_session(session.ctx, plan)))
             background.add(task)
             task.add_done_callback(background.discard)
+            warmups.add(task)               # never a captcha solved under it
+            task.add_done_callback(warmups.discard)
+            continue
+        if cmd == "captcha_watch":
+            # Settings → Captcha → Solve captchas while I browse, changed while this browser is open.
+            data = watcher.set(msg.get("watch")) if watcher is not None else {"on": False}
+            emit({"event": "reply", "id": rid, "ok": True, "data": data})
             continue
         await reply(rid, cookies_command(session.ctx, msg))
 
@@ -882,6 +907,9 @@ async def run_launch(cfg: dict) -> None:
         focus.hand_back(front)
     await put_carried_cookies(ctx, state_dir)  # before any page opens
     session = Session(ctx, profile, state_dir)
+    # Opened by the person (not for a warm-up or a flow): Solve captchas while I browse may act in it.
+    session.opened_by_person = not (cfg.get("warmup") or cfg.get("automation"))
+    session.captcha_watch = cfg.get("captcha_watch")
     ctx.on("close", lambda _c: session.done.set())
     ctx.on("page", session.track)
     for page in ctx.pages:
@@ -1014,6 +1042,29 @@ def oneshot_proxy_change_ip(payload: dict) -> dict:
 def exit_country(ip: str | None) -> str | None:
     import region
     return region.exit_country(ip)
+
+
+def oneshot_speech_check(payload: dict) -> dict:
+    """Solve captcha's speech-to-text, checked where it runs (the bundled runner): which packages load, whether the
+    model is here, and, given `audio` (base64) and a model folder, what it hears."""
+    import base64
+
+    import speech
+
+    missing = speech.available()
+    out: dict = {"missing": missing, "ready": False, "heard": None}
+    if missing:
+        return out
+    folder = payload.get("folder") or ""
+    try:
+        out["ready"] = bool(folder) or speech.ready(payload.get("engines_dir"))
+    except speech.SpeechError:
+        out["ready"] = False
+    if payload.get("audio") and out["ready"]:
+        from pathlib import Path
+        where = Path(folder) if folder else speech.models_dir(payload.get("engines_dir")) / speech.NAME
+        out["heard"] = speech.transcribe(base64.b64decode(payload["audio"]), where)
+    return out
 
 
 def oneshot_warmup_plan(payload: dict) -> dict:
@@ -1260,6 +1311,8 @@ def main() -> int:
             elif cmd == "phone_gmail":
                 import phone_gmail
                 data = asyncio.run(phone_gmail.session(cfg))
+            elif cmd == "speech_check":
+                data = oneshot_speech_check(cfg)
             elif cmd == "warmup_plan":
                 data = oneshot_warmup_plan(cfg)
             elif cmd == "warmup_upkeep":

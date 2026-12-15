@@ -575,7 +575,7 @@ def test_a_bot_check_pauses_for_the_person(b):
     result, values, events = b.run([st("goto", url=b.base + "/check"), st("read_text", target="h1", into="h1")], control=control)
     ok(result)
     assert values["h1"] == "Welcome back"
-    assert any("doesn't solve" in e.get("message", "") for e in events if e["t"] == "log")
+    assert any("A bot check is showing" in e.get("message", "") and "deal with it in the browser" in e.get("message", "") for e in events if e["t"] == "log")
 
 
 def test_stop_ends_a_run_promptly(b):

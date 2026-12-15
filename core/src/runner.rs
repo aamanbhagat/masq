@@ -318,6 +318,8 @@ impl Supervisor {
             "cdp": cdp,
             "warmup": purpose == Purpose::Warmup,
             "automation": purpose == Purpose::Flow,
+            // Only in a browser the person opened: warm-up never solves, and a flow has its own setting.
+            "captcha_watch": if purpose == Purpose::User { crate::captcha::watch(settings) } else { Value::Null },
             "engines_dir": self.engines_dir,
         });
         self.spawn(&profile.id, "launch", config, settings, lease, state_dir).await
@@ -431,7 +433,7 @@ impl Supervisor {
                                     }
                                 }
                             }
-                            Some("flow") | Some("record") => {
+                            Some("flow") | Some("record") | Some("captcha") => {
                                 let _ = events.send((mid.clone(), ev));
                             }
                             Some("progress") => {
