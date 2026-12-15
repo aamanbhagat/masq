@@ -1352,6 +1352,15 @@ def main() -> int:
                     engine, cfg.get("engines_dir") or os.environ.get("MASQ_ENGINES_DIR") or "",
                     headless=not cfg.get("visible"), reps=int(cfg.get("reps") or 2), key=keys[0] if keys else ""))
                 data = humanscore.checks(cap)
+            elif cmd == "ai_test":
+                import llm
+                data = asyncio.run(llm.test(cfg.get("connection") or {}))
+            elif cmd == "ai_models":
+                import llm
+                data = {"models": asyncio.run(llm.models(cfg.get("connection") or {}))}
+            elif cmd == "ai_ask":
+                import llm
+                data = asyncio.run(llm.ask_once(cfg))
             elif cmd in ("cookies_export", "cookies_import"):
                 data = asyncio.run(oneshot_cookies(cmd, cfg))
             else:
