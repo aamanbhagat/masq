@@ -180,6 +180,9 @@ stop the sign-up with needs_you. Core rpc `run_answer {run, profile, value}`; UI
 The core keeps the question on the run item: `RunItem.rescue` (also in `list_runs` summaries' items as `rescue`) =
 the message object (sent as an object, or as JSON text), its note "The sign-up needs you: <why>". It is cleared on
 `resumed` and when the part ends. `run_answer` is refused unless that item has a `rescue`.
+The desktop reads the question from `rescue` (`desktop/src/kit/accounts.ts` `parseRescue`, which takes the object or
+JSON text); a live `paused` event carries it as the message. `suggestion` may be empty when the AI has no idea; the
+UI then turns **Do it** off and keeps **I'll do it** / **Stop**.
 
 ### 4.4 Oneshots (runner `oneshot <cmd>`), via core rpc of the same name
 - `ai_test {connection}` → `{ok, error, json_mode, vision, models:[…], reply_ms}`
@@ -267,6 +270,11 @@ that were billed (AiError.cost). AiError also has `status`, `cost`, `conn_id`, `
 not move on to the next connection; out of credit/quota (402, or a 400/403/429 saying so) is kind `auth` and does.
 OpenAI style remembers per run in the conn: `json_mode` (when it was ""), `_effort` (False once refused),
 `_max_key` (`max_tokens` vs `max_completion_tokens`; provider openai starts with the latter).
+Provider presets must match the desktop list in `desktop/src/kit/aiConnections.ts` (`aiProviders`), all style
+`openai` unless noted: `openai` https://api.openai.com/v1 · `gemini` https://generativelanguage.googleapis.com/v1beta/openai
+· `xai` https://api.x.ai/v1 · `deepseek` https://api.deepseek.com/v1 · `mistral` https://api.mistral.ai/v1 · `groq`
+https://api.groq.com/openai/v1 · `openrouter` https://openrouter.ai/api/v1 · `ollama` http://localhost:11434/v1 (no
+key) · `lmstudio` http://localhost:1234/v1 (no key) · `custom` (address, style and headers typed by the person).
 Claude prices: the table in `desktop/src/kit/aiFlow.ts` (`costOfReply`). Others: `price_in/out` per 1M, else None.
 No SDK needed: plain httpx (Anthropic Messages `POST {base}/v1/messages`, `x-api-key`, `anthropic-version:
 2023-06-01`; OpenAI style `POST {base}/chat/completions`, `Authorization: Bearer`). JSON: anthropic →

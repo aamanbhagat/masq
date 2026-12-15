@@ -65,6 +65,7 @@ import { useApp } from "./context";
 import { LaunchButton, MiddleText } from "./ProfileList";
 import { WarmupTab } from "./Warmup";
 import { LoginsTab } from "./Logins";
+import { SignupDetailsPanel } from "./SignupDetails";
 import "./ProfileEditor.css";
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
@@ -200,7 +201,12 @@ export function ProfileEditor({ profile, fields: given }: { profile: Profile; fi
           {app.tab === "compatibility" && <CompatibilityTab fields={fields} />}
           {app.tab === "extensions" && <ExtensionsTab fields={fields} />}
           {app.tab === "warmup" && <WarmupTab profile={profile} warmup={app.warmups[profile.id]} />}
-          {app.tab === "logins" && <LoginsTab profileId={profile.id} name={fields.name || "this profile"} />}
+          {app.tab === "logins" && (
+            <>
+              <SignupDetailsPanel profileId={profile.id} fields={fields} />
+              <LoginsTab profileId={profile.id} name={fields.name || "this profile"} />
+            </>
+          )}
           {app.tab === "data" && <DataTab profile={profile} fields={fields} active={browserStateIsActive(state)} />}
         </FormPage>
         <div className="pe-side">

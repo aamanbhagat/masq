@@ -14,8 +14,9 @@ import {
 import { useApp } from "./context";
 import "./SettingsView.css";
 import { ProgressView } from "../ui";
+import { OtherAISettings, SignupSettingsTab } from "./SettingsAI";
 
-export type SettingsTab = "licenses" | "browsers" | "ai" | "captcha" | "telegram" | "api" | "backup";
+export type SettingsTab = "licenses" | "browsers" | "ai" | "signup" | "captcha" | "telegram" | "api" | "backup";
 
 /** Where CloakBrowser's own tools keep a license key, as this system writes the path. */
 const keyFile = platform === "windows" ? "%USERPROFILE%\\.cloakbrowser\\license.key" : "~/.cloakbrowser/license.key";
@@ -49,12 +50,13 @@ export function SettingsView() {
             <Segmented
               value={tab}
               onChange={setTab}
-              width={720}
+              width={760}
               aria-label="Settings"
               options={[
                 { value: "licenses", label: "Licenses" },
                 { value: "browsers", label: "Browsers" },
                 { value: "ai", label: "AI" },
+                { value: "signup", label: "Sign up" },
                 { value: "captcha", label: "Captcha" },
                 { value: "telegram", label: "Telegram" },
                 { value: "api", label: "Automation API" },
@@ -68,6 +70,8 @@ export function SettingsView() {
                 <BrowserSettings settings={s} />
               ) : tab === "ai" ? (
                 <AISettings settings={s} />
+              ) : tab === "signup" ? (
+                <SignupSettingsTab settings={s} />
               ) : tab === "captcha" ? (
                 <CaptchaSettings settings={s} saved={model.settingsSaved} />
               ) : tab === "telegram" ? (
@@ -360,7 +364,7 @@ function BrowserSettings({ settings }: { settings: AppSettings }) {
 
 /** A whole-number field (Swift's `TextField(value:format: .number.grouping(.never))`): what is typed counts once it
  *  is a number; leaving the field with something else puts the number back. */
-function NumberField({ value, onChange, width, label, min, max }: { value: number; onChange: (n: number) => void; width: number; label: string; min: number; max: number }) {
+export function NumberField({ value, onChange, width, label, min, max }: { value: number; onChange: (n: number) => void; width: number; label: string; min: number; max: number }) {
   const [text, setText] = useState(String(value));
   useEffect(() => setText(String(value)), [value]);
   const take = (t: string) => {
@@ -429,6 +433,7 @@ function AISettings({ settings }: { settings: AppSettings }) {
           <Explained title="Ask before using a browser" hint="The AI asks you before it opens a profile's browser or tries steps in it. It never saves a flow by itself: its changes wait for you to press Save." />
         </Switch>
       </Panel>
+      <OtherAISettings settings={settings} />
     </>
   );
 }

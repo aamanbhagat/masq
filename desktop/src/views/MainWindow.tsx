@@ -21,6 +21,7 @@ import { AddProxiesSheet, ChangeIpSheet, MobilerunProxiesSheet, NewMobilerunProx
 import { NewPhoneSheet, PhonesArea } from "./Phones";
 import { CloudArea, CloudCookiesSheet, CloudLoginSheet, CloudRenameSheet, CloudShareSheet, NewCloudBrowserSheet, NewCloudRunSheet } from "./Cloud";
 import { SettingsView } from "./SettingsView";
+import { AccountLoginSheet, AccountsPage, SignupSheet } from "./Accounts";
 import { BulkCreateSheet, ClearDataSheet, GroupSheet, ProxySheet, SyncSheet } from "./Sheets";
 import { BulkWarmupSheet } from "./Warmup";
 import "./MainWindow.css";
@@ -169,6 +170,7 @@ function Page() {
   if (model.inProxies) return <ProxiesPage />;
   if (model.inPhones) return <PhonesArea />;
   if (model.inCloud) return <CloudArea />;
+  if (model.inAccounts) return <AccountsPage />;
   if (model.inAutomations) return <FlowsArea />;
   const profile = model.selected, fields = model.fields;
   if (profile && fields) return <ProfileEditor key={profile.id} profile={profile} fields={fields} />;
@@ -226,6 +228,10 @@ function SheetRouter() {
       return <BackupSheet key={key} profiles={model.profiles} whole />;
     case "restore":
       return <RestoreSheet key={key} file={sheet.file} />;
+    case "signup":
+      return <SignupSheet key={key} profileId={sheet.profileId} url={sheet.url} />;
+    case "accountLogin":
+      return <AccountLoginSheet key={key} id={sheet.id} />;
   }
 }
 
@@ -326,6 +332,7 @@ export function Sidebar() {
           <Heading title="Automations" />
           {row({ kind: "flows" }, "Flows", "arrow.triangle.branch")}
           {row({ kind: "scrapers" }, "Scrapers", "tablecells")}
+          {row({ kind: "accounts" }, "Accounts", "person.badge.plus", model.count({ kind: "accounts" }) === 0 ? undefined : warm)}
 
           <Heading title="Network" />
           {row({ kind: "proxies" }, "Proxies", "network")}

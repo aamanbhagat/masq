@@ -70,10 +70,10 @@ export function handleCommand(app: AppModel, e: KeyboardEvent): boolean {
       return true;
     case "f": // Find Profiles
       if (shift) return false;
-      // From a page without the profile list's search field (Automations, Settings, Proxies, Phones, Cloud
+      // From a page without the profile list's search field (Automations, Accounts, Settings, Proxies, Phones, Cloud
       // Browsers), All Profiles is shown with it.
-      if (app.inAutomations || app.settingsInFront || app.inProxies || app.inPhones || app.inCloud || app.open !== undefined) {
-        app.show(app.inAutomations || app.settingsInFront || app.inProxies || app.inPhones || app.inCloud ? { kind: "all" } : app.sidebar);
+      if (app.awayFromProfiles || app.open !== undefined) {
+        app.show(app.awayFromProfiles ? { kind: "all" } : app.sidebar);
       }
       app.searching = true;
       return true;

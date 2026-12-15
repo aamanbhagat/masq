@@ -233,7 +233,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
       try {
         const s = await app.api.getSettings();
         const baseURL = (app.api.backend as { aiBaseURL?: string }).aiBaseURL;
-        const got = await makePersona(s, brief, focus, ctl.signal, baseURL);
+        const got = await makePersona(s, brief, focus, ctl.signal, baseURL, app.api);
         setCost((c) => (c ?? 0) + got.cost);
         setReadyFrom(undefined);
         // Making it again keeps the name the person gave a pack that was saved already.
@@ -336,8 +336,8 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
           title={again ? "Make the persona again" : "New persona"}
           message={
             ready.length > 0 && !again
-              ? `Describe who this profile is, and Claude writes what they search for, watch and read. Or start from one of ${ready.length} ready-made people, with no API key needed. You can change all of it before you save.`
-              : "Describe who this profile is. Claude writes what they search for, watch and read; you can change all of it before you save."
+              ? `Describe who this profile is, and the AI writes what they search for, watch and read. Or start from one of ${ready.length} ready-made people, with no API key needed. You can change all of it before you save.`
+              : "Describe who this profile is. The AI writes what they search for, watch and read; you can change all of it before you save."
           }
           width={560}
           actions={
@@ -400,7 +400,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
           {busy && (
             <div className="persona-making">
               <ProgressView label="Making the persona" />
-              <span className="warmup-callout">Claude is writing the persona. This takes up to a minute.</span>
+              <span className="warmup-callout">The AI is writing the persona. This takes up to a minute.</span>
             </div>
           )}
           {notice}
