@@ -138,8 +138,32 @@ async def _visible(frame: Any, selector: str) -> bool:
         return False
 
 
-def bframe(page: Any) -> Any:
-    return next((f for f in page.frames if BFRAME.search(f.url)), None)
+async def bframe(page: Any) -> Any:
+    """reCAPTCHA's challenge frame: the one showing. After a wrong answer Google may draw the widget again (seen
+    live on its /sorry/ page), leaving the old challenge frame hidden in the page, so the first one isn't it."""
+    frames = [f for f in page.frames if BFRAME.search(f.url) and not f.is_detached()]
+    for f in reversed(frames):
+        if await _shown(f) is not None:
+            return f
+    return frames[-1] if frames else None
+
+
+async def _anchor(found: "Found", seconds: float = 0.0) -> Any:
+    """The reCAPTCHA box's frame as it is now (Google may have replaced it), waiting up to `seconds` for one."""
+    page = found.frame.page
+    end = time.monotonic() + seconds
+    while True:
+        for f in reversed(page.frames):
+            if f.is_detached() or not ANCHOR.search(f.url):
+                continue
+            if found.sitekey and (parse_qs(urlparse(f.url).query).get("k") or [""])[0] != found.sitekey:
+                continue
+            if await _shown(f) is not None and await _visible(f, "#recaptcha-anchor"):
+                found.frame = f
+                return f
+        if time.monotonic() >= end:
+            return None
+        await asyncio.sleep(0.3)
 
 
 async def find(page: Any, d: Any, want: str = "auto") -> Found | None:
@@ -150,7 +174,7 @@ async def find(page: Any, d: Any, want: str = "auto") -> Found | None:
         facts = {}
     facts = facts or {}
     if want in ("auto", "recaptcha") and not facts.get("rvalue"):     # a token in the form: done (by hand or by a service)
-        bf = bframe(page)
+        bf = await bframe(page)
         open_ = bool(bf) and (await _shown(bf)) is not None and await _visible(bf, "#rc-imageselect, .rc-audiochallenge, .rc-doscaptcha-header")
         for f in page.frames:
             if not ANCHOR.search(f.url):
@@ -284,7 +308,7 @@ async def _settle_recaptcha(run: Run, found: Found, seconds: float) -> str:
     while True:
         if found.box and await _attr(found.frame, "#recaptcha-anchor", "aria-checked") == "true":
             return "passed"
-        bf = bframe(found.frame.page)
+        bf = await bframe(found.frame.page)
         if bf and await _visible(bf, ".rc-doscaptcha-header"):
             return "blocked"
         if bf and await _visible(bf, "#rc-imageselect, .rc-audiochallenge"):
@@ -317,6 +341,9 @@ async def _after_verify(run: Run, w: Any, found: Found, bf: Any, old_src: str, s
             return "passed"
         if await _visible(bf, ".rc-doscaptcha-header"):
             return "blocked"
+        now = await bframe(found.frame.page)
+        if now is not None and now is not bf and await _shown(now) is not None:
+            return "again"          # Google drew the widget again and opened a new challenge in a new frame
         if await _shown(bf) is None:
             # The window goes before the tick shows on a pass, so a moment's grace before calling it closed.
             hidden_since = hidden_since or time.monotonic()
@@ -344,6 +371,17 @@ async def _anchor_says(found: Found) -> str:
     return ""
 
 
+async def _reopened(run: Run, found: Found, seconds: float = 4.0) -> bool:
+    """After a challenge closed: did Google open a new one by itself (a few seconds later, maybe in a new frame)?"""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        bf = await bframe(found.frame.page)
+        if bf and await _shown(bf) is not None and await _visible(bf, "#rc-imageselect, .rc-audiochallenge"):
+            return True
+        await run.sleep(0.3)
+    return False
+
+
 async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
     import speech
 
@@ -353,7 +391,8 @@ async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
 
     async def press_box() -> tuple[bool, str] | None:
         """Presses the box: (True, why) passed, (False, why) failed, None: a challenge is showing."""
-        if not await _press(w, run, found.frame, "#recaptcha-anchor"):
+        # The box as it is now: Google may have drawn it again in a new frame (and it may still be loading).
+        if not await _anchor(found, 6.0) or not await _press(w, run, found.frame, "#recaptcha-anchor"):
             return False, "the reCAPTCHA box couldn't be pressed"
         state = await _settle_recaptcha(run, found, 10)
         if state == "passed":
@@ -381,10 +420,12 @@ async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
         return False, f"the speech model isn't ready ({e})"
     clips = reopened = 0
     while clips < AUDIO_ROUNDS:
-        bf = bframe(found.frame.page)
+        bf = await bframe(found.frame.page)
         if not bf or await _shown(bf) is None:
-            if found.box and await _attr(found.frame, "#recaptcha-anchor", "aria-checked") == "true":
+            if found.box and await _anchor(found) and await _attr(found.frame, "#recaptcha-anchor", "aria-checked") == "true":
                 return True, "the box passed"
+            if await _reopened(run, found, 2.0):     # Google is opening a new one by itself
+                continue
             # A click outside the challenge closes it (a mis-click, or the page's own doing): the box is pressed
             # again, as a person would, a couple of times at most.
             if not found.box or reopened >= 2:
@@ -441,6 +482,9 @@ async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
                 return False, "Google closed the challenge without accepting the answer" + (f" (\u201c{said}\u201d)" if said else "") + \
                     ": it may not trust this browser or its IP"
             starts += 1
+            if await _reopened(run, found):
+                run.log("Google didn't accept the answer and opened a new challenge.")
+                continue
             run.log("Google closed the challenge without accepting the answer" + (f" (\u201c{said}\u201d)" if said else "") + "; pressing the box again.")
             done = await press_box()
             if done:
@@ -758,6 +802,7 @@ HANDLERS = {"captcha": do_captcha}
 WATCH_EVERY = 1.0                       # seconds between looks at the open tabs
 WATCH_BACKOFF = (2.0, 6.0, 15.0, 30.0, 60.0)   # after a failed try on a page: a mis-click is tried again at once
 WATCH_TRIES = 6                         # tries on one page address before it is left to the person (said once)
+WATCH_ATTEMPT = 300.0                   # seconds one try may take (a service solve is up to SERVICE_LIMIT)
 WATCH_FLOW = {"id": "captcha-watch", "name": "Solve captchas while I browse", "steps": [], "settings": {}}
 
 
@@ -802,6 +847,7 @@ class Watcher:
         self.pages: dict[Any, dict] = {}
         self.task: asyncio.Task | None = None
         self.solving = False
+        self.waiting = False
 
     @property
     def on(self) -> bool:
@@ -819,14 +865,13 @@ class Watcher:
             self.task.cancel()
 
     async def _loop(self) -> None:
-        import sys
         while self.cfg is not None:
             try:
                 await self.tick()
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                print(f"captcha watch: {type(e).__name__}: {e}", file=sys.stderr)
+                self._note(f"{type(e).__name__}: {e}")
             await asyncio.sleep(WATCH_EVERY)
 
     def _tell(self, text: str, error: bool = False) -> None:
@@ -837,13 +882,23 @@ class Watcher:
             pass
 
     def _log(self, e: dict) -> None:
-        import sys
         if e.get("t") == "log" and e.get("message"):   # already without the key (the run's secret)
-            print(f"captcha watch: {e['message']}", file=sys.stderr)
+            self._note(e["message"])
+
+    def _note(self, text: str) -> None:
+        """A line in the profile's runner.log, with the time, so a solve that went wrong can be followed."""
+        import sys
+        print(f"captcha watch {time.strftime('%H:%M:%S')}: {text}", file=sys.stderr, flush=True)
 
     async def tick(self) -> None:
-        if self.cfg is None or self.busy():
+        if self.cfg is None:
             return
+        if self.busy():
+            if not self.waiting:
+                self.waiting = True
+                self._note("waiting: a flow, warm-up, recording, Sync or pick is going on in this browser.")
+            return
+        self.waiting = False
         try:
             pages = [p for p in self.ctx.pages if not p.is_closed()]
         except Exception:
@@ -860,12 +915,16 @@ class Watcher:
                 st = self.pages[page] = {"url": page.url, "tries": 0, "next": 0.0}
             if st["tries"] >= WATCH_TRIES or time.monotonic() < st["next"]:
                 continue
-            await self.attempt(page, st)
+            try:    # one stuck look at a page mustn't stop the watching
+                await asyncio.wait_for(self.attempt(page, st), WATCH_ATTEMPT)
+            except asyncio.TimeoutError:
+                st["tries"] += 1
+                st["next"] = time.monotonic() + WATCH_BACKOFF[min(st["tries"], len(WATCH_BACKOFF)) - 1]
+                self._note(f"a try took over {WATCH_ATTEMPT:g} seconds and was ended.")
 
     async def attempt(self, page: Any, st: dict) -> str | None:
         """Solves the captcha in this tab if one needs it: 'local' / 'service', or None (nothing to do, or stopped)."""
         import random
-        import sys
 
         from actions import World
         from flow import Stopped
@@ -881,8 +940,12 @@ class Watcher:
         self.solving = True
         try:
             _page, _hands, d = await world.tools()
-            found = await find(page, d)
+            found = await asyncio.wait_for(find(page, d), 30)
             if not found or (found.invisible and not found.challenge_open):
+                if st["tries"] and not st.get("said_nothing"):
+                    st["said_nothing"] = True
+                    self._note(f"looked again on {host}: nothing to solve now"
+                               + (" (an invisible reCAPTCHA, its challenge not open)." if found else "."))
                 return None
             await run.sleep(random.uniform(0.6, 1.5))   # as long as a person takes to see it; the widget finishes drawing
             found = await find(page, d)
@@ -899,7 +962,7 @@ class Watcher:
         except FlowError as e:
             st["tries"] += 1
             st["next"] = time.monotonic() + WATCH_BACKOFF[min(st["tries"], len(WATCH_BACKOFF)) - 1]
-            print(f"captcha watch: {run.redact(e.message)}", file=sys.stderr)
+            self._note(f"try {st['tries']} of {WATCH_TRIES} failed: {run.redact(e.message)}")
             if st["tries"] >= WATCH_TRIES:
                 self._tell(f"gave up on the captcha on {host} after {WATCH_TRIES} tries. {run.redact(e.message)} "
                            "Solve it in the browser; on a new page Masq tries again.", True)

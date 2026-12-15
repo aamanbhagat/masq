@@ -434,7 +434,9 @@ REVEAL = STYLE + """<title>Reveal - Test Site</title><h1>Reveal</h1>
 
 # Captcha stand-ins (test_captcha.py): a form with a reCAPTCHA-shaped widget (anchor and challenge frames at
 # reCAPTCHA's paths, an audio challenge that speaks fixtures/captcha/phrase.wav; mode=misclick closes the challenge
-# once, as a click outside it does; window.expire() unticks a solved box, as reCAPTCHA does after two minutes) and a Turnstile-shaped one (its frame
+# once, as a click outside it does; mode=redraw answers the first Verify as Google's /sorry/ page did live: the
+# widget is drawn again (new box frame, old challenge frame left hidden) and the new challenge opens by itself;
+# window.expire() unticks a solved box, as reCAPTCHA does after two minutes) and a Turnstile-shaped one (its frame
 # under /fake-turnstile/, which the test makes captcha.py take for challenges.cloudflare.com). Both take only
 # trusted input and call the page's callback like the real ones.
 CAPTCHA_FORM = STYLE + """<title>Sign up - Test Shop</title><h1>Sign up</h1>
@@ -449,6 +451,10 @@ document.getElementById('anchor').src = '/recaptcha/api2/anchor?k=6LeTESTKEY&siz
 window.onCaptcha = (t) => { document.getElementById('result').textContent = 'callback:' + t; };
 window.openChallenge = () => { const b = document.getElementById('bframe'); b.src = '/recaptcha/api2/bframe?k=6LeTESTKEY&mode=' + mode + '&n=' + Math.random(); b.style.display = 'block'; };
 window.shut = () => { document.getElementById('bframe').style.display = 'none'; window.shuts = (window.shuts || 0) + 1; };
+window.redraw = () => { const old = document.getElementById('bframe'); old.id = 'bframe-old'; old.style.display = 'none';
+  const a = document.getElementById('anchor'); const na = a.cloneNode(); na.src = a.src; a.replaceWith(na);
+  const nb = old.cloneNode(); nb.id = 'bframe'; nb.removeAttribute('src'); document.body.appendChild(nb);
+  window.redraws = (window.redraws || 0) + 1; setTimeout(() => window.openChallenge(), 1500); };
 window.expire = () => { document.getElementById('g-recaptcha-response').value = ''; document.getElementById('result').textContent = '';
   const a = document.getElementById('anchor').contentDocument.getElementById('recaptcha-anchor'); a.setAttribute('aria-checked', 'false'); a.textContent = ''; };
 window.passed = () => { document.getElementById('bframe').style.display = 'none'; document.getElementById('g-recaptcha-response').value = 'LOCAL-TOKEN';
@@ -462,7 +468,7 @@ RC_BFRAME = """<style>button,input{font:15px Arial;padding:6px 10px;margin:6px}<
 <button id="recaptcha-verify-button">Verify</button><button id="recaptcha-reload-button">New clip</button><div class="rc-audiochallenge-error-message"></div></div>
 <script>const $ = (id) => document.getElementById(id); let n = 0; const clip = () => { $('audio-source').src = '/captcha/clip.wav?n=' + (++n); };
 $('recaptcha-audio-button').onclick = (e) => { if (!e.isTrusted) return; if (location.search.includes('mode=misclick') && !parent.misclicked) { parent.misclicked = true; parent.shut(); return; } $('rc-imageselect').style.display = 'none'; document.querySelector('.rc-audiochallenge').style.display = 'block'; clip(); };
-$('recaptcha-verify-button').onclick = (e) => { if (!e.isTrusted) return; if (location.search.includes('mode=shut')) { parent.shut(); return; } const got = $('audio-response').value.toLowerCase().replace(/[^a-z]/g, '');
+$('recaptcha-verify-button').onclick = (e) => { if (!e.isTrusted) return; if (location.search.includes('mode=shut')) { parent.shut(); return; } if (location.search.includes('mode=redraw') && !parent.redraws) { parent.redraw(); return; } const got = $('audio-response').value.toLowerCase().replace(/[^a-z]/g, '');
   if (got === 'greenapplesonthetable') parent.passed(); else { document.querySelector('.rc-audiochallenge-error-message').textContent = 'Multiple correct solutions required'; $('audio-response').value = ''; clip(); } };
 $('recaptcha-reload-button').onclick = () => clip();</script>"""
 BADGE_FORM = STYLE + """<title>Newsletter - Test Shop</title><h1>Newsletter</h1>
