@@ -290,6 +290,18 @@ def test_a_challenge_google_shuts_is_started_once_more_then_given_up(b, monkeypa
 
 
 @pytestmark_browser
+@pytest.mark.skipif(bool(SPEECH_MISSING) or _whisper() is None, reason="the Whisper model isn't on this computer")
+def test_a_widget_google_draws_again_after_an_answer_is_followed_to_its_new_frames(b, monkeypatch):
+    monkeypatch.setattr(speech, "ensure", lambda *a, **k: _whisper())
+    monkeypatch.setattr(speech, "ready", lambda *a, **k: True)
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=redraw"), st("captcha", method="local", into="how"),
+                                    st("read_text", target="#result", into="result")])
+    ok(result)
+    assert values["result"] == "callback:LOCAL-TOKEN", _said(events)
+    assert _said(events).count("Heard: ") == 2
+
+
+@pytestmark_browser
 def test_a_service_takes_over_when_the_browser_cant_and_the_key_stays_hidden(b, service):
     cfg = {"provider": "2captcha", "key": "good-key", "max_paid": 1}
     result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=dead"), st("captcha", into="how"),
@@ -343,6 +355,15 @@ def test_turnstile_passes_by_itself_or_with_a_press(b, monkeypatch):
         ok(result)
         assert values["how"] == "local" and values["result"] == f"callback:{token}", (mode, _said(events))
         assert ("Pressing the Turnstile box" in _said(events)) == (mode == "press")
+
+
+@pytestmark_browser
+def test_a_turnstile_pressed_while_still_checking_is_pressed_again(b, monkeypatch):
+    monkeypatch.setattr(captcha, "TURNSTILE_HOST", "/fake-turnstile/")
+    result, values, events = b.run([st("goto", url=b.base + "/turnstileform?mode=late"), st("captcha", kind="turnstile"),
+                                    st("read_text", target="#result", into="result")])
+    ok(result)
+    assert values["result"] == "callback:TS-PRESSED" and "pressing the Turnstile box again" in _said(events)
 
 
 @pytestmark_browser
@@ -536,3 +557,16 @@ def test_the_runner_keeps_it_to_a_browser_the_person_opened_and_takes_the_switch
     asyncio.run(go())
     replies = {e["id"]: e["data"] for e in out if e.get("event") == "reply"}
     assert replies[1] == {"on": False} and replies[2] == {"on": by_person}
+
+
+@pytestmark_browser
+@pytest.mark.skipif(bool(SPEECH_MISSING) or _whisper() is None, reason="the Whisper model isn't on this computer")
+def test_while_browsing_a_widget_google_draws_again_is_solved(b, monkeypatch, capsys):
+    monkeypatch.setattr(speech, "ensure", lambda *a, **k: _whisper())
+    monkeypatch.setattr(speech, "ready", lambda *a, **k: True)
+
+    async def solved(page):
+        return await _result(page) == "callback:LOCAL-TOKEN"
+    page, told = _watch(b, 60, solved, page_url=b.base + "/captchaform?mode=redraw")
+    assert b.loop.run_until_complete(solved(page)), capsys.readouterr().err
+    assert told and not told[0]["error"]
