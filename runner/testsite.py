@@ -483,7 +483,8 @@ window.tsPassed = (t) => { document.querySelector('[name=cf-turnstile-response]'
 TS_BOX = """<body style="margin:0;font:14px Arial"><div id="cb" style="position:absolute;left:18px;top:20px;width:24px;height:24px;border:2px solid #666;box-sizing:border-box"></div><span style="position:absolute;left:56px;top:22px">Verify you are human</span>
 <script>const mode = new URLSearchParams(location.search).get('mode') || 'press';
 if (mode === 'auto') setTimeout(() => parent.tsPassed('TS-AUTO'), 800);
-document.getElementById('cb').addEventListener('click', (e) => { if (e.isTrusted && mode === 'press') parent.tsPassed('TS-PRESSED'); });</script></body>"""
+const born = Date.now();   // mode=late: still checking for 3 s, and a press then does nothing (as Turnstile's spinner)
+document.getElementById('cb').addEventListener('click', (e) => { if (e.isTrusted && (mode === 'press' || (mode === 'late' && Date.now() - born > 3000))) parent.tsPassed('TS-PRESSED'); });</script></body>"""
 
 PAGES = {"/captchaform": CAPTCHA_FORM, "/recaptcha/api2/anchor": RC_ANCHOR, "/recaptcha/api2/bframe": RC_BFRAME, "/turnstileform": TURNSTILE_FORM, "/badgeform": BADGE_FORM, "/": LOGIN, "/rec": REC, "/recmore": REC_MORE, "/rechover": REC_HOVER, "/nav": NAV, "/refresh": REFRESH, "/pics": PICS, "/picsfar": PICS_FAR, "/hold": HOLD, "/pxhold": PX_HOLD, "/shop": SHOP, "/frame": FRAME, "/terms": TERMS, "/long": LONG, "/check": CHECK, "/tall": TALL, "/feed": FEED, "/article": ARTICLE, "/probe": PROBE, "/calc": CALC, "/store": STORE, "/product": PRODUCT, "/consent": CONSENT, "/popup": POPUP, "/paper": PAPER, "/story": STORY, "/engine": ENGINE, "/engine/search": RESULTS, "/wall": WALL, "/dnd": DND, "/longpress": LONG_PRESS, "/reveal": REVEAL}
 

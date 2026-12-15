@@ -358,6 +358,15 @@ def test_turnstile_passes_by_itself_or_with_a_press(b, monkeypatch):
 
 
 @pytestmark_browser
+def test_a_turnstile_pressed_while_still_checking_is_pressed_again(b, monkeypatch):
+    monkeypatch.setattr(captcha, "TURNSTILE_HOST", "/fake-turnstile/")
+    result, values, events = b.run([st("goto", url=b.base + "/turnstileform?mode=late"), st("captcha", kind="turnstile"),
+                                    st("read_text", target="#result", into="result")])
+    ok(result)
+    assert values["result"] == "callback:TS-PRESSED" and "pressing the Turnstile box again" in _said(events)
+
+
+@pytestmark_browser
 def test_turnstile_task_reads_the_widgets_own_markup(b, monkeypatch, service):
     monkeypatch.setattr(captcha, "TURNSTILE_HOST", "/fake-turnstile/")
     result, values, _events = b.run([st("goto", url=b.base + "/turnstileform?mode=dead"), st("captcha", method="service", into="how"),

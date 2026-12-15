@@ -37,6 +37,7 @@ ANCHOR = re.compile(r"/recaptcha/(api2|enterprise)/anchor")
 BFRAME = re.compile(r"/recaptcha/(api2|enterprise)/bframe")
 TURNSTILE_HOST = "challenges.cloudflare.com"
 TURNSTILE_KEY = re.compile(r"/(0x[0-9A-Za-z_-]{10,})/")
+TURNSTILE_FIRST_PRESS = 1.5  # seconds a Turnstile gets to pass by itself before its box is pressed
 AUDIO_ROUNDS = 4            # Google may ask for several clips in a row ("Multiple correct solutions required")
 SERVICE_LIMIT = 180.0       # seconds a service gets for one solve
 DEFAULT_MAX_PAID = 10
@@ -371,6 +372,28 @@ async def _anchor_says(found: Found) -> str:
     return ""
 
 
+def _brisk(p: Any) -> Any:
+    """The profile's own hand, as it moves on a captcha: the same paths and rhythm, quicker. Someone who knows where
+    the box is and wants past it reaches, presses and reads faster than when browsing."""
+    import dataclasses
+
+    return dataclasses.replace(p, fitts_a=p.fitts_a * 0.65, fitts_b=p.fitts_b * 0.7, react=p.react * 0.7, dwell=p.dwell * 0.75,
+                               think=p.think * 0.6)
+
+
+async def _type_heard(hands: Any, text: str) -> None:
+    """Types words just heard: a short phrase in mind goes in faster, and with fewer slips, than the profile's
+    typing of ordinary text (its own rhythm, sped up; still a person's, never pasted)."""
+    import dataclasses
+
+    p = hands.p
+    hands.p = dataclasses.replace(p, wpm=min(120.0, p.wpm * 2.0), typo=p.typo * 0.4, think=p.think * 0.5)
+    try:
+        await hands.type(text)
+    finally:
+        hands.p = p
+
+
 async def _reopened(run: Run, found: Found, seconds: float = 4.0) -> bool:
     """After a challenge closed: did Google open a new one by itself (a few seconds later, maybe in a new frame)?"""
     end = time.monotonic() + seconds
@@ -468,7 +491,7 @@ async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
         if not await _press(w, run, bf, "#audio-response"):
             return False, "the answer box wasn't there"
         _page, hands, _d = await w.tools()
-        await hands.type(answer)
+        await _type_heard(hands, answer)
         await w.breathe(hands)
         await _press(w, run, bf, "#recaptcha-verify-button")
         state = await _after_verify(run, w, found, bf, src)
@@ -510,11 +533,13 @@ async def local_turnstile(run: Run, w: Any, found: Found, seconds: float = 25.0)
 
     end = time.monotonic() + seconds
     pressed_at = None
-    first_look = time.monotonic() + 3.5         # most pass by themselves within a few seconds
+    presses = 0
+    next_press = time.monotonic() + TURNSTILE_FIRST_PRESS    # many pass by themselves in a second or two
     while time.monotonic() < end:
         if await passed():
             return True, "passed on its own" if pressed_at is None else "passed after a press"
-        if pressed_at is None and time.monotonic() >= first_look:
+        # A press while it is still checking (its spinner) does nothing: it is pressed again a few seconds later.
+        if presses < 3 and time.monotonic() >= next_press:
             box = await _shown(found.frame)
             if box:
                 await w.pointer(hands, d)
@@ -522,11 +547,13 @@ async def local_turnstile(run: Run, w: Any, found: Found, seconds: float = 25.0)
                 # Cloudflare keeps them in a closed shadow root).
                 x = box["x"] + min(30.0, box["width"] * 0.12)
                 y = box["y"] + box["height"] / 2
-                run.log("Pressing the Turnstile box.")
+                run.log("Pressing the Turnstile box." if not presses else "It hasn't passed; pressing the Turnstile box again.")
                 await hands.click_at(x, y, 22.0)
                 await w.breathe(hands)
                 pressed_at = time.monotonic()
-        await run.sleep(0.4)
+                presses += 1
+                next_press = pressed_at + 5.0
+        await run.sleep(0.25)
     return False, "it didn't pass in the browser"
 
 
@@ -705,7 +732,13 @@ async def solve(run: Run, want: str = "auto", method: str = "auto", wait: float 
     run.log(f"Solving {found.label}.")
     why: list[str] = []
     if method in ("auto", "local"):
-        ok, note = await (local_recaptcha(run, w, found) if found.kind == "recaptcha" else local_turnstile(run, w, found))
+        _page, hands, _d = await w.tools()
+        own = hands.p
+        hands.p = _brisk(own)
+        try:
+            ok, note = await (local_recaptcha(run, w, found) if found.kind == "recaptcha" else local_turnstile(run, w, found))
+        finally:
+            hands.p = own
         if ok:
             run.log(f"Solved {found.label} in the browser ({note}).")
             return "local"
@@ -799,7 +832,7 @@ HANDLERS = {"captcha": do_captcha}
 # Solve captchas while I browse (Settings → Captcha)
 # ---------------------------------------------------------------------------
 
-WATCH_EVERY = 1.0                       # seconds between looks at the open tabs
+WATCH_EVERY = 0.5                       # seconds between looks at the open tabs (frame addresses only: nothing is asked of a page)
 WATCH_BACKOFF = (2.0, 6.0, 15.0, 30.0, 60.0)   # after a failed try on a page: a mis-click is tried again at once
 WATCH_TRIES = 6                         # tries on one page address before it is left to the person (said once)
 WATCH_ATTEMPT = 300.0                   # seconds one try may take (a service solve is up to SERVICE_LIMIT)
@@ -848,6 +881,7 @@ class Watcher:
         self.task: asyncio.Task | None = None
         self.solving = False
         self.waiting = False
+        self.warm: asyncio.Task | None = None
 
     @property
     def on(self) -> bool:
@@ -857,12 +891,30 @@ class Watcher:
         self.cfg = watch if isinstance(watch, dict) else None
         if self.cfg is not None and (self.task is None or self.task.done()):
             self.task = asyncio.ensure_future(self._loop())
+            self.warm = asyncio.ensure_future(self._warm_speech())
         return {"on": self.on}
+
+    async def _warm_speech(self) -> None:
+        """Downloads the speech model (once) now, in the background, so the first audio challenge doesn't wait on
+        145 MB. It isn't loaded: that takes a tenth of a second at the challenge, and ~320 MB per open profile."""
+        import speech
+
+        if speech.available():
+            return
+        loop = asyncio.get_running_loop()
+        try:
+            if not speech.ready():
+                await loop.run_in_executor(None, speech.ensure)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self._note(f"the speech model isn't ready yet ({e}); it is tried again at the first audio challenge.")
 
     def close(self) -> None:
         self.cfg = None
-        if self.task is not None:
-            self.task.cancel()
+        for t in (self.task, self.warm):
+            if t is not None:
+                t.cancel()
 
     async def _loop(self) -> None:
         while self.cfg is not None:
@@ -929,7 +981,7 @@ class Watcher:
         from actions import World
         from flow import Stopped
 
-        world = World(self.ctx, self.profile, self.state_dir, engine=self.engine, page=page, persona=self.persona)
+        world = World(self.ctx, self.profile, self.state_dir, engine=self.engine, page=page, persona=self.persona, pace="quick")
         service = (self.cfg or {}).get("service") or None
         world.captcha, world.paid = service, self.paid
         run = _WatchRun(WATCH_FLOW, handlers={}, emit=self._log, world=world,
@@ -947,7 +999,7 @@ class Watcher:
                     self._note(f"looked again on {host}: nothing to solve now"
                                + (" (an invisible reCAPTCHA, its challenge not open)." if found else "."))
                 return None
-            await run.sleep(random.uniform(0.6, 1.5))   # as long as a person takes to see it; the widget finishes drawing
+            await run.sleep(random.uniform(0.25, 0.6))  # a person's moment to see it; the widget finishes drawing
             found = await find(page, d)
             if not found or (found.invisible and not found.challenge_open):
                 return None
