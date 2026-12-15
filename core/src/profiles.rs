@@ -62,6 +62,81 @@ pub struct ProfileFields {
     pub launch_args: Vec<String>,
     pub start_urls: Vec<String>,
     pub notes: String,
+    /// What the Sign up step uses for this profile: the name, birthday, preferred username and mailbox.
+    pub signup: SignupDetails,
+}
+
+/// A profile's sign-up details. Everything empty is allowed: the Sign up step fills the name from the Google account
+/// when it can, and says what is missing when it can't.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct SignupDetails {
+    pub first_name: String,
+    pub last_name: String,
+    /// "YYYY-MM-DD", or empty.
+    pub birthday: String,
+    /// The username to ask for; empty: one is made from the name.
+    pub username: String,
+    /// Where the site's mails are read: "gmail" (the profile's Gmail, in its own browser) or "imap".
+    pub mail: String,
+    /// The email address to sign up with; empty: the Google account's (as the Google check found it).
+    pub address: String,
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub imap_user: String,
+    pub imap_password: String,
+    /// IMAP goes through the profile's proxy.
+    pub imap_proxy: bool,
+}
+
+impl Default for SignupDetails {
+    fn default() -> Self {
+        SignupDetails {
+            first_name: String::new(),
+            last_name: String::new(),
+            birthday: String::new(),
+            username: String::new(),
+            mail: "gmail".into(),
+            address: String::new(),
+            imap_host: String::new(),
+            imap_port: 993,
+            imap_user: String::new(),
+            imap_password: String::new(),
+            imap_proxy: true,
+        }
+    }
+}
+
+impl SignupDetails {
+    fn validate(&mut self) -> Result<()> {
+        for f in [&mut self.first_name, &mut self.last_name, &mut self.username, &mut self.address, &mut self.imap_host, &mut self.imap_user] {
+            *f = f.trim().to_string();
+        }
+        self.birthday = self.birthday.trim().to_string();
+        if self.mail.trim().is_empty() {
+            self.mail = "gmail".into();
+        }
+        if !matches!(self.mail.as_str(), "gmail" | "imap") {
+            bail!("Sign-up details: the mail is read from Gmail or an IMAP mailbox.");
+        }
+        if !self.birthday.is_empty() {
+            let day = chrono::NaiveDate::parse_from_str(&self.birthday, "%Y-%m-%d")
+                .map_err(|_| anyhow!("Sign-up details: write the birthday as YYYY-MM-DD, like 1994-07-21."))?;
+            if day > chrono::Local::now().date_naive() {
+                bail!("Sign-up details: the birthday is in the future.");
+            }
+        }
+        if !self.address.is_empty() && (!self.address.contains('@') || self.address.chars().any(char::is_whitespace)) {
+            bail!("Sign-up details: the email address isn't one, like name@example.com.");
+        }
+        if self.imap_port == 0 {
+            self.imap_port = 993;
+        }
+        if self.mail == "imap" && self.imap_host.is_empty() {
+            bail!("Sign-up details: add the IMAP server (like imap.example.com), or read the mail from Gmail.");
+        }
+        Ok(())
+    }
 }
 
 impl Default for ProfileFields {
@@ -94,6 +169,7 @@ impl Default for ProfileFields {
             launch_args: vec![],
             start_urls: vec![],
             notes: String::new(),
+            signup: SignupDetails::default(),
         }
     }
 }
@@ -125,6 +201,7 @@ impl ProfileFields {
         }
         self.proxy = self.proxy.trim().to_string();
         check_proxy(&self.proxy)?;
+        self.signup.validate()?;
         Ok(())
     }
 }
@@ -534,6 +611,104 @@ pub struct Settings {
     /// Solve captchas while I browse: in profiles the person opens, a reCAPTCHA or Turnstile that shows is solved
     /// at once, and again after a mis-click closes it (runner/captcha.py Watcher). Never in warm-up or a flow's launch.
     pub captcha_auto: bool,
+    /// Other AIs besides Claude (whose key and model are `claude_api_key` and `ai_model`, id "claude").
+    pub ai_connections: Vec<AiConnection>,
+    /// Which AI does which job.
+    pub ai_jobs: AiJobs,
+    /// AIs tried in this order when a job's own one fails (a refused key, a rate limit, an outage).
+    pub ai_backup: Vec<String>,
+    /// How the Sign up step behaves.
+    pub signup: SignupSettings,
+}
+
+/// An AI the person added: a known provider's, or any address that speaks OpenAI's or Anthropic's way.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct AiConnection {
+    /// "c_" and 8 hex digits; never "claude".
+    pub id: String,
+    /// openai, gemini, xai, deepseek, mistral, groq, openrouter, ollama, lmstudio or custom.
+    pub provider: String,
+    pub name: String,
+    pub base_url: String,
+    /// "openai" or "anthropic": how it is spoken to.
+    pub style: String,
+    /// May be empty for ollama, lmstudio and custom.
+    pub key: String,
+    pub model: String,
+    /// Extra request headers (for custom gateways).
+    pub headers: std::collections::BTreeMap<String, String>,
+    /// US dollars per million tokens in and out; 0: not known.
+    pub price_in: f64,
+    pub price_out: f64,
+    /// How it gives JSON, as Test found: "schema", "object", "text", or "" when not tested.
+    pub json_mode: String,
+    /// It reads pictures, as Test found.
+    pub vision: bool,
+    pub tested_at: String,
+}
+
+/// The connection id doing each job; "" or "claude": Claude.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct AiJobs {
+    pub signup: String,
+    pub ask: String,
+    pub persona: String,
+}
+
+/// Settings → Sign up.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct SignupSettings {
+    /// When the engine is stuck: "auto" (the AI's idea is tried), "ask" (the person says first) or "off".
+    pub rescue: String,
+    /// The most times one run asks the AI for help.
+    pub max_rescues: u32,
+    /// US dollars one run may spend on AI calls; 0: no limit.
+    pub rescue_budget: f64,
+    /// Never show a mail's text to the AI, even when the rules can't find the code in it.
+    pub never_send_mail: bool,
+    /// Use "Continue with Google" where a site offers it.
+    pub google_button: bool,
+    /// A short look round the site before signing up.
+    pub browse_first: bool,
+    /// Seconds to wait for a mail.
+    pub mail_wait: u32,
+    /// The person's own words for the buttons, besides the built-in ones.
+    pub extra_words: SignupWords,
+    /// Sites never signed up on (example.com).
+    pub block_list: Vec<String>,
+    /// Days the per-screen pictures are kept.
+    pub shots_days: u32,
+    /// Mark used mails read and archive them.
+    pub tidy_mail: bool,
+}
+
+impl Default for SignupSettings {
+    fn default() -> Self {
+        SignupSettings {
+            rescue: "auto".into(),
+            max_rescues: 8,
+            rescue_budget: 0.20,
+            never_send_mail: false,
+            google_button: true,
+            browse_first: true,
+            mail_wait: 300,
+            extra_words: SignupWords::default(),
+            block_list: Vec::new(),
+            shots_days: 7,
+            tidy_mail: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct SignupWords {
+    pub create: Vec<String>,
+    pub next: Vec<String>,
+    pub skip: Vec<String>,
 }
 
 impl Default for Settings {
@@ -564,6 +739,10 @@ impl Default for Settings {
             captcha_max_paid: crate::captcha::DEFAULT_MAX_PAID,
             captcha_share_proxy: false,
             captcha_auto: false,
+            ai_connections: Vec::new(),
+            ai_jobs: AiJobs::default(),
+            ai_backup: Vec::new(),
+            signup: SignupSettings::default(),
         }
     }
 }
@@ -587,6 +766,164 @@ pub fn check_ai(s: &mut Settings) -> Result<()> {
     if !s.ai_budget.is_finite() || s.ai_budget < 0.0 {
         bail!("The most a chat may spend can't be below 0.");
     }
+    check_connections(s)?;
+    check_signup(&mut s.signup)?;
+    Ok(())
+}
+
+/// The AI providers Masq knows: (id, shown name, address used when none is typed). Custom has none.
+pub const AI_PROVIDERS: [(&str, &str, &str); 10] = [
+    ("openai", "OpenAI", "https://api.openai.com/v1"),
+    ("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"),
+    ("xai", "Grok", "https://api.x.ai/v1"),
+    ("deepseek", "DeepSeek", "https://api.deepseek.com/v1"),
+    ("mistral", "Mistral", "https://api.mistral.ai/v1"),
+    ("groq", "Groq", "https://api.groq.com/openai/v1"),
+    ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
+    ("ollama", "Ollama", "http://localhost:11434/v1"),
+    ("lmstudio", "LM Studio", "http://localhost:1234/v1"),
+    ("custom", "Custom", ""),
+];
+
+/// A header name as HTTP allows one (RFC 9110 token characters).
+fn header_name_ok(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// A connection id Masq made: "c_" and 8 hex digits.
+fn connection_id_ok(id: &str) -> bool {
+    id.len() == 10 && id.starts_with("c_") && id[2..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn new_connection_id() -> String {
+    format!("c_{:08x}", rand::thread_rng().gen::<u32>())
+}
+
+/// Checks the other AIs before a save, and points jobs and backups only at AIs that are there.
+fn check_connections(s: &mut Settings) -> Result<()> {
+    let mut seen: Vec<String> = Vec::new();
+    for c in &mut s.ai_connections {
+        c.provider = c.provider.trim().to_ascii_lowercase();
+        let Some(&(_, shown, base)) = AI_PROVIDERS.iter().find(|(id, _, _)| *id == c.provider) else {
+            bail!("Masq doesn't know the AI provider {:?}. Choose one from the list, or Custom.", c.provider);
+        };
+        c.id = c.id.trim().to_string();
+        if !connection_id_ok(&c.id) || seen.contains(&c.id) {
+            c.id = loop {
+                let id = new_connection_id();
+                if !seen.contains(&id) {
+                    break id;
+                }
+            };
+        }
+        seen.push(c.id.clone());
+        c.name = c.name.trim().to_string();
+        if c.name.is_empty() {
+            c.name = shown.to_string();
+        }
+        c.style = c.style.trim().to_ascii_lowercase();
+        if c.style.is_empty() {
+            c.style = "openai".into();
+        }
+        if !matches!(c.style.as_str(), "openai" | "anthropic") {
+            bail!("{}: it speaks either OpenAI's way or Anthropic's.", c.name);
+        }
+        c.base_url = c.base_url.trim().trim_end_matches('/').to_string();
+        if c.base_url.is_empty() {
+            c.base_url = base.to_string();
+        }
+        if c.base_url.is_empty() {
+            bail!("{}: type the address of its API, like https://ai.example.com/v1.", c.name);
+        }
+        let lower = c.base_url.to_ascii_lowercase();
+        let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
+        if rest.is_none_or(|r| r.is_empty() || r.starts_with('/')) || c.base_url.chars().any(char::is_whitespace) {
+            bail!("{}: its address starts with https:// (or http:// for one on this computer).", c.name);
+        }
+        c.key = c.key.trim().to_string();
+        if c.key.chars().any(char::is_whitespace) {
+            bail!("{}: an API key has no spaces in it.", c.name);
+        }
+        c.model = c.model.trim().to_string();
+        if c.model.is_empty() {
+            bail!("{}: choose a model.", c.name);
+        }
+        for (k, v) in &c.headers {
+            if !header_name_ok(k) {
+                bail!("{}: {k:?} can't be a header name. Use letters, digits and - only.", c.name);
+            }
+            if v.contains(['\r', '\n']) {
+                bail!("{}: the header {k} has a line break in its value.", c.name);
+            }
+        }
+        if !c.price_in.is_finite() || !c.price_out.is_finite() || c.price_in < 0.0 || c.price_out < 0.0 {
+            bail!("{}: a price can't be below 0.", c.name);
+        }
+        if !matches!(c.json_mode.as_str(), "schema" | "object" | "text" | "") {
+            c.json_mode = String::new();
+        }
+    }
+    let known = |id: &str| id == "claude" || s.ai_connections.iter().any(|c| c.id == id);
+    for job in [&mut s.ai_jobs.signup, &mut s.ai_jobs.ask, &mut s.ai_jobs.persona] {
+        *job = job.trim().to_string();
+        if !known(job) {
+            job.clear(); // an AI that was removed: the job goes back to Claude
+        }
+    }
+    let mut backup: Vec<String> = Vec::new();
+    for id in s.ai_backup.iter().map(|i| i.trim()) {
+        if known(id) && !backup.iter().any(|b| b == id) {
+            backup.push(id.to_string());
+        }
+    }
+    s.ai_backup = backup;
+    Ok(())
+}
+
+/// Words typed one per entry: trimmed, empties and repeats (any case) dropped.
+fn tidy_words(words: &mut Vec<String>) {
+    let mut out: Vec<String> = Vec::new();
+    for w in words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()) {
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(w)) {
+            out.push(w.to_string());
+        }
+    }
+    *words = out;
+}
+
+/// Checks Settings → Sign up before a save.
+fn check_signup(g: &mut SignupSettings) -> Result<()> {
+    g.rescue = g.rescue.trim().to_ascii_lowercase();
+    if g.rescue.is_empty() {
+        g.rescue = "auto".into();
+    }
+    if !matches!(g.rescue.as_str(), "auto" | "ask" | "off") {
+        bail!("When a sign-up is stuck, the AI tries its idea, asks you first, or isn't asked.");
+    }
+    if !g.rescue_budget.is_finite() || g.rescue_budget < 0.0 {
+        bail!("The most a sign-up may spend on AI can't be below 0.");
+    }
+    if g.max_rescues > 50 {
+        bail!("A sign-up asks the AI for help at most 50 times.");
+    }
+    if g.mail_wait == 0 {
+        g.mail_wait = 300;
+    }
+    if !(30..=3600).contains(&g.mail_wait) {
+        bail!("Wait for a mail between 30 seconds and an hour.");
+    }
+    g.shots_days = g.shots_days.min(365);
+    tidy_words(&mut g.extra_words.create);
+    tidy_words(&mut g.extra_words.next);
+    tidy_words(&mut g.extra_words.skip);
+    let mut sites: Vec<String> = Vec::new();
+    for entry in g.block_list.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
+        let site = crate::logins::site_key(entry).map_err(|_| anyhow!("{entry:?} in the block list isn't a site's address, like example.com."))?;
+        if !sites.contains(&site) {
+            sites.push(site);
+        }
+    }
+    g.block_list = sites;
     Ok(())
 }
 
@@ -657,6 +994,123 @@ mod tests {
 
     fn paths() -> Paths {
         Paths::new("/data".into(), "/cache".into())
+    }
+
+    #[test]
+    fn settings_from_before_other_ais_load_with_claude_alone_and_sign_up_defaults() {
+        let conn = crate::db::memory();
+        let old = json_old_settings();
+        conn.execute("INSERT INTO settings (key, value) VALUES ('settings', ?1)", [old]).unwrap();
+        let s = load_settings(&conn).unwrap();
+        assert_eq!(s.claude_api_key, "sk-ant-old");
+        assert!(s.ai_connections.is_empty() && s.ai_backup.is_empty());
+        assert_eq!(s.ai_jobs, AiJobs::default());
+        assert_eq!(s.signup, SignupSettings::default());
+        assert_eq!((s.signup.rescue.as_str(), s.signup.max_rescues, s.signup.mail_wait, s.signup.google_button), ("auto", 8, 300, true));
+        let mut s = s;
+        check_ai(&mut s).unwrap();
+        let ai = crate::runs::ai_config(&s);
+        assert_eq!((ai["key"].as_str(), ai["connections"][0]["id"].as_str(), ai["jobs"]["ask"].as_str()), (Some("sk-ant-old"), Some("claude"), Some("claude")));
+        assert_eq!(ai["connections"].as_array().map(Vec::len), Some(1));
+    }
+
+    fn json_old_settings() -> String {
+        serde_json::json!({ "license_keys": [], "release_channel": "stable", "python_path": "python3", "api_enabled": false, "api_port": 35100,
+                            "api_token": "0123456789abcdef0123", "claude_api_key": "sk-ant-old", "ai_model": AI_MODELS[0] }).to_string()
+    }
+
+    fn conn_of(provider: &str) -> AiConnection {
+        AiConnection { provider: provider.into(), model: "m-1".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn other_ais_are_checked_given_ids_and_jobs_point_only_at_ais_that_are_there() {
+        let mut s = Settings::default();
+        let mut custom = conn_of("custom");
+        custom.base_url = "https://gw.example.com/v1/".into();
+        custom.headers.insert("X-Team".into(), "masq".into());
+        custom.json_mode = "weird".into();
+        s.ai_connections = vec![AiConnection { id: "c_0000000a".into(), ..conn_of(" OpenAI ") }, AiConnection { id: "claude".into(), ..conn_of("ollama") }, custom];
+        s.ai_jobs = AiJobs { signup: "c_0000000a".into(), ask: "c_gone".into(), persona: "claude".into() };
+        s.ai_backup = vec!["claude".into(), "c_gone".into(), "c_0000000a".into(), "claude".into()];
+        check_ai(&mut s).unwrap();
+        let [a, b, c] = &s.ai_connections[..] else { panic!() };
+        assert_eq!((a.id.as_str(), a.provider.as_str(), a.name.as_str(), a.base_url.as_str(), a.style.as_str()), ("c_0000000a", "openai", "OpenAI", "https://api.openai.com/v1", "openai"));
+        assert!(connection_id_ok(&b.id) && b.id != "claude" && b.base_url == "http://localhost:11434/v1");
+        assert!(connection_id_ok(&c.id) && c.id != b.id);
+        assert_eq!((c.base_url.as_str(), c.name.as_str(), c.json_mode.as_str()), ("https://gw.example.com/v1", "Custom", ""));
+        assert_eq!(s.ai_jobs, AiJobs { signup: "c_0000000a".into(), ask: String::new(), persona: "claude".into() });
+        assert_eq!(s.ai_backup, vec!["claude".to_string(), "c_0000000a".to_string()]);
+
+        let refused = |f: &dyn Fn(&mut AiConnection)| {
+            let mut s = Settings::default();
+            let mut c = conn_of("openai");
+            f(&mut c);
+            s.ai_connections = vec![c];
+            check_ai(&mut s).unwrap_err().to_string()
+        };
+        assert!(refused(&|c| c.provider = "skynet".into()).contains("skynet"));
+        assert!(refused(&|c| c.style = "grpc".into()).contains("OpenAI's way"));
+        assert!(refused(&|c| c.base_url = "ftp://x".into()).contains("https://"));
+        assert!(refused(&|c| c.base_url = "https://".into()).contains("https://"));
+        assert!(refused(&|c| c.provider = "custom".into()).contains("address of its API"));
+        assert!(refused(&|c| c.model = " ".into()).contains("choose a model"));
+        assert!(refused(&|c| c.key = "sk two".into()).contains("no spaces"));
+        assert!(refused(&|c| { c.headers.insert("Bad Header".into(), "x".into()); }).contains("header name"));
+        assert!(refused(&|c| { c.headers.insert("X-Ok".into(), "a\r\nInjected: 1".into()); }).contains("line break"));
+        assert!(refused(&|c| c.price_in = -1.0).contains("below 0"));
+        assert!(refused(&|c| c.price_out = f64::NAN).contains("below 0"));
+    }
+
+    #[test]
+    fn sign_up_settings_are_tidied_and_checked() {
+        let mut s = Settings::default();
+        s.signup.rescue = " ASK ".into();
+        s.signup.mail_wait = 0;
+        s.signup.shots_days = 9999;
+        s.signup.extra_words.create = vec![" Join us ".into(), "join US".into(), "".into(), "Get started".into()];
+        s.signup.block_list = vec!["https://www.Facebook.com/".into(), "facebook.com".into(), " ".into()];
+        check_ai(&mut s).unwrap();
+        assert_eq!((s.signup.rescue.as_str(), s.signup.mail_wait, s.signup.shots_days), ("ask", 300, 365));
+        assert_eq!(s.signup.extra_words.create, vec!["Join us".to_string(), "Get started".to_string()]);
+        assert_eq!(s.signup.block_list, vec!["facebook.com".to_string()]);
+        for (f, said) in [
+            (Box::new(|g: &mut SignupSettings| g.rescue = "always".into()) as Box<dyn Fn(&mut SignupSettings)>, "asks you first"),
+            (Box::new(|g: &mut SignupSettings| g.rescue_budget = -0.5), "below 0"),
+            (Box::new(|g: &mut SignupSettings| g.mail_wait = 5), "30 seconds"),
+            (Box::new(|g: &mut SignupSettings| g.max_rescues = 51), "50 times"),
+            (Box::new(|g: &mut SignupSettings| g.block_list = vec!["my bank".into()]), "block list"),
+        ] {
+            let mut s = Settings::default();
+            f(&mut s.signup);
+            assert!(check_ai(&mut s).unwrap_err().to_string().contains(said), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_profile_s_sign_up_details_are_checked_and_old_profiles_have_them_empty() {
+        let conn = crate::db::memory();
+        let p = create(&conn, &paths(), ProfileFields { name: "Old".into(), ..Default::default() }).unwrap();
+        // A profile saved before sign-up details: none in its data.
+        let mut raw: serde_json::Value = serde_json::to_value(&p.fields).unwrap();
+        raw.as_object_mut().unwrap().remove("signup");
+        conn.execute("UPDATE profiles SET data = ?2 WHERE id = ?1", params![p.id, raw.to_string()]).unwrap();
+        let d = get(&conn, &p.id).unwrap().fields.signup;
+        assert_eq!((d.mail.as_str(), d.imap_port, d.imap_proxy, d.birthday.as_str()), ("gmail", 993, true, ""));
+
+        let with = |f: &dyn Fn(&mut SignupDetails)| {
+            let mut fields = ProfileFields { name: "S".into(), ..Default::default() };
+            f(&mut fields.signup);
+            update(&conn, &p.id, fields)
+        };
+        let ok = with(&|d| { d.first_name = " Ann ".into(); d.birthday = "1994-07-21".into(); d.address = "ann@example.com".into(); d.imap_port = 0; }).unwrap();
+        assert_eq!((ok.fields.signup.first_name.as_str(), ok.fields.signup.imap_port), ("Ann", 993));
+        assert!(with(&|d| d.birthday = "21/07/1994".into()).unwrap_err().to_string().contains("YYYY-MM-DD"));
+        assert!(with(&|d| d.birthday = "2999-01-01".into()).unwrap_err().to_string().contains("future"));
+        assert!(with(&|d| d.mail = "pop3".into()).is_err());
+        assert!(with(&|d| d.mail = "imap".into()).unwrap_err().to_string().contains("IMAP server"));
+        assert!(with(&|d| d.address = "not an address".into()).is_err());
+        assert!(with(&|d| { d.mail = "imap".into(); d.imap_host = "imap.example.com".into(); }).is_ok());
     }
 
     #[test]
