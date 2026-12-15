@@ -58,8 +58,8 @@ import { isoString, proxyLabel } from "./kit/format";
 import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
-  countryFlag, sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type TelegramState, type TelegramUser, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
-  type RecordedEditBody, type RunSummary, type RuntimeInfo, type Schedule, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy, type Persona,
+  countryFlag, newSchedule, sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type TelegramState, type TelegramUser, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
+  type RecordedEditBody, type RunSummary, type RuntimeInfo, type Schedule, type Plan, type PlanRun, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy, type Persona,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
@@ -562,9 +562,43 @@ function scraperRuns(): MockRun[] {
 
 function schedules(): Schedule[] {
   return [
-    { id: "s1", flow_id: "f1", profile_ids: ["p1", "p2", "p5"], phone_ids: [], rule: { kind: "daily", time: "09:00", days: [0, 1, 2, 3, 4] }, enabled: true, concurrency: 2, last_run: ago(86400), next: nextDaily("09:00", [0, 1, 2, 3, 4]), note: null },
-    { id: "s2", flow_id: "f1", profile_ids: ["p1"], phone_ids: [], rule: { kind: "every", minutes: 180 }, enabled: false, concurrency: 3, last_run: null, next: null, note: null },
-    { id: "s3", flow_id: "f1", profile_ids: ["p2"], phone_ids: ["7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19"], rule: { kind: "daily", time: "20:30", days: [] }, enabled: true, concurrency: 3, last_run: ago(3600 * 15), next: nextDaily("20:30", []), note: null },
+    { id: "s1", flow_id: "f1", profile_ids: ["p1", "p2", "p5"], phone_ids: [], rule: { kind: "daily", time: "09:00", days: [0, 1, 2, 3, 4] }, enabled: true, concurrency: 2, last_run: ago(86400), next: nextDaily("09:00", [0, 1, 2, 3, 4]), note: null, spread_minutes: 90, missed: "skip" },
+    { id: "s2", flow_id: "f1", profile_ids: ["p1"], phone_ids: [], rule: { kind: "every", minutes: 180 }, enabled: false, concurrency: 3, last_run: null, next: null, note: null, spread_minutes: 0, missed: "run" },
+    { id: "s3", flow_id: "f1", profile_ids: ["p2"], phone_ids: ["7c1e2a90-5b1d-4c37-9a0e-1f2d3c4b5a61", "2b9d4e10-8a7c-4f21-b3d6-6e5f4a3b2c19"], rule: { kind: "daily", time: "20:30", days: [] }, enabled: true, concurrency: 3, last_run: ago(3600 * 15), next: nextDaily("20:30", []), note: null, spread_minutes: 0, missed: "run" },
+    { id: "s4", flow_id: "", plan_id: "pl1", profile_ids: [], phone_ids: [], rule: { kind: "daily", time: "08:00", days: [0, 1, 2, 3, 4, 5] }, enabled: true, concurrency: 3, last_run: ago(3600 * 26), next: nextDaily("08:00", [0, 1, 2, 3, 4, 5]), note: null, spread_minutes: 120, missed: "skip" },
+  ];
+}
+
+function plans(): Plan[] {
+  return [
+    {
+      id: "pl1", name: "Morning restock round", stages: [
+        { flow_id: "f1", who: "chosen", profile_ids: ["p1", "p2", "p3", "p5", "p6"], groups: { mode: "waves", size: 2, gap_min: 300, gap_max: 600 }, after_min: 1800, after_max: 1800, on_fail: "go_on" },
+        { flow_id: "f2", who: "passed", profile_ids: [], groups: { mode: "rolling", size: 1, gap_min: 60, gap_max: 120 }, after_min: 0, after_max: 0, on_fail: "go_on" },
+      ],
+    },
+    { id: "pl2", name: "Weekend sign-ins", stages: [{ flow_id: "f2", who: "chosen", profile_ids: ["p1", "p2"], groups: { mode: "waves", size: 1, gap_min: 0, gap_max: 0 }, after_min: 0, after_max: 0, on_fail: "stop" }] },
+  ];
+}
+
+function planRuns(): PlanRun[] {
+  return [
+    {
+      id: "pr2", plan_id: "pl1", plan_name: "Morning restock round", trigger: "manual", started_at: ago(1500), status: "running", stage: 0,
+      waiting_until: null, note: null,
+      stages: [
+        { flow_id: "f1", flow_name: "Restock check", status: "running", run_id: "r0", ids: ["p1", "p2", "p3", "p5", "p6"], passed: [], failed: [], note: null },
+        { flow_id: "f2", flow_name: "Log in", status: "waiting", run_id: null, ids: [], passed: [], failed: [], note: null },
+      ],
+    },
+    {
+      id: "pr1", plan_id: "pl1", plan_name: "Morning restock round", trigger: "schedule", started_at: ago(3600 * 26), ended_at: ago(3600 * 24), status: "done", stage: 1,
+      waiting_until: null, note: null,
+      stages: [
+        { flow_id: "f1", flow_name: "Restock check", status: "done", run_id: "r1", ids: ["p1", "p2", "p3", "p5", "p6"], passed: ["p1", "p2", "p3", "p6"], failed: ["p5"], note: null },
+        { flow_id: "f2", flow_name: "Log in", status: "done", run_id: "r1", ids: ["p1", "p2", "p3", "p6"], passed: ["p1", "p2", "p3", "p6"], failed: [], note: null },
+      ],
+    },
   ];
 }
 
@@ -660,6 +694,8 @@ export class MockBackend implements Backend {
   flows: Flow[] = restockFlows();
   runs: MockRun[] = restockRuns();
   schedules: Schedule[] = schedules();
+  plans: Plan[] = plans();
+  planRuns: PlanRun[] = planRuns();
   inputs: Record<string, ProfileFlowData> = {
     p1: { vars: { account: "shop-a@example.com", secret: "x" }, store: { last_id: 118 } },
     p2: { vars: { account: "shop-b@example.com" }, store: {} },
@@ -700,6 +736,11 @@ export class MockBackend implements Backend {
       this.engines = engines(false);
     } else if (screen === "flows-import" || screen === "flow-variety") {
       this.flows = varietyFlows();
+    } else if (screen.startsWith("flow-identity")) {
+      this.flows = [flowOf("f20", "New identity", [
+        step("set_proxy", { use: "pool", proxy: "x1" }, "sProxy"), step("new_seed", {}, "sSeed"), step("mobilerun_proxy", { country: "DE" }, "sMr"),
+        step("set_proxy", {}, "sRandom"),
+      ])];
     } else if (screen.startsWith("scraper") || screen === "scrapers-none") {
       this.flows = screen === "scrapers-none" ? [] : screen === "scraper-pages" ? scraperFlows().slice(1) : scraperFlows();
       this.runs = scraperRuns();
@@ -1542,6 +1583,42 @@ export class MockBackend implements Backend {
       case "delete_schedule":
         this.schedules = this.schedules.filter((s) => s.id !== a.id);
         return null;
+      case "list_plans":
+        return this.plans;
+      case "save_plan": {
+        const p = cloneJSON(a.plan as Plan);
+        if (p.id === "") p.id = this.id("pl");
+        if (p.name.trim() === "") p.name = "Untitled plan";
+        const i = this.plans.findIndex((x) => x.id === p.id);
+        if (i >= 0) this.plans[i] = p;
+        else this.plans.push(p);
+        return p;
+      }
+      case "delete_plan":
+        this.plans = this.plans.filter((p) => p.id !== a.id);
+        this.schedules = this.schedules.filter((s) => s.plan_id !== a.id);
+        return null;
+      case "start_plan": {
+        const plan = this.plans.find((p) => p.id === a.id);
+        if (!plan) throw new Error("That run plan no longer exists");
+        const id = this.id("pr");
+        this.planRuns.unshift({
+          id, plan_id: plan.id, plan_name: plan.name, trigger: "manual", started_at: new Date().toISOString(), status: "running", stage: 0, waiting_until: null, note: null,
+          stages: plan.stages.map((s, i) => ({ flow_id: s.flow_id, flow_name: this.flows.find((f) => f.id === s.flow_id)?.name ?? "Flow", status: i === 0 ? "running" : "waiting", run_id: null, ids: s.who === "chosen" ? s.profile_ids : [], passed: [], failed: [], note: null })),
+        });
+        return id;
+      }
+      case "stop_plan": {
+        const r = this.planRuns.find((x) => x.id === a.run_id);
+        if (r) {
+          r.status = "stopped";
+          r.ended_at = new Date().toISOString();
+          for (const s of r.stages) if (s.status === "running" || s.status === "waiting") s.status = "stopped";
+        }
+        return null;
+      }
+      case "list_plan_runs":
+        return this.planRuns.filter((r) => a.plan_id == null || r.plan_id === a.plan_id);
       case "record_start":
       case "record_stop":
       case "record_pause":
@@ -2013,6 +2090,35 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
         ai.items.push({ kind: "question", id: "q1", question: "The shop also shows a **newsletter pop-up** after a few seconds. What should the flow do with it?", options: ["Close it", "Leave it", "Pause for me"] });
         ai.waiting = { item: "q1" };
       }
+      return;
+    }
+    case "plans":
+    case "plans-edit":
+    case "plans-new":
+    case "plans-none":
+      if (name === "plans-none") backend.plans = [];
+      app.show({ kind: "plans" });
+      await sleep(200);
+      if (name === "plans-edit") app.plans.edit("pl1");
+      if (name === "plans-new") app.plans.create();
+      return;
+    case "schedules":
+    case "schedule-plan":
+    case "schedule-new":
+      app.show({ kind: "schedules" });
+      await sleep(200);
+      if (name === "schedule-plan") app.plans.schedule = { ...app.plans.schedules.find((s) => s.id === "s4")! };
+      if (name === "schedule-new") app.plans.schedule = newSchedule("");
+      return;
+    case "flow-identity-proxy":
+    case "flow-identity-seed":
+    case "flow-identity-mobilerun":
+    case "flow-identity-random": {
+      const ids: Record<string, string> = { "flow-identity-proxy": "sProxy", "flow-identity-seed": "sSeed", "flow-identity-mobilerun": "sMr", "flow-identity-random": "sRandom" };
+      await app.loadProxyPool();
+      app.show({ kind: "flows" });
+      await open("f20");
+      flows.pick(ids[name]);
       return;
     }
     case "flow-step":

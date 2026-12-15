@@ -21,6 +21,7 @@ import { FlowModel } from "./FlowModel";
 import { claudeKeyProblem } from "./claudeKey";
 import { PhonesModel } from "./PhonesModel";
 import { CloudModel } from "./CloudModel";
+import { PlansModel } from "./PlansModel";
 
 /** Ends typing in the page, so what was typed counts before it is saved or left. (In Swift a number field took what
  *  was typed only on Return or when it lost the keyboard; here fields commit as they are typed, so this only takes
@@ -41,6 +42,8 @@ export type SidebarItem =
   | { kind: "group"; id: string }
   | { kind: "flows" }
   | { kind: "scrapers" }
+  | { kind: "plans" }
+  | { kind: "schedules" }
   | { kind: "proxies" }
   | { kind: "phones" }
   | { kind: "cloud" }
@@ -198,6 +201,7 @@ export class AppModel {
   readonly flows: FlowModel;
   readonly phones: PhonesModel;
   readonly cloud: CloudModel;
+  readonly plans: PlansModel;
 
   // What the core holds.
   profiles: Profile[] = [];
@@ -288,6 +292,7 @@ export class AppModel {
     this.flows = new FlowModel(this.api);
     this.phones = new PhonesModel(this.api);
     this.cloud = new CloudModel(this.api);
+    this.plans = new PlansModel(this.api);
   }
 
   get settingsDirty(): boolean {
@@ -312,6 +317,11 @@ export class AppModel {
     return this.sidebar.kind === "cloud";
   }
 
+  /** The Run Plans or Schedules page is the one showing. */
+  get inPlans(): boolean {
+    return this.sidebar.kind === "plans" || this.sidebar.kind === "schedules";
+  }
+
   // MARK: Start
 
   /** Loads everything and starts listening to the core. Resolves when the first load is done. */
@@ -334,6 +344,7 @@ export class AppModel {
       this.sync = await this.api.syncState();
     });
     await this.flows.load();
+    void this.plans.load().catch(() => undefined); // the sidebar counts plans and schedules
     try {
       this.showUpdate(await this.api.browserUpdates());
     } catch {
@@ -417,7 +428,10 @@ export class AppModel {
         break;
       default:
         if (event.name.startsWith("cloud-")) this.cloud.handle(event.name, event.payload);
-        else this.flows.handle(event);
+        else {
+          if (event.name === "plans-changed" || event.name === "schedules-changed") this.plans.handle(event.name);
+          this.flows.handle(event);
+        }
     }
   }
 
@@ -813,6 +827,8 @@ export class AppModel {
       case "group": return this.profiles.filter((p) => p.group_id === item.id).length;
       case "flows": return this.flows.plainFlows.length;
       case "scrapers": return this.flows.scrapers.length;
+      case "plans": return this.plans.plans.length;
+      case "schedules": return this.plans.schedules.length;
       case "proxies": return this.proxyPool.length;
       case "phones": return this.phones.phones.length;
       case "cloud": return this.cloud.sessions.filter((x) => x.masq_held !== undefined).length;
@@ -830,6 +846,8 @@ export class AppModel {
       case "group": return this.group(s.id)?.name ?? "Group";
       case "flows": return "Flows";
       case "scrapers": return "Scrapers";
+      case "plans": return "Run Plans";
+      case "schedules": return "Schedules";
       case "proxies": return "Proxies";
       case "phones": return "Phones";
       case "cloud": return "Cloud Browsers";
@@ -1028,7 +1046,7 @@ export class AppModel {
     if (id === this.open) return;
     this.guarded(() => {
       this.saveError = undefined;
-      if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud) this.sidebar = { kind: "all" };
+      if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud || this.inPlans) this.sidebar = { kind: "all" };
       this.open = id;
       this.tab = "identity";
       this.syncDraft();
@@ -1066,6 +1084,7 @@ export class AppModel {
         this.cloud.openRun = undefined;
         void this.cloud.load();
       }
+      if (item.kind === "plans" || item.kind === "schedules") void this.plans.load();
     });
   }
 
@@ -1280,7 +1299,7 @@ export class AppModel {
         if (preset?.proxy) void this.attempt(() => this.loadProxyPool()); // which profiles use each proxy changed
         const k = this.sidebar.kind;
         // Pages with no profile list: the new profile is shown in All Profiles.
-        if (k === "running" || k === "warming" || k === "settings" || k === "proxies" || k === "phones" || k === "cloud" || this.inAutomations) this.sidebar = { kind: "all" };
+        if (k === "running" || k === "warming" || k === "settings" || k === "proxies" || k === "phones" || k === "cloud" || this.inAutomations || this.inPlans) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.search = "";
         this.open = p.id;
@@ -1297,7 +1316,7 @@ export class AppModel {
         const p = await this.api.cloneProfile(id);
         this.profiles = [...this.profiles, p];
         void this.attempt(() => this.loadProxyPool()); // the copy uses its proxy too
-        if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud) this.sidebar = { kind: "all" };
+        if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud || this.inPlans) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.open = p.id;
         this.tab = "identity";
@@ -1383,5 +1402,6 @@ export function createApp(backend: Backend): AppModel {
   app.flows.connect(app);
   app.phones.connect(app);
   app.cloud.connect(app);
+  app.plans.connect(app);
   return app;
 }

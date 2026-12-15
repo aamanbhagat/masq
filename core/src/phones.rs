@@ -1075,7 +1075,7 @@ mod tests {
         use crate::automation::{self, Rule, Schedule};
         let fid = flow["id"].as_str().unwrap().to_string();
         let sched = core.save_schedule(Schedule { id: String::new(), flow_id: fid.clone(), profile_ids: vec![], phone_ids: vec!["p2".into(), "gone".into()],
-                                                  rule: Rule::Every { minutes: 30 }, enabled: true, concurrency: 2, last_run: None, next: None, note: None }).unwrap();
+                                                  rule: Rule::Every { minutes: 30 }, enabled: true, concurrency: 2, last_run: None, next: None, note: None, ..Default::default() }).unwrap();
         let mut due = sched.clone();
         due.next = Some(chrono::Utc::now() - chrono::Duration::seconds(5));
         core.with_db(|c| automation::save_schedule(c, due)).unwrap();

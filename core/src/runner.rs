@@ -433,7 +433,7 @@ impl Supervisor {
                                     }
                                 }
                             }
-                            Some("flow") | Some("record") | Some("captcha") => {
+                            Some("flow") | Some("record") | Some("captcha") | Some("ask") => {
                                 let _ = events.send((mid.clone(), ev));
                             }
                             Some("progress") => {
@@ -594,6 +594,13 @@ impl Supervisor {
         p.pending.lock().unwrap().insert(rid, tx);
         p.stdin.send(msg.to_string()).map_err(|_| anyhow!("Runner is not accepting commands"))?;
         Ok(rx)
+    }
+
+    /// Sends a line to a runner without waiting for anything back (the answer to its own `ask`).
+    pub fn post(&self, id: &str, msg: Value) -> Result<()> {
+        let procs = self.procs.lock().unwrap();
+        let p = procs.get(id).ok_or_else(|| anyhow!("Profile is not running"))?;
+        p.stdin.send(msg.to_string()).map_err(|_| anyhow!("Runner is not accepting commands"))
     }
 
     /// Sends a command to a running profile's runner and waits for its reply.

@@ -58,7 +58,7 @@ Functions: len lower upper title trim replace split lines join contains starts_w
 
 ## Actions
 
-Each line: the type, what it does, its fields as key (kind, choices, default, when it applies) "label", and its branches. Kinds: text (may use {{ }}), number, seconds ("2" or a random range "2-5"), choice, choices (a list of choices), bool, var (a variable's name), vars ({"output": "variable"}), map ({"name": "value"}), target, cond, flow (a flow's id), block (a block's name), file, keys, code.
+Each line: the type, what it does, its fields as key (kind, choices, default, when it applies) "label", and its branches. Kinds: text (may use {{ }}), number, seconds ("2" or a random range "2-5"), choice, choices (a list of choices), bool, var (a variable's name), vars ({"output": "variable"}), map ({"name": "value"}), target, cond, flow (a flow's id), block (a block's name), file, keys, code, proxy (a proxy's id from the person's list, which you can't see: leave it for them, or use another way), country (two letters, such as US).
 `;
 
 /** The system prompt: the same text for the same catalogue, so every request in every chat can read it from the cache. */

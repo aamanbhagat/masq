@@ -767,7 +767,7 @@ impl Bot {
                 let flow = d.flow.ok_or(Missing("Choose a flow first."))?;
                 let s = self.core.save_schedule(Schedule {
                     id: String::new(), flow_id: flow.clone(), profile_ids: d.profiles, phone_ids: vec![], rule, enabled: true, concurrency: 3,
-                    last_run: None, next: None, note: None,
+                    last_run: None, next: None, note: None, ..Default::default()
                 })?;
                 self.chat(chat, |c| {
                     c.awaiting = None;
@@ -1059,7 +1059,7 @@ impl Bot {
                 self.chat(w.chat, |ch| ch.confirm = Some(format!("sx:{a}")));
                 // From a flow's schedules ("sx:<id>:f"), Cancel and the list after go back to that flow's.
                 let (yes, back) = if c == "f" { (format!("sX:{a}:f"), format!("fS:{}", s.flow_id)) } else { (format!("sX:{a}"), "sl".to_string()) };
-                self.show(w, view(format!("Delete the schedule “{}” of <b>{}</b>?", esc(&rule_text(&s.rule)), esc(&self.flow_name(&s.flow_id))),
+                self.show(w, view(format!("Delete the schedule “{}” of <b>{}</b>?", esc(&rule_text(&s.rule)), esc(&self.schedule_name(&s))),
                                   vec![vec![b("Yes, delete it", yes), b("Cancel", back)]])).await
             }
             "sX" => {
@@ -1179,6 +1179,17 @@ impl Bot {
 
     fn flow_name(&self, id: &str) -> String {
         self.flow_of(id).ok().and_then(|f| f["name"].as_str().map(String::from)).unwrap_or_else(|| "a deleted flow".into())
+    }
+
+    /// What a schedule runs: its flow, or its run plan.
+    fn schedule_name(&self, s: &Schedule) -> String {
+        match s.plan_id.as_deref() {
+            Some(plan) => match self.core.plans().ok().and_then(|ps| ps.into_iter().find(|p| p.id == plan)) {
+                Some(p) => format!("Run plan: {}", p.name),
+                None => "a deleted run plan".into(),
+            },
+            None => self.flow_name(&s.flow_id),
+        }
     }
 
     fn schedule_of(&self, id: &str) -> Result<Schedule> {
@@ -1545,8 +1556,8 @@ impl Bot {
         let mut t = String::from("<b>Schedules</b>");
         let mut kb: Kb = Vec::new();
         for (n, s) in all.iter().enumerate().take(15) {
-            let who = plural(s.profile_ids.len() + s.phone_ids.len(), "profile");
-            t += &format!("\n\n{}. <b>{}</b>, {}\n{} in {who}. {}", n + 1, esc(&self.flow_name(&s.flow_id)), esc(&rule_text(&s.rule)),
+            let who = if s.plan_id.is_some() { "the plan's profiles".to_string() } else { plural(s.profile_ids.len() + s.phone_ids.len(), "profile") };
+            t += &format!("\n\n{}. <b>{}</b>, {}\n{} in {who}. {}", n + 1, esc(&self.schedule_name(s)), esc(&rule_text(&s.rule)),
                           if s.enabled { "On" } else { "Off" }, match (s.enabled, s.next) { (true, Some(at)) => format!("Next: {}", when(at)), _ => String::new() });
             if let Some(note) = &s.note {
                 t += &format!("\n{}", esc(note));
@@ -2005,6 +2016,7 @@ fn run_line(r: &Value) -> String {
         Some("schedule") => ", by schedule",
         Some("api") => ", from the API",
         Some("telegram") => ", from Telegram",
+        Some("plan") => ", by a run plan",
         _ => "",
     };
     let mut parts = vec![format!("{} {state}{by}, {}", run_icon(r), short_time(&r["started_at"]))];

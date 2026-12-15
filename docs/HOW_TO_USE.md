@@ -18,6 +18,8 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 | Automate a website without writing code | Part 7, then Lessons 1 to 4 in Part 9 (Level 2) |
 | Describe a task in words and let the AI build or fix the flow | 7.16 and 6.5 |
 | Build robust, reusable, scheduled automations | Parts 8 and 9, Lessons 5 to 8 (Level 3) |
+| Run flows on many profiles in rounds, with waits between, on a schedule | 7.17 Run Plans and 7.10 Schedules |
+| Give a profile a new fingerprint or proxy in the middle of a flow | 7.18 |
 | See almost every action working together in one complex automation | Lesson 9 (Level 4) |
 | Look up one action and every setting it has | Part 10, the action reference |
 | Use cloud phones, cloud browsers or AI agent runs | 2.7 and Part 14 |
@@ -32,10 +34,10 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 4. Warm-up](#part-4-warm-up)
 - [Part 5. Synchronizer (mirror one browser into others)](#part-5-synchronizer)
 - [Part 6. Settings: licenses, browsers, AI, captcha, Telegram, automation API](#part-6-settings) (6.5.1 [Captcha](#651-captcha), 6.6 [Telegram](#66-telegram))
-- [Part 7. Flows: automations without code](#part-7-flows-automations-without-code) (7.16 [The AI flow maker](#716-the-ai-flow-maker))
+- [Part 7. Flows: automations without code](#part-7-flows-automations-without-code) (7.16 [The AI flow maker](#716-the-ai-flow-maker), 7.17 [Run Plans](#717-run-plans-many-profiles-in-rounds), 7.18 [New fingerprint or proxy in a flow](#718-a-new-fingerprint-or-proxy-in-the-middle-of-a-flow))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, from beginner to advanced](#part-9-lessons-from-beginner-to-advanced)
-- [Part 10. Action reference: all 102 actions and every setting](#part-10-action-reference)
+- [Part 10. Action reference: all 105 actions and every setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions and built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
@@ -1413,9 +1415,22 @@ A flow also reads the profile's saved logins (3.9) as `{{ logins["example.com"].
 3. **Days**: none ticked means every day.
 4. **Profiles** to run in.
 5. **At the same time**: how many at once.
-6. **Save Schedule**.
+6. **Spread the start**: each time starts at a random moment up to this many minutes after the time set above, so
+   runs don't start on the dot. `0` starts on the dot. The line under it says the window, such as *between 08:00
+   and 10:00*. A new random moment is picked each time.
+7. **If Masq was closed then**: *Run it when Masq opens* or *Skip it*. A time counts as missed when Masq gets to it
+   more than 5 minutes late (Masq was closed, or the computer slept). *Run it* runs it once, however many times
+   were missed.
+8. **Save Schedule**.
 
-Masq starts scheduled runs while it is open. A run is skipped if the one before it is still going.
+Masq starts scheduled runs while it is open. A run is skipped if the one before it is still going. A skipped time
+is written under the schedule.
+
+**All schedules on one page.** The sidebar's **Schedules** page (under Automations) lists the schedules of every
+flow and every run plan (7.17), with the on/off switch, the next and last time, **Edit…** and the bin. Its **New
+Schedule** button first asks what the schedule runs: a flow or a run plan.
+
+![Schedules page](images/50-schedules.png)
 
 ### 7.11 Runs (history)
 
@@ -1576,6 +1591,93 @@ looks at that profile's browser if it is open, fixes the flow and tests the fix.
   spam, trying passwords on accounts), captcha solving or not. It says so in a sentence and offers what it can do.
 - Cost: a simple flow is usually a few cents; a long chat with many tries and page pictures costs more. The spend
   limit (6.5) stops a chat before it surprises you.
+
+### 7.17 Run Plans: many profiles in rounds
+
+A run plan runs flows on many profiles in **stages**, a few profiles at a time, with waits you choose. Example:
+log in on 20 profiles 3 at a time, wait 5 to 10 minutes between groups; when all are done wait 30 minutes; then
+run *Restock check* only on the profiles whose log-in worked.
+
+Open **Run Plans** in the sidebar (under Automations).
+
+![Run Plans page](images/48-run-plans.png)
+
+- Each plan has **Run Now** (**Stop** while it runs), **Edit…**, and a **⋯** menu (Add Schedule…, Delete Plan…).
+- Each stage line says its flow, its profiles, its groups and waits, and while the plan runs: *Waiting*,
+  *Running*, *Done*, *Skipped*, *Stopped* or *Failed*. The blue note says which stage runs now.
+- Under the stages are the plan's schedules, and **+ Schedule** to add one.
+
+**New Plan** (or **Edit…**) opens the plan:
+
+![Edit a run plan](images/49-run-plan-edit.png)
+
+- **Name**.
+- One box per **stage**. The arrows move a stage up or down; the bin removes it. **Add Stage** is at the bottom.
+- **Flow**: the flow this stage runs.
+- **Runs on**:
+  - *Profiles I choose*: tick them in the list. **They run in the order you tick them**: the first ones go now,
+    the rest after.
+  - *The same profiles as the stage before*.
+  - *The ones that passed the stage before*: only the profiles whose run ended without an error.
+  - *The ones that failed the stage before*: for example a stage that runs a *fix it* flow.
+- **At once**: how many profiles run the flow at the same time (1 to 20), and how a group starts:
+  - *Whole group, then the next*: with 2 at once, the first 2 start; when **both** have ended, the plan waits
+    **Between groups**, then starts the next 2. The line below says how many groups it makes.
+  - *Keep that many going*: with 2 at once, the first 2 start; each time one ends, the next one starts after
+    **Before each next one**. So 2 are always going, and the starts are spread out.
+- The wait is a range in minutes, such as `5` to `10`: each wait is a new random time in it. `0` to `0` means no
+  wait.
+- **If one fails**: *Carry on*, or *End the plan after this stage* (the stage finishes for all its profiles, then
+  the stages after it don't run).
+- **Then wait**: how long after this stage ends before the next stage starts (a range, in minutes).
+- **Save Plan**. Nothing changes until you save.
+
+**How it runs**
+
+- Each stage is an ordinary run of its flow, so its progress, each profile's log and the screenshots of failures
+  are in that flow's **Runs** (7.11), marked *by a run plan*. The flow's own settings (variables, data, *Leave
+  browsers open*) apply.
+- **Stop** on the plan stops the stage that is running and the stages after it. Stopping the stage's run in the
+  flow's Runs stops the plan too.
+- A stage whose profile list comes out empty (for example *The ones that failed* when none failed) is *Skipped*,
+  and the plan goes on.
+- One plan runs one at a time. A schedule for it skips a time while the plan is still going.
+- If Masq closes while a plan runs, the plan ends (*Cut off when Masq closed*). It does not pick up where it was.
+- If a stage's flow was deleted, the stage says *A deleted flow* and the plan won't start until you choose another.
+  Deleted profiles are left out; a stage with none left is *Skipped*.
+- **Schedule a plan**: **+ Schedule** on the plan, or **New Schedule** on the Schedules page. It has the same
+  kinds, spread and *If Masq was closed then* as a flow's schedule (7.10); the profiles come from the plan.
+- **Delete Plan…** also deletes its schedules. Past runs of its flows stay in each flow's Runs.
+
+### 7.18 A new fingerprint or proxy in the middle of a flow
+
+The palette group **Profile and proxy** has three steps that change the profile the flow runs in:
+
+- **New fingerprint**: a new fingerprint seed, as **New Seed** does in the profile's settings. The browser opens
+  again as a different device (screen, fonts, graphics card, the way the mouse moves). Cookies and saved data stay.
+- **Change proxy**: another proxy from **Proxies**, a random one from your list (only ones no other profile uses,
+  only ones that passed their check, only one country), an address you type or take from a variable, a **new IP
+  on the same proxy** (its change-IP link, or the Android phone it runs on), or no proxy.
+- **New Mobilerun proxy**: makes a new residential proxy in the country you choose on your Mobilerun account
+  (Settings → Licenses), adds it to **Proxies**, and puts it on this profile. Each one is a new IP. Mobilerun bills
+  its traffic.
+
+![Change proxy step](images/51-change-proxy.png)
+
+**Open the browser again with it now** (on by default): the browser closes and opens again with the change, and the
+flow **carries on at the next step** with all its variables and its place in loops. Turned off, the change is only
+saved; it takes effect the next time the browser opens.
+
+Things to know:
+
+- A loop such as *Repeat 10 times: Change proxy (random), Go to…, …* gives each round a new IP.
+- The change is saved to the profile, as if you made it in its settings. The proxy a random pick takes is never the
+  one the profile has now.
+- If the new proxy doesn't answer, the step fails before the old browser closes; the profile keeps the new proxy
+  for its next launch. Put the step in a **Retry** (Part 10) to try another.
+- **Save … into** keeps the new seed, or the proxy's name (or host and port, never its login), in a variable.
+- The steps work in flow runs on this computer's profiles. They fail on phones and cloud browsers.
+- The step has no time limit of its own: a new browser or a new Mobilerun proxy can take a minute or two.
 
 ---
 
@@ -2127,15 +2229,15 @@ in several profiles at once.
 4. **Schedule**: *On days, at a time*, `07:30`, Mon-Fri, all profiles, *At the same time:* 3.
 5. Read the outputs (`checked`, `failed`) in **Runs**, or from the API with `GET /v1/runs/<id>`.
 
-**Coverage:** the steps above use 85 of Masq's 87 browser actions; the sub-flow *Get emailed code* (step 27) adds
+**Coverage:** the steps above use 85 of Masq's 90 browser actions; the sub-flow *Get emailed code* (step 27) adds
 the **Scraper**. The one left, **Double click and hold**, is in Lesson 5, and the Scraper's *rows* mode is in Part 8
-and Lesson 8. The 12 phone actions are in Part 7.15.
+and Lesson 8. The three *Profile and proxy* actions are in 7.18, and the 12 phone actions in Part 7.15.
 
 ---
 
 ## Part 10. Action reference
 
-All 102 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
+All 105 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
 only after another setting has that value. Settings marked *Seconds or a range* take `2` or `2-5` (a random time
 in the range). Every text setting can hold `{{ }}` expressions (Part 11). Every step also has **Timing, errors
 and notes** (Part 7.4).
@@ -2236,6 +2338,53 @@ Sets the folder where this run saves the files the page downloads.
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
 | Folder | File or folder | yes |  |  |  |
+
+### Profile and proxy (3)
+
+These steps change the profile the flow runs in, then open its browser again with the change; the flow carries on at
+the next step (7.18). They fail on phones and cloud browsers.
+
+#### New fingerprint
+
+Gives this profile a new fingerprint seed, never the one it had, as New Seed does in the profile's settings. The browser opens again as a different device: new screen, fonts, graphics card and the rest, with a new way of moving the mouse. Its cookies and saved data stay.
+
+**Example:** New fingerprint; Open the browser again with it now: on; Save the new seed into: `seed`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Open the browser again with it now | On/off |  | **On** |  | The browser closes and opens again, and the flow carries on at the next step with all its values. Turned off, the change waits for the browser's next launch. |
+| Save the new seed into | Variable name |  |  |  |  |
+
+#### Change proxy
+
+Puts another proxy on this profile, from Proxies or as written here, and opens the browser again through it. A random pick never takes the proxy the profile has now. A new IP on the same proxy uses its change-IP link, or the Android phone it runs on, set up under Proxies.
+
+**Example:** Change proxy; Change to: A random proxy from my list; Only ones no other profile uses: on; Only ones in this country: `DE`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Change to | One choice |  | **A random proxy from my list**, A proxy from my list, This proxy address, A new IP on the same proxy, No proxy |  |  |
+| Proxy | A proxy from Proxies | yes |  | Change to is A proxy from my list |  |
+| Only ones no other profile uses | On/off |  | **On** | Change to is A random proxy from my list |  |
+| Only ones that passed their last check | On/off |  |  | Change to is A random proxy from my list | Check proxies under Proxies first: an unchecked proxy doesn't count as passed. |
+| Only ones in this country | Text |  | e.g. `US` | Change to is A random proxy from my list | Two letters, as the proxy's last check found its exit IP. |
+| Proxy address | Text | yes | e.g. `socks5://user:pass@host:1080` | Change to is This proxy address | Use {{ }} for one from a variable, a list or a file. |
+| Open the browser again with it now | On/off |  | **On** |  | The browser closes and opens again, and the flow carries on at the next step with all its values. Turned off, the change waits for the browser's next launch. |
+| Save which proxy into | Variable name |  |  |  | Its name, or its host and port: never its login. |
+
+#### New Mobilerun proxy
+
+Makes a new residential proxy in the country on your Mobilerun account (Settings → Licenses), adds it to Proxies, and puts it on this profile. Each one is a new IP. Mobilerun bills its traffic: 1 GB free, then by the GB.
+
+**Example:** New Mobilerun proxy; Country: `US`; Use it for this profile: on
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Country | Country (pick from the list or type a code) | yes | e.g. `US` |  |  |
+| Use it for this profile | On/off |  | **On** |  |  |
+| Open the browser again with it now | On/off |  | **On** | Use it for this profile is on | The browser closes and opens again through the new proxy, and the flow carries on at the next step with all its values. |
+| Wait for Mobilerun up to | Seconds or a range (2-5) |  | e.g. `120` |  | Seconds, up to 300, for Mobilerun to set the proxy up. Longer fails the step. |
+| Save which proxy into | Variable name |  |  |  |  |
 
 ### Mouse (9)
 

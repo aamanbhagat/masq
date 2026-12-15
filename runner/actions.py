@@ -18,7 +18,7 @@ import time
 import weakref
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 import dom as domlib
 import hands as handslib
@@ -155,6 +155,7 @@ class World:
                  globals_: dict | None = None, downloads: Path | str | None = None, page: Any = None, pace: str = "normal",
                  persona: handslib.Persona | None = None, phone: Any = None):
         self.ctx, self.profile, self.engine = ctx, profile, engine
+        self.state_dir = state_dir
         # A run on a phone (phone.Phone): its phone steps go to Mobilerun. `ctx` is the phone's Chrome, or None when
         # the flow has no browser steps (or the phone is an iPhone, which has none to reach).
         self.phone = phone
@@ -179,6 +180,10 @@ class World:
         self.ai: dict | None = None                  # the Claude key and model for Ask AI steps (ai_step.py)
         self.captcha: dict | None = None             # the captcha service from Settings → Captcha (captcha.py)
         self.paid = 0                                # service solves this run has asked for (capped by captcha.max_paid)
+        # Set by the runner for a flow in a profile's own browser (identity.py): `ask(what, payload)` asks Masq's core
+        # and returns its answer; `reopen(profile)` closes the browser and opens it again with that profile.
+        self.ask: Callable[[str, dict], Awaitable[dict]] | None = None
+        self.reopener: Callable[[dict], Awaitable[Any]] | None = None
 
     @property
     def page(self) -> Any:
@@ -215,6 +220,21 @@ class World:
             if d.cdp is not None:
                 asyncio.ensure_future(_quietly(d.cdp.detach()))
         self.kits.clear()
+
+    async def reopen(self, profile: dict) -> None:
+        """The browser is closed and opened again with `profile` (a new seed or proxy): the run carries on in the new
+        one, in its first tab, with new hands when the seed changed (the motor persona comes from it)."""
+        if self.reopener is None:
+            raise FlowError("failed", "This browser can't be opened again from a flow.")
+        self.stop()
+        ctx = await self.reopener(profile)
+        self.ctx, self.profile, self._page = ctx, profile, None
+        self.watched, self.owned = set(), []
+        self.opened.clear()
+        self.responses.clear()
+        self.saved.clear()
+        self.persona = handslib.load_persona(self.state_dir, int(profile.get("fingerprint_seed") or 0))
+        await self.start()
 
     def _on_page(self, page: Any) -> None:
         self.opened.append((time.monotonic(), page))
@@ -1699,8 +1719,9 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
         secrets.append(to_text(world.captcha["key"]))
     import ai_step
     import captcha
+    import identity
     import phone as phonelib
-    run = Run(flow, handlers={**CORE, **HANDLERS, **phonelib.HANDLERS, **ai_step.HANDLERS, **captcha.HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
+    run = Run(flow, handlers={**CORE, **HANDLERS, **phonelib.HANDLERS, **ai_step.HANDLERS, **captcha.HANDLERS, **identity.HANDLERS}, emit=emit, flows=msg.get("flows") or {}, values=values, fixed=fixed, secrets=secrets,
               step_mode=msg.get("mode") == "step", from_step=msg.get("from_step"), world=world)
     world.run_stopping = lambda: run.stop_requested
     logins.keep_secret = run.keep_secret
