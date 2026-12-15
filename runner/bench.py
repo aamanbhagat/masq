@@ -221,7 +221,8 @@ LINE_A = "the quick brown fox jumps over the lazy dog near the quiet river bank"
 LINE_B = "On Tuesday, Maria paid $45.90 for 3 tickets to Lisbon. Isn't that great?"
 
 
-def simulate(seed: int, *, trials: int = 48, model: Any = None, rng_seed: int | None = None, gecko: bool = False) -> dict:
+def simulate(seed: int, *, trials: int = 48, model: Any = None, rng_seed: int | None = None, gecko: bool = False,
+             trackpad: bool = False) -> dict:
     """A recording as the bench page would make it, built from the model's plans with no browser: pointing
     trials, the typed lines and a scroll. For tests and for tuning. `model`: hands, or a stand-in with the same
     planning functions (the tests swap parts of it out)."""
@@ -294,8 +295,12 @@ def simulate(seed: int, *, trials: int = 48, model: Any = None, rng_seed: int | 
     for field, text in (("f-a", LINE_A), ("f-b", LINE_B)):
         t += 900
         value: list[str] = []
-        shift = False
-        for at, op, key in H.plan_typing(who, rng, text, memory=memory):
+        shift = word = False
+        for at, op, key in H.plan_typing(who, rng, text, memory=memory, word_fix=not gecko):
+            if key in ("Alt", "Control"):                # held with Backspace: a whole word goes
+                word = op == "down"
+                ev.append({"t": t + at + rng.uniform(1.6, 3.2), "ts": t + at, "k": "kd" if word else "ku", "key": key, "code": f"{key}Left", "rep": 0, "sh": 0, "tr": 1, "g": field})
+                continue
             if key == "Shift":
                 shift = op == "down"
                 ev.append({"t": t + at + rng.uniform(1.6, 3.2), "ts": t + at, "k": "kd" if op == "down" else "ku", "key": "Shift", "code": "ShiftLeft", "rep": 0, "sh": int(shift), "tr": 1, "g": field})
@@ -306,7 +311,11 @@ def simulate(seed: int, *, trials: int = 48, model: Any = None, rng_seed: int | 
                 ev.append({"t": t + at + rng.uniform(1.6, 3.2), "ts": t + at, "k": "ku", "key": name, "code": key, "rep": 0, "sh": int(shift), "tr": 1, "g": field})
                 continue
             ev.append({"t": t + at + rng.uniform(1.6, 3.2), "ts": t + at, "k": "kd", "key": name, "code": key, "rep": 0, "sh": int(shift), "tr": 1, "g": field})
-            if key == "Backspace":
+            if key == "Backspace" and word:
+                while value and value[-1] != " ":
+                    value.pop()
+                ev.append({"t": t + at, "ts": t + at, "k": "in", "it": "deleteWordBackward", "tr": 1, "g": field})
+            elif key == "Backspace":
                 value[-1:] = []
                 ev.append({"t": t + at, "ts": t + at, "k": "in", "it": "deleteContentBackward", "tr": 1, "g": field})
             elif ch:
@@ -318,8 +327,10 @@ def simulate(seed: int, *, trials: int = 48, model: Any = None, rng_seed: int | 
 
     t += 1200
     y = 0.0
-    for at, dy in H.plan_wheel(who, rng, 2600, lines=gecko):
-        ev.append({"t": t + at + rng.uniform(1.3, 6.0), "ts": t + at, "k": "wh", "x": 600, "y": 400, "dx": 0, "dy": dy, "dm": 0, "wy": -3 * dy if gecko else (-120 if dy > 0 else 120), "tr": 1, "g": "article"})
+    steps = [(at, dy, dx) for at, dy, dx in H.plan_trackpad(who, rng, 2600)] if trackpad else [(at, dy, 0.0) for at, dy in H.plan_wheel(who, rng, 2600, lines=gecko)]
+    for at, dy, dx in steps:
+        wy = -3 * dy if gecko or trackpad else (-120 if dy > 0 else 120)
+        ev.append({"t": t + at + rng.uniform(1.3, 6.0), "ts": t + at, "k": "wh", "x": 600, "y": 400, "dx": dx, "dy": dy, "dm": 0, "wy": wy, "tr": 1, "g": "article"})
         y += dy
         ev.append({"t": t + at + 20, "k": "sc", "y": y, "x": 0})
     ev.sort(key=lambda e: e["t"])

@@ -79,7 +79,7 @@ def dead_centre(rng, box, came_from=None, kind="button"):
     return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
 
 
-def metronome(p, rng, text, exact=False, memory=None):             # every key the same time apart, held the same time
+def metronome(p, rng, text, exact=False, memory=None, **_):             # every key the same time apart, held the same time
     out, t, shift = [], 0.0, False
     for c in text:
         code, needs = H.KEYS[c]
@@ -142,7 +142,7 @@ def test_switching_off_a_part_of_the_model_fails_its_check():
         return H.Path_(start, [(0.0, whole.duration, end[0] - start[0], end[1] - start[1], p.skew, 0.0, 0.0)], end, [], 16.0, 0.0)
     assert {"speed_peaks", "ruler_straight"} <= set(failing(bench.simulate(44001, model=variant(plan_travel=no_corrections))))
 
-    def no_spread(p, rng, text, exact=False, memory=None):
+    def no_spread(p, rng, text, exact=False, memory=None, **_):
         return H.plan_typing(p, rng, text, exact=True)
     assert "corrections" in failing(bench.simulate(44001, model=variant(plan_typing=no_spread)))
 
@@ -223,14 +223,19 @@ def test_two_runs_of_one_profile_differ_but_stay_in_character():
 
 
 def spelled(plan):
-    out, shift = [], False
+    out, shift, word = [], False, False
     for _t, op, key in plan:
         if key == "Shift":
             shift = op == "down"
+        elif key == H.WORD_MOD:
+            word = op == "down"
         elif op == "insert":
             out.append(key)
         elif op == "down":
-            if key == "Backspace":
+            if key == "Backspace" and word:
+                while out and out[-1] != " ":
+                    out.pop()
+            elif key == "Backspace":
                 out[-1:] = []
             else:
                 out.append(next(c for c, (code, sh) in H.KEYS.items() if code == key and sh == shift))
@@ -239,8 +244,8 @@ def spelled(plan):
 
 @pytest.mark.parametrize("text", [bench.LINE_A, bench.LINE_B, "Hello, World! (v2.0) <a@b.co> #1 ~50% {ok} \"q\" it's A_B+C=D|E\\F", "MiXeD CaSe & $ymb0ls\tTab\nNew", "naïve café 東京 ok", "aaa bbb  cc"])
 def test_typing_always_spells_the_text(text):
-    for seed in range(40):
-        plan = H.plan_typing(H.persona(seed), random.Random(seed), text, memory={})
+    for seed in range(80):
+        plan = H.plan_typing(H.persona(seed), random.Random(seed), text, memory={}, word_fix=seed % 2 == 0)
         assert spelled(plan) == text, seed
         assert plan == sorted(plan, key=lambda e: e[0])
         held = {}
@@ -593,3 +598,123 @@ def test_a_windows_line_end_is_one_enter():
 def test_a_tiny_round_control_is_still_aimed_at():
     x, y = H.aim(random.Random(1), {"x": 10, "y": 10, "width": 2, "height": 2}, kind="round")
     assert 10 <= x <= 12 and 10 <= y <= 12
+
+
+def test_a_slip_noticed_late_is_sometimes_fixed_by_deleting_the_word():
+    text = " ".join([bench.LINE_A] * 6)
+    words = plain = 0
+    for seed in range(40):
+        plan = H.plan_typing(H.persona(seed), random.Random(seed), text, memory={}, word_fix=True)
+        assert spelled(plan) == text
+        downs = [k for _t, op, k in plan if op == "down"]
+        words += downs.count(H.WORD_MOD)
+        plain += downs.count("Backspace") - downs.count(H.WORD_MOD)
+        for i, k in enumerate(downs):          # the modifier goes down, then only Backspace, then it comes up
+            if k == H.WORD_MOD:
+                assert downs[i + 1] == "Backspace"
+    assert words > 5 and plain > 4 * words
+    # Never without raw keys (Firefox, or no CDP): Playwright would send a plain Backspace there
+    assert all(k != H.WORD_MOD for s in range(40) for _t, _o, k in H.plan_typing(H.persona(s), random.Random(s), text, memory={}))
+
+
+def test_a_word_deleted_at_once_is_one_raw_shortcut():
+    down = H.key_message("down", H.WORD_MOD, H.MOD_BITS[H.WORD_MOD])
+    back = H.key_message("down", "Backspace", H.MOD_BITS[H.WORD_MOD])
+    assert down["code"] == f"{H.WORD_MOD}Left" and down["modifiers"] == H.MOD_BITS[H.WORD_MOD] and not down["text"]
+    assert back["modifiers"] == H.MOD_BITS[H.WORD_MOD]
+    assert back["commands"] == (["deleteWordBackward"] if H.ON_MAC else [])
+    assert H.key_message("down", "Backspace", 0)["commands"] == (["deleteBackward"] if H.ON_MAC else [])
+    assert H.key_message("down", "KeyA", H.MOD_BITS[H.WORD_MOD]) is None      # any other shortcut stays with Playwright
+
+
+def test_a_trackpad_scroll_is_held_to_a_trackpads_shape():
+    for seed in (3, 51234, 70001, 90210):
+        got = {c["id"]: c for c in hs.checks(bench.simulate(seed, trackpad=True))}
+        for k in ("pad_shape", "pad_start", "pad_glide", "pad_frame_steps", "wheel_mode_pixels", "pad_same_instant"):
+            assert got[k]["ok"], (seed, k, got[k]["value"])
+        assert got["wheel_shape"]["ok"] is None        # a wheel's rules don't apply to it
+    # A wheel's notches that arrive with a trackpad's wheelDelta (what the hands sent on Clearcote r73) are caught
+    cap = bench.simulate(51234)
+    for e in cap["events"]:
+        if e["k"] == "wh":
+            e["wy"] = -3 * e["dy"]
+    assert not {c["id"]: c for c in hs.checks(cap)}["pad_shape"]["ok"]
+    assert {c["id"]: c for c in hs.checks(bench.simulate(51234))}["pad_shape"]["ok"] is None
+
+
+@pytest.mark.parametrize("distance", [3, 25, 60, 400, -900, 1500, 4000, -12000])
+def test_a_trackpad_scrolls_exactly_as_far_as_asked(distance):
+    for seed in range(12):
+        plan = H.plan_trackpad(H.persona(seed), random.Random(seed), distance)
+        assert sum(dy for _t, dy, _dx in plan) == round(distance)
+        assert all(dy == int(dy) and dy * distance > 0 and abs(dx) <= 2 for _t, dy, dx in plan)
+        ts = [t for t, _dy, _dx in plan]
+        assert ts == sorted(ts) and len(set(ts)) == len(ts)                   # one step a frame, never two
+        assert all(abs(dy) <= 320 for _t, dy, _dx in plan)
+
+
+def test_trackpad_only_where_the_engine_reports_one():
+    assert H.Hands(None, H.persona(1), engine="clearcote", cdp=object()).trackpad == H.ON_MAC
+    for engine in ("aliasmode-chromium", "cloak", "aliasmode-firefox"):
+        assert not H.Hands(None, H.persona(1), engine=engine, cdp=object()).trackpad
+
+
+def test_distracted_pace_drifts_more_and_is_not_saved(tmp_path):
+    p = H.load_persona(tmp_path, 7)
+    d = H.paced(p, "distracted")
+    assert d.wander > 1 and d.think > p.think and d.typo > p.typo
+    assert H.paced(p, "normal") is p and H.paced(p, "quick") is p
+    saved = json.loads((tmp_path / "motor.json").read_text())
+    assert saved["think"] == p.think and saved.get("wander", 1.0) == 1.0
+
+
+def test_a_shortcut_is_never_sent_as_typing():
+    # Control (or Alt) going down first must not make Control+Shift+K look like a word being deleted.
+    for keys in ("Control+Shift+K", "Alt+Shift+K", "Control+A", "Alt+ArrowLeft"):
+        held = keys.split("+")
+        plan = [(0, "down", k) for k in held] + [(0, "up", k) for k in reversed(held)]
+        assert not H._all_raw([(at, op, H.KEYS[k.lower()][0] if k.lower() in H.KEYS else k) for at, op, k in plan]), keys
+    word = [(0, "down", H.WORD_MOD), (0, "down", "Backspace"), (0, "up", "Backspace"), (0, "up", H.WORD_MOD)]
+    assert H._all_raw([(0, "down", "KeyA"), (0, "up", "KeyA"), *word])
+
+
+def test_a_swipe_stops_once_the_page_has_gone_as_far_as_it_goes():
+    # Glide steps sent into a page's end held later moves up in Clearcote: a swipe ends when nothing scrolls.
+    class Cdp:
+        def __init__(self):
+            self.wheel = []
+
+        async def send(self, method, msg):
+            if msg.get("type") == "mouseWheel":
+                self.wheel.append((time.time(), msg["deltaY"]))
+
+    async def go(end, seed):
+        cdp = Cdp()
+
+        async def probe(js):
+            if js == H.FrameClock.PROBE:
+                return [time.time() * 1000, 1000 / 60]
+            assert "elementFromPoint(300.0, 200.0)" in js
+            await asyncio.sleep(0.003)
+            shown = time.time() - 0.026                 # a page shows a step about 26 ms after it is sent
+            return min(end, sum(dy for at, dy in cdp.wheel if at <= shown))
+
+        h = H.Hands(None, H.persona(seed), engine="clearcote", cdp=cdp, probe=probe, rng=random.Random(seed))
+        h.trackpad, h.pos = True, (300.0, 200.0)
+        await h.wheel(1500)
+        return sum(dy for _at, dy in cdp.wheel)
+
+    for seed in (3, 4):
+        assert asyncio.run(go(10_000, seed)) == 1500, "a page with room scrolls as far as asked, though it shows each step late"
+        stopped = asyncio.run(go(300, seed))
+        assert 300 < stopped < 950, stopped             # a few steps after the end, not the rest of the glide
+
+
+def test_a_swipe_is_not_stopped_by_readings_taken_before_its_steps_could_land():
+    t0 = 1000.0
+    early = [(t0 + 5, 4, 0), (t0 + 60, 30, 0)]          # the first reading came before any step could show
+    assert not H._scrolled_out(early, t0)
+    still = [(t0 + 60, 30, 120), (t0 + 90, 60, 150), (t0 + 115, 90, 150)]
+    assert not H._scrolled_out(still, t0), "unchanged for only 25 ms"
+    out = still + [(t0 + 170, 120, 150)]
+    assert H._scrolled_out(out, t0)

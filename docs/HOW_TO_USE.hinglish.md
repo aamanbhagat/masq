@@ -1427,11 +1427,14 @@ karte hain:
    ko).
 5. Ek **Secret** variable.
 6. **Add Variable**.
-7. Poore flow ka **How it runs**: **Pace** (Careful, Normal, Quick: steps ke beech ke pause; input har pace par
-   insaan jaisa), **Wait for the page up to** (step apne element ka kitne second wait kare), **When a step fails**
+7. Poore flow ka **How it runs**: **Pace** (Careful, Normal, Quick, Distracted: steps ke beech ke pause; input har
+   pace par insaan jaisa; Distracted Normal se thoda slow hai, typing mein zyada ruk-ruk ke, zyada galtiyan, aur
+   kabhi-kabhi element se aage scroll karke wapas aata hai), **Wait for the page up to** (step apne element ka kitne second wait kare), **When a step fails**
    (Stop the flow ya Carry on), **When a bot check shows** (Pause for me, default, ya Try to solve it: reCAPTCHA ya
    Turnstile run rukne se pehle solve hota hai; 6.5.1 dekho), **Leave browsers open when it ends** (run ne jo
-   browsers khud khole sirf wahi band hote hain).
+   browsers khud khole sirf wahi band hote hain), **Look at each new page first** (default on: page load hone ke
+   baad pehla click lagbhag 1 se 4 second rukta hai, jaise insaan page padhta hai; zyada text wale page par zyada;
+   flow ne page ke liye jo time pehle hi wait kiya woh bhi gina jaata hai).
 8. **Shared with every flow**: values jo har flow `{{ globals.name }}` se padhta hai, jaise site ka address.
    **Save Shared Values** se alag save hoti hain.
 

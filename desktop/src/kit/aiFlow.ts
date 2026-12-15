@@ -577,11 +577,11 @@ export function applyEdits(flow: Flow, ops: unknown, cat: Catalog, stash?: Stash
         if (op.inputs !== undefined) next.inputs = names(op.inputs, "inputs");
         if (op.outputs !== undefined) next.outputs = names(op.outputs, "outputs");
         if (op.settings !== undefined) {
-          if (!isJSONObject(op.settings)) throw new EditError(`${where}: "settings" is {"pace"?, "step_timeout"?, "on_error"?, "keep_open"?, "bot_checks"?}.`);
+          if (!isJSONObject(op.settings)) throw new EditError(`${where}: "settings" is {"pace"?, "step_timeout"?, "on_error"?, "keep_open"?, "look_first"?, "bot_checks"?}.`);
           const st = op.settings;
           const s = { ...next.settings };
           if (st.pace !== undefined) {
-            if (!["careful", "normal", "quick"].includes(textOf(st.pace))) throw new EditError(`${where}: pace is careful, normal or quick.`);
+            if (!["careful", "normal", "quick", "distracted"].includes(textOf(st.pace))) throw new EditError(`${where}: pace is careful, normal, quick or distracted.`);
             s.pace = textOf(st.pace);
           }
           if (st.step_timeout !== undefined) {
@@ -596,6 +596,11 @@ export function applyEdits(flow: Flow, ops: unknown, cat: Catalog, stash?: Stash
           if (st.keep_open !== undefined) {
             if (typeof st.keep_open !== "boolean") throw new EditError(`${where}: keep_open is true or false.`);
             s.keep_open = st.keep_open;
+          }
+          if (st.look_first !== undefined) {
+            if (typeof st.look_first !== "boolean") throw new EditError(`${where}: look_first is true or false.`);
+            if (st.look_first) delete s.look_first;
+            else s.look_first = false;
           }
           if (st.bot_checks !== undefined) {
             if (st.bot_checks === null || textOf(st.bot_checks) === "pause") delete s.bot_checks;

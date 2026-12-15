@@ -23,7 +23,7 @@ import math
 import random
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -55,6 +55,7 @@ class Persona:
     flick_gap: float      # ms between wheel steps in a flick
     flick_pause: float    # ms between flicks
     think: float          # multiplier on pauses between actions
+    wander: float = 1.0   # how often attention drifts (look-backs, scroll pauses, overshoots): set by the run's pace, never saved
 
 
 def persona(seed: int) -> Persona:
@@ -88,6 +89,14 @@ def load_persona(state_dir: Path | str | None, seed: int) -> Persona:
     except OSError:
         pass
     return fresh
+
+
+def paced(p: Persona, pace: str) -> Persona:
+    """The profile's hand at a flow's pace. "distracted": the same hand, whose attention drifts more often (longer
+    looks back at the text, more slips, pauses mid-scroll, scrolling past a thing and back). Not saved."""
+    if pace != "distracted":
+        return p
+    return replace(p, wander=1.8, think=p.think * 1.15, typo=min(0.06, p.typo * 1.35))
 
 
 def _lognorm(rng: random.Random, median: float, sigma: float, lo: float, hi: float) -> float:
@@ -278,6 +287,10 @@ def wheel_step(dt_ms: float) -> float:
     return WHEEL_SLOW
 
 
+SCROLL_PAST = 0.14          # share of scrolls to a thing that go past it and come back (a person's quick flick overshoots)
+SCROLL_PAUSE = 0.07         # share of flicks in a long scroll after which the reader stops a while (HumanJS's mid-scroll pause)
+
+
 def plan_wheel(p: Persona, rng: random.Random, distance: float, *, lines: bool = False) -> list[tuple[float, float]]:
     """(ms, px) wheel steps that scroll about `distance` px (negative scrolls up): short flicks with pauses.
     `lines`: Firefox's shape, where a step is a whole number of 16 px lines and grows through a flick
@@ -302,6 +315,8 @@ def plan_wheel(p: Persona, rng: random.Random, distance: float, *, lines: bool =
                 out.append((t, sign * size))
             left -= sum(sizes)
             t += _lognorm(rng, p.flick_pause + 90 if left > 60 else 120.0, 0.25, 175.0 if left > 60 else 78.0, 1100.0 if left > 60 else 168.0)
+            if left > 300.0 and rng.random() < SCROLL_PAUSE * p.wander:
+                t += _lognorm(rng, 900.0, 0.45, 450.0, 2600.0)
         return out
     while left > 2.0:
         out.append((t, sign * WHEEL_SLOW))
@@ -313,6 +328,82 @@ def plan_wheel(p: Persona, rng: random.Random, distance: float, *, lines: bool =
             left -= out[-1][1] * sign
             t += dt
         t += _lognorm(rng, p.flick_pause if left > 26.0 else 230.0, 0.28, 175.0, 1100.0)
+        if left > 300.0 and rng.random() < SCROLL_PAUSE * p.wander:
+            t += _lognorm(rng, 900.0, 0.45, 450.0, 2600.0)     # a look at what has scrolled into view before going on
+    return out
+
+
+# A Mac trackpad in Chromium (measured, fixtures/people PG7M4C): one wheel step per screen frame, whole pixels; a swipe
+# rises over 4-8 frames to its peak (26-215 px, median 123), then glides on, each frame about 5 % less than the last
+# (0.92-0.96), down to a pixel or two. A new swipe often starts before the glide has ended (the finger lands again and
+# stops it), 50-130 ms after its last step. About a third of steps carry a pixel or two of sideways drift.
+TRACKPAD_ENGINES = {"clearcote"}   # Chromium builds that report a trackpad's wheelDelta (3 x the pixels) for sent steps
+
+
+@dataclass
+class Swipe:
+    decay: float     # share of each glide step that the next keeps
+    rise: float      # frames from touching to the peak
+    peak: float      # px: the fastest a swipe of this hand goes
+    tilt: float      # radians: how far off vertical the hand swipes
+
+
+def swipe_traits(p: Persona) -> Swipe:
+    r = random.Random(f"masq-swipe-{p.seed}")       # its own stream: the persona's other traits stay as they were
+    return Swipe(decay=r.uniform(0.932, 0.958), rise=r.uniform(4.6, 7.4), peak=r.uniform(150.0, 235.0), tilt=r.gauss(0, 0.02))
+
+
+def plan_trackpad(p: Persona, rng: random.Random, distance: float, period: float = 1000 / 60) -> list[tuple[float, float, float]]:
+    """(ms, dy, dx) wheel steps of a trackpad that scroll exactly `distance` px (negative scrolls up), one per frame
+    of `period` ms: swipes that rise and glide, the next one now and then catching the last before its glide ends."""
+    sw = swipe_traits(p)
+    sign = 1.0 if distance >= 0 else -1.0
+    left = round(min(abs(distance), 200_000.0))
+    t, out = 0.0, []
+    while left >= 1:
+        decay = min(0.97, max(0.9, rng.gauss(sw.decay, 0.007)))
+        rise = max(2, round(rng.gauss(sw.rise, 1.1)))
+        ramp = [((k + 1) / rise) ** 1.7 for k in range(rise)]
+        glide = decay / (1 - decay)                             # the glide's sum, in peaks
+        most = sw.peak * math.exp(rng.gauss(0, 0.12)) * (sum(ramp) + glide)
+        want = left if left <= most else max(1, round(min(most, left * rng.uniform(0.45, 0.8))))
+        if want < 150:                                          # a nudge: the finger moves the page, with little glide after
+            decay = rng.uniform(0.62, 0.82)
+            glide = decay / (1 - decay)
+        peak = want / (sum(ramp) + glide)
+        shape = [peak * f * min(1.25, max(0.8, math.exp(rng.gauss(0, 0.1)))) for f in ramp]
+        v = peak
+        while len(shape) < 400 and v >= 1.0:
+            v *= decay * math.exp(rng.gauss(0, 0.02))
+            shape.append(v)
+        scale = want / sum(shape)                               # the swipe carries exactly what was planned
+        shape = [x * scale for x in shape]
+        steps, carried, sent = [], 0.0, 0
+        for x in shape:                                         # whole pixels, the remainder carried on
+            carried += x
+            px = min(round(carried) - sent, want - sent)
+            if px > 0:
+                steps.append(px)
+                sent += px
+            if sent >= want:
+                break
+        if sent < want:
+            steps.append(want - sent)
+        caught = left - want >= 1 and rng.random() < 0.6           # the next swipe stops this one's glide
+        if caught:
+            cut = next((i for i, x in enumerate(steps) if i > rise and x < peak * rng.uniform(0.25, 0.6)), len(steps))
+            steps = steps[:cut]
+        tilt = rng.gauss(sw.tilt, 0.015)
+        for k, px in enumerate(steps):
+            drift = round(px * math.tan(tilt) + rng.gauss(0, 0.33))
+            drift = max(-2, min(2, drift))                      # never enough to move a carousel under the pointer
+            out.append((t + k * period, sign * px, float(drift)))
+        left -= sum(steps)
+        t += len(steps) * period
+        if left >= 1:
+            t += rng.uniform(50.0, 130.0) if caught else _lognorm(rng, 330.0 * p.think, 0.5, 120.0, 1500.0)
+            if left > 300 and rng.random() < SCROLL_PAUSE * p.wander:
+                t += _lognorm(rng, 900.0, 0.45, 450.0, 2600.0)
     return out
 
 
@@ -360,15 +451,18 @@ for _ch, (_code, _shifted) in KEYS.items():
     RAW_KEYS[_code] = (_vk, _was[1], _name) if _shifted else (_vk, _name, _was[2] if _was[2] != _was[1] else _name)
 ON_MAC = sys.platform == "darwin"                            # where the browser runs, whatever its profile says it is
 SELECT_ALL = "Meta+A" if ON_MAC else "Control+A"             # the host browser's own shortcut, not the profile's
+WORD_MOD = "Alt" if ON_MAC else "Control"                    # held with Backspace, deletes the word before the cursor
 
 
 def key_message(op: str, key: str, mods: int) -> dict[str, Any] | None:
     """The browser message for one key going down or up with `mods` held, or None if this isn't a plain typing key
     (shortcuts and navigation keys stay with Playwright, which knows the editing commands they stand for)."""
-    if mods & ~MOD_BITS["Shift"]:
-        return None
+    if mods & ~MOD_BITS["Shift"] and not (mods == MOD_BITS[WORD_MOD] and key in ("Backspace", WORD_MOD)):
+        return None                                           # (the one shortcut typing makes: a word deleted, see plan_typing)
     if key == "Shift":
         code, vk, name, text, where = "ShiftLeft", 16, "Shift", "", 1
+    elif key == WORD_MOD:
+        code, vk, name, text, where = f"{key}Left", 18 if key == "Alt" else 17, key, "", 1
     elif key in RAW_KEYS:
         vk, plain, shifted = RAW_KEYS[key]
         code, where = key, 0
@@ -379,8 +473,23 @@ def key_message(op: str, key: str, mods: int) -> dict[str, Any] | None:
     if op == "up":
         return {"type": "keyUp", "modifiers": mods, "key": name, "windowsVirtualKeyCode": vk, "code": code, "location": where}
     return {"type": "keyDown" if text else "rawKeyDown", "modifiers": mods, "windowsVirtualKeyCode": vk, "code": code,
-            "commands": ["deleteBackward"] if key == "Backspace" and ON_MAC else [], "key": name, "text": text, "unmodifiedText": text,
+            "commands": (["deleteWordBackward" if mods else "deleteBackward"] if key == "Backspace" and ON_MAC else []), "key": name,
+            "text": text, "unmodifiedText": text,
             "autoRepeat": False, "location": where, "isKeypad": False}
+
+
+def _all_raw(plan: list[tuple[float, str, str]]) -> bool:
+    """Whether every key of `plan` has a raw message, with the modifiers held at that point of it (a shortcut such as
+    Control+Shift+K does not: it stays with Playwright)."""
+    mods = 0
+    for _at, op, key in plan:
+        if op == "insert":
+            continue
+        if key in MOD_BITS:
+            mods = (mods | MOD_BITS[key]) if op == "down" else (mods & ~MOD_BITS[key])
+        if key_message(op, key, mods) is None:
+            return False
+    return True
 
 
 def _pair_factor(prev: str | None, cur: str) -> float:
@@ -403,37 +512,56 @@ def _pair_factor(prev: str | None, cur: str) -> float:
         else:
             f = 0.84
     if prev == " ":
-        f *= 1.32
+        f *= AFTER_SPACE
     if not cur.isalpha() and cur != " ":
         f *= 1.3
     return f
 
 
 STRUCK_TOGETHER = 0.12     # share of rolled pairs that land within 20 ms of each other (a person's: about 1 key in 100)
+# How often a typist stops: after a space, and mid-word. Five people copying the bench's lines paused over 600 ms on
+# 7-23 % of their keys, and their 90th-percentile gap was 3-4.6 times their median (the model was 3-8 % and 2 times).
+WORD_PAUSE = 0.40
+LOOK_BACK = 0.05
+AFTER_SPACE = 1.6          # the first key of a word comes slower than the rest (people: 1.3-4 times the in-word gap)
+WORD_FIX = 0.4             # share of slips noticed late that are fixed by deleting the whole word
+SLIPS = 1.6                # the persona's slip rate, scaled: people pressed Backspace on 5-11 % of their keys, the model on 1-4 %
 
 
 def plan_typing(p: Persona, rng: random.Random, text: str, *, exact: bool = False, memory: dict | None = None,
-                shift_outlasts_key: bool = False) -> list[tuple[float, str, str]]:
+                shift_outlasts_key: bool = False, word_fix: bool = False) -> list[tuple[float, str, str]]:
     """(ms, "down" | "up" | "insert", key) for typing `text`. Mistakes are made and fixed unless `exact`;
     the result always spells `text`. Characters a US keyboard has no key for are inserted whole.
     `memory` carries the count of letters until the next mistake from one field to the next.
-    `shift_outlasts_key`: Shift comes up only after the key it shifted (Firefox needs this, see Hands.type)."""
+    `shift_outlasts_key`: Shift comes up only after the key it shifted (Firefox needs this, see Hands.type).
+    `word_fix`: a slip noticed a letter or two late is now and then fixed by deleting the whole word (⌥⌫, Ctrl+⌫ off a
+    Mac) and typing it again, as people do; only inside a word of small letters that this typing began after a space,
+    so nothing that was in the field before is touched."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")   # a Windows line end is one Enter, not two
     strokes: list[tuple[str, str]] = []          # ("char", c) | ("back", "")
     i = 0
     memory = memory if memory is not None else {}
-    until_slip = memory.get("until_slip") or max(3, round(_lognorm(rng, 0.7 / p.typo, 0.45, 4, 2.2 / p.typo)))
+    slip = min(0.09, p.typo * SLIPS)
+    until_slip = memory.get("until_slip") or max(3, round(_lognorm(rng, 0.7 / slip, 0.45, 4, 2.2 / slip)))
     while i < len(text):
         c = text[i]
         until_slip -= (not exact) and c.lower() in NEIGHBOURS
         if not exact and c.lower() in NEIGHBOURS and until_slip <= 0:
-            until_slip = max(3, round(_lognorm(rng, 1.0 / p.typo, 0.45, 4, 2.2 / p.typo)))
+            until_slip = max(3, round(_lognorm(rng, 1.0 / slip, 0.45, 4, 2.2 / slip)))
             wrong = rng.choice(NEIGHBOURS[c.lower()])
             wrong = wrong.upper() if c.isupper() else wrong
             late = rng.random() < 0.3 and i + 1 < len(text) and text[i + 1].isalpha()
             extra = text[i + 1: i + 1 + (rng.randint(1, 2) if late else 0)]
             extra = extra if extra.isalpha() else ""
-            strokes += [("char", wrong)] + [("char", e) for e in extra] + [("back", "")] * (1 + len(extra)) + [("char", c)] + [("char", e) for e in extra]
+            start = i
+            while start > 0 and text[start - 1].isalpha():
+                start -= 1
+            word = text[start:i]
+            if (word_fix and extra and start > 0 and text[start - 1] == " " and (word + c + extra).isalpha()
+                    and (word + c + extra).islower() and rng.random() < WORD_FIX):
+                strokes += [("char", wrong)] + [("char", e) for e in extra] + [("word", "")] + [("char", e) for e in word + c + extra]
+            else:
+                strokes += [("char", wrong)] + [("char", e) for e in extra] + [("back", "")] * (1 + len(extra)) + [("char", c)] + [("char", e) for e in extra]
             i += 1 + len(extra)
             continue
         strokes.append(("char", c))
@@ -450,6 +578,19 @@ def plan_typing(p: Persona, rng: random.Random, text: str, *, exact: bool = Fals
     last_down = -1e9
     free_at: dict[str, float] = {}                            # when each key was last released
     for n, (kind, c) in enumerate(strokes):
+        if kind == "word":                                    # ⌥ (Ctrl) down, Backspace, ⌥ up: the word typed so far is gone
+            t += max(8.0, median * rng.uniform(1.8, 3.0) * math.exp(rng.gauss(0, 0.2)))
+            t = max(t, not_before, free_at.get("Backspace", 0.0) + 14.0)
+            out.append((t, "down", WORD_MOD))
+            t += _lognorm(rng, 110.0, 0.3, 50.0, 260.0)
+            hold = _lognorm(rng, p.key_hold, 0.24, 38.0, 240.0)
+            out.append((t, "down", "Backspace"))
+            out.append((t + hold, "up", "Backspace"))
+            up = t + hold + rng.uniform(20.0, 90.0)
+            out.append((up, "up", WORD_MOD))
+            free_at["Backspace"], last_down, not_before = t + hold, t, up + 10.0
+            prev, prev_kind = None, "back"
+            continue
         if kind == "back":
             gap = median * (rng.uniform(1.6, 2.7) if prev_kind != "back" else rng.uniform(0.6, 0.85)) * math.exp(rng.gauss(0, 0.2))
             code, needs_shift = "Backspace", False
@@ -459,9 +600,11 @@ def plan_typing(p: Persona, rng: random.Random, text: str, *, exact: bool = Fals
             if factor < 0.9 and prev and prev.isalpha() and c.isalpha() and rng.random() < 0.16:
                 gap = rng.uniform(52.0, 104.0)                # a familiar pair rolled off two hands: the keys overlap
                 if prev.lower() != c.lower() and rng.random() < STRUCK_TOGETHER:
-                    gap = rng.uniform(9.0, 22.0)              # now and then both fingers land at once
-            if prev == " " and rng.random() < 0.17:
-                gap += rng.uniform(250, 900) * p.think        # thinking of the next word
+                    gap = rng.uniform(10.0, 22.0)             # now and then both fingers land at once
+            if prev == " " and rng.random() < WORD_PAUSE * p.wander:
+                gap += _lognorm(rng, 470.0, 0.55, 180.0, 1700.0) * p.think   # thinking of the next word, or finding it again
+            elif prev and prev.isalpha() and c.isalpha() and rng.random() < LOOK_BACK * p.wander:
+                gap += _lognorm(rng, 320.0, 0.5, 120.0, 1100.0) * p.think    # a glance back at the text mid-word
             if (prev and prev in ".!?\n") or (prev == " " and n >= 2 and strokes[n - 2][1] and strokes[n - 2][1] in ".!?"):
                 gap += rng.uniform(250, 1000) * p.think if rng.random() < 0.5 else 0.0
             if prev_kind == "back":
@@ -604,6 +747,27 @@ BUTTON_BITS = {"left": 1, "right": 2, "middle": 4}
 MOD_BITS = {"Alt": 1, "Control": 2, "Meta": 4, "Shift": 8}
 
 
+# How far everything under the pointer is scrolled: each scrollable box it is in, and the page. One sum, so a box at its
+# end that hands the scroll on to the page still counts as moving.
+SCROLLED_JS = """() => { let e = document.elementFromPoint(%.1f, %.1f), n = 0;
+  if (!e) return Math.round(Math.abs(scrollX) + Math.abs(scrollY));
+  for (; e && e.nodeType === 1; e = e.parentElement) n += Math.abs(e.scrollTop) + Math.abs(e.scrollLeft);
+  return Math.round(n); }"""
+
+
+def _scrolled_out(reads: list[tuple[float, float, Any]], began: float, lag: float = 50.0) -> bool:
+    """Whether a swipe's steps have stopped moving anything: the latest reading is the same as one taken at least
+    `lag` ms before it, steps were sent in between, and both were taken once the first steps could have landed
+    (a page shows a step about 26 ms after it is sent, so two early readings can agree while it is moving)."""
+    if len(reads) < 2:
+        return False
+    at, sent, now = reads[-1]
+    for at0, sent0, then in reversed(reads[:-1]):
+        if at - at0 >= lag:
+            return at0 >= began + lag and sent - sent0 >= 4 and now == then
+    return False
+
+
 class FrameClock:
     """When the page's next screen frames start, in this computer's clock (ms). A move sent mid-frame is
     handled at the next frame start, exactly as a real one is."""
@@ -647,6 +811,9 @@ class Hands:
         self.grid = (self.rng.uniform(0, POINTER_STEP), self.rng.uniform(0, POINTER_STEP))   # where this mouse's counts fall
         self.settled = 0.0                 # when the pointer last came to rest on its target (ms, this computer's clock)
         self.raw_keys = self.chromium and cdp is not None
+        # A Mac persona on an engine that reports a sent wheel step as a trackpad's scrolls like a trackpad: a mouse's
+        # notch-shaped steps would carry a trackpad's wheelDelta there, which no real device sends.
+        self.trackpad = engine in TRACKPAD_ENGINES and ON_MAC and cdp is not None
         # The browser's own drag and drop (draggable="true", a link or picture dragged). A Chromium browser starts it
         # with the system's drag, which follows the real mouse, not the one sent here: in a window on the screen the
         # drag would hang or drop at once. So while the left button is down the browser is asked to hand any drag it
@@ -922,6 +1089,9 @@ class Hands:
 
     async def wheel(self, distance: float, settle: Callable[[], Awaitable[bool]] | None = None) -> None:
         """Scrolls about `distance` px at the pointer. `settle()` may return True to stop early (the target is in view)."""
+        if self.trackpad:
+            await self.swipe(distance, settle)
+            return
         x, y = self.pos or (200.0, 200.0)
         plan = plan_wheel(self.p, self.rng, distance, lines=not self.chromium)
         t0 = time.monotonic()
@@ -939,6 +1109,47 @@ class Hands:
                     return
         await self.flush()
 
+    async def swipe(self, distance: float, settle: Callable[[], Awaitable[bool]] | None = None) -> None:
+        """A trackpad's scroll: one step as each screen frame starts (`plan_trackpad`). `settle()` is asked when a
+        swipe's glide ends. A swipe stops once what is under the pointer has stopped scrolling: going on into the
+        page's end (a glide's last second) made Clearcote deliver held-button moves seconds later two to a frame."""
+        x, y = self.pos or (200.0, 200.0)
+        clock = await self.sync()
+        plan = plan_trackpad(self.p, self.rng, distance, clock.period)
+        k0 = clock.index_after(time.time() * 1000 + clock.period * self.lead + 2.0)
+        where = SCROLLED_JS % (x, y)
+        reads: list[tuple[float, float, Any]] = []      # (when asked, pixels sent by then, how far it was scrolled)
+        asking: asyncio.Task | None = None
+        sent, began = 0.0, time.time() * 1000
+        try:
+            for i, (at, dy, dx) in enumerate(plan):
+                due = clock.start(k0 + round(at / clock.period)) - clock.period * self.lead
+                if due > time.time() * 1000:
+                    await asyncio.sleep((due - time.time() * 1000) / 1000)
+                late = time.time() * 1000 - due
+                if late > clock.period * self.lead - 1.5:
+                    # Held up past its frame's start (a settle check, a busy loop, a sleep that overran): this step
+                    # lands a frame later, and the rest move on with it, or the next would land in the same frame.
+                    k0 += math.ceil((late - clock.period * self.lead + 1.5) / clock.period)
+                await self._mouse("mouseWheel", x, y, dx=dx, dy=dy)
+                sent += abs(dy)
+                if asking is not None and asking.done():
+                    if not asking.cancelled() and asking.exception() is None and asking.result() is not None:
+                        reads.append((*asked, asking.result()))
+                    asking = None
+                    if _scrolled_out(reads, began):
+                        break                                         # the page has gone as far as it goes
+                if asking is None and self.probe:
+                    asking, asked = asyncio.ensure_future(self.probe(where)), (time.time() * 1000, sent)
+                if i + 1 == len(plan) or plan[i + 1][0] - at > 1.5 * clock.period:
+                    await self.flush()
+                    if settle and await settle():
+                        return
+        finally:
+            if asking is not None:
+                asking.cancel()
+        await self.flush()
+
     async def bring_into_view(self, box: Callable[[], Awaitable[dict | None]], height: float, *, top: float = 70.0, bottom: float = 40.0) -> dict | None:
         """Wheels until the element `box()` measures sits clear of the window's edges (and of a header `top` px
         tall), the way a person scrolls to something before using it. Stops when the page can't scroll further.
@@ -947,18 +1158,24 @@ class Hands:
             return b["y"] >= top and b["y"] + min(b["height"], height * 0.6) <= height - bottom
 
         stuck = 0
+        past = self.rng.random() < SCROLL_PAST * self.p.wander     # this time the hand goes too far, and comes back
         for _ in range(40):
             b = await box()
             if b is None or placed(b):
                 return b
             want = b["y"] + min(b["height"], height * 0.5) / 2 - height * self.rng.uniform(0.40, 0.66)
+            going_past = past and height * 0.7 < abs(want) <= 900.0     # on the last stretch to it
+            if going_past:
+                want += math.copysign(height * self.rng.uniform(0.5, 0.75), want)   # the thing goes up past the top
+                past = False
 
             async def settled() -> bool:
                 await asyncio.sleep(self.rng.uniform(0.11, 0.2))      # the smooth scroll lands, the eye checks
                 now = await box()
                 return now is None or placed(now)
 
-            await self.wheel(max(-900.0, min(900.0, want)), settled)
+            await self.wheel(max(-900.0 - height, min(900.0 + height, want)) if going_past else max(-900.0, min(900.0, want)),
+                             None if going_past else settled)
             await asyncio.sleep(self.rng.uniform(0.12, 0.28))
             after = await box()
             if after is None:
@@ -970,7 +1187,7 @@ class Hands:
 
     async def keys(self, plan: list[tuple[float, str, str]]) -> None:
         # One way for the whole plan, so the keys held are known to whichever side sends them.
-        raw = self.raw_keys and not self.mods and all(op == "insert" or key_message(op, key, 0) is not None for _at, op, key in plan)
+        raw = self.raw_keys and not self.mods and _all_raw(plan)
         t0 = time.monotonic()
         held: list[str] = []
         try:
@@ -1000,7 +1217,9 @@ class Hands:
     async def type(self, text: str, *, exact: bool = False) -> None:
         # Firefox takes a key that comes up after its Shift for a different key from the one that went down, leaves the
         # first one held, and repeats it until the next key (measured: a line ending in "?" grew a tail of them).
-        await self.keys(plan_typing(self.p, self.rng, text, exact=exact, memory=self.typing_memory, shift_outlasts_key=not self.chromium))
+        # A word deleted at once goes only by raw keys, whose meaning (⌥⌫ is deleteWordBackward) is given here.
+        await self.keys(plan_typing(self.p, self.rng, text, exact=exact, memory=self.typing_memory, shift_outlasts_key=not self.chromium,
+                                    word_fix=self.raw_keys))
 
     async def shortcut(self, combo: str) -> None:
         await self.keys(plan_keys(self.p, self.rng, combo))

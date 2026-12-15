@@ -6,6 +6,7 @@ through `dom` (never the page's own script world). flow.py runs the steps and ca
 from __future__ import annotations
 
 import asyncio
+import math
 import csv
 import io
 import json
@@ -26,7 +27,16 @@ import picture
 from dom import RAW, Covered, describe
 from flow import MAX_ITEMS, ExprError, FlowError, Handler, Run, Stopped, first_line, lines_of, to_number, to_text, truthy
 
-PACE = {"careful": 1.5, "normal": 1.0, "quick": 0.6}
+PACE = {"careful": 1.5, "normal": 1.0, "quick": 0.6, "distracted": 1.25}
+# What a page shows, as far as reading it goes: its text, capped (a long page isn't read through before acting on it).
+PAGE_TEXT_JS = "() => Math.min(3000, ((document.body && document.body.innerText) || '').replace(/\\s+/g, ' ').length)"
+
+
+def look_pause(chars: int, think: float, rng: random.Random) -> float:
+    """Seconds a person looks at a page that has just loaded before using it: 0.8-4 s, longer the more text it shows
+   . The flow's pace scales it."""
+    base = 0.8 + 3.0 * min(1.0, max(0, chars) / 3000) ** 0.7
+    return min(4.5, max(0.6, base * math.exp(rng.gauss(0, 0.3)) * think))
 MAX_ELEMENTS = 5000   # elements one For each element loop goes through
 FIELDS = "input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]):not([type=file]), textarea, [contenteditable=''], [contenteditable=true]"
 
@@ -168,6 +178,11 @@ class World:
         self.globals = dict(globals_ or {})
         self.downloads = Path(downloads) if downloads else Path.home() / "Downloads"
         self.pace = PACE.get(pace, 1.0)
+        self.persona = handslib.paced(self.persona, pace)
+        # A page that has just loaded is looked at before the first press, typing or scroll on it (flow setting "Look at
+        # each new page", on unless turned off). Warm-up reads pages its own way and turns it off.
+        self.look_first = True
+        self.loaded: dict[Any, float] = {}
         self.dialog = {"action": "dismiss", "text": ""}
         self.opened: deque = deque(maxlen=50)        # (time, page) for tabs the flow caused
         self.responses: deque = deque(maxlen=300)    # (time, response)
@@ -226,7 +241,8 @@ class World:
         self.watched.add(page)
         for event, fn in (("dialog", lambda d: asyncio.ensure_future(self._dialog(d))),
                           ("response", lambda r: self.responses.append((time.monotonic(), r))),
-                          ("download", lambda d: self.saved.append((time.monotonic(), d)))):
+                          ("download", lambda d: self.saved.append((time.monotonic(), d))),
+                          ("load", lambda _p=None, page=page: self.loaded.__setitem__(page, time.monotonic()))):
             page.on(event, fn)
             self.listeners.append((page, event, fn))
 
@@ -260,7 +276,22 @@ class World:
             hands.pos = real                     # the person may have moved the mouse over the window meanwhile
         elif hands.pos is None:
             await hands.enter((view["w"], view["h"]))
+        await self.look(d)
         return view
+
+    async def look(self, d: domlib.Dom) -> None:
+        """Before the first action on a page that has just loaded: a look at it. The time since it loaded (the flow
+        waited for it, found the element) counts as looking."""
+        at = self.loaded.pop(self.page, None)
+        if at is None or not self.look_first:
+            return
+        try:
+            chars = int(await d.call(PAGE_TEXT_JS, timeout=3.0) or 0)
+        except Exception:
+            chars = 600
+        end = at + look_pause(chars, self.persona.think, self.rng) * self.pace
+        while time.monotonic() < end and not self.run_stopping():
+            await asyncio.sleep(min(0.2, end - time.monotonic()))
 
     async def breathe(self, hands: handslib.Hands, ms: float = 380.0) -> None:
         await hands.pause(ms * self.pace, 0.4, 60.0, 4000.0)
@@ -1686,6 +1717,7 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
     world = World(ctx, profile, state_dir, engine=engine, store=msg.get("store"), globals_=msg.get("globals"),
                   downloads=msg.get("downloads"), pace=(flow.get("settings") or {}).get("pace") or "normal", persona=persona, page=page,
                   phone=phone)
+    world.look_first = (flow.get("settings") or {}).get("look_first", True) is not False   # Flow settings → Look at each new page
     await world.start()
     world.ai = msg.get("ai") or None    # the Claude key and model for Ask AI steps, when the flow has one
     world.captcha = msg.get("captcha") or None   # Settings → Captcha, when a service is set up

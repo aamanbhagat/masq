@@ -641,7 +641,7 @@ export function VariablesTab({ flow }: { flow: Flow }) {
       }),
   });
 
-  const paces: [string, string][] = [["careful", "Careful (slower)"], ["normal", "Normal"], ["quick", "Quick"]];
+  const paces: [string, string][] = [["careful", "Careful (slower)"], ["normal", "Normal"], ["quick", "Quick"], ["distracted", "Distracted"]];
   const pace = flow.settings.pace ?? "normal";
 
   return (
@@ -748,7 +748,7 @@ export function VariablesTab({ flow }: { flow: Flow }) {
       </Panel>
 
       <Panel title="How it runs">
-        <Row label={<Explained title="Pace" hint="How long it pauses between steps, as a person does. Mouse, typing and scrolling stay human-like at every pace." />}>
+        <Row label={<Explained title="Pace" hint="How long it pauses between steps, as a person does. Mouse, typing and scrolling stay human-like at every pace. Distracted: a little slower than Normal, with more stops mid-typing, more slips, and now and then scrolling past what it looks for." />}>
           <Dropdown
             title="Pace"
             value={pace}
@@ -826,6 +826,20 @@ export function VariablesTab({ flow }: { flow: Flow }) {
           }
         >
           <Explained title="Leave browsers open when it ends" hint="Only browsers the run opened itself are ever closed." />
+        </Switch>
+        <Switch
+          checked={flow.settings.look_first !== false}
+          onChange={(on) =>
+            flows.edit((f) => {
+              if (on) delete f.settings.look_first;
+              else f.settings.look_first = false;
+            })
+          }
+        >
+          <Explained
+            title="Look at each new page first"
+            hint="After a page loads, the first click waits as a person reading it would: about 1 to 4 seconds, longer on a page with more text. Time the flow already spent waiting for the page counts."
+          />
         </Switch>
       </Panel>
 

@@ -162,7 +162,7 @@ describe("applyEdits", () => {
     assert.equal(r.flow.name, "Log in");
     assert.equal(r.flow.settings.pace, "careful");
     assert.deepEqual(r.flow.inputs, ["email"]);
-    assert.throws(() => applyEdits(sample(), [{ op: "flow", settings: { pace: "fast" } }], cat), /careful, normal or quick/);
+    assert.throws(() => applyEdits(sample(), [{ op: "flow", settings: { pace: "fast" } }], cat), /careful, normal, quick or distracted/);
     assert.throws(() => applyEdits(sample(), [{ op: "flow", vars: [{ name: "1x" }] }], cat), EditError);
   });
 
