@@ -53,7 +53,7 @@
 //   cloud-logins, sheet-newcloud, sheet-newrun, sheet-cloudlogin, sheet-cloudshare
 //   accounts, accounts-none, accounts-rescue, accounts-signup, accounts-login, accounts-delete   the Accounts page
 //   settings-signup, settings-ai-new, settings-ai-test   Settings → Sign up; a new Custom AI; an AI tested
-//   profile-signup            a profile's Sign-up details (Logins tab); profile-signup-imap with an IMAP mailbox
+//   details-signup            a profile's Sign-up details (Logins tab); details-signup-imap with an IMAP mailbox
 //   flow-rescue               a run waiting on the AI's idea (Do it / I'll do it / Stop)
 //   flow-accounts-1 … flow-accounts-6   the Accounts steps, each chosen
 import type { AppModel } from "./app/AppModel";
@@ -323,11 +323,11 @@ function accounts(): AccountItem[] {
     trail: [], health: "", checked_at: "", verified_at: "", has_totp: false, shots: [], created_at: ago(86400), updated_at: ago(86400), ...o,
   });
   return [
-    a("a1", "p1", "Shop A", "notion.example", {
+    a("a1", "p1", "Shop A", "notes.example", {
       email: "maria.k.shop@gmail.com", username: "mariak", status: "verified", health: "logged_in", country: "DE", trail: ["email", "code", "details", "onboarding"],
       created_at: ago(5 * 86400), verified_at: ago(5 * 86400 - 120), checked_at: ago(7200), has_totp: true,
     }),
-    a("a2", "p1", "Shop A", "figma.example", {
+    a("a2", "p1", "Shop A", "sketchpad.example", {
       email: "maria.k.shop@gmail.com", status: "created", health: "", country: "DE", trail: ["email", "password", "link"], created_at: ago(2 * 86400),
     }),
     a("a3", "p2", "Shop B", "forum.example.org", {
@@ -1712,7 +1712,7 @@ export class MockBackend implements Backend {
       case "login_start":
         return this.id("r");
       case "signup_routes":
-        return [{ site: "notion.example", screens: ["email", "code", "details", "onboarding"], updated_at: ago(5 * 86400) }];
+        return [{ site: "notes.example", screens: ["email", "code", "details", "onboarding"], updated_at: ago(5 * 86400) }];
       case "signup_route_delete":
         return null;
       case "run_answer": {
@@ -1978,8 +1978,8 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     if (name === "accounts-delete") app.accounts.deleting = app.accounts.accounts.find((a) => a.id === "a2");
     return;
   }
-  if (name === "profile-signup" || name === "profile-signup-imap") {
-    app.openProfile(name === "profile-signup" ? "p1" : "p5");
+  if (name === "details-signup" || name === "details-signup-imap") {
+    app.openProfile(name === "details-signup" ? "p1" : "p5");
     app.tab = "logins";
     return;
   }

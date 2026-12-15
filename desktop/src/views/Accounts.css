@@ -93,10 +93,11 @@
   padding-right: 10px;
 }
 .ac-col-status {
-  width: 128px;
+  width: 146px;
+  padding-right: 10px;
 }
 .ac-col-health {
-  width: 124px;
+  width: 120px;
 }
 .ac-col-where {
   width: 70px;
@@ -133,6 +134,8 @@
 .ac-site {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  min-width: 0;
   gap: 6px;
   font-weight: 600;
   font-size: 13px;

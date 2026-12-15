@@ -204,7 +204,7 @@ function AccountRow({ account: a, last }: { account: AccountItem; last: boolean 
           </span>
           <div className="ac-lines">
             <span className="ac-site" title={a.url}>
-              {a.site}
+              <span className="ac-ellipsis">{a.site}</span>
               {a.has_totp && (
                 <span className="ac-2fa" title="Has a 2FA code">
                   2FA

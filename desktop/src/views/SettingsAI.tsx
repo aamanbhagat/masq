@@ -337,7 +337,7 @@ function WordsField({ title, hint, value, onChange }: { title: string; hint: str
           setText(t);
           onChange(linesOf(t));
         }}
-        height={76}
+        height={58}
         aria-label={title}
       />
     </StackedField>
@@ -370,9 +370,13 @@ export function SignupSettingsTab({ settings }: { settings: AppSettings }) {
           <Row label={<Explained title="Times per sign-up" hint="The most times the AI is asked in one run." />}>
             <NumberField label="Times per sign-up" value={s.max_rescues} onChange={(n) => (s.max_rescues = n)} width={70} min={0} max={50} />
           </Row>
+        </Disabled>
+        <Disabled when={s.rescue === "off"}>
           <Row label={<Explained title="AI spend per sign-up" hint="In US dollars, at the prices in Settings → AI. Empty: no limit." />}>
             <MoneyField value={s.rescue_budget} onChange={(n) => (s.rescue_budget = n)} label="AI spend per sign-up, in US dollars" zero="No limit" />
           </Row>
+        </Disabled>
+        <Disabled when={s.rescue === "off"}>
           <Switch checked={s.never_send_mail} onChange={(on) => (s.never_send_mail = on)}>
             <Explained title="Never send mail text to the AI" hint="Codes and links are found by rules on this computer. Only when they can't find one is the mail's text shown to the AI; with this on, never." />
           </Switch>
