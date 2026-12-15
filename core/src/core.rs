@@ -213,7 +213,13 @@ impl Core {
         tokio::spawn(async move {
             while let Some((profile_id, ev)) = incoming.recv().await {
                 let Some(core) = listener.upgrade() else { break };
-                core.runner_event(&profile_id, ev);
+                if ev["event"] == "signup" {
+                    // Saving a sign-up's password may wait on the system keychain: off the async threads, and still
+                    // in order, so a later line about the same account never lands before an earlier one.
+                    let _ = tokio::task::spawn_blocking(move || core.runner_event(&profile_id, ev)).await;
+                } else {
+                    core.runner_event(&profile_id, ev);
+                }
             }
         });
         Ok(core)
@@ -337,6 +343,8 @@ impl Core {
         self.with_db(|c| warmup::delete(c, id))?;
         self.with_db(|c| automation::forget_profile(c, id))?;
         self.with_db(|c| crate::logins::delete_profile(c, id))?;
+        self.with_db(|c| crate::accounts::delete_profile(c, id))?;
+        (self.notify)("accounts-changed", json!({ "profile": id }));
         self.warmup_changed(id);
         Ok(())
     }

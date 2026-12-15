@@ -135,6 +135,10 @@ routes (logins already go).
   "used_mails": [key, …] }               // this profile's, newest 1000
 ```
 
+Phones and cloud browsers get `"signup": null` (no profile: account steps there must refuse with a plain message).
+`msg.ai` is null when there is no AI at all (no Claude key and no connection with a model). Connections without a
+model are left out; `jobs` ids are always filled (`"claude"` for Claude, never ""). `ai_try` sends both the same way.
+
 ### 4.2 Streamed by the runner (raw lines, NOT flow events, so secrets aren't redacted; never logged by the core)
 ```
 {"event":"signup","profile":pid,"run":run_id,"kind":"account","account":{…Account minus id/created_at…},
@@ -151,18 +155,42 @@ routes (logins already go).
 `Route`: `{"site", "screens":[kind…], "words":{"create":[…],"next":[…]}, "fixes":[{"sig","action"}…],
 "closed":[…], "updated_at"}` (opaque JSON to the core; ≤ 64 KB).
 
+Core details (as built):
+- Only lines from a profile's own runner count; one whose `"profile"` isn't that runner's profile, or from a phone or
+  cloud browser runner, is ignored. `"run"` may be `run_id` or `run_id:profile_id` (the part before `:` is used).
+- `account.site` may be empty when `account.url` is set (the site is taken from it). Fields not sent (or null) keep
+  their stored value; `status`/`health` outside the lists keep the old status / become "". `shots` outside the
+  profile's `state/<id>/runs/signup/` are dropped. `trail` keeps its newest 100, `shots` 200.
+- The login is saved with `login_name` (else the account's email, else its username); a password or 2FA secret that
+  is null leaves the stored one. `account.has_totp` is set from the saved login.
+- If the login can't be saved (keychain refused), the account is still stored and the app gets
+  `signup-error {profile, site, error}`.
+- `details` fills only empty `first_name`, `last_name`, `address` (from `email`), then emits `profiles-changed <id>`.
+- `needs_you` emits `signup-needs-you {profile, profile_name, run, site, screen, reason, suggestion}`.
+- Times in `accounts` are RFC 3339 UTC to the second (`2026-12-16T10:00:00Z`).
+- `site_counts` and the 3-a-day rule count accounts whose status isn't `existing`/`already`. `signup_start` refuses
+  a 4th itself (and a site on the block list, or a subdomain of one); the runner must still check for flows.
+
 ### 4.3 Ask-first rescue
 The runner pauses the run with reason `"rescue"` and a JSON message
 `{"screen","why","suggestion","action"}`. New `flow_ctl` op `"answer"` with `"value": "do" | "self" | "stop"`:
 `do` = carry out the suggestion, `self` = the person finishes this screen by hand then presses Resume, `stop` =
 stop the sign-up with needs_you. Core rpc `run_answer {run, profile, value}`; UI shows **Do it** / **I'll do it** /
 **Stop** on a paused item whose reason is `rescue`; Telegram the same as inline buttons.
+The core keeps the question on the run item: `RunItem.rescue` (also in `list_runs` summaries' items as `rescue`) =
+the message object (sent as an object, or as JSON text), its note "The sign-up needs you: <why>". It is cleared on
+`resumed` and when the part ends. `run_answer` is refused unless that item has a `rescue`.
 
 ### 4.4 Oneshots (runner `oneshot <cmd>`), via core rpc of the same name
 - `ai_test {connection}` → `{ok, error, json_mode, vision, models:[…], reply_ms}`
 - `ai_models {connection}` → `{models:[…]}`
 - `ai_ask {connection_ids?, job, system, prompt, schema?, max_tokens}` with the core adding `ai` (4.1 form) →
   `{value, text, provider, model, cost}` (used by the persona maker when its job isn't Claude)
+
+The core sends `{"connection": conn}` for `ai_test`/`ai_models`, where `conn` is what the app sent, except
+`{"id":"claude"}` (no base_url), which becomes the full Claude connection with the saved key and model, and a
+connection sent with an empty key gets the saved key of the connection with that id. `ai_ask` passes the app's
+params through with `ai` added (refused when there is no AI); its time limit is 10 minutes.
 
 ## 5. Core rpc (new)
 ```
@@ -181,8 +209,31 @@ ai_test / ai_models / ai_ask                       (4.4)
 Guards in `run_start`: a flow (or one it calls) with a `signup` step and more than one profile → refused:
 "A Sign up step runs on one profile at a time."
 
+As built (argument names exactly):
+```
+list_accounts {profile?, site?}        → [Account + profile_name], newest change first
+delete_account {id}                    → null; emits accounts-changed {profile}
+account_password {id}                  → {username, password | null, code?}   (code only with a 2FA secret)
+export_accounts {path, ids?}           → {accounts: n}
+signup_start {profile, url, options?}  → run id   (url may be "example.com"; options = the step's other fields)
+account_check_start {id} / login_start {id} → run id   (id = account id; url = account.url or https://site)
+signup_routes {}                       → [Route], newest first
+signup_route_delete {site}             → null
+run_answer {run, profile, value}       → null
+ai_test {connection} / ai_models {connection} / ai_ask {…}
+```
+Inline runs are flows `{"id":"", "name":"Sign up on example.com" | "Check account on …" | "Log in to …",
+"steps":[{"id":"s1","type":…,"p":{…}}]}`; they show in the run history with an empty `flow_id`.
+Events to the app: `accounts-changed {profile}` (also when a profile is deleted), `signup-needs-you {…}`,
+`signup-error {profile, site, error}`, `profiles-changed <id>` (details filled).
+Backups: a profile backup carries the profile's accounts (new ids on restore), used mails and the routes of their
+sites (a route already here wins); a whole-app backup copies the tables, and its AI connections keep this Masq's key
+where the backup's is empty, ours not in the backup being added.
+
 Telegram: `/signup <site-or-url> <profile name>`, `/accounts [profile]`; needs-you message with the AI suggestion
-and **Do it / I'll do it / Stop** buttons while the run waits (4.3).
+and **Do it / I'll do it / Stop** buttons while the run waits (4.3). Button data `ra:<run>:<item index><d|s|x>`;
+an Accounts button on the menu (`al`, `ac:<profile>`). `needs_you` events go to the chat that started the run,
+else to everyone linked when "tell every run" is on.
 
 ## 6. Runner modules (owner in brackets)
 - `llm.py` [llm]: providers, ask/test/models, budget, fallback chain. API in §7.

@@ -76,6 +76,29 @@ pub(crate) const MIGRATIONS: &[&str] = &[r#"
         id TEXT PRIMARY KEY,
         data TEXT NOT NULL
     );
+"#, r#"
+    CREATE TABLE accounts (
+        id TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        site TEXT NOT NULL,
+        data TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX accounts_by_profile ON accounts (profile_id);
+    CREATE INDEX accounts_by_site ON accounts (site, created_at);
+    CREATE TABLE signup_routes (
+        site TEXT PRIMARY KEY,
+        data TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE used_mails (
+        profile_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        site TEXT NOT NULL,
+        used_at TEXT NOT NULL,
+        PRIMARY KEY (profile_id, key)
+    );
 "#];
 
 /// Something asked for by id that isn't in the store (a profile, group, flow or run). Its text is what the person

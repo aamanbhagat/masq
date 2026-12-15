@@ -597,3 +597,55 @@ async fn a_group_button_picks_its_own_group_after_the_list_changed() {
     w.press(ME, &format!("pG:{}:n", p.id), "Edit <b>Shop 5</b>").await;
     assert_eq!(w.core.get(&p.id).unwrap().fields.group_id, None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_ups_are_started_listed_and_answered_from_a_chat() {
+    let w = linked_world().await;
+    let core = &w.core;
+    let p = core.create(ProfileFields { name: "Shop 1".into(), ..Default::default() }).unwrap();
+    core.with_db(|c| crate::accounts::upsert(c, &p.id, &json!({ "site": "example.com", "email": "ann@x.com", "status": "verified", "health": "logged_in" }))).unwrap();
+    core.login_save(crate::logins::LoginInput { profile_id: p.id.clone(), site: "example.com".into(), username: "ann@x.com".into(),
+                                                 password: Some("Pw-secret-1".into()), ..Default::default() }).unwrap();
+
+    let list = w.say(ME, "/accounts", "<b>Accounts</b>").await;
+    assert!(list.contains("example.com") && list.contains("ann@x.com") && list.contains("Shop 1") && list.contains("logged in"), "{list}");
+    assert!(!w.texts().iter().any(|t| t.contains("Pw-secret-1")), "never a password");
+    w.say(ME, "/accounts shop 1", "of <b>Shop 1</b>").await;
+    w.say(ME, "/signup example.com", "the site and the profile").await;
+    w.say(ME, "/signup example.com Nobody", "No profile is called").await;
+
+    // A sign-up asking what to do: the question, the AI's idea and the three answers.
+    let mut item = automation::RunItem::new(&p.id, "Shop 1");
+    item.status = automation::ItemStatus::Running;
+    item.apply(&json!({ "t": "paused", "reason": "rescue", "message": { "screen": "survey", "why": "A survey with no Skip.", "suggestion": "Answer “Other”", "action": {} } }));
+    let run = automation::Run {
+        id: "run-r".into(), flow_id: String::new(), flow_name: "Sign up on example.com".into(), trigger: "manual".into(), started_at: Utc::now(), ended_at: None,
+        concurrency: 1, status: "running".into(), items: vec![item], flow: json!({}), schedule_id: None,
+    };
+    core.with_db(|c| automation::save_run(c, &run)).unwrap();
+    for _ in 0..4 {
+        if w.texts().iter().any(|t| t.contains("needs you in")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let asked = w.answer_after(0, "needs you in").await;
+    assert!(asked.contains("A survey with no Skip.") && asked.contains("The AI suggests: Answer “Other”"), "{asked}");
+    let calls = w.fake.calls.lock().unwrap().clone();
+    let kb = calls.iter().rev().find(|(_, b)| b["text"].as_str().is_some_and(|t| t.contains("needs you in"))).unwrap().1["reply_markup"].to_string();
+    assert!(kb.contains("ra:run-r:0d") && kb.contains("ra:run-r:0s") && kb.contains("ra:run-r:0x"), "{kb}");
+    // This run isn't going in this Masq (only stored as going): the answer says so rather than going nowhere.
+    w.press(ME, "ra:run-r:0d", "already finished").await;
+
+    // A sign-up that stopped for the person is told to the linked chats.
+    core.signup_event(&p.id, &json!({ "event": "signup", "run": format!("run-r:{}", p.id), "kind": "needs_you", "site": "example.com",
+                                     "screen": "phone", "reason": "It asks for a phone number.", "suggestion": "" }));
+    for _ in 0..4 {
+        if w.texts().iter().any(|t| t.contains("The sign-up on")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let told = w.answer_after(0, "The sign-up on").await;
+    assert!(told.contains("<b>example.com</b> in <b>Shop 1</b>") && told.contains("phone number"), "{told}");
+}
