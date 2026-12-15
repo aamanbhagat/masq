@@ -16,6 +16,7 @@ import {
 } from "../kit/flowTree";
 import { deepEqual, errorText, parseDate, plural } from "../kit/format";
 import { newQueue, queued } from "../kit/serial";
+import { parseRescue } from "../kit/accounts";
 import { asArray, cloneJSON, jsonText, parseJSON, textOf, type JSONValue } from "../kit/json";
 import {
   decodeFlowEvent, decodeRecordedEdit, canPick, runRequest, RunWatch, type ElementTest, type FlowEvent, type FlowProblem, type Profile,
@@ -1214,6 +1215,11 @@ export class FlowModel {
         break;
       case "paused": {
         const message = ev.message ?? "";
+        const rescue = ev.reason === "rescue" ? parseRescue(message) : undefined;
+        if (rescue) {
+          line("warn", `Waiting for your answer${rescue.why ? `: ${rescue.why}` : ""}${rescue.suggestion ? ` The AI suggests: ${rescue.suggestion}` : ""}`);
+          break;
+        }
         line("warn", ev.reason === "challenge" ? `Paused for you: ${message === "" ? "a bot check is showing" : message}`
           : ev.reason === "step" ? "Paused after this step." : message === "" ? "Paused." : `Paused: ${message}`);
         break;

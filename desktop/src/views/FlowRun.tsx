@@ -19,6 +19,7 @@ import type { Flow, FlowVar } from "../kit/flowTree";
 import type { FlowModel } from "../app/FlowModel";
 import type { AppModel } from "../app/AppModel";
 import { ScrapeFiles } from "./ScraperEditor";
+import { parseRescue, screenLabel, type Rescue } from "../kit/accounts";
 import { PHONE_RECORD_ABOUT } from "./PhoneLive";
 import { FlowLayout } from "./ProfileEditor";
 import "./FlowRun.css";
@@ -473,6 +474,8 @@ export function RunStrip({ run }: { run: RunSummary }) {
   useEffect(() => {
     if (watchedStatus !== "running") setPausing(undefined);
   }, [watchedStatus, watchedKey]);
+  // A sign-up waiting on the person's answer to the AI's idea (docs/dev/signup-engine.md §4.3).
+  const rescue = watched && run.status === "running" && watched.status === "paused" ? parseRescue(watched.note) : undefined;
   return (
     <ControlSize small>
       <div className="fr-strip" role="group" aria-label="Run in progress">
@@ -503,7 +506,11 @@ export function RunStrip({ run }: { run: RunSummary }) {
         </div>
         {watched && run.status === "running" && (
           <>
-            {watched.status === "paused" ? (
+            {rescue ? (
+              <span className="fr-strip-note" style={{ color: Paint.warn }}>
+                Waiting for your answer
+              </span>
+            ) : watched.status === "paused" ? (
               <>
                 {watched.note != null && (
                   <span className="fr-strip-note" style={{ color: Paint.warn }}>
@@ -545,9 +552,71 @@ export function RunStrip({ run }: { run: RunSummary }) {
         )}
         {run.status !== "running" && <Button kind="icon" icon="xmark" title="Hide this" aria-label="Hide this" onClick={() => flows.hideRun()} />}
       </div>
+      {rescue && watched && <RescueBar run={run.id} profile={watched.profile_id} name={watched.profile_name} rescue={rescue} />}
     </ControlSize>
   );
 }
+
+/** A sign-up stuck on a screen, with the AI's idea: Do It carries it out, I'll Do It leaves the screen to the person
+ *  (who then presses Resume), Stop ends the sign-up with the account left as needing them. */
+function RescueBar({ run, profile, name, rescue }: { run: string; profile: string; name: string; rescue: Rescue }) {
+  useStore();
+  const app = useApp();
+  const flows = app.flows;
+  const key = `${run}/${profile}`;
+  const sending = app.accounts.answering.has(key);
+  // After I'll Do It the run waits for Resume.
+  const [mine, setMine] = useState<string | undefined>(undefined);
+  return (
+    <div className="fr-rescue" role="group" aria-label={`${name} is waiting for your answer`}>
+      <span className="fr-rescue-icon" aria-hidden="true">
+        <Icon name="wand.and.stars" />
+      </span>
+      <div className="fr-rescue-text">
+        <span className="fr-semibold">
+          {name} is stuck{rescue.screen !== "" ? ` on ${screenLabel(rescue.screen)}` : ""}.
+          {rescue.why !== "" && <span className="fr-rescue-why"> {rescue.why}</span>}
+        </span>
+        {mine === key ? (
+          <span>Finish the screen in the browser, then press Resume.</span>
+        ) : rescue.suggestion !== "" ? (
+          <span className="selectable">
+            <b>The AI suggests:</b> {rescue.suggestion}
+          </span>
+        ) : (
+          <span>The AI has no idea for this screen.</span>
+        )}
+      </div>
+      <div className="fr-rescue-actions">
+        {mine === key ? (
+          <Button kind="primary" icon="play.fill" onClick={() => flows.control("resume", run, profile)}>
+            Resume
+          </Button>
+        ) : (
+          <>
+            <Button kind="primary" disabled={sending || rescue.suggestion === ""} onClick={() => app.accounts.answer({ run, profile }, "do")} title="Masq carries out the AI's idea and goes on">
+              Do It
+            </Button>
+            <Button
+              disabled={sending}
+              onClick={() => {
+                setMine(key);
+                app.accounts.answer({ run, profile }, "self");
+              }}
+              title="Finish this screen yourself in the profile's browser, then press Resume"
+            >
+              I'll Do It
+            </Button>
+            <Button destructive disabled={sending} onClick={() => app.accounts.answer({ run, profile }, "stop")} title="Stops the sign-up; the account is left as needing you">
+              Stop Sign-up
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 
 /** What the watched profile's run is saying, and its variables right now. */
 export function RunLog() {
