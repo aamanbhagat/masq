@@ -4,6 +4,7 @@
 // sends null; check with `== null`).
 import { decodeStep, type Flow, type FlowVar, type Step } from "./flowTree.ts";
 import { asString, isJSONObject, member, type JSONObject, type JSONValue } from "./json.ts";
+import { parseRescue } from "./accounts.ts";
 
 /** The browser a profile runs on. CloakBrowser and Clearcote need license keys; the AliasMode engines are free.
  *  Swift's cases: .cloak, .aliasChromium, .aliasFirefox, .clearcote; here their raw values. */
@@ -83,13 +84,39 @@ export interface ProfileFields {
   launch_args: string[];
   start_urls: string[];
   notes: string;
+  /** What the Sign up step fills in for this profile (docs/dev/signup-engine.md §2). Absent: none set yet. */
+  signup?: SignupDetails;
+}
+
+/** A profile's sign-up details: who the accounts it makes are for, and where their mail is read. */
+export interface SignupDetails {
+  first_name: string;
+  last_name: string;
+  /** "YYYY-MM-DD" or "". */
+  birthday: string;
+  /** The preferred username; "" makes one from the name. */
+  username: string;
+  /** "gmail": the profile's Gmail, read in its own browser. "imap": an IMAP mailbox. */
+  mail: "gmail" | "imap";
+  /** The email address; "" = the Google account's (from the Google check). */
+  address: string;
+  imap_host: string;
+  imap_port: number;
+  imap_user: string;
+  imap_password: string;
+  /** IMAP goes through the profile's proxy. */
+  imap_proxy: boolean;
+}
+
+export function emptySignupDetails(): SignupDetails {
+  return { first_name: "", last_name: "", birthday: "", username: "", mail: "gmail", address: "", imap_host: "", imap_port: 993, imap_user: "", imap_password: "", imap_proxy: true };
 }
 
 /** Every key of ProfileFields, as Swift's CodingKeys listed them. */
 export const profileFieldKeys: (keyof ProfileFields)[] = [
   "name", "engine", "group_id", "fingerprint_seed", "proxy", "timezone", "locale", "geoip", "screen_w", "screen_h", "gpu_mode",
   "gpu_vendor", "gpu_renderer", "humanize", "human_preset", "auto_launch", "capture_preview", "restore_tabs", "allow_3p_cookies",
-  "transparent_proxy", "portable_cookies", "search_engine", "tags", "extension_paths", "launch_args", "start_urls", "notes",
+  "transparent_proxy", "portable_cookies", "search_engine", "tags", "extension_paths", "launch_args", "start_urls", "notes", "signup",
 ];
 
 export function seedValid(f: ProfileFields): boolean {
@@ -357,6 +384,109 @@ export interface AppSettings {
   captcha_share_proxy: boolean;
   /** Solve captchas while I browse: in profiles the person opens, a captcha that shows is solved at once (runner/captcha.py Watcher). */
   captcha_auto: boolean;
+  /** Other AIs besides Claude (whose key and model are above). */
+  ai_connections: AiConnection[];
+  /** Which AI does each job: a connection's id, or "" / "claude" for Claude. */
+  ai_jobs: AiJobs;
+  /** Connection ids tried in order when a job's own AI fails (a refused key, a rate limit, an outage). */
+  ai_backup: string[];
+  /** The Sign up step's settings. */
+  signup: SignupSettings;
+}
+
+/** An AI other than the built-in Claude (docs/dev/signup-engine.md §1). */
+export interface AiConnection {
+  /** "c_" + 8 hex; never "claude". */
+  id: string;
+  provider: AiProvider;
+  name: string;
+  base_url: string;
+  style: "openai" | "anthropic";
+  key: string;
+  model: string;
+  /** Extra request headers, for custom gateways. */
+  headers: Record<string, string>;
+  /** US dollars per million tokens; 0 = not known. */
+  price_in: number;
+  price_out: number;
+  /** What Test found: "schema" | "object" | "text", or "" before a test. */
+  json_mode: string;
+  vision: boolean;
+  /** RFC 3339, or "" before a test. */
+  tested_at: string;
+}
+
+export type AiProvider = "openai" | "gemini" | "xai" | "deepseek" | "mistral" | "groq" | "openrouter" | "ollama" | "lmstudio" | "custom";
+
+export interface AiJobs {
+  signup: string;
+  ask: string;
+  persona: string;
+}
+
+export interface SignupWords {
+  create: string[];
+  next: string[];
+  skip: string[];
+}
+
+export interface SignupSettings {
+  /** "auto": the AI's idea is carried out; "ask": the run waits for you; "off": no AI, it stops for you. */
+  rescue: "auto" | "ask" | "off";
+  max_rescues: number;
+  /** US dollars per run; 0 = no limit. */
+  rescue_budget: number;
+  never_send_mail: boolean;
+  google_button: boolean;
+  browse_first: boolean;
+  /** Seconds. */
+  mail_wait: number;
+  extra_words: SignupWords;
+  block_list: string[];
+  shots_days: number;
+  tidy_mail: boolean;
+}
+
+export function defaultSignupSettings(): SignupSettings {
+  return {
+    rescue: "auto", max_rescues: 8, rescue_budget: 0.2, never_send_mail: false, google_button: true, browse_first: true, mail_wait: 300,
+    extra_words: { create: [], next: [], skip: [] }, block_list: [], shots_days: 7, tidy_mail: true,
+  };
+}
+
+/** The settings with every sign-up and AI part there, whatever an older core sent: what is missing takes its default. */
+export function withSettingsDefaults(s: AppSettings): AppSettings {
+  const raw = s as Partial<AppSettings>;
+  const d = defaultSignupSettings();
+  const got = (isJSONObject(raw.signup as unknown as JSONValue) ? raw.signup : {}) as Partial<SignupSettings>;
+  const words = (isJSONObject(got.extra_words as unknown as JSONValue) ? got.extra_words : {}) as Partial<SignupWords>;
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  const jobs = (isJSONObject(raw.ai_jobs as unknown as JSONValue) ? raw.ai_jobs : {}) as Partial<AiJobs>;
+  const conns = Array.isArray(raw.ai_connections) ? raw.ai_connections : [];
+  return {
+    ...s,
+    ai_connections: conns.map((c) => ({
+      id: c.id ?? "", provider: c.provider ?? "custom", name: c.name ?? "", base_url: c.base_url ?? "", style: c.style === "anthropic" ? "anthropic" : "openai",
+      key: c.key ?? "", model: c.model ?? "", headers: isJSONObject(c.headers as unknown as JSONValue) ? { ...c.headers } : {},
+      price_in: typeof c.price_in === "number" ? c.price_in : 0, price_out: typeof c.price_out === "number" ? c.price_out : 0,
+      json_mode: c.json_mode ?? "", vision: c.vision === true, tested_at: c.tested_at ?? "",
+    })),
+    ai_jobs: { signup: jobs.signup ?? "", ask: jobs.ask ?? "", persona: jobs.persona ?? "" },
+    ai_backup: list(raw.ai_backup),
+    signup: {
+      rescue: got.rescue === "ask" || got.rescue === "off" ? got.rescue : "auto",
+      max_rescues: typeof got.max_rescues === "number" ? got.max_rescues : d.max_rescues,
+      rescue_budget: typeof got.rescue_budget === "number" ? got.rescue_budget : d.rescue_budget,
+      never_send_mail: typeof got.never_send_mail === "boolean" ? got.never_send_mail : d.never_send_mail,
+      google_button: typeof got.google_button === "boolean" ? got.google_button : d.google_button,
+      browse_first: typeof got.browse_first === "boolean" ? got.browse_first : d.browse_first,
+      mail_wait: typeof got.mail_wait === "number" ? got.mail_wait : d.mail_wait,
+      extra_words: { create: list(words.create), next: list(words.next), skip: list(words.skip) },
+      block_list: list(got.block_list),
+      shots_days: typeof got.shots_days === "number" ? got.shots_days : d.shots_days,
+      tidy_mail: typeof got.tidy_mail === "boolean" ? got.tidy_mail : d.tidy_mail,
+    },
+  };
 }
 
 /** The captcha services Masq can use (core/src/captcha.rs has the same list). */
@@ -501,6 +631,92 @@ export interface Login {
   has_totp: boolean;
   created_at: string;
   updated_at: string;
+}
+
+// MARK: Accounts the Sign up step made
+
+export type AccountStatus = "working" | "created" | "verified" | "needs_you" | "failed" | "existing" | "already";
+export type AccountHealth = "" | "logged_in" | "logged_out" | "needs_verification" | "locked";
+
+/** An account the sign-up engine made or found (docs/dev/signup-engine.md §3). Its password is in the profile's saved
+ *  logins, never here. */
+export interface Account {
+  id: string;
+  profile_id: string;
+  /** The registrable domain, as saved logins key it ("example.com"). */
+  site: string;
+  url: string;
+  email: string;
+  username: string;
+  status: AccountStatus;
+  /** Why it stopped, or what it waits on. */
+  note: string;
+  /** The kind of screen it stopped on; "" when done. */
+  screen: string;
+  /** The AI's last idea when it stopped. */
+  suggestion: string;
+  /** ISO 3166 alpha-2 of the exit IP used. */
+  country: string;
+  trail: string[];
+  health: AccountHealth;
+  checked_at: string;
+  verified_at: string;
+  has_totp: boolean;
+  shots: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+/** As `list_accounts` answers: with the profile's name. */
+export interface AccountItem extends Account {
+  profile_name: string;
+}
+
+/** What `account_password` answers (from the saved login). */
+export interface AccountSecret {
+  username: string;
+  password: string;
+  code?: string | null;
+}
+
+/** What `signup_start` is given beside the profile and site: the Sign up step's own fields. */
+export interface SignupOptions {
+  mail: "profile" | "imap";
+  exists: "resume" | "fail" | "skip";
+  google: boolean;
+  browse: boolean;
+  tutorials: boolean;
+  /** Seconds, as text ("" = the setting). */
+  wait: string;
+}
+
+/** A site's saved way through its sign-up (opaque to the core; shown as it is). */
+export interface SignupRoute {
+  site: string;
+  screens: string[];
+  words?: { create?: string[]; next?: string[] };
+  fixes?: { sig: string; action: string }[];
+  closed?: string[];
+  updated_at?: string;
+}
+
+/** What Test on an AI connection found (`ai_test`). */
+export interface AiTestResult {
+  ok: boolean;
+  error?: string | null;
+  json_mode?: string | null;
+  vision?: boolean | null;
+  models?: string[] | null;
+  reply_ms?: number | null;
+}
+
+/** What `ai_ask` answers. */
+export interface AiAnswer {
+  value?: JSONValue;
+  text: string;
+  provider: string;
+  model: string;
+  cost?: number | null;
 }
 
 /** What Save sends. A password or 2FA secret left out keeps the stored one; an empty one removes it. */
@@ -1057,7 +1273,9 @@ export class RunWatch {
           if (item.status === "paused" && (note.startsWith("A bot check") || note.startsWith("Paused: "))) {
             if (!this.told.has(key)) {
               this.told.add(key);
-              out.push({ id: key, title: `${name} is waiting for you`, body: `${item.profile_name}: ${note}` });
+              const rescue = parseRescue(note);
+              const said = rescue ? `${rescue.why || "a sign-up is stuck"}${rescue.suggestion ? ` The AI suggests: ${rescue.suggestion}` : ""}` : note;
+              out.push({ id: key, title: `${name} is waiting for you`, body: `${item.profile_name}: ${said}` });
             }
           } else {
             this.told.delete(key);
