@@ -946,7 +946,7 @@ impl Bot {
                         f["settings"] = json!({});
                     }
                     if op == "fp" {
-                        let next = match f["settings"]["pace"].as_str().unwrap_or("normal") { "careful" => "normal", "normal" => "quick", _ => "careful" };
+                        let next = match f["settings"]["pace"].as_str().unwrap_or("normal") { "careful" => "normal", "normal" => "quick", "quick" => "distracted", _ => "careful" };
                         f["settings"]["pace"] = json!(next);
                     } else {
                         let next = if f["settings"]["on_error"].as_str().unwrap_or("stop") == "stop" { "continue" } else { "stop" };

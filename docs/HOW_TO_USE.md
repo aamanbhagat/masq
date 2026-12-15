@@ -1378,11 +1378,14 @@ Passwords you type become **secret variables**, never shown in the steps. Both r
    results and the API).
 5. A **Secret** variable.
 6. **Add Variable**.
-7. **How it runs** for the whole flow: **Pace** (Careful, Normal, Quick: pauses between steps; input stays
-   human-like at every pace), **Wait for the page up to** (seconds a step waits for its element), **When a step
+7. **How it runs** for the whole flow: **Pace** (Careful, Normal, Quick, Distracted: pauses between steps; input
+   stays human-like at every pace; Distracted is a little slower than Normal, with more stops while typing, more
+   slips, and now and then scrolling past the element and back), **Wait for the page up to** (seconds a step waits for its element), **When a step
    fails** (Stop the flow or Carry on), **When a bot check shows** (Pause for me, the default, or Try to solve it:
    a reCAPTCHA or Turnstile is solved before the run would pause; see 6.5.1), **Leave browsers open when it ends**
-   (only browsers the run opened are ever closed).
+   (only browsers the run opened are ever closed), **Look at each new page first** (on by default: after a page
+   loads, the first click waits about 1 to 4 seconds, as a person reading it would, longer on a page with more
+   text; time the flow already spent waiting for the page counts).
 8. **Shared with every flow**: values every flow reads as `{{ globals.name }}`, such as a site address. Saved
    separately with **Save Shared Values**.
 
