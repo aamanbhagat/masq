@@ -6,6 +6,7 @@
 //!   out  {"event": "profile-status", "payload": {...}}  whenever something changes
 //!
 //! When the input closes (the app quit), every browser is closed properly and the process ends.
+mod accounts;
 mod api;
 mod automation;
 mod backup;
