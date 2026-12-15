@@ -1,6 +1,8 @@
 """The Ask AI step: a question for Claude, with the page's text or a picture of the window if the step says so, and
 the answer saved into a variable. It uses the person's own Claude API key (Settings → AI), which the core sends with
-a run only when the flow has such a step, and only reads: nothing on the page is pressed, typed or scrolled.
+a run only when the flow has such a step, and only reads: nothing on the page is pressed, typed or scrolled. When
+Settings → AI gives the Ask AI job another AI (OpenAI, Gemini, a local one…), the step asks it through `llm.py`
+instead, with the backups after it; a Claude that fails on its key, a rate limit or an outage also hands over to them.
 
 Written against the official `anthropic` package, with only calls that both its 0.x releases (the newest one that
 installs on Python 3.9, which a Mac's own Python is) and its current releases have; what is newer than 0.x knows
@@ -11,12 +13,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import llm
 from flow import FlowError, Run, to_number, to_text
 
 # Models whose refused answers the API can hand to another model itself (Claude Haiku 5.5 has no such fallback).
 FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"}
 DEFAULT_MODEL = "claude-opus-5-5"
 PAGE_TEXT = 30_000  # characters of the page's text the AI is shown
+OTHER_MAX_TOKENS = 8000  # for AIs other than Claude: several cap an answer at 8K tokens
 
 SYSTEM = (
     "You are one step inside a browser automation that runs without a person watching. You are given a question or "
@@ -148,19 +152,90 @@ async def page_now(run: Run, look: str) -> dict | None:
     return out
 
 
+class _CanFallBack(FlowError):
+    """Claude failed in a way another AI could cover: a refused key, a rate limit, an outage, no connection."""
+
+
 async def do_ai(run: Run, step: dict, p: dict) -> None:
     config = getattr(run.world, "ai", None) if run.world is not None else None
-    if not config or not to_text(config.get("key")).strip():
-        raise FlowError("failed", "Ask AI needs your Claude API key. Add it in Settings → AI.")
+    if not isinstance(config, dict):
+        config = {}
+    job = to_text((config.get("jobs") or {}).get("ask")).strip() or "claude"
+    conns = llm.chain(config, "ask")
+    on_claude = job == "claude" and bool(to_text(config.get("key")).strip())
+    if not on_claude and not conns:
+        if job == "claude" or not config.get("connections"):
+            raise FlowError("failed", "Ask AI needs your Claude API key. Add it in Settings → AI.")
+        own = next((c for c in config.get("connections") or [] if isinstance(c, dict) and to_text(c.get("id")) == job), None)
+        raise FlowError("failed", (f"Ask AI is set to use {llm.label(own)}, which has no key or model yet. Finish it in Settings → AI."
+                                   if own else "Ask AI's AI was removed. Choose another for Ask AI in Settings → AI."))
     prompt = to_text(p.get("prompt")).strip()
     if not prompt:
         raise FlowError("value", "Ask AI: write the question.")
+    kind = to_text(p.get("answer")).strip() or "text"
+    page = await page_now(run, to_text(p.get("look")).strip() or "text")
+    if on_claude:
+        backups = [c for c in conns if to_text(c.get("id")) != "claude"]
+        try:
+            value = await ask_claude(run, step, p, config, prompt, kind, page)
+        except _CanFallBack as e:
+            if not backups:
+                raise FlowError("failed", e.message) from None
+            run.log(f"{e.message} Trying {llm.label(backups[0])} instead.", level="warn", step=step.get("id"))
+            value = await ask_other(run, step, p, backups, prompt, kind, page)
+    else:
+        value = await ask_other(run, step, p, conns, prompt, kind, page)
+    run.set_var(p.get("into") or "answer", value)
+
+
+def parts_of(prompt: str, page: dict | None) -> list[dict]:
+    """The same content as `request` builds for Claude, as llm parts: the picture, the page, then the question."""
+    parts: list[dict] = []
+    if page:
+        if page.get("shot"):
+            parts.append({"type": "image", "data": page["shot"]})
+        about = f"The browser shows {page.get('title') or 'a page'} at {page.get('url') or 'an unknown address'}."
+        if page.get("text") is not None:
+            about += "\n\nThe page's text:\n<page_text>\n" + page["text"] + "\n</page_text>"
+        parts.append({"type": "text", "text": about})
+    parts.append({"type": "text", "text": prompt})
+    return parts
+
+
+def value_of(obj: Any, text: str, kind: str, who: str) -> Any:
+    """The value to save from another AI's answer (as `read_answer` does for Claude's)."""
+    if kind == "text":
+        return text.strip()
+    if not isinstance(obj, dict) or "answer" not in obj:
+        raise FlowError("failed", f"{who}'s answer wasn't in the form asked for.")
+    value = obj["answer"]
+    if kind == "number":
+        return to_number(value)
+    return value
+
+
+async def ask_other(run: Run, step: dict, p: dict, conns: list[dict], prompt: str, kind: str, page: dict | None) -> Any:
+    """Ask AI on the `ask` job's own AI (not Claude), with the backups after it. The step's model is Claude's only."""
+    schema = answer_schema(kind, split_list(p.get("fields")), split_list(p.get("options")))
+    think = to_text(p.get("think")).strip() or "medium"
+    first = conns[0]
+    if page and page.get("shot") and not first.get("vision"):
+        run.log(f"{llm.label(first)} can't see pictures, so it isn't shown the window's picture.", level="warn", step=step.get("id"))
+    run.log(f"Asking {llm.label(first)}…", step=step.get("id"))
+    try:
+        answer = await run.until(llm.ask(conns, system=SYSTEM, parts=parts_of(prompt, page), schema=schema, max_tokens=OTHER_MAX_TOKENS,
+                                         effort=think if think in ("low", "medium", "high") else "medium",
+                                         log=lambda line: run.log(line, level="warn", step=step.get("id"))), limit=False)
+    except llm.AiError as e:
+        raise FlowError("failed", str(e)) from None
+    return value_of(answer.value, answer.text, kind, llm.label({"name": answer.name, "model": answer.model}))
+
+
+async def ask_claude(run: Run, step: dict, p: dict, config: dict, prompt: str, kind: str, page: dict | None) -> Any:
     try:
         import anthropic
     except ImportError:
         raise FlowError("failed", "This copy of Masq was built without the AI package, so Ask AI can't run.") from None
-    kind = to_text(p.get("answer")).strip() or "text"
-    page = await page_now(run, to_text(p.get("look")).strip() or "text")
     kwargs = request(config, p, prompt, page)
     client = anthropic.AsyncAnthropic(api_key=to_text(config["key"]), max_retries=2, timeout=600.0)
     run.log(f"Asking {kwargs['model']}…", step=step.get("id"))
@@ -174,32 +249,33 @@ async def do_ai(run: Run, step: dict, p: dict) -> None:
             kwargs = plain(kwargs)
             message = await run.until(client.messages.create(**kwargs), limit=False)
     except anthropic.AuthenticationError:
-        raise FlowError("failed", "Claude didn't accept the API key. Check it in Settings → AI.") from None
+        raise _CanFallBack("failed", "Claude didn't accept the API key. Check it in Settings → AI.") from None
     except anthropic.PermissionDeniedError as e:
         raise FlowError("failed", f"This API key can't use {kwargs['model']}: {_message(e)}") from None
     except anthropic.RateLimitError:
-        raise FlowError("failed", "Claude is getting too many requests from this key right now. Try again in a minute.") from None
+        raise _CanFallBack("failed", "Claude is getting too many requests from this key right now. Try again in a minute.") from None
     except anthropic.BadRequestError as e:
         said = _message(e)
         if "credit balance" in said.lower():
-            raise FlowError("failed", "The Claude account behind your API key is out of credit. Add credit at platform.claude.com.") from None
+            raise _CanFallBack("failed", "The Claude account behind your API key is out of credit. Add credit at platform.claude.com.") from None
         raise FlowError("failed", f"Claude couldn't take this request: {said}") from None
     except anthropic.APIStatusError as e:
         code = getattr(e, "status_code", None)
         if code == 402:
-            raise FlowError("failed", "The Claude account behind your API key is out of credit. Add credit at platform.claude.com.") from None
+            raise _CanFallBack("failed", "The Claude account behind your API key is out of credit. Add credit at platform.claude.com.") from None
         if code == 529:
-            raise FlowError("failed", "Claude is overloaded just now. Try again in a few minutes.") from None
+            raise _CanFallBack("failed", "Claude is overloaded just now. Try again in a few minutes.") from None
+        if isinstance(code, int) and code >= 500:
+            raise _CanFallBack("failed", f"Claude answered with an error ({code}): {_message(e)}") from None
         raise FlowError("failed", f"Claude answered with an error ({code}): {_message(e)}") from None
     except anthropic.APIConnectionError:
-        raise FlowError("failed", "Couldn't reach Claude. Check the internet connection.") from None
+        raise _CanFallBack("failed", "Couldn't reach Claude. Check the internet connection.") from None
     finally:
         try:
             await client.close()
         except Exception:
             pass
-    value = read_answer(message, kind)
-    run.set_var(p.get("into") or "answer", value)
+    return read_answer(message, kind)
 
 
 def _message(e: Any) -> str:

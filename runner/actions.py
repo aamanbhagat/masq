@@ -1704,6 +1704,8 @@ async def run_flow(ctx: Any, profile: dict, state_dir: Path | str | None, engine
     secrets += logins.secrets()
     if world.ai and world.ai.get("key"):
         secrets.append(to_text(world.ai["key"]))   # never shown in a log or an error
+    if world.ai:                                   # every other AI connection's key too (Settings → AI)
+        secrets += [to_text(c.get("key")) for c in world.ai.get("connections") or [] if isinstance(c, dict) and c.get("key")]
     if world.captcha and world.captcha.get("key"):
         secrets.append(to_text(world.captcha["key"]))
     import ai_step
