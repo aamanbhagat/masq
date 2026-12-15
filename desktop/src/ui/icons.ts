@@ -10,6 +10,11 @@
 import type { LucideIcon } from "lucide-react";
 import {
   AppWindowX,
+  ArrowDown,
+  ArrowUp,
+  LogIn,
+  Mail,
+  UserPlus,
   Columns3,
   Smartphone,
   SquareStack,
@@ -128,6 +133,11 @@ export const icons: Record<string, IconEntry> = {
   "arrow.counterclockwise": e(RotateCcw),
   "arrow.down.circle": e(CircleArrowDown),
   "arrow.right": e(ArrowRight),
+  "arrow.up": e(ArrowUp),
+  "arrow.down": e(ArrowDown),
+  envelope: e(Mail),
+  "person.badge.plus": e(UserPlus),
+  "person.badge.key": e(LogIn),
   "arrow.triangle.2.circlepath": e(RefreshCw),
   "arrow.triangle.branch": e(GitBranch),
   "arrow.up.forward.circle": e(CircleArrowUpRightExit),

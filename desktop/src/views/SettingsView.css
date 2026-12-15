@@ -121,3 +121,65 @@
 .m-panel-row.m-tg-link > .m-btn {
   flex: none;
 }
+
+/* Settings → AI's other AIs, jobs and backups; Settings → Sign up (SettingsAI.tsx). */
+.sa-empty {
+  font-size: var(--font-callout);
+  color: var(--text2);
+}
+.sa-conn-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.sa-address {
+  font-size: var(--font-callout);
+  color: var(--text2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-panel-row.sa-keyrow {
+  gap: 10px;
+}
+.sa-keylabel {
+  flex: none;
+  width: 120px;
+}
+.sa-price-label {
+  font-size: var(--font-callout);
+  color: var(--text2);
+}
+.sa-problem {
+  font-size: var(--font-callout);
+  color: var(--warn);
+}
+.m-panel-row.sa-actions {
+  gap: 8px;
+}
+.m-panel-row.sa-backup {
+  gap: 8px;
+}
+.sa-backup-index {
+  width: 16px;
+  text-align: right;
+  color: var(--text3);
+  font-variant-numeric: tabular-nums;
+}
+.sa-backup-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sa-rulelist {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: var(--font-callout);
+  color: var(--text2);
+  line-height: 1.45;
+}
