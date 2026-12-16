@@ -39,12 +39,15 @@ PRESETS: dict[str, dict] = {
     "openrouter": {"name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "style": "openai", "needs_key": True,
                    "models_hint": ["openai/gpt-5-mini", "google/gemini-2.5-flash", "anthropic/claude-sonnet-5-5"]},
     "ollama": {"name": "Ollama", "base_url": "http://localhost:11434/v1", "style": "openai", "needs_key": False,
-               "models_hint": ["llama3.2", "qwen2.5vl", "gemma3"]},
+               "models_hint": ["qwen3.5:9b", "gemma4:e4b", "qwen3-vl:8b"]},
     "lmstudio": {"name": "LM Studio", "base_url": "http://localhost:1234/v1", "style": "openai", "needs_key": False,
                  "models_hint": []},
     "custom": {"name": "Custom AI", "base_url": "", "style": "openai", "needs_key": False, "models_hint": []},
 }
 NO_KEY_NEEDED = ("ollama", "lmstudio", "custom")
+# Models on this computer: "low" effort means no thinking at all. A small local model thinks for a long time, and its
+# thinking counts against the answer's length, so a short JSON answer was cut off before it began.
+THINK_OFF_LOCAL = ("ollama", "lmstudio")
 CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
 ANTHROPIC_VERSION = "2023-06-01"
 # Models whose refused answers the Claude API can hand to another model itself (as in ai_step.py).
@@ -464,6 +467,7 @@ async def _ask_openai(client: httpx.AsyncClient, conn: dict, system: str, parts:
     mode = start_mode or (to_text(conn.get("json_mode")) if to_text(conn.get("json_mode")) in MODES else "schema")
     max_key = to_text(conn.get("_max_key")) or ("max_completion_tokens" if to_text(conn.get("provider")) == "openai" else "max_tokens")
     send_effort = conn.get("_effort") is not False and effort in ("low", "medium", "high")
+    think_off = bool(conn.get("_think_off")) or (effort == "low" and to_text(conn.get("provider")) in THINK_OFF_LOCAL)
     headers = {"content-type": "application/json", **({"authorization": f"Bearer {to_text(conn.get('key'))}"} if to_text(conn.get("key")) else {}),
                **_extra_headers(conn)}
     url = base_of(conn) + "/chat/completions"
@@ -471,7 +475,7 @@ async def _ask_openai(client: httpx.AsyncClient, conn: dict, system: str, parts:
     for _attempt in range(6):
         body: dict[str, Any] = {"model": model, "messages": _openai_messages(system, parts, schema, mode), max_key: int(max_tokens)}
         if send_effort:
-            body["reasoning_effort"] = effort
+            body["reasoning_effort"] = "none" if think_off else effort
         if schema is not None and mode == "schema":
             body["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}
         elif schema is not None and mode == "object":
@@ -516,6 +520,11 @@ async def _ask_openai(client: httpx.AsyncClient, conn: dict, system: str, parts:
     if isinstance(raw, list):     # a few servers send content as parts
         raw = "".join(to_text(x.get("text")) for x in raw if isinstance(x, dict))
     text = _strip_think(to_text(raw))
+    thought = msg.get("reasoning") or msg.get("reasoning_content")
+    if (choice.get("finish_reason") == "length" and not text and thought and send_effort and not think_off
+            and not conn.get("_think_off")):
+        conn["_think_off"] = True      # it spent the whole answer thinking: once more without, and so for the rest of the run
+        return await _ask_openai(client, conn, system, parts, schema, max_tokens, effort, start_mode=mode)
     if choice.get("finish_reason") == "length" and (schema is not None or not text):
         raise AiError("format", f"{label(conn)}'s answer was too long and was cut off.", conn=conn, cost=cost)
     value: Any = text
@@ -563,10 +572,11 @@ async def ask_one(conn: dict, *, system: str, parts: list[dict], schema: dict | 
 
 
 async def ask(conns: list[dict], *, system: str, parts: list[dict], schema: dict | None = None, max_tokens: int = 2000,
-              effort: str = "low", budget: Budget | None = None, log: Callable[[str], None] | None = None) -> Answer:
+              effort: str = "low", budget: Budget | None = None, log: Callable[[str], None] | None = None,
+              local_pictures: bool = True) -> Answer:
     """Asks the first connection; on a refused key, a rate limit, an outage, an answer in the wrong form or a refusal,
     the next. Raises AiError("none") for an empty chain, AiError("budget") before a call once the budget is spent,
-    else the last error."""
+    else the last error. local_pictures=False leaves the pictures out for an AI on this computer only."""
     if not conns:
         raise AiError("none", "No AI is set up for this. Add one in Settings → AI.")
     last: AiError | None = None
@@ -574,7 +584,10 @@ async def ask(conns: list[dict], *, system: str, parts: list[dict], schema: dict
         if budget is not None and budget.over():
             raise AiError("budget", f"This run has spent its AI budget (${budget.limit:.2f}). Raise it in Settings → Sign up.", conn=conn)
         try:
-            a = await ask_one(conn, system=system, parts=parts, schema=schema, max_tokens=max_tokens, effort=effort)
+            own = parts
+            if not local_pictures and to_text(conn.get("provider")) in THINK_OFF_LOCAL:
+                own = [p for p in parts if p.get("type") != "image"]
+            a = await ask_one(conn, system=system, parts=own, schema=schema, max_tokens=max_tokens, effort=effort)
         except AiError as e:
             if budget is not None:
                 budget.add(e.cost)

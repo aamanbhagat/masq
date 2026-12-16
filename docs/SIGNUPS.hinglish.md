@@ -239,6 +239,38 @@ agla try hota hai. Jis request ko AI galat bataye, woh doosre par dobara nahi bh
 
 Keys kabhi logs ya error messages mein nahi likhi jaatin.
 
+### Isi computer par AI (Ollama)
+
+Apne Mac ya PC par chalne wala model free hai aur kuch bhi computer se bahar nahi jaata. Masq ke tests mein 16 GB Apple
+M4 par **Qwen3.5 9B** (`qwen3.5:9b`, 7.6 GB download) chala:
+
+- **Ask AI step:** har tarah ka jawab sahi aaya, 1–2 second mein (window ki picture dikhane par lagbhag 10).
+- **Atke sign-ups:** page ka text padhkar 6 practice runs mein se 5 mein screen aage badhai, lekin screen ki picture
+  bhi dikhane par sirf 6 mein se 2 (aur 4 guna dheere). Isliye sign-up helper local AI ko sirf page ka text bhejta hai;
+  uske baad wale online AI ko picture milti hai. **Sign up** job ke **If it fails, try** mein Claude ya koi online AI
+  rakho, taaki atke sign-up ko doosri raay mil jaaye.
+- **Memory:** load rehte 8–10 GB leta hai, isliye 16 GB computer par iske saath sirf 2–3 profiles khule rakho. 5 minute
+  koi sawaal na aaye to Ollama memory chhod deta hai; agla sawaal use phir load karta hai (kuch second).
+
+Set up karne ke liye:
+
+1. Ollama install karo (ollama.com, ya Mac par `brew install ollama`) aur chalta rakho: Ollama app, ya
+   `brew services start ollama`, jo login par bhi start karta hai.
+2. Model download karo: `ollama pull qwen3.5:9b`.
+3. Poori screen padhne ki jagah do. Zyada computers par Ollama default mein sirf 4,096 tokens padhta hai, aur picture
+   ke saath sign-up screen isse badi ho sakti hai. Ya to Ollama app ki settings mein **Context length** 16k karo, ya
+   16k wala naam banao (koi naya download nahi):
+   ```
+   printf 'FROM qwen3.5:9b\nPARAMETER num_ctx 16384\n' > Modelfile
+   ollama create qwen3.5:9b-16k -f Modelfile
+   ```
+4. **Settings → AI → Add an AI** mein **Ollama** chuno, model `qwen3.5:9b-16k` (ya app mein context length set kiya
+   ho to `qwen3.5:9b`), **Test** dabao, phir **Save**. **Which AI does what** mein use chuno.
+
+Masq local AI (Ollama, LM Studio) se jaldi wale jawab **pehle soche bina** maangta hai: sign-up helper hamesha, aur
+**Ask AI** jab uski thinking **Low** par ho. Chhote models der tak sochte hain, aur sochna jawab ki lambai mein ginta
+hai. Jo bhi AI poora jawab sochne mein laga de, use ek baar bina soche phir poocha jaata hai.
+
 ## Settings → Sign up
 
 | Setting | Default | Kya karta hai |

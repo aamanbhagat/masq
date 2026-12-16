@@ -1845,7 +1845,7 @@ function mockModels(provider: string): string[] {
   switch (provider) {
     case "openai": return ["gpt-5.2-mini", "gpt-5.2", "gpt-4.1-mini"];
     case "gemini": return ["gemini-flash-latest", "gemini-pro-latest", "gemini-flash-lite-latest"];
-    case "ollama": return ["qwen3:14b", "llama3.3:70b", "gemma3:12b"];
+    case "ollama": return ["qwen3.5:9b", "qwen3.5:9b-16k", "gemma4:e4b"];
     default: return [`${provider}-large`, `${provider}-small`];
   }
 }

@@ -1112,7 +1112,8 @@ with sync_playwright() as p:
   aapse poochta hai.
 - **Other AIs.** **Add an AI** se OpenAI (ChatGPT), Google Gemini, xAI Grok, DeepSeek, Mistral, Groq, OpenRouter,
   Ollama ya LM Studio (dono isi computer par), ya apne address wala **Custom** AI add hota hai. Har ek ki key, model
-  (**List** se laayein), spend cap ke liye optional prices, aur **Test**.
+  (**List** se laayein), spend cap ke liye optional prices, aur **Test**. Isi computer par free AI ke liye (Ollama par
+  Qwen3.5 9B, Masq ne test kiya) dekhein [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md#isi-computer-par-ai-ollama).
 - **Which AI does what.** **Sign up** (atki screen ka helper), **Ask AI** step aur **Persona packs** ke liye AI. AI
   flow maker hamesha Claude use karta hai. **If it fails, try** backup list hai, jab koi AI key reject kare,
   rate-limit ho, credit khatam ho ya na mile to order mein try hoti hai.

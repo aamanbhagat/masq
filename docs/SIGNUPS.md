@@ -239,6 +239,38 @@ unreachable, the next one is tried. A request the AI calls malformed isn't retri
 
 Keys are never written in logs or error messages.
 
+### An AI on this computer (Ollama)
+
+A model on your own Mac or PC is free and nothing leaves the computer. Masq's tests used **Qwen3.5 9B** (`qwen3.5:9b`,
+a 7.6 GB download) on a 16 GB Apple M4:
+
+- **Ask AI step:** every kind of answer came back right, in 1–2 seconds (about 10 when it is shown the window's picture).
+- **Stuck sign-ups:** it moved the screen on in 5 practice runs out of 6 when it read the page's text, but only 2 out of
+  6 when it was also shown the screen's picture (and was 4 times slower). So the sign-up helper sends a local AI the
+  page's text only; an online AI after it still gets the picture. Keep Claude or another online AI in **If it fails,
+  try** for the **Sign up** job, so a stuck sign-up still gets a second opinion.
+- **Memory:** it uses 8–10 GB while loaded, so keep only 2–3 profiles open with it on a 16 GB computer. Ollama frees the
+  memory after 5 minutes without a question; the next question loads it again (a few seconds).
+
+To set it up:
+
+1. Install Ollama (ollama.com, or `brew install ollama` on a Mac) and keep it running: the Ollama app, or
+   `brew services start ollama`, which also starts it at login.
+2. Download the model: `ollama pull qwen3.5:9b`.
+3. Give it room to read a whole screen. Ollama reads only 4,096 tokens by default on most computers, and a sign-up screen
+   with its picture can be more. Either set **Context length** to 16k in the Ollama app's settings, or make a name with
+   16k built in (no extra download):
+   ```
+   printf 'FROM qwen3.5:9b\nPARAMETER num_ctx 16384\n' > Modelfile
+   ollama create qwen3.5:9b-16k -f Modelfile
+   ```
+4. In **Settings → AI → Add an AI**, choose **Ollama**, model `qwen3.5:9b-16k` (or `qwen3.5:9b` if you set the
+   context length in the app), press **Test**, then **Save**. Pick it in **Which AI does what**.
+
+Masq asks a local AI (Ollama, LM Studio) for quick answers **without thinking first**: the sign-up helper always, and
+**Ask AI** when its thinking is set to **Low**. Small models think for a long time, and the thinking counts against the
+answer's length. Any AI that spends a whole answer thinking is asked once more without.
+
 ## Settings → Sign up
 
 | Setting | Default | What it does |

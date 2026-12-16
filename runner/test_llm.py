@@ -193,6 +193,40 @@ def test_reasoning_effort_is_dropped_once_refused_and_then_left_out(fake):
     assert "reasoning_effort" not in f.posts()[2]["body"] and len(f.posts()) == 3
 
 
+def test_a_local_ai_answers_low_effort_without_thinking(fake):
+    f = fake(lambda r: (200, oai('{"answer": "red"}')))
+    ask([oconn(f.url, provider="ollama", key="")], schema=SCHEMA)
+    ask([oconn(f.url, provider="lmstudio", key="")], schema=SCHEMA, effort="medium")
+    ask([oconn(f.url)], schema=SCHEMA)
+    assert [p["body"]["reasoning_effort"] for p in f.posts()] == ["none", "medium", "low"]
+
+
+def test_an_answer_spent_all_on_thinking_is_asked_again_without_it(fake):
+    def reply(r):
+        if r["body"].get("reasoning_effort") == "none":
+            return 200, oai('{"answer": "red"}')
+        out = oai("", finish="length")
+        out["choices"][0]["message"]["reasoning"] = "Let me think about this at length..."
+        return 200, out
+
+    f = fake(reply)
+    c = oconn(f.url)
+    assert ask([c], schema=SCHEMA, effort="medium").value == {"answer": "red"}
+    assert [p["body"]["reasoning_effort"] for p in f.posts()] == ["medium", "none"] and c["_think_off"] is True
+    ask([c], schema=SCHEMA, effort="medium")
+    assert f.posts()[-1]["body"]["reasoning_effort"] == "none" and len(f.posts()) == 3
+
+
+def test_pictures_can_be_kept_from_a_local_ai_only(fake):
+    local = fake(lambda r: (429, err("busy")))
+    online = fake(lambda r: (200, oai('{"answer": "red"}')))
+    parts = [{"type": "image", "data": "QUJD"}, {"type": "text", "text": "Q"}]
+    conns = [oconn(local.url, provider="ollama", key="", vision=True), oconn(online.url, id="c_2", vision=True)]
+    assert ask(conns, schema=SCHEMA, parts=parts, local_pictures=False).value == {"answer": "red"}
+    assert "image_url" not in json.dumps(local.posts()[0]["body"])
+    assert "image_url" in json.dumps(online.posts()[0]["body"])
+
+
 def test_pictures_go_only_to_an_ai_that_can_see(fake):
     f = fake(lambda r: (200, oai("ok")))
     parts = [{"type": "image", "data": "QUJD"}, {"type": "text", "text": "What is it?"}]

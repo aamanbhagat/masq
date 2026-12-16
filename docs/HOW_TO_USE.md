@@ -1071,7 +1071,8 @@ API key**: Anthropic bills your account for what they use.
   steps in it.
 - **Other AIs.** **Add an AI** adds OpenAI (ChatGPT), Google Gemini, xAI Grok, DeepSeek, Mistral, Groq, OpenRouter,
   Ollama or LM Studio (both on this computer), or a **Custom** one with its own address. Each has a key, a model
-  (**List** fetches them), optional prices for the spend caps, and **Test**.
+  (**List** fetches them), optional prices for the spend caps, and **Test**. For a free AI on this computer
+  (Qwen3.5 9B on Ollama, tested by Masq), see [SIGNUPS.md](SIGNUPS.md#an-ai-on-this-computer-ollama).
 - **Which AI does what.** The AI for **Sign up** (the stuck-screen helper), the **Ask AI** step and **Persona packs**.
   The AI flow maker always uses Claude. **If it fails, try** lists backups, tried in order when an AI refuses its key,
   is rate-limited, out of credit or unreachable.

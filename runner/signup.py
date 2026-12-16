@@ -1424,7 +1424,10 @@ class Engine:
         except Exception:
             pass
         try:
+            # A small model on this computer did better on the page's text alone (5 of 6 practice runs against 2 of 6
+            # with the picture, and 4 times as fast); an online AI after it in the chain still gets the picture.
             a = await llm.ask(conns, system=system, parts=parts, schema=RESCUE_SCHEMA, max_tokens=900, budget=self.budget,
+                              local_pictures=False,
                               log=lambda t: self.log(t, "warn"))
         except Exception as e:
             raise NeedsYou(f"Stuck on the {LABEL.get(kind, kind).lower()} screen, and the AI couldn't help: "
