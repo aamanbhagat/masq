@@ -655,6 +655,8 @@ pub struct AiJobs {
     pub signup: String,
     pub ask: String,
     pub persona: String,
+    /// The AI flow maker: Claude, or an AI that speaks like OpenAI.
+    pub flow: String,
 }
 
 /// Settings → Sign up.
@@ -864,7 +866,7 @@ fn check_connections(s: &mut Settings) -> Result<()> {
         }
     }
     let known = |id: &str| id == "claude" || s.ai_connections.iter().any(|c| c.id == id);
-    for job in [&mut s.ai_jobs.signup, &mut s.ai_jobs.ask, &mut s.ai_jobs.persona] {
+    for job in [&mut s.ai_jobs.signup, &mut s.ai_jobs.ask, &mut s.ai_jobs.persona, &mut s.ai_jobs.flow] {
         *job = job.trim().to_string();
         if !known(job) {
             job.clear(); // an AI that was removed: the job goes back to Claude
@@ -1031,7 +1033,7 @@ mod tests {
         custom.headers.insert("X-Team".into(), "masq".into());
         custom.json_mode = "weird".into();
         s.ai_connections = vec![AiConnection { id: "c_0000000a".into(), ..conn_of(" OpenAI ") }, AiConnection { id: "claude".into(), ..conn_of("ollama") }, custom];
-        s.ai_jobs = AiJobs { signup: "c_0000000a".into(), ask: "c_gone".into(), persona: "claude".into() };
+        s.ai_jobs = AiJobs { signup: "c_0000000a".into(), ask: "c_gone".into(), persona: "claude".into(), flow: "c_gone".into() };
         s.ai_backup = vec!["claude".into(), "c_gone".into(), "c_0000000a".into(), "claude".into()];
         check_ai(&mut s).unwrap();
         let [a, b, c] = &s.ai_connections[..] else { panic!() };
@@ -1039,7 +1041,7 @@ mod tests {
         assert!(connection_id_ok(&b.id) && b.id != "claude" && b.base_url == "http://localhost:11434/v1");
         assert!(connection_id_ok(&c.id) && c.id != b.id);
         assert_eq!((c.base_url.as_str(), c.name.as_str(), c.json_mode.as_str()), ("https://gw.example.com/v1", "Custom", ""));
-        assert_eq!(s.ai_jobs, AiJobs { signup: "c_0000000a".into(), ask: String::new(), persona: "claude".into() });
+        assert_eq!(s.ai_jobs, AiJobs { signup: "c_0000000a".into(), ask: String::new(), persona: "claude".into(), flow: String::new() });
         assert_eq!(s.ai_backup, vec!["claude".to_string(), "c_0000000a".to_string()]);
 
         let refused = |f: &dyn Fn(&mut AiConnection)| {

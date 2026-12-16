@@ -422,6 +422,8 @@ export interface AiJobs {
   signup: string;
   ask: string;
   persona: string;
+  /** The AI flow maker: "" for Claude, or an AI that speaks like OpenAI. */
+  flow: string;
 }
 
 export interface SignupWords {
@@ -471,7 +473,7 @@ export function withSettingsDefaults(s: AppSettings): AppSettings {
       price_in: typeof c.price_in === "number" ? c.price_in : 0, price_out: typeof c.price_out === "number" ? c.price_out : 0,
       json_mode: c.json_mode ?? "", vision: c.vision === true, tested_at: c.tested_at ?? "",
     })),
-    ai_jobs: { signup: jobs.signup ?? "", ask: jobs.ask ?? "", persona: jobs.persona ?? "" },
+    ai_jobs: { signup: jobs.signup ?? "", ask: jobs.ask ?? "", persona: jobs.persona ?? "", flow: jobs.flow ?? "" },
     ai_backup: list(raw.ai_backup),
     signup: {
       rescue: got.rescue === "ask" || got.rescue === "off" ? got.rescue : "auto",

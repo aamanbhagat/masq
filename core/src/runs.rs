@@ -173,6 +173,54 @@ pub(crate) fn ai_config(s: &crate::profiles::Settings) -> Value {
     })
 }
 
+/// `ai_chat`'s request to one connection.
+async fn chat_with(c: &crate::profiles::AiConnection, mut body: Value, limit: Duration) -> Result<Value> {
+    let name = if c.name.trim().is_empty() { "The AI" } else { c.name.trim() };
+    if c.style != "openai" {
+        bail!("{name} speaks like Anthropic. The flow maker can use Claude itself, or an AI that speaks like OpenAI.");
+    }
+    if c.model.trim().is_empty() {
+        bail!("Choose a model for {name} in Settings → AI.");
+    }
+    if !body.is_object() {
+        bail!("Send {name} a chat request.");
+    }
+    body["model"] = json!(c.model.trim());
+    let base = c.base_url.trim().trim_end_matches('/');
+    let local = matches!(c.provider.as_str(), "ollama" | "lmstudio");
+    let http = reqwest::Client::builder().timeout(limit).connect_timeout(Duration::from_secs(15)).build()?;
+    let mut req = http.post(format!("{base}/chat/completions")).json(&body);
+    let key = c.key.trim();
+    if !key.is_empty() {
+        req = req.bearer_auth(key);
+    }
+    for (k, v) in &c.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let res = req.send().await.map_err(|e| {
+        if e.is_timeout() {
+            anyhow!("{name} didn't answer within {} minutes.", limit.as_secs() / 60)
+        } else if e.is_connect() && local {
+            anyhow!("Couldn't reach {name} at {base}. Is it running? (Ollama: the Ollama app, or `ollama serve`.)")
+        } else {
+            anyhow!("Couldn't reach {name}: {}", e.without_url())
+        }
+    })?;
+    let status = res.status();
+    let text = res.text().await.unwrap_or_default();
+    let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if !status.is_success() {
+        let said = data["error"]["message"].as_str().or_else(|| data["error"].as_str()).map(String::from)
+            .unwrap_or_else(|| text.chars().take(300).collect());
+        let said = if key.is_empty() { said } else { said.replace(key, "…") };
+        bail!("{name} refused the request ({}): {}", status.as_u16(), said.trim());
+    }
+    if !data["choices"].is_array() {
+        bail!("{name} sent back something that isn't an answer.");
+    }
+    Ok(data)
+}
+
 /// One connection for Test or the model list: one from Settings as the app sends it (perhaps not saved yet), or
 /// Claude's by its id "claude", with the saved key when the app sent none.
 fn connection_for(s: &crate::profiles::Settings, conn: &Value) -> Result<Value> {
@@ -198,6 +246,8 @@ fn connection_for(s: &crate::profiles::Settings, conn: &Value) -> Result<Value> 
 
 /// The most one Ask AI job (`ai_ask`) may take, the AI's thinking included.
 const AI_ASK_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// One request of the AI flow maker on another AI: a model on this computer can take minutes over a long chat.
+const AI_CHAT_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 /// An inline flow of one step, run like any other (it shows in the run history): Sign up, Check account, Log in.
 fn one_step_flow(name: &str, kind: &str, p: Value) -> Value {
@@ -1026,6 +1076,15 @@ impl Core {
         runner::oneshot_within(&s, &self.paths.engines(), "ai_ask", req, &self.paths.state, AI_ASK_LIMIT).await
     }
 
+    /// One request of the AI flow maker on an AI that isn't Claude: an OpenAI-style /chat/completions body, sent to the
+    /// connection as Settings → AI has it (its address, key, headers and model), the reply handed back whole. Here,
+    /// not in the app's window, so a model on this computer answers without its own browser-access settings.
+    pub async fn ai_chat(&self, connection_id: &str, body: Value) -> Result<Value> {
+        let s = self.settings()?;
+        let c = s.ai_connections.iter().find(|c| c.id == connection_id).ok_or_else(|| anyhow!("That AI isn't in Settings → AI any more. Choose another."))?;
+        chat_with(c, body, AI_CHAT_LIMIT).await
+    }
+
     /// Stops a whole run: running parts are told to stop, waiting parts never start.
     pub async fn run_stop(&self, run_id: &str) -> Result<()> {
         if !self.active.lock().unwrap().contains_key(run_id) {
@@ -1260,6 +1319,39 @@ mod tests {
     fn core(dir: &std::path::Path) -> Arc<Core> {
         Core::open(Paths::new(dir.join("data"), dir.join("cache")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}),
                    Arc::new(|_: &str, _: Value| {})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_flow_maker_s_request_reaches_the_connection_with_its_key_model_and_headers() {
+        use axum::http::HeaderMap;
+        use axum::routing::post;
+        use axum::{Json, Router};
+        let app = Router::new().route("/v1/chat/completions", post(|h: HeaderMap, Json(body): Json<Value>| async move {
+            if h.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer sk-right") {
+                return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({ "error": { "message": "Incorrect API key sk-wrong" } })));
+            }
+            (axum::http::StatusCode::OK, Json(json!({ "choices": [{ "message": { "role": "assistant", "content": "ok" } }],
+                                                      "model": body["model"], "extra": h.get("x-extra").and_then(|v| v.to_str().ok()),
+                                                      "tools": body["tools"] })))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut c = AiConnection { id: "c_00000001".into(), provider: "custom".into(), name: "Box".into(), base_url: base, style: "openai".into(),
+                                   key: "sk-right".into(), model: "qwen3.5:9b-64k".into(), ..Default::default() };
+        c.headers.insert("X-Extra".into(), "yes".into());
+        let body = json!({ "model": "whatever", "messages": [{ "role": "user", "content": "hi" }], "tools": [{ "type": "function" }] });
+        let got = chat_with(&c, body.clone(), Duration::from_secs(10)).await.unwrap();
+        assert_eq!((got["model"].as_str(), got["extra"].as_str(), got["tools"][0]["type"].as_str()), (Some("qwen3.5:9b-64k"), Some("yes"), Some("function")));
+        c.key = "sk-wrong".into();
+        let said = chat_with(&c, body.clone(), Duration::from_secs(10)).await.unwrap_err().to_string();
+        assert!(said.contains("Box refused the request (401)") && !said.contains("sk-wrong"), "{said}");
+        c.style = "anthropic".into();
+        assert!(chat_with(&c, body.clone(), Duration::from_secs(10)).await.unwrap_err().to_string().contains("speaks like Anthropic"));
+        let gone = AiConnection { id: "c_2".into(), provider: "ollama".into(), name: "Ollama".into(), base_url: "http://127.0.0.1:9/v1".into(),
+                                  style: "openai".into(), model: "m".into(), ..Default::default() };
+        let said = chat_with(&gone, body, Duration::from_secs(10)).await.unwrap_err().to_string();
+        assert!(said.contains("Is it running?"), "{said}");
     }
 
     #[test]

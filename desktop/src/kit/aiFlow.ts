@@ -138,6 +138,9 @@ function closest(name: string, among: string[]): string[] {
   return scored.filter((s) => s.score < 9).sort((p, q) => p.score - q.score).slice(0, 4).map((s) => s.a);
 }
 
+/** Shown with a refused target, so the AI sees the form it needs (small local models learn it from this). */
+const TARGET_EXAMPLE = 'For example {"by": [{"placeholder": "Search"}, {"role": "combobox", "name": "Search"}], "name": "Search box"}.';
+
 /** A target in the form a run reads: a CSS selector as text, or {"by": [ways…], "name"?, "frame"?}. Loose forms Claude
  *  may write (a single way, a list of ways) are put in that form. */
 function normTarget(v: JSONValue, where: string): JSONValue {
@@ -150,10 +153,10 @@ function normTarget(v: JSONValue, where: string): JSONValue {
   else if (isJSONObject(v)) t = v.by === undefined && WAYS.some((w) => v[w] !== undefined) ? { by: [v] } : cloneJSON(v);
   else throw new EditError(`${where}: an element is a CSS selector or {"by": [...]}.`);
   const by = t.by;
-  if (!Array.isArray(by) || by.length === 0) throw new EditError(`${where}: an element needs "by", a list of ways to find it.`);
+  if (!Array.isArray(by) || by.length === 0) throw new EditError(`${where}: an element needs "by", a list of ways to find it. ${TARGET_EXAMPLE}`);
   for (const way of by) {
     if (!isJSONObject(way) || !WAYS.some((w) => way[w] !== undefined)) {
-      throw new EditError(`${where}: each way of finding an element has one of ${WAYS.join(", ")} (got ${JSON.stringify(way).slice(0, 80)}).`);
+      throw new EditError(`${where}: each way of finding an element is an object with one of ${WAYS.join(", ")} and its value (got ${JSON.stringify(way).slice(0, 80)}). ${TARGET_EXAMPLE}`);
     }
     if (way.role !== undefined && typeof way.name !== "string" && way.name !== undefined) throw new EditError(`${where}: a role's name is text.`);
   }
@@ -308,8 +311,21 @@ function sortBranches(spec: Action, list: Branch[], where: string): Branch[] {
 }
 
 /** One step as Claude wrote it, checked and in the builder's form. `keep`: the id it keeps (a replaced step's). */
-export function normStep(raw: unknown, cat: Catalog, taken: Taken, where: string, warnings: string[], keep?: string): Step {
-  if (!isJSONObject(raw) || typeof raw.type !== "string") throw new EditError(`${where}: a step is {"type": …, "p": {…}}.`);
+export function normStep(raw0: unknown, cat: Catalog, taken: Taken, where: string, warnings: string[], keep?: string): Step {
+  let raw = raw0;
+  // Loose forms, put right: the action and its values wrapped in "step", values under "params" or "parameters".
+  if (isJSONObject(raw) && typeof raw.type !== "string" && isJSONObject(raw.step) && typeof raw.step.type === "string") {
+    const { step, ...rest } = raw;
+    const inner = step as JSONObject;
+    raw = { ...rest, ...inner, p: { ...(isJSONObject(rest.p) ? rest.p : {}), ...(isJSONObject(inner.p) ? inner.p : {}) } };
+  }
+  if (isJSONObject(raw) && raw.p === undefined) {
+    const values = isJSONObject(raw.params) ? raw.params : isJSONObject(raw.parameters) ? raw.parameters : undefined;
+    if (values) raw = { ...raw, p: values };
+  }
+  if (!isJSONObject(raw) || typeof raw.type !== "string") {
+    throw new EditError(`${where}: a step is {"type": …, "p": {…}}, for example {"type": "goto", "p": {"url": "https://example.com"}}.`);
+  }
   const spec = cat.spec(raw.type);
   if (!spec) {
     const near = closest(raw.type, cat.actions.map((a) => a.type));
@@ -332,8 +348,13 @@ export function normStep(raw: unknown, cat: Catalog, taken: Taken, where: string
   if (raw.stop_here === true) step.stop_here = true;
   if (typeof raw.timeout === "number" || (typeof raw.timeout === "string" && raw.timeout.trim() !== "")) step.timeout = textOf(raw.timeout);
   if (raw.on_error !== undefined && raw.on_error !== null) step.on_error = normPolicy(raw.on_error, `${where} on_error`);
-  if (typeof raw.before === "number" || typeof raw.before === "string") step.before = textOf(raw.before);
-  if (typeof raw.after === "number" || typeof raw.after === "string") step.after = textOf(raw.after);
+  for (const k of ["before", "after"] as const) {
+    const v = raw[k];
+    if (typeof v === "number" || (typeof v === "string" && PAUSE.test(v))) step[k] = textOf(v);
+    else if (typeof v === "string" && v.trim() !== "") {
+      warnings.push(`${where}: a step's "${k}" is a pause in seconds, so "${v}" was left out. To place steps, give the edit itself "after" or "before" a step id.`);
+    }
+  }
   return step;
 }
 
@@ -438,7 +459,95 @@ function names(v: JSONValue, what: string): string[] {
 
 /** The batch of edits Claude asked for, applied to a copy of the flow. Any edit that can't be made throws an EditError
  *  saying which and why, and then none of them is made. */
-export function applyEdits(flow: Flow, ops: unknown, cat: Catalog, stash?: Stash): EditResult {
+const EDIT_OPS = ["add", "update", "replace", "delete", "move", "add_branch", "set_branch", "remove_branch", "flow", "replace_all"];
+/** Where an add or a move puts steps: kept on the edit when a step is turned into one. */
+const PLACE_KEYS = ["after", "before", "inside", "branch", "index", "at_start"];
+/** A step's own "before" and "after" are pauses in seconds ("2", "1-3"); a step id there means where it goes. */
+const PAUSE = /^\s*\d+(\.\d+)?(\s*-\s*\d+(\.\d+)?)?\s*$/;
+const isPlace = (k: string, v: JSONValue) => PLACE_KEYS.includes(k) && !((k === "after" || k === "before") && (typeof v === "number" || PAUSE.test(textOf(v))));
+
+/** JSON text, or JSON text with closing brackets left over after its first whole value ("[…]}]"): those extra
+ *  closers are dropped. Anything else that doesn't parse throws. */
+function parseClosed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    let depth = 0;
+    let inText = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (inText) {
+        if (c === "\\") i++;
+        else if (c === '"') inText = false;
+      } else if (c === '"') inText = true;
+      else if (c === "{" || c === "[") depth++;
+      else if (c === "}" || c === "]") {
+        depth--;
+        if (depth === 0) {
+          if (/^[\]}\s]+$/.test(text.slice(i + 1))) return JSON.parse(text.slice(0, i + 1));
+          break;
+        }
+      }
+    }
+    throw err;
+  }
+}
+
+/** Loose forms of an edit list, put right (smaller models write them; nothing is guessed): the list sent as JSON text,
+ *  one edit not in a list, an edit named by its key ({"replace_all": {"steps": […]}}), {"op": "goto", …} or a bare
+ *  step for adding that step, and one step as "step" instead of "steps" (with the edit's own "id" and "p" taken as
+ *  the step's). */
+export function looseOps(ops: unknown, cat: Catalog): unknown {
+  // As text: once, twice (a JSON string of JSON), or with its quotes escaped (\" for ").
+  for (let i = 0; i < 3 && typeof ops === "string"; i++) {
+    const text: string = ops;
+    try {
+      ops = parseClosed(text);
+    } catch {
+      try {
+        ops = parseClosed(text.replace(/\\"/g, '"').replace(/\\\\/g, "\\"));
+      } catch {
+        return text;
+      }
+    }
+  }
+  if (isJSONObject(ops as JSONValue)) ops = [ops as JSONValue];
+  if (!Array.isArray(ops)) return ops;
+  return ops.map((raw) => {
+    if (!isJSONObject(raw)) return raw;
+    let e: JSONObject = raw;
+    if (typeof e.op !== "string") {
+      const named = Object.keys(e).filter((k) => EDIT_OPS.includes(k));
+      if (named.length === 1) {
+        const { [named[0]]: inner, ...rest } = e;
+        e = { ...rest, op: named[0], ...(isJSONObject(inner) ? inner : Array.isArray(inner) ? { steps: inner } : {}) };
+      } else if (typeof e.type === "string" && cat.spec(e.type)) {
+        const place = Object.fromEntries(Object.entries(e).filter(([k, v]) => isPlace(k, v)));
+        const step = Object.fromEntries(Object.entries(e).filter(([k, v]) => !isPlace(k, v)));
+        e = { op: "add", ...place, steps: [step] };
+      }
+    } else if (!EDIT_OPS.includes(e.op) && cat.spec(e.op)) {
+      const { op, ...rest } = e;
+      const step: JSONObject = { type: op };
+      const edit: JSONObject = { op: "add" };
+      for (const [k, v] of Object.entries(rest)) (isPlace(k, v) ? edit : step)[k] = v;
+      e = { ...edit, steps: [step] };
+    }
+    if ((e.op === "add" || e.op === "replace_all") && e.steps === undefined && isJSONObject(e.step)) {
+      const { step, id, p, type, ...rest } = e;
+      const one: JSONObject = { ...(step as JSONObject) };
+      if (typeof one.type !== "string" && typeof type === "string") one.type = type;
+      if (one.id === undefined && typeof id === "string") one.id = id;
+      if (isJSONObject(p)) one.p = { ...p, ...(isJSONObject(one.p) ? one.p : {}) };
+      e = { ...rest, steps: [one] };
+    }
+    return e;
+  });
+}
+
+export function applyEdits(flow: Flow, rawOps: unknown, cat: Catalog, stash?: Stash): EditResult {
+  const ops = looseOps(rawOps, cat);
+  if (typeof ops === "string") throw new EditError('"ops" is a JSON list of edits, not text: this text isn\'t valid JSON (check that every { and [ is closed once, in the right place). Send [{"op": "add", "steps": […]}] as the list itself, not inside quotes.');
   if (!Array.isArray(ops) || ops.length === 0) throw new EditError('"ops" is a list of edits.');
   const warnings: string[] = [];
   let next: Flow = cloneJSON(flow);

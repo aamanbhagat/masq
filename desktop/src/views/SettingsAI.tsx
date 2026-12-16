@@ -6,7 +6,8 @@ import { useStore } from "../store";
 import { useApp } from "./context";
 import { errorText, isoString } from "../kit/format";
 import {
-  aiChoices, aiProviders, connectionProblem, headersFromText, headersText, jobChoice, moveBackup, newConnection, providerInfo, removeConnection, testSummary, type AiChoice,
+  aiChoices, aiProviders, connectionProblem, flowMakerChoice, flowMakerChoices, headersFromText, headersText, jobChoice, moveBackup, newConnection, providerInfo, removeConnection,
+  testSummary, type AiChoice,
 } from "../kit/aiConnections";
 import type { AiConnection, AiJobs, AiTestResult, AppSettings, SignupSettings, SignupWords } from "../kit/models";
 import {
@@ -54,7 +55,7 @@ export function OtherAISettings({ settings }: { settings: AppSettings }) {
     <>
       <Panel
         title="Other AIs"
-        note="Use another AI for sign-ups, Ask AI steps and persona packs: ChatGPT, Gemini, Grok and others with your own key, or a model running on this computer. Each key stays on this computer and is sent only to its own AI, billed to your account there."
+        note="Use another AI for sign-ups, Ask AI steps, persona packs and the AI flow maker: ChatGPT, Gemini, Grok and others with your own key, or a model running on this computer. Each key stays on this computer and is sent only to its own AI, billed to your account there."
       >
         {settings.ai_connections.length === 0 && <div className="sa-empty">None yet. Claude does every job.</div>}
         <PanelRow>
@@ -253,6 +254,11 @@ const jobRows: { job: keyof AiJobs; title: string; hint: string }[] = [
   { job: "signup", title: "Sign up", hint: "Reads a screen the rules don't know, and helps when a sign-up gets stuck. Pictures help: choose one that reads them." },
   { job: "ask", title: "Ask AI step", hint: "The Ask AI step in flows." },
   { job: "persona", title: "Persona packs", hint: "Makes a warm-up persona pack from your description. Needs one that answers in JSON." },
+  {
+    job: "flow",
+    title: "AI flow maker",
+    hint: "Builds and fixes flows in the flow editor's AI panel, which can also pick another for one chat. Claude makes the best flows. A model on this computer is free and private, but slower and makes more mistakes: check what it builds.",
+  },
 ];
 
 function JobsPanel({ settings, choices }: { settings: AppSettings; choices: AiChoice[] }) {
@@ -260,18 +266,19 @@ function JobsPanel({ settings, choices }: { settings: AppSettings; choices: AiCh
   const noClaude = settings.claude_api_key.trim() === "";
   const claudeJobs = jobRows.filter((r) => jobChoice(settings, settings.ai_jobs[r.job]) === "claude");
   return (
-    <Panel title="Which AI does what" footer="The AI flow maker always uses Claude: it builds flows with Claude's own tools.">
+    <Panel title="Which AI does what" footer="The AI flow maker can use Claude or an AI that speaks like OpenAI (Ollama, LM Studio and the others above). It keeps to the one chosen and doesn't move to the backups below.">
       {jobRows.map((r) => {
-        const id = jobChoice(settings, settings.ai_jobs[r.job]);
+        const id = r.job === "flow" ? flowMakerChoice(settings) : jobChoice(settings, settings.ai_jobs[r.job]);
+        const rowChoices = r.job === "flow" ? flowMakerChoices(settings) : choices;
         return (
           <Row key={r.job} label={<Explained title={r.title} hint={r.hint} />}>
             <Dropdown
               title={r.title}
               value={id}
-              current={choices.find((c) => c.id === id)?.label ?? "Claude"}
+              current={rowChoices.find((c) => c.id === id)?.label ?? "Claude"}
               width={200}
               onChange={(v) => (settings.ai_jobs[r.job] = v === "claude" ? "" : v)}
-              options={choices.map((c) => ({ value: c.id, label: c.label }))}
+              options={rowChoices.map((c) => ({ value: c.id, label: c.label }))}
             />
           </Row>
         );

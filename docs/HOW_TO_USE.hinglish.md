@@ -1090,8 +1090,9 @@ with sync_playwright() as p:
 
 ### 6.5 AI
 
-**AI** tab mein AI flow maker (7.16) aur **Ask AI** step (Part 10) set hote hain. Dono Claude use karte hain,
-**aapki apni API key** se: jitna use hota hai, Anthropic aapke account ko bill karta hai.
+**AI** tab mein AI flow maker (7.16) aur **Ask AI** step (Part 10) set hote hain. Dono **aapki apni API key** se
+Claude use karte hain, jab tak aap unke liye koi aur AI na chuno (**Other AIs** aur **Which AI does what**, neeche):
+Claude jitna use hota hai, Anthropic aapke account ko bill karta hai.
 
 - **Claude API key.** platform.claude.com par **API Keys** mein key banao aur yahan paste karo (yeh `sk-ant-` se
   shuru hoti hai). **Save** dabane par Masq Claude se poochta hai ki key chalti hai ya nahi (isme koi kharcha nahi):
@@ -1114,8 +1115,9 @@ with sync_playwright() as p:
   Ollama ya LM Studio (dono isi computer par), ya apne address wala **Custom** AI add hota hai. Har ek ki key, model
   (**List** se laayein), spend cap ke liye optional prices, aur **Test**. Isi computer par free AI ke liye (Ollama par
   Qwen3.5 9B, Masq ne test kiya) dekhein [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md#isi-computer-par-ai-ollama).
-- **Which AI does what.** **Sign up** (atki screen ka helper), **Ask AI** step aur **Persona packs** ke liye AI. AI
-  flow maker hamesha Claude use karta hai. **If it fails, try** backup list hai, jab koi AI key reject kare,
+- **Which AI does what.** **Sign up** (atki screen ka helper), **Ask AI** step aur **Persona packs** ke liye AI.
+  **AI flow maker**: Claude, ya koi bhi AI jo OpenAI jaisa bolta hai (Ollama, LM Studio, OpenAI, Gemini…); AI panel
+  ek chat ke liye doosra chun sakta hai (7.16). **If it fails, try** backup list hai, jab koi AI key reject kare,
   rate-limit ho, credit khatam ho ya na mile to order mein try hoti hai.
 
 Bagal wale **Sign up** tab mein sign-up settings hain. Dono [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md) mein samjhaye gaye hain.
@@ -1618,30 +1620,36 @@ phone ki screen ka screenshot rakhta hai.
 Kaam apne shabdon mein batao aur Claude flow bana deta hai: woh aapke kisi profile mein asli page dekhta hai, steps
 likhta hai, unhe try karta hai, kya hua padhta hai aur jo fail hua use theek karta hai, jab tak flow chal na jaaye.
 Woh aapka banaya ya record kiya flow badal bhi sakta hai, samjha sakta hai, mazboot bana sakta hai, hisson ko
-sub-flows mein alag kar sakta hai, aur pata laga sakta hai ki run kyun fail hua. Iske liye Claude API key chahiye
-(6.5).
+sub-flows mein alag kar sakta hai, aur pata laga sakta hai ki run kyun fail hua. Yeh aapki API key ke saath Claude use karta hai (6.5),
+ya koi aur AI jo aap chuno (neeche step 3).
 
 1. **Chat shuru karo.** Flows list par **New Flow with AI** dabao, ya koi bhi flow kholo aur upar **AI** dabao. Chat
    right side par actions aur step settings ki jagah aa jaati hai; **AI** dobara (ya **✕**) use chhupa deta hai.
 2. **Browser.** Woh profile jiske browser mein AI page dekhta hai aur steps try karta hai. *Ask me when needed* par
    AI khud pooch leta hai ya chun leta hai; band profile ko khol bhi sakta hai (pehle aapse poochta hai, jab tak 6.5
    mein yeh band na kiya ho).
-3. **Jo chahiye bolo**, jaise kisi insaan ko bolte: *shop.example.com kholo, {product} search karo, aur pehle 10
+3. **AI.** Flow kaunsa AI banayega: **Claude**, ya Settings → AI ka koi aur: is computer wala (jaise Ollama) ya koi
+   online AI jo OpenAI jaisa bolta hai. **Which AI does what → AI flow maker** (6.5) usual AI set karta hai; yahan ka
+   choice Masq band hone tak rehta hai, aur badalne par nayi chat shuru hoti hai. Sabse achhe flows Claude banata hai.
+   Is computer wala model free aur private hai, par bahut dheema hai (chat ka pehla jawaab ek-do minute le sakta hai)
+   aur zyada galtiyan karta hai: jo banaya woh padho, aur Save se pehle try karo. Model kam se kam 32k tokens padh
+   sake (sirf flow maker ki instructions lagbhag 15,000 hain): dekho [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md#isi-computer-par-ai-ollama).
+4. **Jo chahiye bolo**, jaise kisi insaan ko bolte: *shop.example.com kholo, {product} search karo, aur pehle 10
    results ka naam aur price save karo*. Return bhejta hai; Shift-Return nayi line. Khaali chat ke ideas se shuru
    karke unhe badal sakte ho.
-4. **Kaam hote dekho.** Har kaam ek line hai: *Looked at the page*, *Checked the flow*, *Tried 3 steps*, tick, cross
+5. **Kaam hote dekho.** Har kaam ek line hai: *Looked at the page*, *Checked the flow*, *Tried 3 steps*, tick, cross
    ya jo mila uske saath. Chhoti grey lines batati hain ki woh aage kya karne wala hai. Uske badlaav purple card mein
    dikhte hain (*2 added, 1 changed*); **Show** unpar le jaata hai. Jo steps usne jode ya badle, unpar save karne
    tak list mein chhota wand ka nishaan rehta hai.
-5. **Sawaal.** Jab sirf aap tay kar sakte ho (kaunsa account, kya type karna hai, kab kaam poora maana jaaye), woh
+6. **Sawaal.** Jab sirf aap tay kar sakte ho (kaunsa account, kya type karna hai, kab kaam poora maana jaaye), woh
    poochta hai. Koi jawab dabao ya apna likho aur **Answer** dabao.
-6. **Browser use karne se pehle poochna.** *Allow*, *Allow for This Chat* (is chat mein dobara nahi poochega) ya
+7. **Browser use karne se pehle poochna.** *Allow*, *Allow for This Chat* (is chat mein dobara nahi poochega) ya
    *Don't*. Try saamne wale tab mein, page jaisa hai wahin se, steps chalata hai, aur run history mein nahi rehta.
-7. **Try ke beech bot check ya pause:** peeli patti batati hai. Browser mein use sambhalo, phir **Resume** dabao.
-8. **Save.** AI ka kuch bhi tab tak save nahi hota jab tak aap **Save Changes** (⌘S) nahi dabate. **Revert** sab
+8. **Try ke beech bot check ya pause:** peeli patti batati hai. Browser mein use sambhalo, phir **Resume** dabao.
+9. **Save.** AI ka kuch bhi tab tak save nahi hota jab tak aap **Save Changes** (⌘S) nahi dabate. **Revert** sab
    hata deta hai, sub-flows bhi, aur **Undo** (⌘Z) AI ka aakhri jawab ek baar mein wapas leta hai. Usne jo naye
    sub-flows banaye, woh flow ke saath save hote hain.
-9. **Stop** jo kuch woh kar raha hai turant rok deta hai, browser mein chal raha try bhi. **⋯ → New Chat** naye
+10. **Stop** jo kuch woh kar raha hai turant rok deta hai, browser mein chal raha try bhi. **⋯ → New Chat** naye
    sire se shuru karta hai; doosra flow kholne par bhi nayi chat shuru hoti hai.
 
 **Fix with AI.** **Runs** tab par fail hue run ke error ke bagal mein **Fix with AI** hota hai. AI woh run padhta

@@ -635,6 +635,11 @@ export class API {
     const got = await this.get<{ models?: unknown }>("ai_models", { connection: wire(connection) });
     return Array.isArray(got?.models) ? got.models.filter((m): m is string => typeof m === "string") : [];
   }
+  /** One request of the AI flow maker to an AI that speaks like OpenAI, through the core (its key and address stay
+   *  there): an OpenAI-style /chat/completions body; the reply comes back whole. */
+  aiChat(connectionId: string, body: JSONObject): Promise<JSONObject> {
+    return this.get("ai_chat", { connection_id: connectionId, body });
+  }
   /** One question to the AI a job uses (with its backups): `schema` makes `value` the parsed answer. */
   aiAsk(ask: { job: string; system: string; prompt: string; schema?: JSONObject; max_tokens: number; connection_ids?: string[] }): Promise<AiAnswer> {
     return this.get("ai_ask", wire(ask) as unknown as Record<string, unknown>);

@@ -39,6 +39,9 @@ AiConnection {
   tested_at: String,     // RFC 3339 or ""
 }
 ai_jobs: AiJobs { signup: String, ask: String, persona: String }   // connection id; "" or "claude" = Claude
+                         // + flow: the AI flow maker (desktop AiModel): Claude through the SDK, or an openai-style
+                         //   connection through the core's ai_chat RPC (the webview's CSP allows only Anthropic);
+                         //   no backups; Ollama/LM Studio get reasoning_effort "none", LOCAL_GUIDE, no pictures
 ai_backup: Vec<String>   // ids tried in order after the job's own one fails (auth, rate limit, outage)
 signup: SignupSettings {
   rescue: String,          // "auto" (default) | "ask" | "off"

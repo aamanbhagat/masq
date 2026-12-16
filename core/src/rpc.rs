@@ -54,7 +54,7 @@ pub const METHODS: &[&str] = &[
     "cloud_tabs", "cloud_tab", "cloud_share", "cloud_events", "cloud_save_recording", "cloud_profiles", "cloud_profile_delete",
     "cloud_import_cookies", "cloud_cookies_to_profile", "cloud_runs", "cloud_run_create", "cloud_run_get", "cloud_run_cancel", "cloud_handoff_done",
     "list_accounts", "delete_account", "account_password", "export_accounts", "signup_start", "signup_sites_start", "account_check_start", "login_start",
-    "signup_routes", "signup_route_delete", "run_answer", "ai_test", "ai_models", "ai_ask",
+    "signup_routes", "signup_route_delete", "run_answer", "ai_test", "ai_models", "ai_ask", "ai_chat",
 ];
 
 pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value> {
@@ -346,6 +346,7 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "run_answer" => json!(core.run_answer(&arg::<String>(&p, "run")?, &arg::<String>(&p, "profile")?, &arg::<String>(&p, "value")?).await?),
         "ai_test" | "ai_models" => core.ai_connection(method, &arg::<Value>(&p, "connection")?).await?,
         "ai_ask" => core.ai_ask(p).await?,
+        "ai_chat" => core.ai_chat(&arg::<String>(&p, "connection_id")?, p.get("body").cloned().unwrap_or(Value::Null)).await?,
         other => bail!("The core doesn't know the request {other:?}"),
     })
 }

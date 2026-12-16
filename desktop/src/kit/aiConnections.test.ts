@@ -65,7 +65,7 @@ describe("AI connections", () => {
     const s = withSettingsDefaults({ claude_api_key: "" } as unknown as AppSettings);
     const a = newConnection("gemini", []), b = newConnection("groq", [a]);
     s.ai_connections = [a, b];
-    s.ai_jobs = { signup: a.id, ask: b.id, persona: "" };
+    s.ai_jobs = { signup: a.id, ask: b.id, persona: "", flow: a.id };
     s.ai_backup = [b.id, a.id, "claude"];
     assert.deepEqual(aiChoices(s).map((c) => c.label), ["Claude (no key yet)", "Google Gemini", "Groq"]);
     assert.equal(jobChoice(s, ""), "claude");
@@ -73,7 +73,7 @@ describe("AI connections", () => {
     assert.equal(jobChoice(s, a.id), a.id);
     removeConnection(s, a.id);
     assert.deepEqual(s.ai_connections.map((c) => c.id), [b.id]);
-    assert.deepEqual(s.ai_jobs, { signup: "", ask: b.id, persona: "" });
+    assert.deepEqual(s.ai_jobs, { signup: "", ask: b.id, persona: "", flow: "" });
     assert.deepEqual(s.ai_backup, [b.id, "claude"]);
   });
 
@@ -91,7 +91,7 @@ describe("AI connections", () => {
     assert.equal(s.signup.max_rescues, 8);
     assert.equal(s.signup.mail_wait, 300);
     assert.deepEqual(s.signup.extra_words, { create: [], next: ["Weiter"], skip: [] });
-    assert.deepEqual(s.ai_jobs, { signup: "", ask: "", persona: "" });
+    assert.deepEqual(s.ai_jobs, { signup: "", ask: "", persona: "", flow: "" });
     assert.deepEqual(s.ai_backup, []);
     assert.equal(s.ai_connections[0].style, "openai");
     assert.deepEqual(s.ai_connections[0].headers, {});

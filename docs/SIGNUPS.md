@@ -231,8 +231,8 @@ Mistral, Groq, OpenRouter, Ollama (on this computer), LM Studio (on this compute
 - **Test** sends one small question: it shows whether the key works, whether the AI can return JSON and read pictures,
   and how long it took. Press **Save** to keep changes.
 
-**Which AI does what** picks the AI for each job: **Sign up** (the stuck-screen helper), **Ask AI step**, and **Persona
-packs**. The AI flow maker always uses Claude.
+**Which AI does what** picks the AI for each job: **Sign up** (the stuck-screen helper), **Ask AI step**, **Persona
+packs**, and the **AI flow maker** (Claude, or an AI that speaks like OpenAI: see below).
 
 **If it fails, try** is a backup list. When the chosen AI refuses the key, is rate-limited, out of credit or
 unreachable, the next one is tried. A request the AI calls malformed isn't retried elsewhere.
@@ -286,6 +286,32 @@ and Flow settings → How it runs has one for the whole flow:
 
 When the choice finds no AI, the step says what to add (for example, "it is set to use an AI on this computer, and
 none is set up"): a sign-up stops for you, an Ask AI step fails.
+
+### The AI flow maker on a local AI
+
+The flow editor's AI panel has an **AI** choice under **Browser**: Claude, or any AI from Settings → AI that speaks
+like OpenAI (Ollama, LM Studio, OpenRouter and the others). **Which AI does what → AI flow maker** sets the usual one.
+A local AI is told the exact forms of an edit with a worked example, is asked without thinking first, and is never
+shown pictures of the page (it reads the page's text instead).
+
+The flow maker's instructions alone are about 15,000 tokens, so a 16k model has no room left. Make a 64k name for it
+(no extra download; Qwen3.5 keeps its memory use low at long lengths, about 8 GB in Masq's test):
+
+```
+printf 'FROM qwen3.5:9b\nPARAMETER num_ctx 65536\n' > Modelfile
+ollama create qwen3.5:9b-64k -f Modelfile
+```
+
+Then add it in Settings → AI as another Ollama AI (model `qwen3.5:9b-64k`), and choose it in the panel or for the AI
+flow maker job.
+
+What to expect: in two of Masq's test runs (*search Google for a phrase I give and save the first 10 results*, with no
+browser open), Qwen3.5 9B took 2–3 minutes. Both times it built the search part right (open, type, press Enter, wait),
+but about 5 of its 11–12 edits were refused for their form and sent again. Once it added a step the flow didn't need;
+the other time it left the results Scrape steps without fields. Simple steps go well; steps with many settings (Scrape,
+loops, Ask AI) need checking or finishing by hand. The first answer of a chat takes longest, as the model reads the
+instructions. Claude builds better flows; use a local AI when cost or privacy matters more, read what it built, and try
+it before you save.
 
 ## Settings → Sign up
 

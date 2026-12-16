@@ -203,3 +203,24 @@ export function flowAiLabel(s: Pick<AppSettings, "claude_api_key" | "ai_connecti
   if (hit) return hit.label;
   return s ? "An AI that was removed" : "An AI from Settings → AI";
 }
+
+// MARK: The AI flow maker's AI
+
+/** The AIs the flow maker can use: Claude, and each AI that speaks like OpenAI and has a model (it talks to them with
+ *  tool calls through the core's ai_chat). */
+export function flowMakerChoices(s: Pick<AppSettings, "claude_api_key" | "ai_connections">): AiChoice[] {
+  return [
+    { id: "claude", label: s.claude_api_key.trim() === "" ? "Claude (no key yet)" : "Claude" },
+    ...s.ai_connections
+      .filter((c) => c.style === "openai" && c.model.trim() !== "")
+      .map((c) => ({ id: c.id, label: `${c.name.trim() || providerShortName(c.provider)} (${isLocalConnection(c) ? "this computer" : "online"})` })),
+  ];
+}
+
+/** The AI the flow maker uses: the chat's choice, else Settings → AI's, else Claude (also for one that was removed or
+ *  can't be used by it any more). */
+export function flowMakerChoice(s: Pick<AppSettings, "claude_api_key" | "ai_connections" | "ai_jobs">, chosen?: string): string {
+  const ok = flowMakerChoices(s).map((c) => c.id);
+  for (const id of [chosen, s.ai_jobs.flow]) if (id && ok.includes(id)) return id;
+  return "claude";
+}

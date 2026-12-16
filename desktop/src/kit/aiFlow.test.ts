@@ -335,3 +335,56 @@ describe("trialFlow", () => {
     assert.throws(() => trialFlow(f, ["nope"]), EditError);
   });
 });
+
+describe("loose edits a smaller model writes", () => {
+  const empty = () => {
+    const f = newFlow("Trial");
+    f.id = "f_trial";
+    return f;
+  };
+  test("the list sent as JSON text, an edit named by its key, and \"step\" for \"steps\"", () => {
+    const text = JSON.stringify([{ op: "add", at_start: true, step: { id: "g", type: "goto", p: { url: "https://www.google.com" } } }]);
+    let r = applyEdits(empty(), text, cat);
+    assert.deepEqual(r.flow.steps.map((s) => [s.id, s.type, s.p.url]), [["g", "goto", "https://www.google.com"]]);
+    r = applyEdits(empty(), [{ replace_all: { steps: [{ type: "goto", p: { url: "https://a.example" } }, { type: "press", p: { keys: "Enter" } }] } }], cat);
+    assert.deepEqual(r.flow.steps.map((s) => s.type), ["goto", "press"]);
+    // The edit's own id and p belong to its one step (as the local model wrote it).
+    r = applyEdits(empty(), [{ at_start: true, id: "g", op: "add", p: { url: "https://www.google.com" }, step: { type: "goto" } }], cat);
+    assert.deepEqual(r.flow.steps.map((s) => [s.id, s.p.url]), [["g", "https://www.google.com"]]);
+  });
+  test("an edit list escaped twice, or as text that isn't JSON", () => {
+    const once = JSON.stringify([{ op: "add", steps: [{ type: "goto", p: { url: "https://c.example" } }] }]);
+    assert.equal(applyEdits(empty(), JSON.stringify(once), cat).flow.steps[0].p.url, "https://c.example");
+    assert.equal(applyEdits(empty(), once.replace(/"/g, '\\"'), cat).flow.steps[0].p.url, "https://c.example");
+    assert.throws(() => applyEdits(empty(), "[{op: add", cat), /not text/);
+  });
+  test("extra closing brackets after the list are dropped; a bracket missing inside is still refused", () => {
+    const once = JSON.stringify([{ op: "add", steps: [{ type: "goto", p: { url: "https://d.example" } }] }]);
+    assert.equal(applyEdits(empty(), once + "]}]", cat).flow.steps[0].p.url, "https://d.example");
+    assert.equal(applyEdits(empty(), (once + "}]").replace(/"/g, '\\"'), cat).flow.steps[0].p.url, "https://d.example");
+    // As the local model wrote it: the step's "}" left out after its "p".
+    const missing = '[{"op":"add","steps":[{"p":{"url":"https://e.example"},"type":"goto"},{"p":{"text":"x","type":"type"},{"p":{"keys":"Enter"},"type":"press"}]}]';
+    assert.throws(() => applyEdits(empty(), missing, cat), /every \{ and \[ is closed once/);
+    assert.throws(() => applyEdits(empty(), once + "]} extra", cat), /not text/);
+  });
+  test("an action named as the edit, a bare step, and a step wrapped in \"step\"", () => {
+    let r = applyEdits(sample(), [{ op: "press", after: "go", p: { keys: "Enter" } }], cat);
+    assert.deepEqual(r.flow.steps.slice(0, 2).map((s) => s.type), ["goto", "press"]);
+    r = applyEdits(sample(), [{ type: "press", p: { keys: "Tab" }, after: "2" }], cat);
+    const added = r.flow.steps[r.flow.steps.length - 1];
+    assert.deepEqual([added.type, added.after], ["press", "2"]);   // a number there is the step's pause
+    r = applyEdits(empty(), [{ op: "add", steps: [{ id: "t", p: { text: "{{ q }}", clear: true }, step: { target: { by: [{ placeholder: "Search" }] }, type: "type" } }] }], cat);
+    assert.deepEqual([r.flow.steps[0].type, r.flow.steps[0].p.text, (r.flow.steps[0].p.target as { by: unknown[] }).by], ["type", "{{ q }}", [{ placeholder: "Search" }]]);
+    r = applyEdits(empty(), [{ op: "add", steps: [{ type: "goto", params: { url: "https://b.example" } }] }], cat);
+    assert.equal(r.flow.steps[0].p.url, "https://b.example");
+  });
+  test("a step's \"after\" naming a step is a place, not a pause: left out with a word", () => {
+    const r = applyEdits(sample(), [{ op: "add", steps: [{ type: "press", p: { keys: "Enter" }, after: "go" }] }], cat);
+    const added = r.flow.steps[r.flow.steps.length - 1];
+    assert.equal(added.after, undefined);
+    assert.match(r.warnings.join(" "), /a pause in seconds/);
+  });
+  test("a target in the wrong form says what the right one looks like", () => {
+    assert.throws(() => applyEdits(empty(), [{ op: "add", steps: [{ type: "click", p: { target: { by: ["placeholder"] } } }] }], cat), /For example \{"by": \[\{"placeholder": "Search"\}/);
+  });
+});

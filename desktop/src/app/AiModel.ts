@@ -10,12 +10,13 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaContentBlockParam, BetaMessage, BetaMessageParam, BetaToolResultBlockParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { ref } from "../store";
 import { applyEdits, claudeError, claudeErrorInSettings, costOfReply, dollars, EditError, emptySecrets, flowForAI, formProblems, Stash, trialFlow } from "../kit/aiFlow";
-import { historyTurn, outline, systemPrompt, TOOLS, trimPictures } from "../kit/aiPrompt";
+import { historyTurn, LOCAL_GUIDE, outline, systemPrompt, TOOLS, trimPictures } from "../kit/aiPrompt";
+import { flowMakerChoice, isLocalConnection, providerShortName } from "../kit/aiConnections";
 import type { AiLook, AiTryResult } from "../kit/api";
 import { walk, type Flow } from "../kit/flowTree";
 import { errorText } from "../kit/format";
 import { cloneJSON, isJSONObject, jsonText, textOf, type JSONObject, type JSONValue } from "../kit/json";
-import { aiModels, type AppSettings, type FlowEvent } from "../kit/models";
+import { aiModels, type AiConnection, type AppSettings, type FlowEvent } from "../kit/models";
 import type { FlowModel } from "./FlowModel";
 
 /** One thing shown in the chat. */
@@ -80,6 +81,42 @@ const BINDING_BETA = "thinking-binding-controls-2026-08-01";
 
 const newID = () => crypto.randomUUID();
 
+/** A message of a chat with an AI that speaks like OpenAI (the flow maker on Ollama, LM Studio and the others). */
+interface OAMessage {
+  role: "user" | "assistant" | "tool";
+  content: string | JSONValue[];
+  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
+}
+/** Tool results older than the last few are shortened past this many characters of conversation, so a chat stays
+ *  inside what the model reads (a model on this computer often reads 64k tokens; the instructions take 15k). */
+const OA_ROOM_LOCAL = 120_000;
+const OA_ROOM_ONLINE = 400_000;
+const OA_MAX_TOKENS = 16_000;
+
+/** Tool results and pictures, from the Anthropic form runTool makes. */
+function flatResult(content: BetaToolResultBlockParam["content"]): { text: string; pictures: { media_type: string; data: string }[] } {
+  if (typeof content === "string") return { text: content, pictures: [] };
+  const texts: string[] = [];
+  const pictures: { media_type: string; data: string }[] = [];
+  for (const b of content ?? []) {
+    if (b.type === "text") texts.push(b.text);
+    else if (b.type === "image" && b.source.type === "base64") pictures.push({ media_type: b.source.media_type, data: b.source.data });
+  }
+  return { text: texts.join("\n"), pictures };
+}
+
+/** Older tool results shortened (and older pictures dropped) until the chat fits `room` characters. The last four
+ *  messages stay whole. */
+export function shrinkOld(messages: OAMessage[], room: number): void {
+  const size = () => messages.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : JSON.stringify(m.content).length) + JSON.stringify(m.tool_calls ?? "").length, 0);
+  for (let i = 0; i < messages.length - 4 && size() > room; i++) {
+    const m = messages[i];
+    if (m.role === "tool" && typeof m.content === "string" && m.content.length > 300) m.content = m.content.slice(0, 200) + " … (an older result, shortened to save room)";
+    else if (m.role === "user" && Array.isArray(m.content)) m.content = "(Older pictures, left out to save room.)";
+  }
+}
+
 /** Takes the parts of a page look Claude needs, smaller (elements without empty keys, long text cut). */
 function lookText(look: AiLook): string {
   const items = look.items.map((it) => {
@@ -124,6 +161,14 @@ export class AiModel {
   trusted = false;
   waiting: { item: string } | undefined = undefined;
   model = "";
+  /** The AI this chat uses, chosen in the panel: "claude" or a connection's id; undefined: Settings → AI's. */
+  engine: string | undefined = undefined;
+  /** Its name in the chat's words ("Claude", "Ollama"). */
+  aiName = "Claude";
+  /** The connection the chat talks to when it isn't Claude (its prices for the cost line). */
+  private conn: AiConnection | undefined = undefined;
+  /** The conversation with an AI that speaks like OpenAI. */
+  private oa: OAMessage[] = ref([]);
 
   /** The conversation as the API keeps it (page pictures included): not watched by the screens. */
   private messages: BetaMessageParam[] = ref([]);
@@ -161,6 +206,7 @@ export class AiModel {
     this.waiting = undefined;
     this.items = [];
     this.messages = ref([]);
+    this.oa = ref([]);
     this.stash = ref(new Stash());
     this.spent = 0;
     this.limit = 0;
@@ -168,6 +214,13 @@ export class AiModel {
     this.seen = "";
     this.flowId = flowId;
     this.flows.aiMarks = new Set();
+  }
+
+  /** Chooses the AI for this chat (and the next ones, until the app quits): a chat with another AI starts afresh. */
+  choose(id: string): void {
+    if (id === this.engine) return;
+    if (this.items.length > 0 || this.busy) this.reset();
+    this.engine = id;
   }
 
   /** Starts a chat about the open flow with a first message (from New Flow with AI, or Fix with AI). */
@@ -212,8 +265,23 @@ export class AiModel {
       const s = await this.settings();
       // The chat was started afresh or stopped while the settings were read: this message goes no further.
       if (!s || hooks !== this.hooks || hooks.stopped) return;
+      const engine = flowMakerChoice(s, this.engine);
+      if (engine !== "claude") {
+        const conn = s.ai_connections.find((c) => c.id === engine);
+        if (!conn) return;
+        this.conn = conn;
+        this.aiName = conn.name.trim() || providerShortName(conn.provider);
+        if (this.limit === 0) this.limit = s.ai_budget;
+        this.model = conn.model;
+        this.askFirst = s.ai_ask_first;
+        this.oa.push({ role: "user", content: this.withContext(said) });
+        await this.loopOpenAI(s, conn, hooks, this.oa);
+        return;
+      }
+      this.conn = undefined;
+      this.aiName = "Claude";
       if (s.claude_api_key.trim() === "") {
-        this.push({ kind: "error", id: newID(), text: "Add your Claude API key in Settings → AI first. It stays on this computer and is used only for your own requests.", action: "settings" });
+        this.push({ kind: "error", id: newID(), text: "Add your Claude API key in Settings → AI first, or choose another AI above. The key stays on this computer and is used only for your own requests.", action: "settings" });
         return;
       }
       if (this.limit === 0) this.limit = s.ai_budget;
@@ -328,7 +396,7 @@ export class AiModel {
         return;
       }
       if (round >= MAX_ROUNDS) {
-        this.push({ kind: "error", id: newID(), text: "Claude has done a lot of work in this reply and stopped to check in. Say “go on” to let it continue.", action: "retry" });
+        this.push({ kind: "error", id: newID(), text: `${this.aiName} has done a lot of work in this reply and stopped to check in. Say “go on” to let it continue.`, action: "retry" });
         return;
       }
       // Claude Haiku 5.5 has neither server-side fallbacks nor progress notes between tools.
@@ -396,6 +464,114 @@ export class AiModel {
         results.push(await this.runTool(h, call.id, call.name, call.input));
       }
       messages.push({ role: "user", content: results });
+      if (h.stopped) return;
+    }
+  }
+
+  /** The same work with an AI that speaks like OpenAI, through the core's ai_chat (no streaming: its words show when
+   *  each answer is complete). Tools are the same; pictures go only to an online AI that reads them. */
+  private async loopOpenAI(s: AppSettings, conn: AiConnection, h: Hooks, messages: OAMessage[]): Promise<void> {
+    const local = isLocalConnection(conn);
+    const name = this.aiName;
+    const system = systemPrompt(this.flows.catalog) + (local ? LOCAL_GUIDE : "");
+    const tools = TOOLS.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.input_schema } })) as unknown as JSONValue[];
+    // Ollama and LM Studio answer without thinking first: a small model thinks for minutes and still makes more
+    // mistakes (Masq's trial: a Google search flow in 104 s without thinking; with it, 106 s for the first answer alone).
+    const thinkOff = conn.provider === "ollama" || conn.provider === "lmstudio";
+    const effort = thinkOff ? "none" : s.ai_effort === "low" ? "low" : s.ai_effort === "medium" ? "medium" : "high";
+    let sendEffort = true;
+    let retries = 0; // a server error (a small model's tool call that its server couldn't read): asked again, twice at most
+    const pictures = conn.vision && !local;
+    if (local && messages.length === 1) {
+      this.push({ kind: "note", id: newID(), text: `${name} runs on this computer: it reads the flow maker's instructions first, which can take a minute or two. It is slower than Claude and makes more mistakes, so check what it builds.` });
+    }
+    for (let round = 0; ; round++) {
+      if (h.stopped) return;
+      if (this.limit > 0 && this.spent >= this.limit) {
+        this.push({ kind: "error", id: newID(), text: `This chat has spent ${dollars(this.spent)}, its limit (Settings → AI). Keep Going lets it spend as much again.`, action: "budget" });
+        return;
+      }
+      if (round >= MAX_ROUNDS) {
+        this.push({ kind: "error", id: newID(), text: `${name} has done a lot of work in this reply and stopped to check in. Say “go on” to let it continue.`, action: "retry" });
+        return;
+      }
+      shrinkOld(messages, local ? OA_ROOM_LOCAL : OA_ROOM_ONLINE);
+      const body: JSONObject = {
+        messages: [{ role: "system", content: system }, ...(messages as unknown as JSONValue[])],
+        tools,
+        max_tokens: OA_MAX_TOKENS,
+        ...(sendEffort ? { reasoning_effort: effort } : {}),
+      };
+      let data: JSONObject;
+      try {
+        // Stop ends the wait at once (the AI may finish its answer on its own; it is thrown away).
+        data = await new Promise<JSONObject>((resolve, reject) => {
+          h.stream = { abort: () => reject(new Error("Stopped.")) };
+          this.flows.api.aiChat(conn.id, body).then(resolve, reject);
+        });
+      } catch (e) {
+        if (h.stopped || h !== this.hooks) return;
+        const said = errorText(e);
+        if (sendEffort && /reasoning/i.test(said)) {
+          sendEffort = false; // a server that doesn't take reasoning_effort: once more without it
+          round--;
+          continue;
+        }
+        if (/\(5\d\d\)/.test(said) && retries < 2) {
+          retries++;
+          round--;
+          continue;
+        }
+        this.push({ kind: "error", id: newID(), text: said, action: /Settings → AI/.test(said) ? "settings" : "retry" });
+        return;
+      }
+      h.stream = undefined;
+      retries = 0;
+      if (h.stopped || h !== this.hooks) return;
+      const usage = isJSONObject(data.usage) ? data.usage : {};
+      const tin = Number(usage.prompt_tokens ?? 0), tout = Number(usage.completion_tokens ?? 0);
+      this.spent += (tin * (conn.price_in || 0) + tout * (conn.price_out || 0)) / 1_000_000;
+      const choice = (Array.isArray(data.choices) && isJSONObject(data.choices[0]) ? data.choices[0] : {}) as JSONObject;
+      const msg = (isJSONObject(choice.message) ? choice.message : {}) as JSONObject;
+      const said = textOf(msg.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+      if (said !== "") this.push({ kind: "text", id: newID(), text: said });
+      const calls = (Array.isArray(msg.tool_calls) ? msg.tool_calls : [])
+        .filter((c): c is JSONObject => isJSONObject(c) && isJSONObject(c.function))
+        .map((c) => {
+          const f = c.function as JSONObject;
+          const args = f.arguments;
+          return { id: textOf(c.id) || newID(), type: "function" as const, function: { name: textOf(f.name), arguments: typeof args === "string" ? args : jsonText(args ?? {}) } };
+        });
+      messages.push({ role: "assistant", content: textOf(msg.content ?? ""), ...(calls.length > 0 ? { tool_calls: calls } : {}) });
+      if (calls.length === 0) {
+        if (choice.finish_reason === "length") {
+          messages.push({ role: "user", content: "Your reply was cut off. Go on, in smaller pieces (fewer steps per edit)." });
+          continue;
+        }
+        return;
+      }
+      const seen: { media_type: string; data: string }[] = [];
+      for (const call of calls) {
+        if (h.stopped) {
+          messages.push({ role: "tool", tool_call_id: call.id, content: "Not done: the person stopped you." });
+          continue;
+        }
+        let input: unknown;
+        try {
+          input = JSON.parse(call.function.arguments || "{}");
+        } catch {
+          messages.push({ role: "tool", tool_call_id: call.id, content: `Error: the arguments of ${call.function.name} weren't JSON. Send the call again.` });
+          continue;
+        }
+        const r = await this.runTool(h, call.id, call.function.name, input);
+        const { text, pictures: pics } = flatResult(r.content);
+        const left = pics.length > 0 && !pictures ? "\n(A picture of the page was left out: use the elements and text above.)" : "";
+        messages.push({ role: "tool", tool_call_id: call.id, content: (r.is_error === true ? "Error: " : "") + text + left });
+        if (pictures) seen.push(...pics);
+      }
+      if (seen.length > 0) {
+        messages.push({ role: "user", content: [{ type: "text", text: "The pictures from the tools above:" }, ...seen.map((p) => ({ type: "image_url", image_url: { url: `data:${p.media_type};base64,${p.data}` } }))] });
+      }
       if (h.stopped) return;
     }
   }
@@ -640,7 +816,7 @@ export class AiModel {
           this.profileId = id;
           return { content: `${p.name}'s browser is already open; this chat uses it now.` };
         }
-        if (!(await this.allowed(h, `Open ${p.name}?`, "Claude wants to open this profile's browser to look at the page and try steps there."))) {
+        if (!(await this.allowed(h, `Open ${p.name}?`, `${this.aiName} wants to open this profile's browser to look at the page and try steps there.`))) {
           if (h.stopped) return AiModel.STOPPED;
           return { content: "The person said no. Ask which profile to use, or go on without a browser.", error: true, detail: "Not allowed" };
         }
@@ -720,7 +896,7 @@ export class AiModel {
     const trial = trialFlow(f, ids);
     const pid = this.profileFor(a);
     const what = ids && ids.length > 0 ? `${ids.length === 1 ? "1 step" : `${ids.length} steps`} of ${f.name}` : `the whole of ${f.name}`;
-    if (!(await this.allowed(h, `Try ${what} in ${this.profileName(pid)}?`, "Claude wants to run these steps in the browser now, from the page it is on. Nothing is saved."))) {
+    if (!(await this.allowed(h, `Try ${what} in ${this.profileName(pid)}?`, `${this.aiName} wants to run these steps in the browser now, from the page it is on. Nothing is saved.`))) {
       if (h.stopped) return AiModel.STOPPED;
       return { content: "The person said no to running these steps. Ask them what to do instead.", error: true, detail: "Not allowed" };
     }
@@ -820,6 +996,7 @@ export class AiModel {
 
   /** Names for the model picker and the cost line. */
   get modelName(): string {
+    if (this.conn) return `${this.aiName} (${this.model})`;
     return aiModels.find((m) => m.id === this.model)?.name ?? this.model;
   }
 }

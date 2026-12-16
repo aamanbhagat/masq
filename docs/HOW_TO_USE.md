@@ -1052,7 +1052,8 @@ The **Backup** tab is for moving the whole of Masq to another computer.
 ### 6.5 AI
 
 The **AI** tab sets up the AI flow maker (7.16) and the **Ask AI** step (Part 10). Both use Claude with **your own
-API key**: Anthropic bills your account for what they use.
+API key** unless you choose another AI for them (**Other AIs** and **Which AI does what**, below): Anthropic bills
+your account for what Claude does.
 
 - **Claude API key.** Make one at platform.claude.com, under **API Keys**, and paste it here (it starts with
   `sk-ant-`). **Save** asks Claude whether it takes the key (this costs nothing): an expired or deleted key, or a
@@ -1074,7 +1075,8 @@ API key**: Anthropic bills your account for what they use.
   (**List** fetches them), optional prices for the spend caps, and **Test**. For a free AI on this computer
   (Qwen3.5 9B on Ollama, tested by Masq), see [SIGNUPS.md](SIGNUPS.md#an-ai-on-this-computer-ollama).
 - **Which AI does what.** The AI for **Sign up** (the stuck-screen helper), the **Ask AI** step and **Persona packs**.
-  The AI flow maker always uses Claude. **If it fails, try** lists backups, tried in order when an AI refuses its key,
+  **AI flow maker**: Claude, or any AI that speaks like OpenAI (Ollama, LM Studio, OpenAI, Gemini…); the AI panel can
+  pick another for one chat (7.16). **If it fails, try** lists backups, tried in order when an AI refuses its key,
   is rate-limited, out of credit or unreachable.
 
 The **Sign up** tab next to it holds the sign-up settings. Both are described in [SIGNUPS.md](SIGNUPS.md).
@@ -1566,29 +1568,35 @@ phone, the run keeps a screenshot of the phone's screen.
 Describe a task in your own words and Claude builds the flow: it looks at the real page in one of your profiles,
 writes the steps, tries them, reads what happened and fixes what failed, until the flow works. It can also change
 a flow you made or recorded, explain it, make it sturdier, split parts into sub-flows, and find out why a run
-failed. It needs a Claude API key (6.5).
+failed. It uses Claude with your API key (6.5), or another AI you choose (step 3 below).
 
 1. **Start a chat.** On the Flows list press **New Flow with AI**, or open any flow and press **AI** at the top.
    The chat takes the place of the actions and step settings on the right; **AI** again (or **✕**) hides it.
 2. **Browser.** The profile whose browser the AI looks at and tries steps in. *Ask me when needed* lets the AI ask
    or choose; it can open a closed profile (it asks you first, unless you turned that off in 6.5).
-3. **Say what you want**, as you would to a person: *Open shop.example.com, search for {product}, and save the
+3. **AI.** Which AI builds the flow: **Claude**, or another from Settings → AI, one on this computer (such as Ollama)
+   or an online one that speaks like OpenAI. **Which AI does what → AI flow maker** (6.5) sets the usual one; a choice
+   here lasts until Masq quits, and changing it starts a new chat. Claude builds the best flows. A model on this
+   computer is free and private, but much slower (the first answer of a chat can take a minute or two) and makes more
+   mistakes: read what it built, and try it before you save. It needs a model that reads at least 32k tokens (the
+   flow maker's instructions alone are about 15,000): see [SIGNUPS.md](SIGNUPS.md#an-ai-on-this-computer-ollama).
+4. **Say what you want**, as you would to a person: *Open shop.example.com, search for {product}, and save the
    name and price of the first 10 results*. Return sends; Shift-Return makes a new line. The ideas in an empty chat
    are a start you can change.
-4. **Watch it work.** Each thing it does is a line: *Looked at the page*, *Checked the flow*, *Tried 3 steps*,
+5. **Watch it work.** Each thing it does is a line: *Looked at the page*, *Checked the flow*, *Tried 3 steps*,
    with a tick, a cross or what it found. Short grey lines say what it is about to do. Its changes show as a
    purple card (*2 added, 1 changed*); **Show** jumps to them. Steps it added or changed carry a small wand
    mark in the list until you save.
-5. **Questions.** When only you can decide (which account, what to type, what counts as done), it asks. Press an
+6. **Questions.** When only you can decide (which account, what to type, what counts as done), it asks. Press an
    answer or type your own and press **Answer**.
-6. **Asked before using a browser.** *Allow*, *Allow for This Chat* (no more asking in this chat) or *Don't*.
+7. **Asked before using a browser.** *Allow*, *Allow for This Chat* (no more asking in this chat) or *Don't*.
    A try runs the steps in the tab in front, from the page as it is, and is not kept in the run history.
-7. **A bot check or a pause** during a try: a yellow bar says so. Deal with it in the browser, then press
+8. **A bot check or a pause** during a try: a yellow bar says so. Deal with it in the browser, then press
    **Resume**.
-8. **Save.** Nothing the AI does is saved until you press **Save Changes** (⌘S). **Revert** drops all of it,
+9. **Save.** Nothing the AI does is saved until you press **Save Changes** (⌘S). **Revert** drops all of it,
    sub-flows included, and **Undo** (⌘Z) takes back the AI's last reply in one step. The new sub-flows it made are
    saved with the flow.
-9. **Stop** ends what it is doing at once, a try in the browser included. **⋯ → New Chat** starts again;
+10. **Stop** ends what it is doing at once, a try in the browser included. **⋯ → New Chat** starts again;
    opening another flow starts a new chat too.
 
 **Fix with AI.** On the **Runs** tab, a failed run shows **Fix with AI** beside its error. The AI reads that run,

@@ -270,3 +270,30 @@ export function answerText(content: BetaContentBlock[]): string {
   });
   return content.slice(from).map((b) => (b.type === "text" ? b.text : "")).join("");
 }
+
+/** The edit in LOCAL_GUIDE, so a test can apply it. */
+export const LOCAL_EXAMPLE_OPS = [
+  {
+    op: "add",
+    steps: [
+      { type: "goto", p: { url: "https://www.google.com" } },
+      { type: "type", p: { target: { by: [{ role: "combobox", name: "Search" }], name: "Search box" }, text: "{{ phrase }}" } },
+      { type: "press", p: { keys: "Enter" } },
+    ],
+  },
+];
+
+/** Added to the system prompt for a smaller model (one on this computer): the exact forms, with a worked edit. Larger
+ *  models don't need it. */
+export const LOCAL_GUIDE = `
+
+## Exact forms (read before every edit)
+- edit_flow's "ops" is a JSON list of edit objects, never text. To add steps: {"op": "add", "steps": [step, step, …]} (with "after": a step id to put them after one).
+- A step is {"type": an action from the list above, "p": {that action's fields}}. Nothing else goes beside "type" and "p".
+- A target is {"by": [ways], "name": "…"}, and each way is an object with its value, like {"placeholder": "Search"}: never a bare word.
+- A whole edit_flow call, as an example:
+{"summary": "Search Google", "ops": ${JSON.stringify(LOCAL_EXAMPLE_OPS)}}
+- Look at the page (look_at_page) before writing a target, and copy the target it gives for the element.
+- Write each target into the step yourself. Never add an "ai" (Ask AI) step to find a target or a selector while the flow runs.
+- Count the brackets: every { and [ is closed once, in the right place.
+- When an edit is refused, read the error, change only what it names, and send that edit again. Keep each edit small: a few steps at a time.`;

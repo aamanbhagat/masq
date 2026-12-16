@@ -105,10 +105,10 @@ Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
   every flow's and plan's schedules on one Schedules page.
 - **Run Plans**: flows on many profiles in stages, N at a time (whole groups or keep N going), random waits between
   groups and stages, later stages on the profiles that passed or failed.
-- **AI flow maker**: describe a task in your own words and Claude, with your own API key, looks at the real page,
-  builds the flow, tries it and fixes what fails. It also changes, explains and repairs flows you made, makes
-  sub-flows, and finds out why a run failed (**Fix with AI**). Nothing is saved until you press Save. The **Ask
-  AI** step asks Claude a question while a flow runs.
+- **AI flow maker**: describe a task in your own words and Claude, with your own API key (or another AI you choose,
+  even one on your own computer through Ollama), looks at the real page, builds the flow, tries it and fixes what
+  fails. It also changes, explains and repairs flows you made, makes sub-flows, and finds out why a run failed (**Fix
+  with AI**). Nothing is saved until you press Save. The **Ask AI** step asks an AI a question while a flow runs.
 
 ![Recording a flow](docs/images/31-recording.png)
 

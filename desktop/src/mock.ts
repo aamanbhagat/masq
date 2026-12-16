@@ -307,7 +307,7 @@ function settings(): AppSettings {
         headers: {}, price_in: 0, price_out: 0, json_mode: "", vision: false, tested_at: "",
       },
     ],
-    ai_jobs: { signup: "c_3fa91b20", ask: "", persona: "" },
+    ai_jobs: { signup: "c_3fa91b20", ask: "", persona: "", flow: "" },
     ai_backup: ["c_8d02e7aa"],
     signup: {
       rescue: "auto", max_rescues: 8, rescue_budget: 0.2, never_send_mail: false, google_button: true, browse_first: true, mail_wait: 300,
@@ -1755,6 +1755,15 @@ export class MockBackend implements Backend {
         return sleep(400).then(() => ({ models: mockModels((a.connection as AiConnection).provider) }));
       case "ai_ask":
         return sleep(1500).then(() => ({ value: null, text: "", provider: "gemini", model: "gemini-flash-latest", cost: 0.002 }));
+      case "ai_chat": {
+        // The flow maker on another AI: adds a step once, then says what it did.
+        const msgs = ((a.body as { messages?: { role: string }[] }).messages ?? []);
+        const answered = msgs.some((m) => m.role === "tool");
+        const message = answered
+          ? { role: "assistant", content: "I added a **Go to** step for google.com. Next I would look at the page to find the search box." }
+          : { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "edit_flow", arguments: JSON.stringify({ summary: "Open Google", ops: [{ op: "add", steps: [{ type: "goto", p: { url: "https://www.google.com" } }] }] }) } }] };
+        return sleep(900).then(() => ({ choices: [{ message, finish_reason: answered ? "stop" : "tool_calls" }], usage: { prompt_tokens: 15800, completion_tokens: 90 } }));
+      }
 
       // Accounts
       case "list_accounts":
@@ -2336,6 +2345,18 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
         ai.items.push({ kind: "question", id: "q1", question: "The shop also shows a **newsletter pop-up** after a few seconds. What should the flow do with it?", options: ["Close it", "Leave it", "Pause for me"] });
         ai.waiting = { item: "q1" };
       }
+      return;
+    }
+    case "flow-ai-local": {
+      // The flow maker on the Ollama connection: a real round through the stand-in ai_chat.
+      app.show({ kind: "flows" });
+      await open("f1");
+      await app.loadSettings();
+      const ai = flows.ai;
+      ai.open = true;
+      ai.choose("c_8d02e7aa");
+      ai.input = "";
+      await ai.send("Open google.com first.");
       return;
     }
     case "plans":

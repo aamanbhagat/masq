@@ -231,8 +231,8 @@ Mistral, Groq, OpenRouter, Ollama (isi computer par), LM Studio (isi computer pa
 - **Test** ek chhota sawaal bhejta hai: key chalti hai ya nahi, AI JSON de sakta hai aur picture padh sakta hai ya nahi,
   aur kitna time laga. Badlaav rakhne ke liye **Save** dabayein.
 
-**Which AI does what** har kaam ke liye AI chunta hai: **Sign up** (atki screen ka helper), **Ask AI step**, aur
-**Persona packs**. AI flow maker hamesha Claude use karta hai.
+**Which AI does what** har kaam ke liye AI chunta hai: **Sign up** (atki screen ka helper), **Ask AI step**, **Persona
+packs**, aur **AI flow maker** (Claude, ya koi AI jo OpenAI jaisa bolta hai: neeche dekhein).
 
 **If it fails, try** backup list hai. Jab chuna hua AI key reject kare, rate-limit ho, credit khatam ho ya na mile, to
 agla try hota hai. Jis request ko AI galat bataye, woh doosre par dobara nahi bheji jaati.
@@ -286,6 +286,32 @@ aur Flow settings → How it runs mein poore flow ke liye ek:
 
 Jab choice ko koi AI nahi milta, step batata hai kya add karna hai (jaise "it is set to use an AI on this computer,
 and none is set up"): sign-up aapke liye rukta hai, Ask AI step fail hota hai.
+
+### Local AI par AI flow maker
+
+Flow editor ke AI panel mein **Browser** ke neeche **AI** choice hai: Claude, ya Settings → AI ka koi bhi AI jo OpenAI
+jaisa bolta hai (Ollama, LM Studio, OpenRouter aur baaki). **Which AI does what → AI flow maker** usual AI set karta hai.
+Local AI ko edit ke exact forms ek worked example ke saath bataye jaate hain, bina pehle soche poocha jaata hai, aur
+page ki picture kabhi nahi dikhayi jaati (woh page ka text padhta hai).
+
+Sirf flow maker ki instructions lagbhag 15,000 tokens hain, isliye 16k model mein jagah nahi bachti. Iske liye 64k naam
+banayein (koi extra download nahi; Qwen3.5 lambi length par bhi kam memory leta hai, Masq ke test mein lagbhag 8 GB):
+
+```
+printf 'FROM qwen3.5:9b\nPARAMETER num_ctx 65536\n' > Modelfile
+ollama create qwen3.5:9b-64k -f Modelfile
+```
+
+Phir Settings → AI mein ise ek aur Ollama AI ki tarah add karein (model `qwen3.5:9b-64k`), aur panel mein ya AI flow
+maker job ke liye chunein.
+
+Kya ummeed rakhein: Masq ke do test runs mein (*meri di hui phrase Google par search karo aur pehle 10 results save
+karo*, bina khule browser ke), Qwen3.5 9B ne 2–3 minute liye. Dono baar search wala hissa sahi bana (kholo, type karo,
+Enter dabao, ruko), par uske 11–12 mein se lagbhag 5 edits form ki wajah se reject hue aur dobara bheje gaye. Ek baar
+usne faltu step joda; doosri baar results ke Scrape steps bina fields ke chhod diye. Simple steps achhe bante hain; zyada
+settings wale steps (Scrape, loops, Ask AI) check karne ya haath se poore karne padte hain. Chat ka pehla jawaab sabse
+zyada time leta hai, kyunki model instructions padhta hai. Claude behtar flows banata hai; local AI tab use karein jab
+kharcha ya privacy zyada maayne rakhe, jo banaya woh padhein, aur Save se pehle try karein.
 
 ## Settings → Sign up
 
