@@ -1302,8 +1302,12 @@ def oneshot_setup(payload: dict) -> dict:
 
     engines_dir = payload.get("engines_dir") or os.environ.get("MASQ_ENGINES_DIR") or ""
     settings = payload.get("settings") or {}
-    items = engines.downloads(engines_dir)
-    for find in (cloak_download, clearcote_engine.download_job):
+    # Browsers Clean up took away that no profile uses: not downloaded again until one does.
+    skip = set(payload.get("skip") or [])
+    items = engines.downloads(engines_dir, skip)
+    for name, find in (("cloak", cloak_download), ("clearcote", clearcote_engine.download_job)):
+        if name in skip:
+            continue
         try:
             items += find(settings, engines_dir)
         except Exception as e:  # its check failed (offline, say): it downloads at its first launch instead
@@ -1426,6 +1430,12 @@ def main() -> int:
                 data = oneshot_warmup_plan(cfg)
             elif cmd == "warmup_upkeep":
                 data = oneshot_warmup_upkeep(cfg)
+            elif cmd == "cleanup_browsers":
+                import cleanup
+                data = cleanup.installed(cfg.get("engines_dir") or "", cfg.get("settings") or {})
+            elif cmd == "cleanup_remove_browser":
+                import cleanup
+                data = cleanup.remove(cfg.get("engines_dir") or "", cfg.get("settings") or {}, cfg.get("engine") or "")
             elif cmd == "engines":
                 import engines
                 data = engines.status(cfg.get("engines_dir") or "")

@@ -55,6 +55,7 @@ pub const METHODS: &[&str] = &[
     "cloud_import_cookies", "cloud_cookies_to_profile", "cloud_runs", "cloud_run_create", "cloud_run_get", "cloud_run_cancel", "cloud_handoff_done",
     "list_accounts", "delete_account", "account_password", "export_accounts", "signup_start", "signup_sites_start", "account_check_start", "login_start",
     "signup_routes", "signup_route_delete", "run_answer", "ai_test", "ai_models", "ai_ask", "ai_chat", "ollama_state", "ollama_set",
+    "cleanup_scan", "cleanup_delete",
 ];
 
 pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value> {
@@ -180,6 +181,8 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "browser_updates" => json!(core.browser_updates()),
         "setup" => core.setup().await?,
         "list_engines" => core.engines().await?,
+        "cleanup_scan" => core.cleanup_scan(arg::<i64>(&p, "days")?).await?,
+        "cleanup_delete" => json!(core.cleanup_delete(arg(&p, "items")?).await?),
         "install_engine" => json!(core.engine_install(&arg::<String>(&p, "engine")?).await?),
         "list_extensions" => json!(core.extensions()?),
         "add_extension" => json!(core.extension_add(&arg::<String>(&p, "link")?).await?),

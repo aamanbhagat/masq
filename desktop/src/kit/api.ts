@@ -1,6 +1,7 @@
 // Port of the `API` struct in MasqKit/CoreClient.swift: the core's requests by name, with their arguments and answers
 // typed. (CoreProcess, the child process, is the Tauri shell's job now: see backend.ts.) Every method throws what the
 // core said went wrong (a CoreError from backend.ts); show it with `errorText(e)` from format.ts.
+import type { Cleaned, CleanupItem, CleanupScan } from "./cleanup.ts";
 import type { Backend } from "../backend.ts";
 import { decodeFlow, type Flow } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, member, asInt, type JSONObject, type JSONValue } from "./json.ts";
@@ -238,6 +239,14 @@ export class API {
   }
   installEngine(engine: Engine): Promise<void> {
     return this.run("install_engine", { engine });
+  }
+  /** What nothing has used for `days` (see core/src/cleanup.rs). Reads sizes on disk: can take a few seconds. */
+  cleanupScan(days: number): Promise<CleanupScan> {
+    return this.get("cleanup_scan", { days });
+  }
+  /** Deletes the items given, each on its own; what couldn't go is in `failed`. */
+  cleanupDelete(items: Pick<CleanupItem, "kind" | "id">[]): Promise<Cleaned> {
+    return this.get("cleanup_delete", { items: items.map((i) => ({ kind: i.kind, id: i.id })) });
   }
   listExtensions(): Promise<ExtensionInfo[]> {
     return this.get("list_extensions");

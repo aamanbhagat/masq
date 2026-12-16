@@ -46,6 +46,7 @@ wahi dikhte hain.
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
 - [Part 14. Cloud Browsers: hosted browsers, take control, agent runs](#part-14-cloud-browsers)
+- [Part 15. Clean Up: jo Masq use nahi karta use delete karo](#part-15-clean-up)
 
 **Aur guides:** [Sign-up aur Accounts page](SIGNUPS.hinglish.md) · [Gmail accounts: inhe healthy rakhna](GMAIL_ACCOUNTS.hinglish.md) · [Android aur ADB, A se Z (apna phone mobile proxy ki tarah)](ANDROID_ADB.hinglish.md)
 
@@ -1030,6 +1031,10 @@ keys** se ek key. Yeh `cc_live_` se shuru hoti hai. Yeh upar wali Clearcote lice
 2. **Download**: agli start ka wait kiye bina abhi lo.
 3. CloakBrowser ka **Release channel**: *Stable*, ya pehle naye builds ke liye *Preview*.
 4. **Python interpreter.** Sirf un development builds ke liye jo bundled runner ke bina chalte hain.
+
+Jo browser koi profile use nahi karta, use **Clean Up** page (Part 15) par delete kar sakte ho. Uske baad Masq har
+start par use download nahi karta, jab tak koi profile use phir se use na kare; yahan **Download** se AliasMode wala
+turant wapas aa jaata hai.
 
 ### 6.3 Automation API
 
@@ -4176,3 +4181,35 @@ browser par chalta flow nahi rokta.
 when Masq closes** ke saath start na hua ho. Woh time khatam hone tak ya aapke stop karne tak chalta rehta hai, aur
 jitna data use kare uska kharch hota rehta hai. Masq mein uska page phir kholo to Masq khud usse dobara connect ho
 jaata hai. Masq ke bahar start hua browser chhua nahi jaata.
+
+## Part 15. Clean Up
+
+Sidebar → **Storage** → **Clean Up**. Ye page dhoondhta hai ki Masq kya rakhe hue hai jo koi use nahi karta, aur use
+groups mein dikhata hai, har cheez kitni jagah leti hai uske saath. Aapke liye kuch tick nahi hota, aur jab tak aap
+tick karke **Delete…** nahi dabate kuch delete nahi hota; woh ek baar aur poochta hai.
+
+**Unused for** (upar right): *a week*, *a month* (default), *3 months*, *6 months* ya *a year*. Profiles, flows,
+schedules aur proxies tab unused gine jaate hain jab itne time se kisi ne unhe use nahi kiya. **Look Again** dobara
+dekhta hai.
+
+| Group | Isme kya hai | Delete karne se kya hota hai |
+|---|---|---|
+| **Browsers** | Download kiye browsers (AliasMode Chromium ya Firefox, CloakBrowser, Clearcote) jo koi profile use nahi karta. | Uske saare builds delete. Masq har start par use download nahi karta; jab koi profile use phir use kare, uska pehla launch (ya agla start) use download karta hai. |
+| **Browser caches** | Har profile ka pages aur pictures ka cache, sabse bada pehle, profile use mein ho ya nahi. | Sirf cache delete. Sign-ins, cookies, history aur saved logins rehte hain; browser chalte chalte cache phir bhar leta hai. Aksar sabse zyada jagah yahi. |
+| **Profiles** | Chuna hua time se na khula na usme kuch chala, aur kisi schedule, Run Plan ya warm-up mein nahi. Line batati hai last kab use hua aur kitne saved accounts aur logins hain. | Trash mein jaata hai, saved accounts aur logins ke saath, jaise profiles page ka **Delete**. |
+| **Flows** | Chuna hua time se na chala na badla, aur koi schedule, Run Plan ya doosra flow (Run flow step) use start nahi karta. | Flow aur har profile ki uski values delete. Purane runs history mein rehte hain. |
+| **Schedules** | Ab nahi chalega: beeta hua one-time schedule, jiska flow, plan ya saare profiles delete ho gaye, ya band hai aur chuna hua time se nahi chala. | Schedule delete. |
+| **Proxies** | Aapki proxy list mein, par kisi profile, phone ya flow step mein nahi; last check fail hua, ya chuna hua time pehle add hua. Jab tak kisi flow mein **Change proxy** step random spare proxy leta hai, sirf fail wale dikhte hain. | List se nikal deta hai. |
+| **Extensions** | Library mein, par koi profile load nahi karta. | Library se delete. |
+| **Groups** | Jin groups mein koi profile nahi. | Group delete (koi profile delete nahi hota). |
+| **Leftover files** | Un profiles ke folders jo ab Masq mein nahi, aur beech mein ruka CloakBrowser download. | Folders Trash mein; adhoora download delete. |
+
+**Kabhi nahi dikhta:** jo abhi khula ya busy hai (khula browser, chalta flow ya warm-up, sync), jo browser koi profile
+use karta hai, aur pichhle ek ghante mein badli files (ban raha ya restore ho raha profile).
+
+**Har cheez alag se jaati hai.** Agar ek nahi ja sakti (beech mein uska profile khul gaya, koi browser abhi usse chal
+raha hai), baaki phir bhi jaati hain, aur page batata hai kya reh gaya aur kyun. Backup ya restore chalte waqt Delete
+mana hai.
+
+**Khali hui jagah.** Neeche ka notice batata hai kitni jagah khali hui. Profiles aur leftover folders Trash mein jaate
+hain, isliye unki jagah Trash khali karne par wapas milti hai.

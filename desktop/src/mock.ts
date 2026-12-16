@@ -70,6 +70,7 @@ import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScrape
 import { StepPicture } from "./kit/picture";
 import type { CloudLogin, CloudRun, CloudSession, NewCloudBrowser, NewCloudRun } from "./kit/cloud";
 import { browserDialogs } from "./native";
+import type { CleanupItem } from "./kit/cleanup";
 import { openSettingsAt } from "./views/SettingsView";
 import { personaScreen } from "./views/Personas";
 import { emptyPersona } from "./kit/persona";
@@ -715,6 +716,22 @@ export class MockBackend implements Backend {
    *  made-up key. Only this stand-in core has it; the real app always talks to Anthropic. */
   readonly aiBaseURL: string | undefined = /(?:^#|&)ai=([^&]+)/.exec(typeof location === "undefined" ? "" : location.hash)?.[1];
   profiles: Profile[] = profiles();
+  /** What Clean Up finds. */
+  unused: CleanupItem[] = [
+    { kind: "browser", id: "cloak", name: "CloakBrowser", why: "No profile uses it", bytes: 409_000_000 },
+    { kind: "browser", id: "aliasmode-firefox", name: "AliasMode Firefox", why: "No profile uses it", bytes: 370_200_000 },
+    { kind: "cache", id: "p3", name: "Client Northwind", why: "Last used 2 days ago", bytes: 1_480_000_000 },
+    { kind: "cache", id: "p1", name: "Shop A", why: "Last used today", bytes: 1_310_000_000 },
+    { kind: "cache", id: "p6", name: "Research", why: "Last used 3 months ago", bytes: 612_000_000 },
+    { kind: "profile", id: "p6", name: "Research", why: "Last used 3 months ago, has 1 saved login", bytes: 214_000_000 },
+    { kind: "flow", id: "f9", name: "Old price check", why: "Last run 2 months ago" },
+    { kind: "flow", id: "f8", name: "Flow 1", why: "Never run, last changed 41 days ago" },
+    { kind: "schedule", id: "s9", name: "Schedule for Restock check", why: "Ran once 40 days ago, nothing left to run" },
+    { kind: "proxy", id: "x9", name: "socks5://pr.example.net:7777", why: "On no profile, its last check failed" },
+    { kind: "extension", id: "eimadpbcbfnmbkopoojfekhnkhdbieeh", name: "Dark Reader", why: "No profile loads it", bytes: 3_100_000 },
+    { kind: "group", id: "g9", name: "Summer sale", why: "No profiles in it" },
+    { kind: "leftover", id: "profile:0b6d3c1e-0000-4000-8000-000000000001", name: "Files of a deleted profile (0b6d3c1e)", why: "No profile in Masq has these files", bytes: 96_000_000 },
+  ];
   /** Live Google checks done in this mock, by profile id; the first few profiles start with one. */
   google: Record<string, { state: string; title: string; detail: string; email: string; checked_at: string }> = {};
   googleOf(id: string): JSONValue {
@@ -1627,6 +1644,20 @@ export class MockBackend implements Backend {
       case "delete_flow":
         this.flows = this.flows.filter((f) => f.id !== a.id);
         return null;
+      case "cleanup_scan":
+        return sleep(500).then(() => ({ items: this.unused }));
+      case "cleanup_delete": {
+        const picks = (a.items as { kind: string; id: string }[]).map((p) => `${p.kind}:${p.id}`);
+        const gone = this.unused.filter((i) => picks.includes(`${i.kind}:${i.id}`));
+        this.unused = this.unused.filter((i) => !gone.includes(i));
+        const trash = (i: CleanupItem) => i.kind === "profile" || i.id.startsWith("profile:");
+        return sleep(900).then(() => ({
+          deleted: gone.length,
+          freed: gone.filter((i) => !trash(i)).reduce((n, i) => n + (i.bytes ?? 0), 0),
+          trashed: gone.filter(trash).reduce((n, i) => n + (i.bytes ?? 0), 0),
+          failed: [],
+        }));
+      }
       case "check_flow":
         return [];
       case "flow_inputs":
@@ -1921,6 +1952,17 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
   };
   const nth = (prefix: string) => Number(name.slice(prefix.length)) || 1;
 
+  if (name.startsWith("cleanup")) {
+    if (name === "cleanup-empty") backend.unused = [];
+    app.show({ kind: "cleanup" });
+    if (name === "cleanup-ask" || name === "cleanup-chosen") {
+      await sleep(1000);
+      for (const t of [...document.querySelectorAll<HTMLElement>(".cu-all .m-check")].slice(0, 2)) t.click();
+      await sleep(50);
+      if (name === "cleanup-ask") [...document.querySelectorAll<HTMLButtonElement>(".cu-bar button")].find((b) => b.textContent?.startsWith("Delete"))?.click();
+    }
+    return;
+  }
   if (name.startsWith("proxies")) {
     if (name === "proxies-none") backend.pool = [];
     await app.loadProxyPool();

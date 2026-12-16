@@ -1,0 +1,47 @@
+/* Clean Up: panels of things nothing uses, and the bar that deletes the ones ticked. */
+.cu-period-label {
+  font-size: 12px;
+  color: var(--text2);
+  white-space: nowrap;
+}
+.cu-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.cu-summary {
+  font-size: 12.5px;
+  color: var(--text2);
+  margin: 0 2px 14px;
+}
+.cu-empty {
+  padding-top: 64px;
+}
+.cu-name {
+  font-weight: 500;
+}
+.cu-size {
+  flex: none;
+  font-size: 12px;
+  color: var(--text2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.m-panel-row.cu-row > .m-check {
+  flex: 0 1 auto;
+}
+.m-panel-row.cu-all .m-rowlabel-title {
+  color: var(--text2);
+}
+.cu-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.cu-bar-text {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}

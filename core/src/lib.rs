@@ -12,6 +12,7 @@ mod automation;
 mod backup;
 mod captcha;
 mod checkup;
+mod cleanup;
 mod clear;
 mod cloud;
 mod connect;

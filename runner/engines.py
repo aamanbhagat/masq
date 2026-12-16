@@ -382,8 +382,8 @@ def folder_size(path: Path) -> int:
     return total
 
 
-def downloads(engines_dir: str | Path) -> list[Download]:
-    """The AliasMode engines this computer doesn't have yet. Neither needs a license key."""
+def downloads(engines_dir: str | Path, skip: set[str] | frozenset[str] = frozenset()) -> list[Download]:
+    """The AliasMode engines this computer doesn't have yet, but not those in `skip`. Neither needs a license key."""
     root = Path(engines_dir)
     if not supported_host():
         return []
@@ -396,7 +396,7 @@ def downloads(engines_dir: str | Path) -> list[Download]:
         except OSError:
             return 0
 
-    builds = [active_build(root, e) for e in (CHROMIUM, FIREFOX)]
+    builds = [active_build(root, e) for e in (CHROMIUM, FIREFOX) if e not in skip]
     return [Download(b.label, b.size, lambda b=b: fetched(b), lambda b=b: _install(root, b, None))
             for b in builds if not _executable(root, b).is_file()]
 

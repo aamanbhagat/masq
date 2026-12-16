@@ -22,6 +22,7 @@ import { AddProxiesSheet, ChangeIpSheet, MobilerunProxiesSheet, NewMobilerunProx
 import { NewPhoneSheet, PhonesArea } from "./Phones";
 import { CloudArea, CloudCookiesSheet, CloudLoginSheet, CloudRenameSheet, CloudShareSheet, NewCloudBrowserSheet, NewCloudRunSheet } from "./Cloud";
 import { SettingsView } from "./SettingsView";
+import { CleanupPage } from "./Cleanup";
 import { AccountLoginSheet, AccountsPage, SignupSheet } from "./Accounts";
 import { BulkCreateSheet, ClearDataSheet, GroupSheet, ProxySheet, SyncSheet } from "./Sheets";
 import { BulkWarmupSheet } from "./Warmup";
@@ -168,6 +169,7 @@ export function MainWindow() {
 function Page() {
   const model = useApp();
   if (model.settingsInFront) return <SettingsView />;
+  if (model.inCleanup) return <CleanupPage />;
   if (model.inProxies) return <ProxiesPage />;
   if (model.inPhones) return <PhonesArea />;
   if (model.inCloud) return <CloudArea />;
@@ -344,6 +346,9 @@ export function Sidebar() {
           <Heading title="Cloud" />
           {row({ kind: "cloud" }, "Cloud Browsers", "cloud")}
           {row({ kind: "phones" }, "Phones", "iphone")}
+
+          <Heading title="Storage" />
+          {row({ kind: "cleanup" }, "Clean Up", "trash")}
         </div>
       </div>
 

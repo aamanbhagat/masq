@@ -249,6 +249,11 @@ impl Core {
         }
     }
 
+    /// The profile's browser is open or starting, or something is driving it.
+    pub(crate) fn in_use_now(&self, id: &str) -> bool {
+        self.sup.is_active(id) || self.launching.lock().unwrap().contains(id) || self.busy_with(id).is_some()
+    }
+
     /// Takes a profile for a flow or a recording, or says what already has it.
     pub(crate) fn claim(self: &Arc<Self>, id: &str, role: Role) -> Result<Claim> {
         if let Some(what) = self.busy_with(id) {
@@ -757,7 +762,8 @@ impl Core {
     pub async fn setup(&self) -> Result<Value> {
         let s = self.settings()?;
         let notify = self.notify.clone();
-        let payload = json!({ "settings": runner::settings_payload(&s, None, false), "engines_dir": self.paths.engines() });
+        let payload = json!({ "settings": runner::settings_payload(&s, None, false), "engines_dir": self.paths.engines(),
+                              "skip": self.skipped_browsers()? });
         runner::oneshot_events(&s, &self.paths.engines(), "setup", payload, &self.paths.root, runner::SETUP_TIMEOUT, move |ev| {
             notify("setup-progress", json!({ "done": ev["done"], "total": ev["total"], "estimated": ev["estimated"], "labels": ev["labels"] }))
         })
@@ -772,6 +778,8 @@ impl Core {
         let s = self.settings()?;
         let payload = json!({ "engines_dir": self.paths.engines(), "engine": engine });
         runner::oneshot_within(&s, &self.paths.engines(), "engine_install", payload, &self.paths.root, runner::INSTALL_TIMEOUT).await?;
+        // Downloaded by hand: the start downloads it again if it goes missing, as before Clean up took it away.
+        self.with_db(|c| crate::cleanup::set_removed(c, engine, false))?;
         Ok(())
     }
 

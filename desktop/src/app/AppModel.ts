@@ -50,6 +50,7 @@ export type SidebarItem =
   | { kind: "proxies" }
   | { kind: "phones" }
   | { kind: "cloud" }
+  | { kind: "cleanup" }
   | { kind: "settings" };
 
 /** Swift `==` on SidebarItem. */
@@ -330,9 +331,13 @@ export class AppModel {
   get inAccounts(): boolean {
     return this.sidebar.kind === "accounts";
   }
+  /** The Clean Up page is the one showing. */
+  get inCleanup(): boolean {
+    return this.sidebar.kind === "cleanup";
+  }
   /** A page that isn't the profiles' is showing: a profile opened from elsewhere goes back to the profile list. */
   get awayFromProfiles(): boolean {
-    return this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud || this.inAccounts || this.inPlans;
+    return this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud || this.inAccounts || this.inPlans || this.inCleanup;
   }
 
   /** The Run Plans or Schedules page is the one showing. */
@@ -852,6 +857,7 @@ export class AppModel {
       case "proxies": return this.proxyPool.length;
       case "phones": return this.phones.phones.length;
       case "cloud": return this.cloud.sessions.filter((x) => x.masq_held !== undefined).length;
+      case "cleanup":
       case "settings": return 0;
     }
   }
@@ -872,6 +878,7 @@ export class AppModel {
       case "proxies": return "Proxies";
       case "phones": return "Phones";
       case "cloud": return "Cloud Browsers";
+      case "cleanup": return "Clean Up";
       case "settings": return "Settings";
     }
   }

@@ -43,6 +43,7 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
 - [Part 14. Cloud Browsers: hosted browsers, take control, agent runs](#part-14-cloud-browsers)
+- [Part 15. Clean Up: delete what Masq doesn't use](#part-15-clean-up)
 
 **Other guides:** [Sign-ups and the Accounts page](SIGNUPS.md) · [Gmail accounts: keep them healthy](GMAIL_ACCOUNTS.md) · [Android and ADB, A to Z (your own phone as a mobile proxy)](ANDROID_ADB.md)
 
@@ -991,6 +992,9 @@ with `cc_lic_`). Hidden unless you press **Show**; the **⊖** removes it.
 2. **Download**: get it now instead of at the next start.
 3. **Release channel** for CloakBrowser: *Stable*, or *Preview* for new builds first.
 4. **Python interpreter.** Only for development builds that run without the bundled runner.
+
+A browser no profile uses can be deleted on the **Clean Up** page (Part 15). Masq then stops downloading it at each
+start until a profile uses it again; **Download** here gets an AliasMode one back at once.
 
 ### 6.3 Automation API
 
@@ -4114,3 +4118,33 @@ browser.
 **When Masq closes**, every cloud browser it started ends with it, unless it was started with **Keep running when
 Masq closes**. That one goes on until its time runs out or you stop it, and keeps costing for the data it uses. Open
 its page in Masq again and Masq connects to it again by itself. A browser started outside Masq isn't touched.
+
+## Part 15. Clean Up
+
+Sidebar → **Storage** → **Clean Up**. The page looks for what Masq keeps that nothing uses and shows it in groups,
+with the room each thing takes. Nothing is ticked for you and nothing is deleted until you tick it and press
+**Delete…**, which asks once more.
+
+**Unused for** (top right): *a week*, *a month* (the default), *3 months*, *6 months* or *a year*. Profiles, flows,
+schedules and proxies count as unused once nothing has used them this long. **Look Again** looks once more.
+
+| Group | What is in it | What deleting does |
+|---|---|---|
+| **Browsers** | Downloaded browsers (AliasMode Chromium or Firefox, CloakBrowser, Clearcote) that no profile uses. | Deletes every build of it. Masq no longer downloads it at each start; when a profile uses it again, its first launch (or the next start) downloads it. |
+| **Browser caches** | Each profile's cache of pages and pictures, biggest first, whether or not the profile is in use. | Deletes the cache only. Sign-ins, cookies, history and saved logins stay; the browser fills its cache again as it goes. Often the most room. |
+| **Profiles** | Not opened or run in for the time chosen, and in no schedule, Run Plan or warm-up. The line says when it was last used and how many saved accounts and logins it has. | Moves it to the Trash, with its saved accounts and logins, as **Delete** on the profiles page does. |
+| **Flows** | Not run or changed for the time chosen, and no schedule, Run Plan or other flow (Run flow step) starts it. | Deletes the flow and each profile's values for it. Its past runs stay in the history. |
+| **Schedules** | Won't run again: a one-time schedule that is past, one whose flow, plan or profiles were all deleted, or one turned off and not run for the time chosen. | Deletes the schedule. |
+| **Proxies** | In your proxy list, but on no profile, no phone and in no flow step; failed their last check, or were added the time chosen ago. While a flow has a **Change proxy** step that picks a spare one at random, only the ones that failed are shown. | Takes them out of the list. |
+| **Extensions** | In the library, but no profile loads them. | Deletes them from the library. |
+| **Groups** | Groups with no profiles in them. | Deletes the group (no profile is deleted). |
+| **Leftover files** | Folders of profiles that are no longer in Masq, and a CloakBrowser download that stopped halfway. | Folders go to the Trash; the broken download is deleted. |
+
+**Never offered:** anything open or busy right now (a browser that is open, a running flow or warm-up, a sync), the
+browser a profile uses, and files changed in the last hour (a profile being made or restored).
+
+**Each thing goes on its own.** If one can't go (its profile was opened meanwhile, a browser still runs from it), the
+others still do, and the page says which stayed and why. Delete is refused while a backup or a restore is going on.
+
+**Freed room.** The notice at the bottom says how much was freed. Profiles and leftover folders go to the Trash, so
+their room comes back when you empty the Trash.
