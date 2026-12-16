@@ -868,7 +868,16 @@ mod tests {
 
     fn aged(path: &Path) {
         let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
-        std::fs::File::open(path).unwrap().set_modified(two_hours_ago).unwrap();
+        // Windows opens a folder only with backup semantics, and setting its time needs the write-attributes right.
+        let mut open = std::fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            open.access_mode(0x0100).custom_flags(0x0200_0000); // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS
+        }
+        #[cfg(not(windows))]
+        open.read(true);
+        open.open(path).unwrap().set_modified(two_hours_ago).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
