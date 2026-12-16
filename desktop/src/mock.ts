@@ -303,7 +303,7 @@ function settings(): AppSettings {
         tested_at: ago(3 * 86400),
       },
       {
-        id: "c_8d02e7aa", provider: "ollama", name: "Ollama", base_url: "http://localhost:11434/v1", style: "openai", key: "", model: "qwen3:14b",
+        id: "c_8d02e7aa", provider: "ollama", name: "Ollama", base_url: "http://localhost:11434/v1", style: "openai", key: "", model: "qwen3.5:9b-16k",
         headers: {}, price_in: 0, price_out: 0, json_mode: "", vision: false, tested_at: "",
       },
     ],
@@ -2373,6 +2373,16 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       flows.pick("sMissing");
       flows.edit((f) => (f.name = "Restock check (edited)"), "name");
       return;
+    case "flow-ai-step": {
+      app.show({ kind: "flows" });
+      await open("f1");
+      flows.edit((f) => {
+        f.settings.ai = "local";
+        f.steps.push({ id: "sAsk", type: "ai", p: { prompt: "Is this product in stock? Reply yes or no.", answer: "yesno", into: "in_stock" } });
+      }, "ai");
+      flows.pick("sAsk");
+      return;
+    }
     case "flow-condition":
     case "flow-call":
     case "flow-browse":

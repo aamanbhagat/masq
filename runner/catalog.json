@@ -2841,7 +2841,7 @@
      "default": "medium"
     }
    ],
-   "hint": "Asks Claude with your own API key (Settings → AI), billed to your Anthropic account. Good for reading a messy page, choosing, sorting, writing a reply. Nothing on the page is touched."
+   "hint": "Asks an AI: Claude with your own API key, another online AI, or one on this computer (Which AI, below; set them up in Settings → AI). Good for reading a messy page, choosing, sorting, writing a reply. Nothing on the page is touched."
   },
   {
    "type": "signup",
