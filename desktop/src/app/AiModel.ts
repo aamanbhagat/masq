@@ -10,7 +10,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaContentBlockParam, BetaMessage, BetaMessageParam, BetaToolResultBlockParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { ref } from "../store";
 import { applyEdits, claudeError, claudeErrorInSettings, costOfReply, dollars, EditError, emptySecrets, flowForAI, formProblems, Stash, trialFlow } from "../kit/aiFlow";
-import { historyTurn, LOCAL_GUIDE, outline, systemPrompt, TOOLS, trimPictures } from "../kit/aiPrompt";
+import { historyTurn, LOCAL_GUIDE, openSchema, outline, systemPrompt, TOOLS, trimPictures } from "../kit/aiPrompt";
 import { flowMakerChoice, isLocalConnection, providerShortName } from "../kit/aiConnections";
 import type { AiLook, AiTryResult } from "../kit/api";
 import { walk, type Flow } from "../kit/flowTree";
@@ -474,7 +474,7 @@ export class AiModel {
     const local = isLocalConnection(conn);
     const name = this.aiName;
     const system = systemPrompt(this.flows.catalog) + (local ? LOCAL_GUIDE : "");
-    const tools = TOOLS.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.input_schema } })) as unknown as JSONValue[];
+    const tools = TOOLS.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: openSchema(t.input_schema) } })) as unknown as JSONValue[];
     // Ollama and LM Studio answer without thinking first: a small model thinks for minutes and still makes more
     // mistakes (Masq's trial: a Google search flow in 104 s without thinking; with it, 106 s for the first answer alone).
     const thinkOff = conn.provider === "ollama" || conn.provider === "lmstudio";

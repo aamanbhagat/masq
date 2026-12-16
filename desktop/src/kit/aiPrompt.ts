@@ -74,6 +74,31 @@ export interface ToolDef {
   input_schema: { type: "object"; properties: Record<string, unknown>; required?: string[] };
 }
 
+/** The fields of an edit in edit_flow (see its description for which op takes which). */
+const EDIT_FIELDS: Record<string, unknown> = {
+  op: { type: "string", enum: ["add", "update", "replace", "delete", "move", "add_branch", "set_branch", "remove_branch", "flow", "replace_all"] },
+  steps: { type: "array", items: { type: "object", additionalProperties: true } },
+  step: { type: "object", additionalProperties: true },
+  id: { type: "string" }, ids: { type: "array", items: { type: "string" } },
+  after: { type: "string" }, before: { type: "string" }, inside: { type: "string" }, branch: {}, index: { type: "integer" }, at_start: { type: "boolean" },
+  p: { type: "object", additionalProperties: true }, replace_p: { type: "boolean" }, branches: { type: "array", items: { type: "object", additionalProperties: true } },
+  note: { type: "string" }, disabled: { type: "boolean" }, timeout: {}, on_error: {}, stop_here: { type: "boolean" },
+  k: {}, cond: {}, match: {},
+  name: { type: "string" }, description: { type: "string" }, vars: { type: "array", items: { type: "object", additionalProperties: true } },
+  inputs: { type: "array", items: { type: "string" } }, outputs: { type: "array", items: { type: "string" } }, settings: { type: "object", additionalProperties: true },
+};
+
+/** A tool's input schema with every object open to fields it doesn't name, for AIs that speak like OpenAI: some of
+ *  their servers hold a call to the schema, and there a bare {"type": "object"} can only be {}. */
+export function openSchema(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(openSchema);
+  if (!v || typeof v !== "object") return v;
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v)) out[k] = k === "properties" && x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([n, y]) => [n, openSchema(y)])) : openSchema(x);
+  if (out.type === "object" && out.additionalProperties === undefined) out.additionalProperties = true;
+  return out;
+}
+
 const flowId = { type: "string", description: "Leave out for the flow open in the editor. A sub-flow's or another flow's id to work on that one." };
 const profileId = { type: "string", description: "The profile (browser) to use. Leave out for the one already in use in this chat." };
 
@@ -100,7 +125,9 @@ Returns the flow's outline with every id, what changed, and problems found.`,
       type: "object",
       properties: {
         flow_id: flowId,
-        ops: { type: "array", items: { type: "object", properties: { op: { type: "string" } }, required: ["op"] } },
+        // Every field named: some OpenAI-style servers hold a tool call to the schema's own fields, and with only "op"
+        // named a model can write nothing else (GLM 5.3 on OpenRouter put the whole edit into "op").
+        ops: { type: "array", items: { type: "object", properties: EDIT_FIELDS, required: ["op"], additionalProperties: true } },
         summary: { type: "string", description: "A few words on what this changes, shown to the person." },
       },
       required: ["ops", "summary"],

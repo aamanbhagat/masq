@@ -124,3 +124,21 @@ test("the worked edit shown to a local model applies as it is", async () => {
   assert.equal(r.warnings.length, 0, r.warnings.join(" "));
   assert.ok(LOCAL_GUIDE.includes('"op":"add"'));
 });
+
+test("openSchema: every object takes fields it doesn't name, and edit_flow names an edit's fields", async () => {
+  const { openSchema, TOOLS } = await import("./aiPrompt.ts");
+  const walk = (v: unknown, out: Record<string, unknown>[] = []): Record<string, unknown>[] => {
+    if (Array.isArray(v)) v.forEach((x) => walk(x, out));
+    else if (v && typeof v === "object") {
+      const o = v as Record<string, unknown>;
+      if (o.type === "object") out.push(o);
+      Object.values(o).forEach((x) => walk(x, out));
+    }
+    return out;
+  };
+  for (const t of TOOLS) for (const o of walk(openSchema(t.input_schema))) assert.equal(o.additionalProperties, true, t.name);
+  const edit = TOOLS.find((t) => t.name === "edit_flow")!;
+  const item = (edit.input_schema.properties.ops as { items: { properties: Record<string, unknown> } }).items;
+  for (const k of ["op", "steps", "step", "id", "ids", "after", "p"]) assert.ok(k in item.properties, k);
+  assert.deepEqual(openSchema({ type: "object", properties: { type: { type: "string" } } }), { type: "object", properties: { type: { type: "string" } }, additionalProperties: true });
+});
