@@ -20,6 +20,13 @@ ENGINE = "clearcote"
 NO_KEY = "Add your Clearcote license key in Settings to launch Clearcote profiles."
 PROXY_WAIT = 20.0  # seconds a launch waits for a proxy that is refusing connections
 
+# Clearcote's macOS build (r73, 159.0.8154.59) ships Chromium's developer checks switched on and fatal, which a normal
+# Chrome compiles out: a failed DCHECK or a "dangling pointer" report kills the tab ("Aw, Snap!", error code 5 =
+# SIGTRAP; crash reports name blink::CdmSessionAdapter or LayoutResult::CheckSameForSimplifiedLayout). Ad iframes that
+# ask for DRM and are removed mid-request hit it on news sites. Turning both features off makes them log and carry on,
+# as in a release Chrome; the memory protection behind the dangling check (BackupRefPtr) stays. Not page-visible.
+DEV_CHECKS_OFF = ("PartitionAllocDanglingPtr", "DcheckIsFatal")
+
 
 def configure(engines_dir: str) -> None:
     """Browsers live with Masq's other engines; never fall back to Docker or the cloud."""
@@ -76,7 +83,8 @@ def launch_options(profile: dict, key: str, *, headless: bool, cdp: bool, offlin
         if profile.get("gpu_renderer"):
             opts["gpu_renderer"] = profile["gpu_renderer"]
     # The SDK folds every --disable-features (Playwright's, its own and these) into one switch.
-    args = [a for a in profile.get("launch_args") or [] if a.strip()] + [f"--disable-features={NO_CODE_SIGN_CLONE}", NO_RESTORE_BUBBLE]
+    args = [a for a in profile.get("launch_args") or [] if a.strip()] + [
+        "--disable-features=" + ",".join((NO_CODE_SIGN_CLONE, *DEV_CHECKS_OFF)), NO_RESTORE_BUBBLE]
     ignore = list(DEFAULT_IGNORED_ARGS)
     exts = [os.path.abspath(e) for e in profile.get("extension_paths") or [] if e.strip()]
     if exts:

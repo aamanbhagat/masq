@@ -11,8 +11,11 @@ def test_launch_options_use_the_seed_key_and_a_mac_persona():
     assert o["chromium_sandbox"] is True and "--remote-debugging-port=0" in o["args"]
     assert "proxy" not in o and "--enable-automation" in o["ignore_default_args"]
     # The SDK folds this into its one --disable-features switch with Playwright's list and its own.
-    assert f"--disable-features={cc.NO_CODE_SIGN_CLONE}" in o["args"]
+    off = next(a for a in o["args"] if a.startswith("--disable-features="))[len("--disable-features="):].split(",")
+    assert cc.NO_CODE_SIGN_CLONE in off
     assert cc.NO_RESTORE_BUBBLE in o["args"]
+    # Clearcote's build makes developer checks fatal: "Aw, Snap! error code 5" on ad-heavy pages unless switched off.
+    assert {"PartitionAllocDanglingPtr", "DcheckIsFatal"} <= set(off)
 
 
 def test_manual_location_proxy_and_offline():
