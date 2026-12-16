@@ -19,6 +19,7 @@ import {
 import { branchLabels, StepIcon, stepSymbol } from "./FlowEditor";
 import { MatchChooser, PictureEditor, TestVerdict } from "./FlowPicture";
 import { formatNames } from "./ScraperEditor";
+import { AiChooser } from "./AiChooser";
 import { useLater } from "./later";
 import { StableKeys } from "../kit/keys";
 import "./FlowInspector.css";
@@ -514,6 +515,16 @@ export function FieldEditor({ field, step }: { field: Field; step: Step }) {
         </div>
       );
     }
+    case "ai":
+      return (
+        <AiChooser
+          label={field.label}
+          value={textOf(value)}
+          onChange={(v) => setValue(v === "" ? undefined : v)}
+          where="step"
+          flowChoice={flows.draft?.settings.ai ?? ""}
+        />
+      );
     case "proxy":
       return <ProxyChooser label={field.label} value={textOf(value)} onChange={(v) => setValue(v)} />;
     case "country":

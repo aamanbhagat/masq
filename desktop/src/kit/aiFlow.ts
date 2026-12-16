@@ -241,6 +241,12 @@ function normParams(spec: Action, p: JSONObject, cat: Catalog, where: string, wa
       case "cond":
         v = normCond(v, cat, label);
         break;
+      case "ai":
+        if (typeof v !== "string" || !/^(|flow|local|online|claude|c_[0-9a-f]{8})$/.test(v)) {
+          throw new EditError(`${label}: "" (the flow's choice), "local" (on this computer), "online", or leave it for the person to pick an AI by name.`);
+        }
+        if (v === "" || v === "flow") continue;
+        break;
       case "flow":
       case "block":
         if (typeof v !== "string") throw new EditError(`${label}: ${f.kind === "flow" ? "the flow's id" : "the block's name"}.`);
@@ -577,7 +583,7 @@ export function applyEdits(flow: Flow, ops: unknown, cat: Catalog, stash?: Stash
         if (op.inputs !== undefined) next.inputs = names(op.inputs, "inputs");
         if (op.outputs !== undefined) next.outputs = names(op.outputs, "outputs");
         if (op.settings !== undefined) {
-          if (!isJSONObject(op.settings)) throw new EditError(`${where}: "settings" is {"pace"?, "step_timeout"?, "on_error"?, "keep_open"?, "look_first"?, "bot_checks"?}.`);
+          if (!isJSONObject(op.settings)) throw new EditError(`${where}: "settings" is {"pace"?, "step_timeout"?, "on_error"?, "keep_open"?, "look_first"?, "bot_checks"?, "ai"?}.`);
           const st = op.settings;
           const s = { ...next.settings };
           if (st.pace !== undefined) {
@@ -606,6 +612,12 @@ export function applyEdits(flow: Flow, ops: unknown, cat: Catalog, stash?: Stash
             if (st.bot_checks === null || textOf(st.bot_checks) === "pause") delete s.bot_checks;
             else if (textOf(st.bot_checks) === "solve") s.bot_checks = "solve";
             else throw new EditError(`${where}: bot_checks is pause or solve.`);
+          }
+          if (st.ai !== undefined) {
+            const a = st.ai === null ? "" : textOf(st.ai);
+            if (!/^(|local|online|claude|c_[0-9a-f]{8})$/.test(a)) throw new EditError(`${where}: ai is "local", "online", or null for Settings → AI's choice.`);
+            if (a === "") delete s.ai;
+            else s.ai = a;
           }
           next.settings = s;
         }

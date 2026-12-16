@@ -1120,9 +1120,17 @@ class Engine:
             return None, None
         return await self.ai_mail(m, shape, want, ranked, lranked)
 
-    async def ai_mail(self, m: mailbox.Mail, shape: mailbox.Shape | None, want: str, ranked: list, lranked: list) -> tuple[str | None, str | None]:
+    def ai_choice(self) -> str:
+        """The step's "Which AI" (or its flow's): "" for Settings → AI's, "local", "online" or an AI's id."""
         import llm
-        conns = llm.chain(getattr(self.w, "ai", None), "signup")
+        return llm.choice_of(self.p, getattr(self.run, "settings", None))
+
+    def ai_conns(self) -> list[dict]:
+        import llm
+        return llm.for_step(getattr(self.w, "ai", None), "signup", self.ai_choice())
+
+    async def ai_mail(self, m: mailbox.Mail, shape: mailbox.Shape | None, want: str, ranked: list, lranked: list) -> tuple[str | None, str | None]:
+        conns = self.ai_conns()
         if not conns:
             return None, None
         hint = ""
@@ -1400,9 +1408,10 @@ class Engine:
         if self.rescue_on_screen.get(sig, 0) >= RESCUES_PER_SCREEN + (1 if fix else 0):
             raise NeedsYou(f"Stuck on the {LABEL.get(kind, kind).lower()} screen: the AI's ideas didn't move it on.", kind)
         import llm
-        conns = llm.chain(getattr(self.w, "ai", None), "signup")
+        conns = self.ai_conns()
         if not conns:
-            raise NeedsYou(f"Stuck on the {LABEL.get(kind, kind).lower()} screen ({why}), and no AI is set up in Settings → AI.", kind)
+            none = llm.why_none(getattr(self.w, "ai", None), self.ai_choice()) or "no AI is set up in Settings → AI"
+            raise NeedsYou(f"Stuck on the {LABEL.get(kind, kind).lower()} screen ({why}), and {none}", kind)
         self.rescues += 1
         self.rescue_on_screen[sig] = self.rescue_on_screen.get(sig, 0) + 1
         tried = self.tried.get(sig, set())
@@ -1699,7 +1708,7 @@ async def do_signup_sites(run: Run, step: dict, p: dict) -> None:
             run.log(f"Waiting {pause:.0f} s before the next site.")
             await run.sleep(pause)
         run.log(f"Site {i + 1} of {len(sites)}: {site}.")
-        one = {k: p.get(k) for k in ("mail", "google", "browse", "tutorials", "wait")}
+        one = {k: p.get(k) for k in ("mail", "google", "browse", "tutorials", "wait", "ai")}
         one.update({"url": site if "://" in site else "https://" + site, "exists": p.get("exists") or "skip"})
         eng = Engine(run, one, "signup")    # no browser for it: the whole step fails
         try:
@@ -1797,7 +1806,7 @@ async def do_email_code(run: Run, step: dict, p: dict) -> None:
     if w is None or w.ctx is None:
         raise FlowError("failed", "This step needs a browser.")
     site = to_text(p.get("site")).strip() or w.page.url
-    eng = Engine(run, {"url": site, "mail": p.get("mail"), "wait": p.get("wait"), "shape": p.get("shape")}, "check")
+    eng = Engine(run, {"url": site, "mail": p.get("mail"), "wait": p.get("wait"), "shape": p.get("shape"), "ai": p.get("ai")}, "check")
     eng.email = (eng.details.get("address") or eng.details.get("google_email") or "").strip().lower()
     if not eng.email:
         raise FlowError("failed", "This profile has no email address. Add it in the profile's Sign-up details.")

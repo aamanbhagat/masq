@@ -230,3 +230,32 @@ def test_a_key_that_may_not_use_the_model_or_has_no_credit_says_so(monkeypatch):
     queue += [mod.BadRequestError("400", 400, body("Your credit balance is too low to access the Anthropic API."))] * 2
     result, _values, _events = ai_run({"prompt": "Hi", "into": "a", "look": "none"}, {"key": "sk-ant-x"})
     assert "out of credit" in result["error"]["message"]
+
+
+def test_the_step_s_which_ai_picks_a_local_one_and_never_falls_back_online(monkeypatch):
+    import llm
+    asked = []
+
+    async def fake_ask(conns, **kw):
+        asked.append([c["id"] for c in conns])
+        return llm.Answer(value={"answer": "blue"}, text='{"answer": "blue"}', conn_id=conns[0]["id"], name="Ollama", model="m", cost=None,
+                          tokens_in=1, tokens_out=1, ms=1)
+
+    monkeypatch.setattr(llm, "ask", fake_ask)
+    ai = {"key": "sk-ant", "model": "claude-opus-5-5", "jobs": {"ask": "claude"}, "backup": ["claude"],
+          "connections": [{"id": "c_00000002", "provider": "ollama", "name": "Ollama", "key": "", "model": "qwen", "style": "openai"}]}
+
+    def go(p, settings=None):
+        events = []
+        r = Run({"id": "f", "name": "F", "settings": settings or {}, "steps": [{"id": "s1", "type": "ai", "p": p}]},
+                handlers={**flow.CORE, **ai_step.HANDLERS}, emit=events.append, values={}, flows={},
+                world=SimpleNamespace(ai=ai, ctx=None, run_stopping=lambda: False), secrets=["sk-ant"])
+        return asyncio.run(r.run()), r.scope.values, events
+
+    result, values, _ = go({"prompt": "Colour?", "answer": "text", "into": "c", "look": "none", "ai": "local"})
+    assert result["status"] == "ok" and values["c"] == '{"answer": "blue"}' and asked == [["c_00000002"]]
+    result, values, _ = go({"prompt": "Colour?", "answer": "text", "into": "c", "look": "none"}, {"ai": "local"})
+    assert result["status"] == "ok" and asked[-1] == ["c_00000002"]           # the flow's choice
+    ai["connections"] = []
+    result, _, events = go({"prompt": "Colour?", "answer": "text", "into": "c", "look": "none", "ai": "local"})
+    assert result["status"] != "ok" and "Add Ollama or LM Studio" in json.dumps(events) and len(asked) == 2

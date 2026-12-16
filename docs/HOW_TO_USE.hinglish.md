@@ -1443,7 +1443,9 @@ karte hain:
    pace par insaan jaisa; Distracted Normal se thoda slow hai, typing mein zyada ruk-ruk ke, zyada galtiyan, aur
    kabhi-kabhi element se aage scroll karke wapas aata hai), **Wait for the page up to** (step apne element ka kitne second wait kare), **When a step fails**
    (Stop the flow ya Carry on), **When a bot check shows** (Pause for me, default, ya Try to solve it: reCAPTCHA ya
-   Turnstile run rukne se pehle solve hota hai; 6.5.1 dekho), **Leave browsers open when it ends** (run ne jo
+   Turnstile run rukne se pehle solve hota hai; 6.5.1 dekho), **Which AI** (Ask AI aur Accounts steps ke liye: As in
+   Settings → AI, default; On this computer (local), jo sirf Ollama ya LM Studio use karta hai, kabhi online AI nahi;
+   Online (API); ya naam se ek AI. Step apni alag choice rakh sakta hai), **Leave browsers open when it ends** (run ne jo
    browsers khud khole sirf wahi band hote hain), **Look at each new page first** (default on: page load hone ke
    baad pehla click lagbhag 1 se 4 second rukta hai, jaise insaan page padhta hai; zyada text wale page par zyada;
    flow ne page ke liye jo time pehle hi wait kiya woh bhi gina jaata hai).
@@ -3007,6 +3009,7 @@ text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
 | Values to give back | Text | haan | e.g. `name, price, in stock` | Answer as = Named values |
 | Choices | Text | haan | e.g. `positive, neutral, negative` | Answer as = One of a list |
 | Save the answer into | Variable ka naam | haan | e.g. `answer` |  |
+| Which AI | Ek option |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  |
 | Model | Ek option |  | **The one in Settings**, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5 (fastest), Claude Fable 5.2 |  |
 | Thinking | Ek option |  | Quick, **Normal**, Careful |  |
 
@@ -3034,6 +3037,7 @@ Phone number, card ya ID check par aapke liye rukta hai.
 | Look round the site first | On/off |  | **on** |  |  |
 | Close tutorials afterwards | On/off |  | **on** |  |  |
 | Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
 | Save the account into | Variable ka naam |  | e.g. `account` |  | {{ account.email }}, {{ account.username }}, {{ account.password }}, {{ account.status }}. |
 
 #### Sign up on several sites
@@ -3053,6 +3057,7 @@ mana ho, fail ho) woh note hoti hai aur agli shuru ho jaati hai. Run rokne se sa
 | Close tutorials afterwards | On/off |  | **on** |  |  |
 | Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
 | Pause between sites | Seconds |  | e.g. `30-90` |  | Empty: a random 30 to 90 seconds. |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
 | Save the results into | Variable ka naam |  | e.g. `accounts` |  | A list, one per site: {{ accounts[0].site }}, .status, .email, .username, .error. Passwords stay in the saved logins. |
 
 #### Log in
@@ -3066,6 +3071,7 @@ Profile ke saved login se site par login karta hai, 2FA code save ho to woh bhi 
 | Site | Text | haan | e.g. `https://example.com` |  |  |
 | If the password is refused | Ek option |  | **Reset it by email and save the new one**, Stop with an error |  |  |
 | Close tutorials afterwards | On/off |  | **on** |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
 | Save how it went into | Variable ka naam |  | e.g. `login` |  |  |
 
 #### Get email code
@@ -3084,6 +3090,7 @@ padhta hai. Tab use karein jab aapke apne steps ne site se mail bhejwaya ho.
 | Wait for it up to | Seconds |  | e.g. `300` |  |  |
 | Put it in the page | On/off |  | **on** |  | Types the code into the page's code box, or opens the link in this tab. |
 | Email | Ek option |  | **The profile's own**, The profile's IMAP mailbox |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
 | Save the code into | Variable ka naam |  | e.g. `code` |  |  |
 
 #### Get 2FA code
@@ -3107,6 +3114,7 @@ Site kholkar batata hai ki profile abhi bhi logged in hai ya nahi.
 | Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
 |---|---|---|---|---|---|
 | Site | Text | haan | e.g. `https://example.com` |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
 | Save the result into | Variable ka naam |  | e.g. `health` |  | logged_in, logged_out, needs_verification or locked. |
 
 #### Close tutorials

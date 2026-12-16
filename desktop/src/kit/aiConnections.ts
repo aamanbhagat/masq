@@ -157,3 +157,49 @@ export function testSummary(r: { ok: boolean; error?: string | null; json_mode?:
   parts.push(r.vision ? "reads pictures" : "doesn't read pictures");
   return parts.join(" · ");
 }
+
+// MARK: Which AI a flow or a step uses
+
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "::1", "0.0.0.0"];
+
+/** It runs on this computer: Ollama, LM Studio, or a Custom AI at a localhost address (runner/llm.py is_local). */
+export function isLocalConnection(c: Pick<AiConnection, "provider" | "base_url">): boolean {
+  if (providerInfo(c.provider)?.local === true) return true;
+  if (c.provider !== "custom") return false;
+  try {
+    const host = new URL(c.base_url.trim()).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return LOCAL_HOSTS.includes(host) || host.startsWith("127.");
+  } catch {
+    return false;
+  }
+}
+
+/** The choices for "Which AI": the flow's (or, for a step, "the flow's choice"), any AI on this computer, any online
+ *  one, then Claude and each AI with a model, by name. A local choice never falls back to an online AI. */
+export function flowAiChoices(
+  s: Pick<AppSettings, "claude_api_key" | "ai_connections"> | undefined,
+  where: "flow" | "step",
+  flowChoice = "",
+): AiChoice[] {
+  const flowLabel = where === "step" ? flowAiChoices(s, "flow").find((c) => c.id === flowChoice)?.label : undefined;
+  const first: AiChoice =
+    where === "flow"
+      ? { id: "", label: "As in Settings → AI" }
+      : { id: "", label: `The flow's choice: ${flowChoice === "" ? "as in Settings → AI" : (flowLabel ?? "an AI that was removed")}` };
+  const named: AiChoice[] = s
+    ? [
+        ...(s.claude_api_key.trim() !== "" ? [{ id: "claude", label: "Claude (online)" }] : []),
+        ...s.ai_connections
+          .filter((c) => c.model.trim() !== "")
+          .map((c) => ({ id: c.id, label: `${c.name.trim() || providerShortName(c.provider)} (${isLocalConnection(c) ? "this computer" : "online"})` })),
+      ]
+    : [];
+  return [first, { id: "local", label: "On this computer (local)" }, { id: "online", label: "Online (API)" }, ...named];
+}
+
+/** What a "Which AI" value shows as, also for an AI that was removed or settings not loaded yet. */
+export function flowAiLabel(s: Pick<AppSettings, "claude_api_key" | "ai_connections"> | undefined, where: "flow" | "step", value: string, flowChoice = ""): string {
+  const hit = flowAiChoices(s, where, flowChoice).find((c) => c.id === value);
+  if (hit) return hit.label;
+  return s ? "An AI that was removed" : "An AI from Settings → AI";
+}

@@ -480,3 +480,16 @@ def test_wording_no_rule_knows_is_moved_on_by_the_ai_rescue(b):
     assert "sk-test-xyz" not in said(events)
     route = [o for o in out if o.get("kind") == "route"][-1]["route"]
     assert route["fixes"], "what the AI did is kept for next time"
+
+
+@need_browser
+def test_the_step_s_which_ai_keeps_to_an_ai_on_this_computer_or_online(b):
+    fake = FakeAI(["Onward", "Step inside"])         # at 127.0.0.1 with the Custom provider: an AI on this computer
+    try:
+        result, _values, events, _out = b.go([S(b, "weird", ai="online")], settings={"rescue": "auto"}, ai=fake.ai())
+        assert result["status"] != "ok" and not fake.asked, said(events)
+        assert "it is set to use an online AI, and none is set up" in said(events)
+        result, values, events, _out = b.go([S(b, "weird", ai="local")], settings={"rescue": "auto"}, ai=fake.ai())
+        assert result["status"] == "ok" and fake.asked, said(events)
+    finally:
+        fake.server.shutdown()

@@ -2785,6 +2785,13 @@
      "placeholder": "answer"
     },
     {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
+    },
+    {
      "key": "model",
      "label": "Model",
      "kind": "choice",
@@ -2810,7 +2817,8 @@
        "Claude Fable 5.2"
       ]
      ],
-     "default": ""
+     "default": "",
+     "hint": "Used when Claude answers."
     },
     {
      "key": "think",
@@ -2912,6 +2920,13 @@
      "placeholder": "300"
     },
     {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
+    },
+    {
      "key": "into",
      "label": "Save the account into",
      "kind": "var",
@@ -3000,6 +3015,13 @@
      "hint": "Empty: a random 30 to 90 seconds."
     },
     {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
+    },
+    {
      "key": "into",
      "label": "Save the results into",
      "kind": "var",
@@ -3044,6 +3066,13 @@
      "label": "Close tutorials afterwards",
      "kind": "bool",
      "default": true
+    },
+    {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
     },
     {
      "key": "into",
@@ -3154,6 +3183,13 @@
      "default": "profile"
     },
     {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
+    },
+    {
      "key": "into",
      "label": "Save the code into",
      "kind": "var",
@@ -3202,6 +3238,13 @@
      "kind": "text",
      "required": true,
      "placeholder": "https://example.com"
+    },
+    {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
     },
     {
      "key": "into",

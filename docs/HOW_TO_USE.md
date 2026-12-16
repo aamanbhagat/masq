@@ -1392,7 +1392,9 @@ Passwords you type become **secret variables**, never shown in the steps. Both r
    stays human-like at every pace; Distracted is a little slower than Normal, with more stops while typing, more
    slips, and now and then scrolling past the element and back), **Wait for the page up to** (seconds a step waits for its element), **When a step
    fails** (Stop the flow or Carry on), **When a bot check shows** (Pause for me, the default, or Try to solve it:
-   a reCAPTCHA or Turnstile is solved before the run would pause; see 6.5.1), **Leave browsers open when it ends**
+   a reCAPTCHA or Turnstile is solved before the run would pause; see 6.5.1), **Which AI** (for its Ask AI and
+   Accounts steps: As in Settings → AI, the default; On this computer (local), which uses only Ollama or LM Studio and
+   never an online AI; Online (API); or one AI by name. A step can choose its own), **Leave browsers open when it ends**
    (only browsers the run opened are ever closed), **Look at each new page first** (on by default: after a page
    loads, the first click waits about 1 to 4 seconds, as a person reading it would, longer on a page with more
    text; time the flow already spent waiting for the page counts).
@@ -2937,7 +2939,8 @@ The step's time limit does not apply (it runs as long as it needs).
 #### Ask AI
 
 Asks an AI a question while the flow runs, and saves the answer into a variable. It uses the AI chosen for
-**Ask AI step** in Settings → AI (6.5): Claude with your own API key unless you picked another. Good for reading a
+**Ask AI step** in Settings → AI (6.5): Claude with your own API key unless you picked another. **Which AI** (or the
+flow's **Which AI**, 7.8) picks an AI on this computer, an online one, or one by name for this step instead. Good for reading a
 messy page, choosing between options, sorting, or writing a reply. It only reads: it never presses or types in the
 page. Billed to that AI's account. The **Model** setting applies to Claude only.
 
@@ -2952,6 +2955,7 @@ text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
 | Values to give back | Text | yes | e.g. `name, price, in stock` | Answer as is Named values | Comma separated. The answer is an object with them, read with dots: {{ answer.price }}. |
 | Choices | Text | yes | e.g. `positive, neutral, negative` | Answer as is One of a list | Comma separated. The answer is exactly one of them. |
 | Save the answer into | Variable name | yes | e.g. `answer` |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
 | Model | One choice |  | **The one in Settings**, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5 (fastest), Claude Fable 5.2 |  |  |
 | Thinking | One choice |  | Quick, **Normal**, Careful |  |  |
 
@@ -2977,6 +2981,7 @@ Stops for you on a phone number, card or ID check.
 | Look round the site first | On/off |  | **on** |  |  |
 | Close tutorials afterwards | On/off |  | **on** |  |  |
 | Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
 | Save the account into | Variable name |  | e.g. `account` |  | {{ account.email }}, {{ account.username }}, {{ account.password }}, {{ account.status }}. |
 
 #### Sign up on several sites
@@ -2996,6 +3001,7 @@ wants a phone number, it's refused, it fails) is noted and the next one goes on.
 | Close tutorials afterwards | On/off |  | **on** |  |  |
 | Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
 | Pause between sites | Seconds |  | e.g. `30-90` |  | Empty: a random 30 to 90 seconds. |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
 | Save the results into | Variable name |  | e.g. `accounts` |  | A list, one per site: {{ accounts[0].site }}, .status, .email, .username, .error. Passwords stay in the saved logins. |
 
 #### Log in
@@ -3009,6 +3015,7 @@ Logs in to the site with the profile's saved login, typing the 2FA code when one
 | Site | Text | yes | e.g. `https://example.com` |  |  |
 | If the password is refused | One choice |  | **Reset it by email and save the new one**, Stop with an error |  |  |
 | Close tutorials afterwards | On/off |  | **on** |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
 | Save how it went into | Variable name |  | e.g. `login` |  |  |
 
 #### Get email code
@@ -3027,6 +3034,7 @@ right mail. Use it after your own steps made the site send one.
 | Wait for it up to | Seconds |  | e.g. `300` |  |  |
 | Put it in the page | On/off |  | **on** |  | Types the code into the page's code box, or opens the link in this tab. |
 | Email | One choice |  | **The profile's own**, The profile's IMAP mailbox |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
 | Save the code into | Variable name |  | e.g. `code` |  |  |
 
 #### Get 2FA code
@@ -3050,6 +3058,7 @@ Opens the site and tells whether the profile is still logged in.
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
 | Site | Text | yes | e.g. `https://example.com` |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
 | Save the result into | Variable name |  | e.g. `health` |  | logged_in, logged_out, needs_verification or locked. |
 
 #### Close tutorials

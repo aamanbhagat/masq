@@ -161,8 +161,11 @@ async def do_ai(run: Run, step: dict, p: dict) -> None:
     if not isinstance(config, dict):
         config = {}
     job = to_text((config.get("jobs") or {}).get("ask")).strip() or "claude"
-    conns = llm.chain(config, "ask")
-    on_claude = job == "claude" and bool(to_text(config.get("key")).strip())
+    choice = llm.choice_of(p, getattr(run, "settings", None))
+    conns = llm.for_step(config, "ask", choice)
+    on_claude = bool(conns) and to_text(conns[0].get("id")) == "claude"
+    if not conns and llm.why_none(config, choice):
+        raise FlowError("failed", f"Ask AI can't run: {llm.why_none(config, choice)}")
     if not on_claude and not conns:
         if job == "claude" or not config.get("connections"):
             raise FlowError("failed", "Ask AI needs your Claude API key. Add it in Settings → AI.")

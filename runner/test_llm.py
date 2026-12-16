@@ -541,3 +541,48 @@ def test_a_claude_with_a_refused_key_hands_over_to_the_backup(fake, monkeypatch)
     assert result["status"] == "ok", result
     assert values["a"] == "backup says hi" and len(calls) == 1
     assert any("Trying Gemini (g) instead" in json.dumps(e, ensure_ascii=False) for e in events)
+
+
+# MARK: Which AI a flow step uses
+
+def _ai():
+    return {"key": "sk-ant", "model": "claude-opus-5-5",
+            "connections": [{"id": "claude", "provider": "anthropic", "name": "Claude", "key": "sk-ant", "model": "claude-opus-5-5", "style": "anthropic"},
+                            {"id": "c_00000001", "provider": "groq", "name": "Groq", "key": "gsk", "model": "llama", "style": "openai"},
+                            {"id": "c_00000002", "provider": "ollama", "name": "Ollama", "key": "", "model": "qwen3.5:9b-16k", "style": "openai",
+                             "base_url": "http://localhost:11434/v1"},
+                            {"id": "c_00000003", "provider": "custom", "name": "Box", "key": "", "model": "m", "style": "openai",
+                             "base_url": "http://127.0.0.1:8080/v1"},
+                            {"id": "c_00000004", "provider": "lmstudio", "name": "LM", "key": "", "model": "", "style": "openai"}],
+            "jobs": {"signup": "c_00000001", "ask": "claude"}, "backup": ["c_00000002", "claude"]}
+
+
+def ids(conns):
+    return [c["id"] for c in conns]
+
+
+def test_local_and_online_choices_keep_to_their_kind():
+    ai = _ai()
+    assert ids(llm.for_step(ai, "signup", "")) == ["c_00000001", "c_00000002", "claude"]          # Settings → AI, as before
+    assert ids(llm.for_step(ai, "signup", "local")) == ["c_00000002", "c_00000003"]              # never one online
+    assert ids(llm.for_step(ai, "signup", "online")) == ["c_00000001", "claude"]
+    assert ids(llm.for_step(ai, "ask", "online")) == ["claude", "c_00000001"]
+    assert ids(llm.for_step(ai, "signup", "c_00000003")) == ["c_00000003", "c_00000002"]        # its kind's backups after it
+    assert ids(llm.for_step(ai, "signup", "claude")) == ["claude", "c_00000001"]
+    assert llm.for_step(ai, "signup", "c_00000004") == [] and llm.for_step(ai, "signup", "c_gone") == []
+    assert [llm.is_local(c) for c in ai["connections"]] == [False, False, True, True, True]
+
+
+def test_the_step_s_choice_then_the_flow_s_then_settings():
+    assert llm.choice_of({"ai": "local"}, {"ai": "online"}) == "local"
+    assert llm.choice_of({}, {"ai": "online"}) == "online"
+    assert llm.choice_of({"ai": ""}, {"ai": "settings"}) == "" and llm.choice_of(None, None) == ""
+
+
+def test_why_no_ai_was_found_in_plain_words():
+    ai = {"key": "", "connections": [{"id": "c_00000004", "provider": "lmstudio", "name": "LM", "model": ""}]}
+    assert llm.why_none(ai, "") is None
+    assert "Add Ollama or LM Studio" in llm.why_none(ai, "local")
+    assert "Add your Claude key" in llm.why_none(ai, "online")
+    assert "was removed" in llm.why_none(ai, "c_gone")
+    assert llm.why_none(ai, "c_00000004").startswith("LM")

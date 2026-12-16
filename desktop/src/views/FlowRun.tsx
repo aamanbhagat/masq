@@ -22,6 +22,7 @@ import { ScrapeFiles } from "./ScraperEditor";
 import { parseRescue, screenLabel, type Rescue } from "../kit/accounts";
 import { PHONE_RECORD_ABOUT } from "./PhoneLive";
 import { FlowLayout } from "./ProfileEditor";
+import { AiChooser } from "./AiChooser";
 import "./FlowRun.css";
 import { ProgressView } from "../ui";
 
@@ -883,6 +884,27 @@ export function VariablesTab({ flow }: { flow: Flow }) {
               { value: "pause", label: "Pause for me" },
               { value: "solve", label: "Try to solve it" },
             ]}
+            width={180}
+          />
+        </Row>
+        <Row
+          label={
+            <Explained
+              title="Which AI"
+              hint="For its Ask AI and Accounts steps (the stuck-screen helper). On this computer: Ollama or LM Studio only, never an online AI. Online: Claude and the other AIs with a key. A step can choose its own."
+            />
+          }
+        >
+          <AiChooser
+            label="Which AI"
+            value={flow.settings.ai ?? ""}
+            onChange={(v) =>
+              flows.edit((f) => {
+                if (v === "") delete f.settings.ai;
+                else f.settings.ai = v;
+              })
+            }
+            where="flow"
             width={180}
           />
         </Row>

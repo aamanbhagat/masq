@@ -1,7 +1,8 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
-  aiChoices, aiProviders, connectionProblem, connectionsProblem, headersFromText, headersText, jobChoice, moveBackup, newConnection, newConnectionId, removeConnection, testSummary,
+  aiChoices, aiProviders, connectionProblem, connectionsProblem, flowAiChoices, flowAiLabel, headersFromText, headersText, isLocalConnection, jobChoice, moveBackup,
+  newConnection, newConnectionId, removeConnection, testSummary,
 } from "./aiConnections.ts";
 import { withSettingsDefaults, type AppSettings } from "./models.ts";
 
@@ -101,5 +102,28 @@ describe("AI connections", () => {
     assert.equal(testSummary({ ok: true, reply_ms: 1234, json_mode: "schema", vision: true }), "Answers in 1.2 s · JSON with a schema · reads pictures");
     assert.equal(testSummary({ ok: false, error: "The key was refused." }), "The key was refused.");
     assert.equal(testSummary({ ok: false }), "It didn't answer.");
+  });
+
+  test("which AI a flow or step uses: local or online, then each one by name", () => {
+    assert.equal(isLocalConnection({ provider: "ollama", base_url: "http://localhost:11434/v1" }), true);
+    assert.equal(isLocalConnection({ provider: "lmstudio", base_url: "" }), true);
+    assert.equal(isLocalConnection({ provider: "custom", base_url: "http://127.0.0.1:8080/v1" }), true);
+    assert.equal(isLocalConnection({ provider: "custom", base_url: "http://[::1]:8080/v1" }), true);
+    assert.equal(isLocalConnection({ provider: "custom", base_url: "https://gateway.example.com/v1" }), false);
+    assert.equal(isLocalConnection({ provider: "openai", base_url: "http://localhost:1/v1" }), false);
+    const s = withSettingsDefaults({ claude_api_key: "sk-ant" } as unknown as AppSettings);
+    const o = { ...newConnection("ollama", []), model: "qwen3.5:9b-16k" };
+    const g = { ...newConnection("groq", [o]), model: "llama" };
+    const none = newConnection("gemini", [o, g]);
+    s.ai_connections = [o, g, none];
+    assert.deepEqual(flowAiChoices(s, "flow").map((c) => c.label), [
+      "As in Settings → AI", "On this computer (local)", "Online (API)", "Claude (online)", "Ollama (this computer)", "Groq (online)",
+    ]);
+    assert.equal(flowAiChoices(s, "step")[0].label, "The flow's choice: as in Settings → AI");
+    assert.equal(flowAiChoices(s, "step", "local")[0].label, "The flow's choice: On this computer (local)");
+    assert.equal(flowAiChoices(s, "step", o.id)[0].label, "The flow's choice: Ollama (this computer)");
+    assert.equal(flowAiLabel(s, "step", "c_00000000"), "An AI that was removed");
+    assert.equal(flowAiLabel(undefined, "step", o.id), "An AI from Settings → AI");
+    assert.deepEqual(flowAiChoices(undefined, "flow").map((c) => c.id), ["", "local", "online"]);
   });
 });

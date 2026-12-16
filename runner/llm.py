@@ -194,6 +194,73 @@ def chain(ai: dict | None, job: str) -> list[dict]:
     return out
 
 
+# MARK: The AI a flow step uses
+
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+
+
+def is_local(conn: dict) -> bool:
+    """It runs on this computer: Ollama, LM Studio, or a Custom AI at a localhost address. (Only Ollama and LM Studio
+    answer without thinking and get no pictures in the sign-up helper: a Custom one at localhost may be a gateway to
+    an online model.)"""
+    if to_text(conn.get("provider")) in THINK_OFF_LOCAL:
+        return True
+    if to_text(conn.get("provider")) != "custom":
+        return False
+    from urllib.parse import urlparse
+    try:
+        host = (urlparse(to_text(conn.get("base_url")).strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in LOCAL_HOSTS or host.startswith("127.")
+
+
+def choice_of(p: dict | None, settings: dict | None) -> str:
+    """A step's "Which AI": its own, else its flow's (Flow settings → Which AI), else "" for Settings → AI's."""
+    own = to_text((p or {}).get("ai")).strip()
+    if own and own != "flow":
+        return own
+    flow = to_text((settings or {}).get("ai")).strip()
+    return "" if flow in ("", "flow", "settings") else flow
+
+
+def for_step(ai: dict | None, job: str, choice: str) -> list[dict]:
+    """The AIs to try for a flow step, in order. "" follows Settings → AI (the job's AI, then the backups). "local"
+    and "online" keep only AIs of that kind: the job's chain first, then the others in Settings' order, so a local
+    choice never reaches the internet. An AI's id puts it first, with the job's backups of its own kind after it."""
+    choice = to_text(choice).strip()
+    base = chain(ai, job)
+    if choice in ("", "settings", "flow"):
+        return base
+    usable = [c for c in connections(ai) if _usable(c)]
+    out: list[dict] = []
+    if choice in ("local", "online"):
+        want = choice == "local"
+        for c in base + usable:
+            if is_local(c) == want and not any(c is x for x in out):
+                out.append(c)
+        return out
+    first = next((c for c in usable if to_text(c.get("id")) == choice), None)
+    if first is None:
+        return []
+    return [first] + [c for c in base if c is not first and is_local(c) == is_local(first)]
+
+
+def why_none(ai: dict | None, choice: str) -> str | None:
+    """Why `for_step` found nothing for a choice made in the flow, in plain words; None for Settings' own choice."""
+    choice = to_text(choice).strip()
+    if choice in ("", "settings", "flow"):
+        return None
+    if choice == "local":
+        return "it is set to use an AI on this computer, and none is set up. Add Ollama or LM Studio, with a model, in Settings → AI."
+    if choice == "online":
+        return "it is set to use an online AI, and none is set up. Add your Claude key or another AI in Settings → AI."
+    named = next((c for c in connections(ai) if to_text(c.get("id")) == choice), None)
+    if named is None:
+        return "the AI it names was removed from Settings → AI. Choose another in the step or in Flow settings."
+    return f"{label(named)} has no model or key yet. Finish it in Settings → AI."
+
+
 def pick(ai: dict | None, ids: list[str]) -> list[dict]:
     """The usable connections named in `ids`, in that order."""
     by_id = {to_text(c.get("id")): c for c in connections(ai)}

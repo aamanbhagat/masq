@@ -271,6 +271,22 @@ Masq local AI (Ollama, LM Studio) se jaldi wale jawab **pehle soche bina** maang
 **Ask AI** jab uski thinking **Low** par ho. Chhote models der tak sochte hain, aur sochna jawab ki lambai mein ginta
 hai. Jo bhi AI poora jawab sochne mein laga de, use ek baar bina soche phir poocha jaata hai.
 
+### Flow mein AI chunna
+
+Har AI step (Ask AI, Sign up, Sign up on several sites, Log in, Get email code, Check account) mein **Which AI** hai,
+aur Flow settings → How it runs mein poore flow ke liye ek:
+
+| Choice | Step kya use karta hai |
+| --- | --- |
+| **The flow's choice** (step ka default) | Flow ka **Which AI**. |
+| **As in Settings → AI** (flow ka default) | Settings → AI mein us kaam ke liye chuna AI, phir backups. |
+| **On this computer (local)** | Sirf Ollama, LM Studio, ya localhost address wala Custom AI. **Kabhi online AI nahi**, backup mein bhi nahi. |
+| **Online (API)** | Sirf Claude aur internet address wale AIs. |
+| **Naam se ek AI** | Pehle wahi AI, phir usi tarah ke backups (local ke baad local, online ke baad online). |
+
+Jab choice ko koi AI nahi milta, step batata hai kya add karna hai (jaise "it is set to use an AI on this computer,
+and none is set up"): sign-up aapke liye rukta hai, Ask AI step fail hota hai.
+
 ## Settings → Sign up
 
 | Setting | Default | Kya karta hai |

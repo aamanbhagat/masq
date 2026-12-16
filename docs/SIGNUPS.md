@@ -271,6 +271,22 @@ Masq asks a local AI (Ollama, LM Studio) for quick answers **without thinking fi
 **Ask AI** when its thinking is set to **Low**. Small models think for a long time, and the thinking counts against the
 answer's length. Any AI that spends a whole answer thinking is asked once more without.
 
+### Choosing the AI in a flow
+
+Each AI step (Ask AI, Sign up, Sign up on several sites, Log in, Get email code, Check account) has **Which AI**,
+and Flow settings → How it runs has one for the whole flow:
+
+| Choice | What the step uses |
+| --- | --- |
+| **The flow's choice** (a step's default) | The flow's **Which AI**. |
+| **As in Settings → AI** (the flow's default) | The AI chosen for the job in Settings → AI, then the backups. |
+| **On this computer (local)** | Only Ollama, LM Studio, or a Custom AI at a localhost address. **Never an online AI**, not even as a backup. |
+| **Online (API)** | Only Claude and the AIs with an internet address. |
+| **One AI by name** | That AI first, then the backups of its own kind (local after local, online after online). |
+
+When the choice finds no AI, the step says what to add (for example, "it is set to use an AI on this computer, and
+none is set up"): a sign-up stops for you, an Ask AI step fails.
+
 ## Settings → Sign up
 
 | Setting | Default | What it does |
