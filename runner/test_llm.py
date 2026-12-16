@@ -294,6 +294,10 @@ def test_an_outage_moves_on_and_an_unreachable_server_too(fake):
     with pytest.raises(llm.AiError) as e:
         ask([oconn(closed)])
     assert e.value.kind == "network" and "Couldn't reach Fake (m1)" in str(e.value)
+    # Ollama on this computer that doesn't answer is most likely switched off: the message says where to turn it on.
+    with pytest.raises(llm.AiError) as e:
+        ask([oconn(closed, provider="ollama")])
+    assert "Is Ollama on? Turn it on in Settings → AI" in str(e.value)
 
 
 def test_a_refusal_moves_on_and_alone_is_an_error(fake):

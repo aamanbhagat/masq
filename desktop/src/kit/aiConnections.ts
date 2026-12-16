@@ -1,7 +1,7 @@
 // The AIs besides Claude that Settings → AI can add (docs/dev/signup-engine.md §1, §7): each provider's address and
 // API style, a new connection, what makes one unusable, and the jobs and backup order that point at connections.
 // runner/llm.py PRESETS keeps the same addresses. No screens and no requests in here.
-import type { AiConnection, AiJobs, AiProvider, AppSettings } from "./models.ts";
+import type { AiConnection, AiJobs, AiProvider, AppSettings, OllamaState } from "./models.ts";
 
 export interface AiProviderInfo {
   id: AiProvider;
@@ -223,4 +223,17 @@ export function flowMakerChoice(s: Pick<AppSettings, "claude_api_key" | "ai_conn
   const ok = flowMakerChoices(s).map((c) => c.id);
   for (const id of [chosen, s.ai_jobs.flow]) if (id && ok.includes(id)) return id;
   return "claude";
+}
+
+/** What Settings → AI says about Ollama on this computer, under its On switch. */
+export function ollamaSummary(st: OllamaState): string {
+  if (st.remote) return "Your Ollama AI is on another computer: turn it on or off there.";
+  if (!st.installed) return "Ollama isn't installed on this computer. Get it from ollama.com (or brew install ollama on a Mac).";
+  const login = st.how === "brew" ? " Off also stops it starting when you log in; On starts it at login again." : "";
+  if (!st.on) return `Off. AIs on Ollama can't answer, and steps that use one fail, until you turn it on.${login}`;
+  const loaded = st.loaded ?? [];
+  if (loaded.length === 0) return `On, nothing loaded: a model loads with its first question and is freed 5 minutes after its last.${login}`;
+  const gb = loaded.reduce((n, m) => n + m.bytes, 0) / 1e9;
+  const names = loaded.map((m) => m.name).join(", ");
+  return `On: ${names} loaded, using ${gb.toFixed(1)} GB of memory. Ollama frees it 5 minutes after the last question; Off frees it now.${login}`;
 }

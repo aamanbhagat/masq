@@ -712,6 +712,20 @@ export interface AiTestResult {
   reply_ms?: number | null;
 }
 
+/** Ollama on this computer (`ollama_state`, `ollama_set`): whether it answers, what it has loaded, how it is installed. */
+export interface OllamaState {
+  /** Its Ollama AI is on another computer: not Masq's to switch. */
+  remote?: boolean;
+  address?: string;
+  installed: boolean;
+  how?: "brew" | "app" | "systemd" | "cli" | null;
+  on: boolean;
+  version?: string | null;
+  loaded?: { name: string; bytes: number }[];
+  /** A Homebrew service: whether it starts at login. */
+  at_login?: boolean | null;
+}
+
 /** What `ai_ask` answers. */
 export interface AiAnswer {
   value?: JSONValue;

@@ -8,7 +8,7 @@ import {
   decodeSchedule, decodePlan, decodePlanRun, type Plan, type PlanRun, profileFields, type AppSettings, type TelegramState, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
   type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
-  withSettingsDefaults, type AccountItem, type AccountSecret, type AiAnswer, type AiConnection, type AiTestResult, type SignupOptions, type SignupRoute,
+  withSettingsDefaults, type AccountItem, type AccountSecret, type AiAnswer, type AiConnection, type AiTestResult, type OllamaState, type SignupOptions, type SignupRoute,
   type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup, type Persona,
 } from "./models.ts";
 import type { GoogleInfo } from "./google.ts";
@@ -639,6 +639,14 @@ export class API {
    *  there): an OpenAI-style /chat/completions body; the reply comes back whole. */
   aiChat(connectionId: string, body: JSONObject): Promise<JSONObject> {
     return this.get("ai_chat", { connection_id: connectionId, body });
+  }
+  /** Ollama on this computer: on or off, and what it has loaded. */
+  ollamaState(): Promise<OllamaState> {
+    return this.get("ollama_state");
+  }
+  /** Turns Ollama on or off (as it was installed) and answers once it has: its new state. */
+  ollamaSet(on: boolean): Promise<OllamaState> {
+    return this.get("ollama_set", { on });
   }
   /** One question to the AI a job uses (with its backups): `schema` makes `value` the parsed answer. */
   aiAsk(ask: { job: string; system: string; prompt: string; schema?: JSONObject; max_tokens: number; connection_ids?: string[] }): Promise<AiAnswer> {

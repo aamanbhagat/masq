@@ -266,6 +266,9 @@ Set up karne ke liye:
    ```
 4. **Settings → AI → Add an AI** mein **Ollama** chuno, model `qwen3.5:9b-16k` (ya app mein context length set kiya
    ho to `qwen3.5:9b`), **Test** dabao, phir **Save**. **Which AI does what** mein use chuno.
+5. Jab use nahi kar rahe, use off karo: **Settings → AI → Ollama on this computer → On**. Off Ollama band karke uski
+   memory turant khaali karta hai (Homebrew install mein login par start hona bhi band); On use lagbhag ek second mein
+   phir chalu karta hai. Off rehte, jo step use use karta hai woh *Is Ollama on?* ke saath fail hota hai.
 
 Masq local AI (Ollama, LM Studio) se jaldi wale jawab **pehle soche bina** maangta hai: sign-up helper hamesha, aur
 **Ask AI** jab uski thinking **Low** par ho. Chhote models der tak sochte hain, aur sochna jawab ki lambai mein ginta

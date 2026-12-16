@@ -266,6 +266,9 @@ To set it up:
    ```
 4. In **Settings → AI → Add an AI**, choose **Ollama**, model `qwen3.5:9b-16k` (or `qwen3.5:9b` if you set the
    context length in the app), press **Test**, then **Save**. Pick it in **Which AI does what**.
+5. When you aren't using it, switch it off: **Settings → AI → Ollama on this computer → On**. Off stops Ollama and frees
+   its memory at once (and, for a Homebrew install, stops it starting at login); On starts it again in about a
+   second. While it is off, a step that uses it fails with *Is Ollama on?*.
 
 Masq asks a local AI (Ollama, LM Studio) for quick answers **without thinking first**: the sign-up helper always, and
 **Ask AI** when its thinking is set to **Low**. Small models think for a long time, and the thinking counts against the

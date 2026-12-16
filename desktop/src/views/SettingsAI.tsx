@@ -6,10 +6,10 @@ import { useStore } from "../store";
 import { useApp } from "./context";
 import { errorText, isoString } from "../kit/format";
 import {
-  aiChoices, aiProviders, connectionProblem, flowMakerChoice, flowMakerChoices, headersFromText, headersText, jobChoice, moveBackup, newConnection, providerInfo, removeConnection,
+  aiChoices, aiProviders, connectionProblem, flowMakerChoice, flowMakerChoices, headersFromText, headersText, jobChoice, moveBackup, newConnection, ollamaSummary, providerInfo, removeConnection,
   testSummary, type AiChoice,
 } from "../kit/aiConnections";
-import type { AiConnection, AiJobs, AiTestResult, AppSettings, SignupSettings, SignupWords } from "../kit/models";
+import type { AiConnection, AiJobs, AiTestResult, AppSettings, OllamaState, SignupSettings, SignupWords } from "../kit/models";
 import {
   Button, Disabled, Dropdown, Explained, InlineNotice, Input, InputBox, Menu, Panel, PanelRow, Paint, Pill, ProgressView, Row, Segmented, Spacer, StackedField, Switch, TextArea,
 } from "../ui";
@@ -72,6 +72,7 @@ export function OtherAISettings({ settings }: { settings: AppSettings }) {
       {settings.ai_connections.map((c) => (
         <ConnectionPanel key={c.id} settings={settings} connection={c} />
       ))}
+      {settings.ai_connections.some((c) => c.provider === "ollama") && <OllamaPanel />}
       <JobsPanel settings={settings} choices={choices} />
       <BackupPanel settings={settings} choices={choices} />
     </>
@@ -246,6 +247,50 @@ function ConnectionPanel({ settings, connection: c }: { settings: AppSettings; c
           Remove
         </Button>
       </PanelRow>
+    </Panel>
+  );
+}
+
+/** Ollama on this computer, on or off at once (a running program, like a profile: no Save). Looked at again every
+ *  15 seconds while it shows, so a model Ollama has freed drops off the line. */
+function OllamaPanel() {
+  const app = useApp();
+  const [st, setSt] = useState<OllamaState | undefined>(undefined);
+  const [busy, setBusy] = useState<"on" | "off" | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    const look = () => app.api.ollamaState().then((v) => live && setSt(v), () => {});
+    void look();
+    const t = setInterval(look, 15000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [app]);
+  const turn = (on: boolean) => {
+    setBusy(on ? "on" : "off");
+    app.api.ollamaSet(on).then(
+      (v) => setSt(v),
+      (e: unknown) => {
+        app.notify(`Couldn't turn Ollama ${on ? "on" : "off"}: ${errorText(e)}`, true);
+        void app.api.ollamaState().then(setSt, () => {});
+      },
+    ).finally(() => setBusy(undefined));
+  };
+  const on = busy ? busy === "on" : st?.on === true;
+  return (
+    <Panel
+      title="Ollama on this computer"
+      note={
+        <span className="sa-conn-note">
+          <span>{st?.version ? `Version ${st.version}` : "The program your Ollama AIs run in"}</span>
+          {st && !st.remote && st.installed && (busy ? <Pill text={busy === "on" ? "Starting…" : "Stopping…"} /> : st.on ? <Pill text="On" color={Paint.good} fill={Paint.goodSoft} /> : <Pill text="Off" />)}
+        </span>
+      }
+    >
+      <Switch checked={on} onChange={turn} disabled={!st || busy !== undefined || st.remote === true || !st.installed} title={busy ? undefined : "Takes effect at once: no Save needed"}>
+        <Explained title="On" hint={st ? ollamaSummary(st) : "Looking…"} />
+      </Switch>
     </Panel>
   );
 }

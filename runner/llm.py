@@ -407,6 +407,8 @@ async def _post(client: httpx.AsyncClient, conn: dict, url: str, headers: dict, 
     except httpx.TimeoutException:
         raise AiError("network", f"{label(conn)} took too long to answer.", conn=conn) from None
     except (httpx.HTTPError, OSError):
+        if conn.get("provider") == "ollama" and is_local(conn):
+            raise AiError("network", f"Couldn't reach {label(conn)}. Is Ollama on? Turn it on in Settings → AI (Ollama on this computer).", conn=conn) from None
         raise AiError("network", f"Couldn't reach {label(conn)}. Check the internet connection and its address in Settings → AI.", conn=conn) from None
 
 

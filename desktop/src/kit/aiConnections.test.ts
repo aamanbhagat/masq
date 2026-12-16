@@ -2,7 +2,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
   aiChoices, aiProviders, connectionProblem, connectionsProblem, flowAiChoices, flowAiLabel, headersFromText, headersText, isLocalConnection, jobChoice, moveBackup,
-  newConnection, newConnectionId, removeConnection, testSummary,
+  newConnection, newConnectionId, ollamaSummary, removeConnection, testSummary,
 } from "./aiConnections.ts";
 import { withSettingsDefaults, type AppSettings } from "./models.ts";
 
@@ -125,5 +125,17 @@ describe("AI connections", () => {
     assert.equal(flowAiLabel(s, "step", "c_00000000"), "An AI that was removed");
     assert.equal(flowAiLabel(undefined, "step", o.id), "An AI from Settings → AI");
     assert.deepEqual(flowAiChoices(undefined, "flow").map((c) => c.id), ["", "local", "online"]);
+  });
+});
+
+describe("Ollama's on/off line", () => {
+  test("says what is loaded and how much memory it takes, and what Off does for a Homebrew service", () => {
+    const on = ollamaSummary({ installed: true, how: "brew", on: true, loaded: [{ name: "qwen3.5:9b-64k", bytes: 8_200_000_000 }] });
+    assert.match(on, /^On: qwen3\.5:9b-64k loaded, using 8\.2 GB of memory\..*Off frees it now\. Off also stops it starting when you log in/);
+    assert.match(ollamaSummary({ installed: true, how: "app", on: true, loaded: [] }), /^On, nothing loaded/);
+    assert.doesNotMatch(ollamaSummary({ installed: true, how: "app", on: false }), /log in/);
+    assert.match(ollamaSummary({ installed: true, how: "cli", on: false }), /^Off\. .*until you turn it on/);
+    assert.match(ollamaSummary({ installed: false, on: false }), /isn't installed/);
+    assert.match(ollamaSummary({ remote: true, installed: false, on: false }), /another computer/);
   });
 });

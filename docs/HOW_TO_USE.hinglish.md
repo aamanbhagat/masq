@@ -1115,6 +1115,11 @@ Claude jitna use hota hai, Anthropic aapke account ko bill karta hai.
   Ollama ya LM Studio (dono isi computer par), ya apne address wala **Custom** AI add hota hai. Har ek ki key, model
   (**List** se laayein), spend cap ke liye optional prices, aur **Test**. Isi computer par free AI ke liye (Ollama par
   Qwen3.5 9B, Masq ne test kiya) dekhein [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md#isi-computer-par-ai-ollama).
+- **Ollama on this computer** (Ollama AI add karne ke baad dikhta hai). **On** switch Ollama ko turant on ya off karta
+  hai (Save ki zaroorat nahi): neeche ki line batati hai kaunsa model loaded hai aur kitni memory le raha hai. Off
+  Ollama band karke uski memory khaali karta hai; Ollama wale AIs tab tak jawab nahi dete jab tak on na ho. Homebrew se
+  install ho to Off login par start hona bhi band karta hai, aur On use phir chalu karta hai. Ollama khud bhi model ko
+  aakhri sawaal ke 5 minute baad memory se hata deta hai.
 - **Which AI does what.** **Sign up** (atki screen ka helper), **Ask AI** step aur **Persona packs** ke liye AI.
   **AI flow maker**: Claude, ya koi bhi AI jo OpenAI jaisa bolta hai (Ollama, LM Studio, OpenAI, Gemini…); AI panel
   ek chat ke liye doosra chun sakta hai (7.16). **If it fails, try** backup list hai, jab koi AI key reject kare,

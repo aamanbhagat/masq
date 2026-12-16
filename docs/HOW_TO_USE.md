@@ -1074,6 +1074,10 @@ your account for what Claude does.
   Ollama or LM Studio (both on this computer), or a **Custom** one with its own address. Each has a key, a model
   (**List** fetches them), optional prices for the spend caps, and **Test**. For a free AI on this computer
   (Qwen3.5 9B on Ollama, tested by Masq), see [SIGNUPS.md](SIGNUPS.md#an-ai-on-this-computer-ollama).
+- **Ollama on this computer** (shown once an Ollama AI is added). **On** switches Ollama itself on or off at once (no
+  Save): the line under it says what model is loaded and how much memory it takes. Off stops Ollama and frees its
+  memory; AIs on Ollama can't answer until it is on again. Installed with Homebrew, Off also stops it starting at
+  login, and On starts it at login again. Ollama frees a model by itself 5 minutes after its last question.
 - **Which AI does what.** The AI for **Sign up** (the stuck-screen helper), the **Ask AI** step and **Persona packs**.
   **AI flow maker**: Claude, or any AI that speaks like OpenAI (Ollama, LM Studio, OpenAI, Gemini…); the AI panel can
   pick another for one chat (7.16). **If it fails, try** lists backups, tried in order when an AI refuses its key,

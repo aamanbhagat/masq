@@ -94,6 +94,8 @@ function nextDaily(time: string, days: number[]): string {
   return at(86400);
 }
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** Ollama on this computer in the demo: on until the switch turns it off. */
+let mockOllamaOn = true;
 
 // MARK: Profiles and the rest of the core's state
 
@@ -1755,6 +1757,13 @@ export class MockBackend implements Backend {
         return sleep(400).then(() => ({ models: mockModels((a.connection as AiConnection).provider) }));
       case "ai_ask":
         return sleep(1500).then(() => ({ value: null, text: "", provider: "gemini", model: "gemini-flash-latest", cost: 0.002 }));
+      case "ollama_state":
+      case "ollama_set": {
+        if (method === "ollama_set") mockOllamaOn = a.on === true;
+        const st = { address: "http://localhost:11434", installed: true, how: "brew", on: mockOllamaOn, version: mockOllamaOn ? "0.40.22" : null,
+                     loaded: mockOllamaOn ? [{ name: "qwen3.5:9b-64k", bytes: 8_200_000_000 }] : [], at_login: mockOllamaOn };
+        return sleep(method === "ollama_set" ? 1500 : 100).then(() => st);
+      }
       case "ai_chat": {
         // The flow maker on another AI: adds a step once, then says what it did.
         const msgs = ((a.body as { messages?: { role: string }[] }).messages ?? []);

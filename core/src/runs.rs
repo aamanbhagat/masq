@@ -201,7 +201,11 @@ async fn chat_with(c: &crate::profiles::AiConnection, mut body: Value, limit: Du
         if e.is_timeout() {
             anyhow!("{name} didn't answer within {} minutes.", limit.as_secs() / 60)
         } else if e.is_connect() && local {
-            anyhow!("Couldn't reach {name} at {base}. Is it running? (Ollama: the Ollama app, or `ollama serve`.)")
+            if c.provider == "ollama" {
+                anyhow!("Couldn't reach {name} at {base}. Is Ollama on? Turn it on in Settings → AI (Ollama on this computer).")
+            } else {
+                anyhow!("Couldn't reach {name} at {base}. Is it running? (LM Studio: start its server.)")
+            }
         } else {
             anyhow!("Couldn't reach {name}: {}", e.without_url())
         }
@@ -1351,7 +1355,7 @@ mod tests {
         let gone = AiConnection { id: "c_2".into(), provider: "ollama".into(), name: "Ollama".into(), base_url: "http://127.0.0.1:9/v1".into(),
                                   style: "openai".into(), model: "m".into(), ..Default::default() };
         let said = chat_with(&gone, body, Duration::from_secs(10)).await.unwrap_err().to_string();
-        assert!(said.contains("Is it running?"), "{said}");
+        assert!(said.contains("Is Ollama on? Turn it on in Settings → AI"), "{said}");
     }
 
     #[test]
