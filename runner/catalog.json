@@ -2922,6 +2922,94 @@
    "hint": "Makes an account on the site with this profile's email, whatever order its screens come in: email, password, details, code or link from the mail, terms, onboarding. Country comes from the proxy, the name and birthday from the profile's Sign-up details. Stops for you on a phone number, card or ID check."
   },
   {
+   "type": "signup_sites",
+   "group": "accounts",
+   "label": "Sign up on several sites",
+   "summary": "Sign up on {sites}",
+   "fields": [
+    {
+     "key": "sites",
+     "label": "Sites",
+     "kind": "text",
+     "required": true,
+     "placeholder": "example.com, other.org",
+     "hint": "Commas, spaces or new lines between them, or a list from {{ }}. Up to 20, each once."
+    },
+    {
+     "key": "mail",
+     "label": "Email",
+     "kind": "choice",
+     "options": [
+      [
+       "profile",
+       "The profile's own (Sign-up details)"
+      ],
+      [
+       "imap",
+       "The profile's IMAP mailbox"
+      ]
+     ],
+     "default": "profile",
+     "hint": "Set the address, name and birthday in the profile's Sign-up details. Gmail is read in this profile's own browser."
+    },
+    {
+     "key": "exists",
+     "label": "If this profile already has an account on one",
+     "kind": "choice",
+     "options": [
+      [
+       "skip",
+       "Go on to the next site"
+      ],
+      [
+       "resume",
+       "Finish it, or log in"
+      ]
+     ],
+     "default": "skip"
+    },
+    {
+     "key": "google",
+     "label": "Use Continue with Google when offered",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "browse",
+     "label": "Look round the site first",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "tutorials",
+     "label": "Close tutorials afterwards",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "wait",
+     "label": "Wait for each mail up to",
+     "kind": "seconds",
+     "placeholder": "300"
+    },
+    {
+     "key": "pause",
+     "label": "Pause between sites",
+     "kind": "seconds",
+     "placeholder": "30-90",
+     "hint": "Empty: a random 30 to 90 seconds."
+    },
+    {
+     "key": "into",
+     "label": "Save the results into",
+     "kind": "var",
+     "placeholder": "accounts",
+     "hint": "A list, one per site: {{ accounts[0].site }}, .status, .email, .username, .error. Passwords stay in the saved logins."
+    }
+   ],
+   "timeout": false
+  },
+  {
    "type": "login",
    "group": "accounts",
    "label": "Log in",

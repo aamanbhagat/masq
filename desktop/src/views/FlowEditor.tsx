@@ -38,7 +38,7 @@ const typeSymbols: Record<string, string> = {
   wait_picture: "photo.badge.checkmark", if_picture: "photo.on.rectangle", define: "square.stack.3d.up", run_block: "play.square.stack",
   phone_tap: "hand.tap", phone_type: "keyboard", phone_link: "link", phone_wait: "clock", phone_read: "text.viewfinder",
   phone_clipboard: "doc.on.doc", phone_screenshot: "camera.viewfinder", phone_ai: "wand.and.stars", if_phone: "iphone",
-  signup: "person.badge.plus", login: "person.badge.key", email_code: "envelope", totp_code: "key", account_check: "person.crop.circle.badge.checkmark",
+  signup: "person.badge.plus", signup_sites: "person.2", login: "person.badge.key", email_code: "envelope", totp_code: "key", account_check: "person.crop.circle.badge.checkmark",
   tutorials: "xmark.rectangle",
 };
 /** Each group of actions has its own colour, so a flow's shape can be read at a glance. */

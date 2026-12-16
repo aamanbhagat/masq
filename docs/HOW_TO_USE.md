@@ -38,7 +38,7 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 7. Flows: automations without code](#part-7-flows-automations-without-code) (7.16 [The AI flow maker](#716-the-ai-flow-maker), 7.17 [Run Plans](#717-run-plans-many-profiles-in-rounds), 7.18 [New fingerprint or proxy in a flow](#718-a-new-fingerprint-or-proxy-in-the-middle-of-a-flow))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, from beginner to advanced](#part-9-lessons-from-beginner-to-advanced)
-- [Part 10. Action reference: all 111 actions and every setting](#part-10-action-reference)
+- [Part 10. Action reference: all 112 actions and every setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions and built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
@@ -2249,7 +2249,7 @@ and Lesson 8. The three *Profile and proxy* actions are in 7.18, and the 12 phon
 
 ## Part 10. Action reference
 
-All 111 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
+All 112 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
 only after another setting has that value. Settings marked *Seconds or a range* take `2` or `2-5` (a random time
 in the range). Every text setting can hold `{{ }}` expressions (Part 11). Every step also has **Timing, errors
 and notes** (Part 7.4).
@@ -2954,7 +2954,7 @@ text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
 | Model | One choice |  | **The one in Settings**, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5 (fastest), Claude Fable 5.2 |  |  |
 | Thinking | One choice |  | Quick, **Normal**, Careful |  |  |
 
-### Accounts (6)
+### Accounts (7)
 
 These steps make and use the profile's own accounts on sites. The whole story, with the rules that are always on, is
 in [SIGNUPS.md](SIGNUPS.md). They run in the profile's own browser, not on phones or cloud browsers, and a run with
@@ -2977,6 +2977,25 @@ Stops for you on a phone number, card or ID check.
 | Close tutorials afterwards | On/off |  | **on** |  |  |
 | Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
 | Save the account into | Variable name |  | e.g. `account` |  | {{ account.email }}, {{ account.username }}, {{ account.password }}, {{ account.status }}. |
+
+#### Sign up on several sites
+
+Signs the profile up on each site in a list, one after another with a pause between them. A site that stops (it
+wants a phone number, it's refused, it fails) is noted and the next one goes on. Stopping the run stops it all.
+
+**Example:** Sign up on several sites; Sites: `example.com, other.org, third.net`; Save the results into: `accounts`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Sites | Text | yes | e.g. `example.com, other.org` |  | Commas, spaces or new lines between them, or a list from {{ }}. Up to 20, each once. |
+| Email | One choice |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  |  |
+| If this profile already has an account on one | One choice |  | **Go on to the next site**, Finish it, or log in |  |  |
+| Use Continue with Google when offered | On/off |  | **on** |  |  |
+| Look round the site first | On/off |  | **on** |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
+| Pause between sites | Seconds |  | e.g. `30-90` |  | Empty: a random 30 to 90 seconds. |
+| Save the results into | Variable name |  | e.g. `accounts` |  | A list, one per site: {{ accounts[0].site }}, .status, .email, .username, .error. Passwords stay in the saved logins. |
 
 #### Log in
 

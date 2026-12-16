@@ -134,6 +134,12 @@ def M(**kw):
     return mailbox.Mail(**base)
 
 
+def test_a_list_of_sites_is_read_each_once_in_order():
+    assert signup.site_list("a.com, b.org\nwww.a.com  https://c.net/join;") == ["a.com", "b.org", "https://c.net/join"]
+    assert signup.site_list(["x.com", {"url": "https://y.com"}, {"site": "x.com"}, ""]) == ["x.com", "https://y.com"]
+    assert signup.site_list("") == [] and signup.site_list(None) == []
+
+
 def test_a_mail_counts_only_when_every_check_passes():
     now = time.time()
     ok = M(text="Use 482913 to verify your email.")
@@ -383,6 +389,22 @@ def test_refused_sites_daily_cap_and_one_account_per_site(b):
     assert result["status"] == "failed" and "24 hours" in result["error"]["message"]
     result, values, events, out = b.go([S(b, "magic", exists="skip")], accounts=[{"site": "127.0.0.1", "status": "verified", "email": "pat.doe@gmail.com"}])
     assert result["status"] == "ok" and values["account"]["status"] == "verified" and "nothing to do" in said(events)
+
+
+@need_browser
+def test_several_sites_one_after_another_and_a_stop_doesn_t_hold_up_the_rest(b):
+    other = f"http://localhost:{b.port}/su/phone/"      # another site to Masq (localhost), one that wants a phone
+    step = st("signup_sites", sites=f"{b.base}/su/magic/, {other}", pause="0", browse=False, google=False, wait=40, into="all")
+    result, values, events, out = b.go([step])
+    assert result["status"] == "ok", said(events)
+    first, second = values["all"]
+    assert first["site"] == "127.0.0.1" and first["status"] == "verified" and "password" not in first
+    assert second["site"] == "localhost" and second["status"] == "needs_you" and "phone" in second["error"]
+    assert "Site 2 of 2" in said(events) and "1 signed up" in said(events)
+    # already has one: gone past, not signed up again
+    result, values, events, out = b.go([st("signup_sites", sites=f"{b.base}/su/magic/", browse=False, google=False, into="all")],
+                                       accounts=[{"site": "127.0.0.1", "status": "verified", "email": "pat.doe@gmail.com"}])
+    assert result["status"] == "ok" and values["all"][0].get("skipped") and "1 had an account already" in said(events)
 
 
 @need_browser

@@ -87,9 +87,9 @@ struct Shared {
 }
 
 /// Step types that ask an AI: Ask AI, and the account steps (a stuck sign-up asks one for help).
-const AI_STEPS: [&str; 6] = ["ai", "signup", "login", "email_code", "totp_code", "account_check"];
+const AI_STEPS: [&str; 7] = ["ai", "signup", "signup_sites", "login", "email_code", "totp_code", "account_check"];
 /// Step types that need the profile's sign-up details, accounts and routes (`msg.signup`).
-const SIGNUP_STEPS: [&str; 5] = ["signup", "login", "email_code", "totp_code", "account_check"];
+const SIGNUP_STEPS: [&str; 6] = ["signup", "signup_sites", "login", "email_code", "totp_code", "account_check"];
 
 /// Does a flow, or a flow it may run, have a step of one of these types?
 fn uses_step(flow: &Value, flows: &Value, types: &[&str]) -> bool {
@@ -122,7 +122,7 @@ fn reaches_signup(flow: &Value, flows: &Value) -> bool {
                     return false;
                 }
                 match o.get("type").and_then(Value::as_str) {
-                    Some("signup") => return true,
+                    Some("signup") | Some("signup_sites") => return true,
                     Some("call") => {
                         if let Some(id) = o.get("p").and_then(|p| p["flow"].as_str()) {
                             if !seen.iter().any(|s| s == id) {
@@ -1313,6 +1313,9 @@ mod tests {
         let caller = json!({ "name": "Main", "steps": [{ "id": "s1", "type": "call", "p": { "flow": sub["id"] } }] });
         let req = |flow: Value, ids: Vec<String>| RunRequest { flow: Some(flow), profile_ids: ids, ..Default::default() };
         let said = core.run_start(req(caller, vec![a.id.clone(), b.id.clone()])).await.unwrap_err().to_string();
+        assert_eq!(said, "A Sign up step runs on one profile at a time.");
+        let several = json!({ "name": "Many", "steps": [{ "id": "s1", "type": "signup_sites", "p": { "sites": "a.com, b.com" } }] });
+        let said = core.run_start(req(several, vec![a.id.clone(), b.id.clone()])).await.unwrap_err().to_string();
         assert_eq!(said, "A Sign up step runs on one profile at a time.");
         let said = core.run_start(RunRequest { flow_id: sub["id"].as_str().map(String::from), profile_ids: vec![a.id.clone(), b.id.clone()], ..Default::default() })
             .await.unwrap_err().to_string();

@@ -25,7 +25,7 @@ liye nahi hai. [Hamesha lagu rehne wale rules](#hamesha-lagu-rehne-wale-rules) b
 - [Har screen par kya hota hai](#har-screen-par-kya-hota-hai)
 - [Jab atak jaaye: AI](#jab-atak-jaaye-ai)
 - [Accounts page](#accounts-page)
-- [Flows mein sign-up: Accounts ke chhe steps](#flows-mein-sign-up-accounts-ke-chhe-steps)
+- [Flows mein sign-up: Accounts ke saat steps](#flows-mein-sign-up-accounts-ke-saat-steps)
 - [Settings → AI: doosre AI](#settings--ai-doosre-ai)
 - [Settings → Sign up](#settings--sign-up)
 - [Problem aur kya karein](#problem-aur-kya-karein)
@@ -84,7 +84,7 @@ liye nahi hai. [Hamesha lagu rehne wale rules](#hamesha-lagu-rehne-wale-rules) b
 space ke: `/signup example.com,other.org Shop 1`. `/accounts` accounts ki list deta hai. Jab sign-up ko aapki zaroorat
 ho, bot **Do it**, **I'll do it** aur **Stop** buttons ke saath message bhejta hai.
 
-**Flow se:** **Sign up** step (group **Accounts**) add karein. Dekhein [Accounts ke chhe steps](#flows-mein-sign-up-accounts-ke-chhe-steps).
+**Flow se:** **Sign up** step, ya **Sign up on several sites** (group **Accounts**) add karein. Dekhein [Accounts ke saat steps](#flows-mein-sign-up-accounts-ke-saat-steps).
 
 ## Har screen par kya hota hai
 
@@ -178,14 +178,15 @@ aapki zaroorat hai.
 Passwords aur 2FA secrets profile ke saved logins mein rehte hain, jo encrypted hain (Logins tab jaise). Backup mein
 accounts bhi jaate hain. Profile delete karne par uske accounts bhi delete hote hain.
 
-## Flows mein sign-up: Accounts ke chhe steps
+## Flows mein sign-up: Accounts ke saat steps
 
-Chhe ke chhe flow editor ke **Accounts** group mein hain. Yeh profile ke apne browser mein chalte hain (phone ya cloud
+Saaton flow editor ke **Accounts** group mein hain. Yeh profile ke apne browser mein chalte hain (phone ya cloud
 browser par nahi).
 
 | Step | Kya karta hai | Settings | Kahan save |
 | --- | --- | --- | --- |
 | **Sign up** | Upar wala poora sign-up. | Site; Email (profile / IMAP); Pehle se account ho to (resume / fail / skip); Continue with Google; Pehle site ghoomna; Tutorials band karna; Har mail ka intezaar. | `account` (site, email, username, status) |
+| **Sign up on several sites** | List ki har site par wahi (20 tak), ek ke baad ek, beech mein ruk kar. Jo site ruke woh baaki ko nahi rokti. | Sites; Sign up wale hi options (pehle se account ho to default: agli site); Pause between sites (khaali: random 30-90 s). | `accounts`: list, har site ki ek, site, status, email, username aur error ke saath (password nahi) |
 | **Log in** | Saved login se login, 2FA ke saath. | Site; Password reject ho to (email se reset / fail); Tutorials band karna. | `account` |
 | **Get email code** | Site ke mail ka intezaar karke code ya link padhta hai. Jab aapke apne steps ne code bhejwaya ho tab use karein. | Site; Kind (auto, digits, letters, words, link); Kab se ke mail (is step se / pichhle N minute); Wait; Box mein bharna; Mailbox. | `code` |
 | **Get 2FA code** | Saved 2FA secret se abhi ka code, code box ho to usme type. | Site; Box mein bharna. | (jo naam dein) |
@@ -199,6 +200,14 @@ Example: sign-up karo, phir account mein kuch karo.
 2. If               {{account.status}} is "verified"
 3.   Go to          https://example.com/settings
 4.   …
+```
+
+Example: kuch sites par sign-up, phir dekho kya hua.
+
+```
+1. Sign up on several sites   sites: example.com, other.org, third.net   → accounts
+2. Loop                       For each item in a list: {{accounts}}, put each item in: item
+3.   Log                      {{item.site}}: {{item.status}} {{item.error}}
 ```
 
 Example: aapka apna form code bhejta hai, Masq use bharta hai.

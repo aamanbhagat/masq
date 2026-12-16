@@ -24,7 +24,7 @@ It is for your own accounts on sites you want to use, not for making accounts in
 - [What happens on each screen](#what-happens-on-each-screen)
 - [When it gets stuck: the AI](#when-it-gets-stuck-the-ai)
 - [The Accounts page](#the-accounts-page)
-- [Sign-ups in flows: the six Accounts steps](#sign-ups-in-flows-the-six-accounts-steps)
+- [Sign-ups in flows: the seven Accounts steps](#sign-ups-in-flows-the-seven-accounts-steps)
 - [Settings → AI: other AIs](#settings--ai-other-ais)
 - [Settings → Sign up](#settings--sign-up)
 - [Problems and what to do](#problems-and-what-to-do)
@@ -84,7 +84,7 @@ It is for your own accounts on sites you want to use, not for making accounts in
 and no spaces: `/signup example.com,other.org Shop 1`. `/accounts` lists the accounts. When a sign-up needs you, the
 bot sends a message with **Do it**, **I'll do it** and **Stop** buttons.
 
-**From a flow:** add the **Sign up** step (group **Accounts**). See [the six Accounts steps](#sign-ups-in-flows-the-six-accounts-steps).
+**From a flow:** add the **Sign up** step, or **Sign up on several sites** (group **Accounts**). See [the seven Accounts steps](#sign-ups-in-flows-the-seven-accounts-steps).
 
 ## What happens on each screen
 
@@ -178,14 +178,15 @@ the list. The sidebar count is the number of accounts that need you.
 Passwords and 2FA secrets live in the profile's saved logins, which are encrypted (the same as the Logins tab).
 Backups carry the accounts along. Deleting a profile deletes its accounts too.
 
-## Sign-ups in flows: the six Accounts steps
+## Sign-ups in flows: the seven Accounts steps
 
-All six are in the **Accounts** group of the flow editor. They run in the profile's own browser (not on phones or
+All seven are in the **Accounts** group of the flow editor. They run in the profile's own browser (not on phones or
 cloud browsers).
 
 | Step | What it does | Settings | Saves in |
 | --- | --- | --- | --- |
 | **Sign up** | The whole sign-up above. | Site; Email (profile / IMAP); If it already has an account (resume / fail / skip); Use Continue with Google; Look round first; Close tutorials; Wait for each mail. | `account` (site, email, username, status) |
+| **Sign up on several sites** | The same on each site of a list (up to 20), one after another with a pause between them. A site that stops doesn't stop the rest. | Sites; the same options as Sign up (an existing account: go on to the next site, by default); Pause between sites (empty: random 30-90 s). | `accounts`: a list, one per site, with site, status, email, username and error (no passwords) |
 | **Log in** | Logs in with the saved login, 2FA included. | Site; If the password is refused (reset by email / fail); Close tutorials. | `account` |
 | **Get email code** | Waits for the site's mail and reads its code or link. Use it after your own steps sent a code. | Site; Kind (auto, digits, letters, words, link); Mails since (this step / the last N minutes); Wait; Fill it in; Mailbox. | `code` |
 | **Get 2FA code** | The current code from the saved 2FA secret, typed into the code box if there is one. | Site; Fill it in. | (as named) |
@@ -199,6 +200,14 @@ Example: sign up, then do something in the account.
 2. If               {{account.status}} is "verified"
 3.   Go to          https://example.com/settings
 4.   …
+```
+
+Example: sign up on a few sites, then list what happened.
+
+```
+1. Sign up on several sites   sites: example.com, other.org, third.net   → accounts
+2. Loop                       For each item in a list: {{accounts}}, put each item in: item
+3.   Log                      {{item.site}}: {{item.status}} {{item.error}}
 ```
 
 Example: your own form sends a code, Masq fills it.

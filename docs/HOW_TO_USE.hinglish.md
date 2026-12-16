@@ -41,7 +41,7 @@ wahi dikhte hain.
 - [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation) (7.16 [AI flow maker](#716-ai-flow-maker), 7.17 [Run Plans](#717-run-plans-bahut-saare-profiles-rounds-mein), 7.18 [Flow ke beech naya fingerprint ya proxy](#718-flow-ke-beech-naya-fingerprint-ya-proxy))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, beginner se advanced tak](#part-9-lessons-beginner-se-advanced-tak)
-- [Part 10. Action reference: saare 111 actions aur har setting](#part-10-action-reference)
+- [Part 10. Action reference: saare 112 actions aur har setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions aur built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
@@ -2303,7 +2303,7 @@ mode Part 8 aur Lesson 8 mein. Teen *Profile and proxy* actions 7.18 mein hain, 
 
 ## Part 10. Action reference
 
-Saare 111 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
+Saare 112 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
 setting tabhi aati hai jab koi doosri setting woh value rakhe. *Seconds or a range* wali settings `2` ya `2-5`
 leti hain (range mein random time). Har text setting mein `{{ }}` expressions chal sakte hain (Part 11). Har step
 mein **Timing, errors and notes** bhi hota hai (Part 7.4). Field ke naam aur options app jaise English mein hi
@@ -3011,7 +3011,7 @@ text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
 
 **Values to give back** ka jawab ek object hota hai, dots se padho: `{{ answer.price }}`.
 
-### Accounts (6)
+### Accounts (7)
 
 Yeh steps sites par profile ke apne accounts banate aur use karte hain. Poori baat, hamesha lagu rehne wale rules ke
 saath, [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md) mein hai. Yeh profile ke apne browser mein chalte hain, phone ya cloud
@@ -3034,6 +3034,25 @@ Phone number, card ya ID check par aapke liye rukta hai.
 | Close tutorials afterwards | On/off |  | **on** |  |  |
 | Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
 | Save the account into | Variable ka naam |  | e.g. `account` |  | {{ account.email }}, {{ account.username }}, {{ account.password }}, {{ account.status }}. |
+
+#### Sign up on several sites
+
+List ki har site par profile ka sign-up, ek ke baad ek, beech mein thoda ruk kar. Jo site ruke (phone number maange,
+mana ho, fail ho) woh note hoti hai aur agli shuru ho jaati hai. Run rokne se sab ruk jaata hai.
+
+**Example:** Sign up on several sites; Sites: `example.com, other.org, third.net`; Save the results into: `accounts`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Sites | Text | haan | e.g. `example.com, other.org` |  | Commas, spaces or new lines between them, or a list from {{ }}. Up to 20, each once. |
+| Email | Ek option |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  |  |
+| If this profile already has an account on one | Ek option |  | **Go on to the next site**, Finish it, or log in |  |  |
+| Use Continue with Google when offered | On/off |  | **on** |  |  |
+| Look round the site first | On/off |  | **on** |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
+| Pause between sites | Seconds |  | e.g. `30-90` |  | Empty: a random 30 to 90 seconds. |
+| Save the results into | Variable ka naam |  | e.g. `accounts` |  | A list, one per site: {{ accounts[0].site }}, .status, .email, .username, .error. Passwords stay in the saved logins. |
 
 #### Log in
 

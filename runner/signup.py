@@ -255,6 +255,7 @@ class Engine:
         self.trail: list[str] = []
         self.sent_at = time.time()
         self.hosted: set[str] = set()      # hosted sign-up systems seen (mailbox.HOSTED)
+        self.result: dict | None = None    # what the step saves (also when it then fails)
         self.rescues = 0
         self.rescue_on_screen: dict[str, int] = {}
         self.same: dict[str, int] = {}
@@ -1659,28 +1660,98 @@ async def do_signup(run: Run, step: dict, p: dict) -> None:
     await _run_engine(run, eng, p, "account")
 
 
+SITES_A_STEP = 20      # at most this many sites in one "Sign up on several sites" step
+
+
+def site_list(value: Any) -> list[str]:
+    """The sites a step was given: a list (from a variable), or text with commas, spaces or new lines between them.
+    Each site once, in the order given."""
+    items = value if isinstance(value, (list, tuple)) else re.split(r"[\s,;]+", to_text(value))
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        t = to_text(item.get("url") or item.get("site") if isinstance(item, dict) else item).strip()
+        if not t:
+            continue
+        key = mailbox.site_of(t if "://" in t else "https://" + t)
+        if key and key not in seen:
+            seen.add(key)
+            out.append(t)
+    return out
+
+
+async def do_signup_sites(run: Run, step: dict, p: dict) -> None:
+    """Signs the profile up on each site in turn, with a pause between them. A site that stops (needs the person,
+    is refused, fails) is noted and the next one goes on; the run's own stop still stops everything."""
+    sites = site_list(p.get("sites"))
+    if not sites:
+        raise FlowError("value", "Give the sites to sign up on, like example.com, other.org.")
+    if len(sites) > SITES_A_STEP:
+        raise FlowError("value", f"One step signs up on at most {SITES_A_STEP} sites. Split the list.")
+    into = to_text(p.get("into")).strip() or "accounts"
+    results: list[dict] = []
+    for i, site in enumerate(sites):
+        if i:
+            pause = run.seconds(p.get("pause"), 0.0) if to_text(p.get("pause")).strip() else random_pause()
+            run.log(f"Waiting {pause:.0f} s before the next site.")
+            await run.sleep(pause)
+        run.log(f"Site {i + 1} of {len(sites)}: {site}.")
+        one = {k: p.get(k) for k in ("mail", "google", "browse", "tutorials", "wait")}
+        one.update({"url": site if "://" in site else "https://" + site, "exists": p.get("exists") or "skip"})
+        eng = Engine(run, one, "signup")    # no browser for it: the whole step fails
+        try:
+            got = dict(await _run_engine(run, eng, one, None))
+        except Stopped:
+            raise
+        except FlowError as e:
+            got = dict(eng.result or {})
+            got.update({"site": got.get("site") or eng.site, "status": "needs_you" if got.get("status") == "needs_you" else "failed",
+                        "error": e.message})
+            if got["status"] == "failed":
+                run.log(f"{e.message}", "warn")
+        got.pop("password", None)          # passwords stay in the saved logins, not in a list the log may show
+        results.append(got)
+        run.set_var(into, list(results))
+    made = sum(1 for r in results if r.get("status") in ("created", "verified") and not r.get("error") and not r.get("skipped"))
+    had = sum(1 for r in results if r.get("skipped"))
+    stopped = sum(1 for r in results if r.get("error"))
+    run.log(f"Done with {len(results)} site{'s' if len(results) != 1 else ''}: {made} signed up, {had} had an account already, "
+            f"{stopped} stopped (see the Accounts page).")
+
+
+def random_pause() -> float:
+    return secretslib.SystemRandom().uniform(30.0, 90.0)
+
+
 async def do_login(run: Run, step: dict, p: dict) -> None:
     eng = Engine(run, p, "login")
     await _run_engine(run, eng, p, "login")
 
 
-async def _run_engine(run: Run, eng: Engine, p: dict, default_var: str) -> None:
-    into = to_text(p.get("into")).strip() or default_var
+async def _run_engine(run: Run, eng: Engine, p: dict, default_var: str | None) -> dict:
+    """Runs the engine and saves what came of it into the step's variable (none when `default_var` is None). The
+    value is also kept on `eng.result`, even when the step then fails."""
+    into = (to_text(p.get("into")).strip() or default_var) if default_var is not None else None
+
+    def keep(value: dict) -> dict:
+        eng.result = value
+        if into:
+            run.set_var(into, value)
+        return value
     try:
         result = await eng.go()
     except _Skip as s:
         run.log(f"This profile already has an account on {eng.site}; nothing to do.")
-        run.set_var(into, {"site": eng.site, "email": s.account.get("email"), "username": s.account.get("username"), "password": eng.password or "",
-                           "status": s.account.get("status")})
-        return
+        return keep({"site": eng.site, "email": s.account.get("email"), "username": s.account.get("username"), "password": eng.password or "",
+                     "status": s.account.get("status"), "skipped": True})
     except NeedsYou as e:
         run.log(f"Needs you: {e.reason}", "warn")
         if eng.goal == "signup" or eng.account:
             eng.save("needs_you", e.reason, e.screen, e.suggestion)
         eng.save_route()
         eng.out({"kind": "needs_you", "site": eng.site, "screen": e.screen, "reason": e.reason, "suggestion": e.suggestion})
-        run.set_var(into, {"site": eng.site, "email": eng.email, "username": eng.account.get("username", ""), "password": eng.password or "",
-                           "status": "needs_you", "note": e.reason})
+        keep({"site": eng.site, "email": eng.email, "username": eng.account.get("username", ""), "password": eng.password or "",
+              "status": "needs_you", "note": e.reason})
         raise FlowError("failed", f"{eng.site}: {e.reason}")
     except Stopped:
         if eng.account:
@@ -1690,7 +1761,7 @@ async def _run_engine(run: Run, eng: Engine, p: dict, default_var: str) -> None:
         if eng.account and eng.goal == "signup" and eng.trail:
             eng.save("failed", e.message, eng.trail[-1])
         raise
-    run.set_var(into, result)
+    return keep(result)
 
 
 async def do_account_check(run: Run, step: dict, p: dict) -> None:
@@ -1784,5 +1855,5 @@ async def do_tutorials(run: Run, step: dict, p: dict) -> None:
         run.set_var(to_text(p.get("into")).strip(), len(closed))
 
 
-HANDLERS = {"signup": do_signup, "login": do_login, "email_code": do_email_code, "totp_code": do_totp_code,
+HANDLERS = {"signup": do_signup, "signup_sites": do_signup_sites, "login": do_login, "email_code": do_email_code, "totp_code": do_totp_code,
             "account_check": do_account_check, "tutorials": do_tutorials}
