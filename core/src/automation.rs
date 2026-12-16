@@ -426,13 +426,17 @@ pub struct RunItem {
     pub outputs: Value,
     #[serde(default)]
     pub screenshot: Option<String>,
+    /// While a sign-up waits for the person to say what to do on a screen it is stuck on (Settings → Sign up, ask
+    /// first): the screen, why, and the AI's idea (`{screen, why, suggestion, action}`), for Do it / I'll do it / Stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rescue: Option<Value>,
 }
 
 impl RunItem {
     pub fn new(profile_id: &str, profile_name: &str) -> Self {
         RunItem {
             profile_id: profile_id.into(), profile_name: profile_name.into(), status: ItemStatus::Queued, note: None, error: None,
-            started_at: None, ended_at: None, step: None, steps_run: 0, log: Vec::new(), outputs: Value::Null, screenshot: None,
+            started_at: None, ended_at: None, step: None, steps_run: 0, log: Vec::new(), outputs: Value::Null, screenshot: None, rescue: None,
         }
     }
 
@@ -464,8 +468,23 @@ impl RunItem {
                 _ => {}
             },
             Some("log") => self.line(ev["level"].as_str().unwrap_or("info"), ev["message"].as_str().unwrap_or(""), step),
+            Some("paused") if !over && ev["reason"] == "rescue" => {
+                // The message is the question as JSON, sent as an object or as text.
+                let q = match &ev["message"] {
+                    Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({ "why": s })),
+                    Value::Object(_) => ev["message"].clone(),
+                    _ => json!({}),
+                };
+                self.status = ItemStatus::Paused;
+                self.note = Some(match q["why"].as_str().filter(|w| !w.is_empty()) {
+                    Some(why) => format!("The sign-up needs you: {why}"),
+                    None => "The sign-up needs you".to_string(),
+                });
+                self.rescue = Some(q);
+            }
             Some("paused") if !over => {
                 self.status = ItemStatus::Paused;
+                self.rescue = None;
                 let reason = match ev["reason"].as_str() {
                     Some("challenge") => "A bot check needs you",
                     Some("breakpoint") => "At a breakpoint",
@@ -480,6 +499,7 @@ impl RunItem {
             Some("resumed") if !over => {
                 self.status = ItemStatus::Running;
                 self.note = None;
+                self.rescue = None;
             }
             _ => {}
         }
@@ -497,6 +517,7 @@ impl RunItem {
         self.screenshot = result["screenshot"].as_str().map(String::from);
         self.steps_run = result["steps_run"].as_u64().unwrap_or(self.steps_run);
         self.note = None;
+        self.rescue = None;
         self.ended_at = Some(Utc::now());
     }
 
@@ -505,6 +526,7 @@ impl RunItem {
         self.error = Some(json!({ "type": "launch", "message": message, "step": null }));
         self.line("error", message, None);
         self.note = None;
+        self.rescue = None;
         self.ended_at = Some(Utc::now());
     }
 }
@@ -553,7 +575,7 @@ impl Run {
             "ended_at": self.ended_at, "status": self.status, "concurrency": self.concurrency, "plan_run_id": self.plan_run_id,
             "items": self.items.iter().map(|i| json!({
                 "profile_id": i.profile_id, "profile_name": i.profile_name, "status": i.status, "note": i.note, "step": i.step,
-                "error": i.error.as_ref().map(|e| e["message"].clone()),
+                "error": i.error.as_ref().map(|e| e["message"].clone()), "rescue": i.rescue,
             })).collect::<Vec<_>>(),
         })
     }

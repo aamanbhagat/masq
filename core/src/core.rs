@@ -222,7 +222,13 @@ impl Core {
                     tokio::spawn(async move { core.answer_ask(&profile_id, ev).await });
                     continue;
                 }
-                core.runner_event(&profile_id, ev);
+                if ev["event"] == "signup" {
+                    // Saving a sign-up's password may wait on the system keychain: off the async threads, and still
+                    // in order, so a later line about the same account never lands before an earlier one.
+                    let _ = tokio::task::spawn_blocking(move || core.runner_event(&profile_id, ev)).await;
+                } else {
+                    core.runner_event(&profile_id, ev);
+                }
             }
         });
         Ok(core)
@@ -241,6 +247,11 @@ impl Core {
             Some(Role::Record) => Some("a recording"),
             None => None,
         }
+    }
+
+    /// The profile's browser is open or starting, or something is driving it.
+    pub(crate) fn in_use_now(&self, id: &str) -> bool {
+        self.sup.is_active(id) || self.launching.lock().unwrap().contains(id) || self.busy_with(id).is_some()
     }
 
     /// Takes a profile for a flow or a recording, or says what already has it.
@@ -346,6 +357,8 @@ impl Core {
         self.with_db(|c| warmup::delete(c, id))?;
         self.with_db(|c| automation::forget_profile(c, id))?;
         self.with_db(|c| crate::logins::delete_profile(c, id))?;
+        self.with_db(|c| crate::accounts::delete_profile(c, id))?;
+        (self.notify)("accounts-changed", json!({ "profile": id }));
         self.warmup_changed(id);
         Ok(())
     }
@@ -749,7 +762,8 @@ impl Core {
     pub async fn setup(&self) -> Result<Value> {
         let s = self.settings()?;
         let notify = self.notify.clone();
-        let payload = json!({ "settings": runner::settings_payload(&s, None, false), "engines_dir": self.paths.engines() });
+        let payload = json!({ "settings": runner::settings_payload(&s, None, false), "engines_dir": self.paths.engines(),
+                              "skip": self.skipped_browsers()? });
         runner::oneshot_events(&s, &self.paths.engines(), "setup", payload, &self.paths.root, runner::SETUP_TIMEOUT, move |ev| {
             notify("setup-progress", json!({ "done": ev["done"], "total": ev["total"], "estimated": ev["estimated"], "labels": ev["labels"] }))
         })
@@ -764,6 +778,8 @@ impl Core {
         let s = self.settings()?;
         let payload = json!({ "engines_dir": self.paths.engines(), "engine": engine });
         runner::oneshot_within(&s, &self.paths.engines(), "engine_install", payload, &self.paths.root, runner::INSTALL_TIMEOUT).await?;
+        // Downloaded by hand: the start downloads it again if it goes missing, as before Clean up took it away.
+        self.with_db(|c| crate::cleanup::set_removed(c, engine, false))?;
         Ok(())
     }
 

@@ -34,6 +34,10 @@
    "label": "AI"
   },
   {
+   "id": "accounts",
+   "label": "Accounts"
+  },
+  {
    "id": "phone",
    "label": "Phone"
   },
@@ -2781,6 +2785,13 @@
      "placeholder": "answer"
     },
     {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
+    },
+    {
      "key": "model",
      "label": "Model",
      "kind": "choice",
@@ -2806,7 +2817,8 @@
        "Claude Fable 5.2"
       ]
      ],
-     "default": ""
+     "default": "",
+     "hint": "Used when Claude answers."
     },
     {
      "key": "think",
@@ -2829,7 +2841,441 @@
      "default": "medium"
     }
    ],
-   "hint": "Asks Claude with your own API key (Settings → AI), billed to your Anthropic account. Good for reading a messy page, choosing, sorting, writing a reply. Nothing on the page is touched."
+   "hint": "Asks an AI: Claude with your own API key, another online AI, or one on this computer (Which AI, below; set them up in Settings → AI). Good for reading a messy page, choosing, sorting, writing a reply. Nothing on the page is touched."
+  },
+  {
+   "type": "signup",
+   "group": "accounts",
+   "label": "Sign up",
+   "summary": "Sign up on {url}",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "url",
+     "label": "Site",
+     "kind": "text",
+     "required": true,
+     "placeholder": "https://example.com",
+     "hint": "The site's home page or its sign-up page."
+    },
+    {
+     "key": "mail",
+     "label": "Email",
+     "kind": "choice",
+     "options": [
+      [
+       "profile",
+       "The profile's own (Sign-up details)"
+      ],
+      [
+       "imap",
+       "The profile's IMAP mailbox"
+      ]
+     ],
+     "default": "profile",
+     "hint": "Set the address, name and birthday in the profile's Sign-up details. Gmail is read in this profile's own browser."
+    },
+    {
+     "key": "exists",
+     "label": "If this profile already has an account there",
+     "kind": "choice",
+     "options": [
+      [
+       "resume",
+       "Finish it, or log in"
+      ],
+      [
+       "fail",
+       "Stop with an error"
+      ],
+      [
+       "skip",
+       "Do nothing"
+      ]
+     ],
+     "default": "resume"
+    },
+    {
+     "key": "google",
+     "label": "Use Continue with Google when offered",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "browse",
+     "label": "Look round the site first",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "tutorials",
+     "label": "Close tutorials afterwards",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "wait",
+     "label": "Wait for each mail up to",
+     "kind": "seconds",
+     "placeholder": "300"
+    },
+    {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
+    },
+    {
+     "key": "into",
+     "label": "Save the account into",
+     "kind": "var",
+     "placeholder": "account",
+     "hint": "{{ account.email }}, {{ account.username }}, {{ account.password }}, {{ account.status }}."
+    }
+   ],
+   "hint": "Makes an account on the site with this profile's email, whatever order its screens come in: email, password, details, code or link from the mail, terms, onboarding. Country comes from the proxy, the name and birthday from the profile's Sign-up details. Stops for you on a phone number, card or ID check."
+  },
+  {
+   "type": "signup_sites",
+   "group": "accounts",
+   "label": "Sign up on several sites",
+   "summary": "Sign up on {sites}",
+   "fields": [
+    {
+     "key": "sites",
+     "label": "Sites",
+     "kind": "text",
+     "required": true,
+     "placeholder": "example.com, other.org",
+     "hint": "Commas, spaces or new lines between them, or a list from {{ }}. Up to 20, each once."
+    },
+    {
+     "key": "mail",
+     "label": "Email",
+     "kind": "choice",
+     "options": [
+      [
+       "profile",
+       "The profile's own (Sign-up details)"
+      ],
+      [
+       "imap",
+       "The profile's IMAP mailbox"
+      ]
+     ],
+     "default": "profile",
+     "hint": "Set the address, name and birthday in the profile's Sign-up details. Gmail is read in this profile's own browser."
+    },
+    {
+     "key": "exists",
+     "label": "If this profile already has an account on one",
+     "kind": "choice",
+     "options": [
+      [
+       "skip",
+       "Go on to the next site"
+      ],
+      [
+       "resume",
+       "Finish it, or log in"
+      ]
+     ],
+     "default": "skip"
+    },
+    {
+     "key": "google",
+     "label": "Use Continue with Google when offered",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "browse",
+     "label": "Look round the site first",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "tutorials",
+     "label": "Close tutorials afterwards",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "wait",
+     "label": "Wait for each mail up to",
+     "kind": "seconds",
+     "placeholder": "300"
+    },
+    {
+     "key": "pause",
+     "label": "Pause between sites",
+     "kind": "seconds",
+     "placeholder": "30-90",
+     "hint": "Empty: a random 30 to 90 seconds."
+    },
+    {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
+    },
+    {
+     "key": "into",
+     "label": "Save the results into",
+     "kind": "var",
+     "placeholder": "accounts",
+     "hint": "A list, one per site: {{ accounts[0].site }}, .status, .email, .username, .error. Passwords stay in the saved logins."
+    }
+   ],
+   "timeout": false
+  },
+  {
+   "type": "login",
+   "group": "accounts",
+   "label": "Log in",
+   "summary": "Log in to {url}",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "url",
+     "label": "Site",
+     "kind": "text",
+     "required": true,
+     "placeholder": "https://example.com"
+    },
+    {
+     "key": "recover",
+     "label": "If the password is refused",
+     "kind": "choice",
+     "options": [
+      [
+       "reset",
+       "Reset it by email and save the new one"
+      ],
+      [
+       "fail",
+       "Stop with an error"
+      ]
+     ],
+     "default": "reset"
+    },
+    {
+     "key": "tutorials",
+     "label": "Close tutorials afterwards",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
+    },
+    {
+     "key": "into",
+     "label": "Save how it went into",
+     "kind": "var",
+     "placeholder": "login"
+    }
+   ],
+   "hint": "Logs in with the profile's saved login for the site (made by Sign up, or added in the Logins tab): email or username, password, an email code or a 2FA code when asked."
+  },
+  {
+   "type": "email_code",
+   "group": "accounts",
+   "label": "Get email code",
+   "summary": "Get the code {site} mailed",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "site",
+     "label": "From site",
+     "kind": "text",
+     "placeholder": "The page's own site",
+     "hint": "Only mails from this site count. Empty: the site of the page in front."
+    },
+    {
+     "key": "shape",
+     "label": "The site sends",
+     "kind": "choice",
+     "options": [
+      [
+       "auto",
+       "Whatever the site sends"
+      ],
+      [
+       "digits",
+       "Numbers"
+      ],
+      [
+       "letters",
+       "Letters and numbers"
+      ],
+      [
+       "words",
+       "Words"
+      ],
+      [
+       "link",
+       "A link"
+      ]
+     ],
+     "default": "auto"
+    },
+    {
+     "key": "since",
+     "label": "Mails sent since",
+     "kind": "choice",
+     "options": [
+      [
+       "step",
+       "This step started"
+      ],
+      [
+       "minutes",
+       "A number of minutes ago"
+      ]
+     ],
+     "default": "step"
+    },
+    {
+     "key": "minutes",
+     "label": "Minutes",
+     "kind": "number",
+     "placeholder": "10",
+     "when": {
+      "key": "since",
+      "in": [
+       "minutes"
+      ]
+     }
+    },
+    {
+     "key": "wait",
+     "label": "Wait for it up to",
+     "kind": "seconds",
+     "placeholder": "300"
+    },
+    {
+     "key": "fill",
+     "label": "Put it in the page",
+     "kind": "bool",
+     "default": true,
+     "hint": "Types the code into the page's code box, or opens the link in this tab."
+    },
+    {
+     "key": "mail",
+     "label": "Email",
+     "kind": "choice",
+     "options": [
+      [
+       "profile",
+       "The profile's own"
+      ],
+      [
+       "imap",
+       "The profile's IMAP mailbox"
+      ]
+     ],
+     "default": "profile"
+    },
+    {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
+    },
+    {
+     "key": "into",
+     "label": "Save the code into",
+     "kind": "var",
+     "placeholder": "code"
+    }
+   ],
+   "hint": "Finds the newest mail the site sent this profile's address after the time set, checks it is the right one (sender, address, time, not used before) and reads the code or the link in it."
+  },
+  {
+   "type": "totp_code",
+   "group": "accounts",
+   "label": "Get 2FA code",
+   "summary": "Get the 2FA code for {site}",
+   "fields": [
+    {
+     "key": "site",
+     "label": "Site",
+     "kind": "text",
+     "placeholder": "The page's own site"
+    },
+    {
+     "key": "fill",
+     "label": "Type it into the page's code box",
+     "kind": "bool",
+     "default": true
+    },
+    {
+     "key": "into",
+     "label": "Save the code into",
+     "kind": "var",
+     "placeholder": "code"
+    }
+   ],
+   "hint": "The authenticator-app code for the site, from the 2FA secret in the profile's saved login."
+  },
+  {
+   "type": "account_check",
+   "group": "accounts",
+   "label": "Check account",
+   "summary": "Check the account on {url}",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "url",
+     "label": "Site",
+     "kind": "text",
+     "required": true,
+     "placeholder": "https://example.com"
+    },
+    {
+     "key": "ai",
+     "label": "Which AI",
+     "kind": "ai",
+     "default": "",
+     "hint": "The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet."
+    },
+    {
+     "key": "into",
+     "label": "Save the result into",
+     "kind": "var",
+     "placeholder": "health",
+     "hint": "logged_in, logged_out, needs_verification or locked."
+    }
+   ],
+   "hint": "Opens the site and tells whether this profile is still logged in, and the account still usable. Updates the Accounts page."
+  },
+  {
+   "type": "tutorials",
+   "group": "accounts",
+   "label": "Close tutorials",
+   "summary": "Close tutorials and pop-ups",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "seconds",
+     "label": "Keep looking for up to",
+     "kind": "seconds",
+     "placeholder": "20"
+    },
+    {
+     "key": "into",
+     "label": "Save how many it closed into",
+     "kind": "var"
+    }
+   ],
+   "hint": "Skips product tours and closes welcome, 'what's new', invite, install-the-app and notification pop-ups with Skip, Not now, Close or Esc. Never presses Upgrade, Buy, Invite, Allow or Delete."
   },
   {
    "type": "set",

@@ -574,9 +574,21 @@ def serve() -> tuple[ThreadingHTTPServer, int]:
             self.end_headers()
             self.wfile.write(body)
 
+        def _signup(self, method: str, body=None) -> bool:
+            import signup_testsite
+            u = urlparse(self.path)
+            got = signup_testsite.handle(u.path, u.query, method, body, self.headers.get("Cookie") or "", self.server.su)
+            if got is None:
+                return False
+            status, kind, text, extra = got
+            self.send(text.encode(), kind, status, extra=extra)
+            return True
+
         def do_GET(self) -> None:
             u = urlparse(self.path)
             self.server.hits.append(u.path)
+            if (u.path.startswith("/su/") or u.path.startswith("/mail/")) and self._signup("GET"):
+                return
             if u.path in PAGES:
                 self.send(("<!doctype html><meta charset=utf-8>" + PAGES[u.path]).encode(), "text/html; charset=utf-8")
             elif social_page(u.path) is not None:
@@ -631,9 +643,14 @@ def serve() -> tuple[ThreadingHTTPServer, int]:
                 got = json.loads(body)
             except ValueError:
                 got = body.decode("utf-8", "replace")
+            if urlparse(self.path).path.startswith("/su/") and self._signup("POST", got):
+                return
             self.send(json.dumps({"method": "POST", "got": got, "x": self.headers.get("X-Test")}).encode(), "application/json", 201)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.hits = []                         # every path asked for, so a test can say where a flow went
+    import signup_testsite
+    server.su = signup_testsite.State()      # the practice sign-up sites and their fake Gmail
+    server.su.port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, server.server_address[1]

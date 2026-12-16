@@ -113,3 +113,14 @@ describe("trimPictures", () => {
     assert.deepEqual(pictures(m), ["P2"]);
   });
 });
+
+test("the worked edit shown to a local model applies as it is", async () => {
+  const { applyEdits } = await import("./aiFlow.ts");
+  const { Catalog } = await import("./catalog.ts");
+  const { newFlow } = await import("./flowTree.ts");
+  const { LOCAL_EXAMPLE_OPS, LOCAL_GUIDE } = await import("./aiPrompt.ts");
+  const r = applyEdits(newFlow("Example"), LOCAL_EXAMPLE_OPS, Catalog.shared);
+  assert.deepEqual(r.flow.steps.map((s) => s.type), ["goto", "type", "press"]);
+  assert.equal(r.warnings.length, 0, r.warnings.join(" "));
+  assert.ok(LOCAL_GUIDE.includes('"op":"add"'));
+});

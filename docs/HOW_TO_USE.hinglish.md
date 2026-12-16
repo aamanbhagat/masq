@@ -28,6 +28,7 @@ wahi dikhte hain.
 | Cloud phones, cloud browsers ya AI agent runs use karne hain | 2.7 aur Part 14 |
 | Apna Android phone mobile proxy ki tarah use karna hai (ADB) | [ANDROID_ADB.hinglish.md](ANDROID_ADB.hinglish.md) |
 | Gmail accounts healthy rakhne hain | [GMAIL_ACCOUNTS.hinglish.md](GMAIL_ACCOUNTS.hinglish.md) |
+| Profile ka site par sign-up uske apne email se, aur Accounts page | [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md) |
 
 ## Contents
 
@@ -40,13 +41,14 @@ wahi dikhte hain.
 - [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation) (7.16 [AI flow maker](#716-ai-flow-maker), 7.17 [Run Plans](#717-run-plans-bahut-saare-profiles-rounds-mein), 7.18 [Flow ke beech naya fingerprint ya proxy](#718-flow-ke-beech-naya-fingerprint-ya-proxy))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, beginner se advanced tak](#part-9-lessons-beginner-se-advanced-tak)
-- [Part 10. Action reference: saare 105 actions aur har setting](#part-10-action-reference)
+- [Part 10. Action reference: saare 112 actions aur har setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions aur built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
 - [Part 14. Cloud Browsers: hosted browsers, take control, agent runs](#part-14-cloud-browsers)
+- [Part 15. Clean Up: jo Masq use nahi karta use delete karo](#part-15-clean-up)
 
-**Aur guides:** [Gmail accounts: inhe healthy rakhna](GMAIL_ACCOUNTS.hinglish.md) · [Android aur ADB, A se Z (apna phone mobile proxy ki tarah)](ANDROID_ADB.hinglish.md)
+**Aur guides:** [Sign-up aur Accounts page](SIGNUPS.hinglish.md) · [Gmail accounts: inhe healthy rakhna](GMAIL_ACCOUNTS.hinglish.md) · [Android aur ADB, A se Z (apna phone mobile proxy ki tarah)](ANDROID_ADB.hinglish.md)
 
 ---
 
@@ -1030,6 +1032,10 @@ keys** se ek key. Yeh `cc_live_` se shuru hoti hai. Yeh upar wali Clearcote lice
 3. CloakBrowser ka **Release channel**: *Stable*, ya pehle naye builds ke liye *Preview*.
 4. **Python interpreter.** Sirf un development builds ke liye jo bundled runner ke bina chalte hain.
 
+Jo browser koi profile use nahi karta, use **Clean Up** page (Part 15) par delete kar sakte ho. Uske baad Masq har
+start par use download nahi karta, jab tak koi profile use phir se use na kare; yahan **Download** se AliasMode wala
+turant wapas aa jaata hai.
+
 ### 6.3 Automation API
 
 Apne scripts se profiles start/stop karo aur flows chalao, phir browsers ko Playwright ya Puppeteer se chalao.
@@ -1089,8 +1095,9 @@ with sync_playwright() as p:
 
 ### 6.5 AI
 
-**AI** tab mein AI flow maker (7.16) aur **Ask AI** step (Part 10) set hote hain. Dono Claude use karte hain,
-**aapki apni API key** se: jitna use hota hai, Anthropic aapke account ko bill karta hai.
+**AI** tab mein AI flow maker (7.16) aur **Ask AI** step (Part 10) set hote hain. Dono **aapki apni API key** se
+Claude use karte hain, jab tak aap unke liye koi aur AI na chuno (**Other AIs** aur **Which AI does what**, neeche):
+Claude jitna use hota hai, Anthropic aapke account ko bill karta hai.
 
 - **Claude API key.** platform.claude.com par **API Keys** mein key banao aur yahan paste karo (yeh `sk-ant-` se
   shuru hoti hai). **Save** dabane par Masq Claude se poochta hai ki key chalti hai ya nahi (isme koi kharcha nahi):
@@ -1109,6 +1116,21 @@ with sync_playwright() as p:
   Khaali chhodo to koi limit nahi. Chat ka ab tak ka kharcha uske upar dikhta hai.
 - **Ask before using a browser** (default on). Kisi profile ka browser kholne ya usme steps try karne se pehle AI
   aapse poochta hai.
+- **Other AIs.** **Add an AI** se OpenAI (ChatGPT), Google Gemini, xAI Grok, DeepSeek, Mistral, Groq, OpenRouter,
+  Ollama ya LM Studio (dono isi computer par), ya apne address wala **Custom** AI add hota hai. Har ek ki key, model
+  (**List** se laayein), spend cap ke liye optional prices, aur **Test**. Isi computer par free AI ke liye (Ollama par
+  Qwen3.5 9B, Masq ne test kiya) dekhein [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md#isi-computer-par-ai-ollama).
+- **Ollama on this computer** (Ollama AI add karne ke baad dikhta hai). **On** switch Ollama ko turant on ya off karta
+  hai (Save ki zaroorat nahi): neeche ki line batati hai kaunsa model loaded hai aur kitni memory le raha hai. Off
+  Ollama band karke uski memory khaali karta hai; Ollama wale AIs tab tak jawab nahi dete jab tak on na ho. Homebrew se
+  install ho to Off login par start hona bhi band karta hai, aur On use phir chalu karta hai. Ollama khud bhi model ko
+  aakhri sawaal ke 5 minute baad memory se hata deta hai.
+- **Which AI does what.** **Sign up** (atki screen ka helper), **Ask AI** step aur **Persona packs** ke liye AI.
+  **AI flow maker**: Claude, ya koi bhi AI jo OpenAI jaisa bolta hai (Ollama, LM Studio, OpenAI, Gemini…); AI panel
+  ek chat ke liye doosra chun sakta hai (7.16). **If it fails, try** backup list hai, jab koi AI key reject kare,
+  rate-limit ho, credit khatam ho ya na mile to order mein try hoti hai.
+
+Bagal wale **Sign up** tab mein sign-up settings hain. Dono [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md) mein samjhaye gaye hain.
 
 ### 6.5.1 Captcha
 
@@ -1433,7 +1455,9 @@ karte hain:
    pace par insaan jaisa; Distracted Normal se thoda slow hai, typing mein zyada ruk-ruk ke, zyada galtiyan, aur
    kabhi-kabhi element se aage scroll karke wapas aata hai), **Wait for the page up to** (step apne element ka kitne second wait kare), **When a step fails**
    (Stop the flow ya Carry on), **When a bot check shows** (Pause for me, default, ya Try to solve it: reCAPTCHA ya
-   Turnstile run rukne se pehle solve hota hai; 6.5.1 dekho), **Leave browsers open when it ends** (run ne jo
+   Turnstile run rukne se pehle solve hota hai; 6.5.1 dekho), **Which AI** (Ask AI aur Accounts steps ke liye: As in
+   Settings → AI, default; On this computer (local), jo sirf Ollama ya LM Studio use karta hai, kabhi online AI nahi;
+   Online (API); ya naam se ek AI. Step apni alag choice rakh sakta hai), **Leave browsers open when it ends** (run ne jo
    browsers khud khole sirf wahi band hote hain), **Look at each new page first** (default on: page load hone ke
    baad pehla click lagbhag 1 se 4 second rukta hai, jaise insaan page padhta hai; zyada text wale page par zyada;
    flow ne page ke liye jo time pehle hi wait kiya woh bhi gina jaata hai).
@@ -1606,30 +1630,36 @@ phone ki screen ka screenshot rakhta hai.
 Kaam apne shabdon mein batao aur Claude flow bana deta hai: woh aapke kisi profile mein asli page dekhta hai, steps
 likhta hai, unhe try karta hai, kya hua padhta hai aur jo fail hua use theek karta hai, jab tak flow chal na jaaye.
 Woh aapka banaya ya record kiya flow badal bhi sakta hai, samjha sakta hai, mazboot bana sakta hai, hisson ko
-sub-flows mein alag kar sakta hai, aur pata laga sakta hai ki run kyun fail hua. Iske liye Claude API key chahiye
-(6.5).
+sub-flows mein alag kar sakta hai, aur pata laga sakta hai ki run kyun fail hua. Yeh aapki API key ke saath Claude use karta hai (6.5),
+ya koi aur AI jo aap chuno (neeche step 3).
 
 1. **Chat shuru karo.** Flows list par **New Flow with AI** dabao, ya koi bhi flow kholo aur upar **AI** dabao. Chat
    right side par actions aur step settings ki jagah aa jaati hai; **AI** dobara (ya **✕**) use chhupa deta hai.
 2. **Browser.** Woh profile jiske browser mein AI page dekhta hai aur steps try karta hai. *Ask me when needed* par
    AI khud pooch leta hai ya chun leta hai; band profile ko khol bhi sakta hai (pehle aapse poochta hai, jab tak 6.5
    mein yeh band na kiya ho).
-3. **Jo chahiye bolo**, jaise kisi insaan ko bolte: *shop.example.com kholo, {product} search karo, aur pehle 10
+3. **AI.** Flow kaunsa AI banayega: **Claude**, ya Settings → AI ka koi aur: is computer wala (jaise Ollama) ya koi
+   online AI jo OpenAI jaisa bolta hai. **Which AI does what → AI flow maker** (6.5) usual AI set karta hai; yahan ka
+   choice Masq band hone tak rehta hai, aur badalne par nayi chat shuru hoti hai. Sabse achhe flows Claude banata hai.
+   Is computer wala model free aur private hai, par bahut dheema hai (chat ka pehla jawaab ek-do minute le sakta hai)
+   aur zyada galtiyan karta hai: jo banaya woh padho, aur Save se pehle try karo. Model kam se kam 32k tokens padh
+   sake (sirf flow maker ki instructions lagbhag 15,000 hain): dekho [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md#isi-computer-par-ai-ollama).
+4. **Jo chahiye bolo**, jaise kisi insaan ko bolte: *shop.example.com kholo, {product} search karo, aur pehle 10
    results ka naam aur price save karo*. Return bhejta hai; Shift-Return nayi line. Khaali chat ke ideas se shuru
    karke unhe badal sakte ho.
-4. **Kaam hote dekho.** Har kaam ek line hai: *Looked at the page*, *Checked the flow*, *Tried 3 steps*, tick, cross
+5. **Kaam hote dekho.** Har kaam ek line hai: *Looked at the page*, *Checked the flow*, *Tried 3 steps*, tick, cross
    ya jo mila uske saath. Chhoti grey lines batati hain ki woh aage kya karne wala hai. Uske badlaav purple card mein
    dikhte hain (*2 added, 1 changed*); **Show** unpar le jaata hai. Jo steps usne jode ya badle, unpar save karne
    tak list mein chhota wand ka nishaan rehta hai.
-5. **Sawaal.** Jab sirf aap tay kar sakte ho (kaunsa account, kya type karna hai, kab kaam poora maana jaaye), woh
+6. **Sawaal.** Jab sirf aap tay kar sakte ho (kaunsa account, kya type karna hai, kab kaam poora maana jaaye), woh
    poochta hai. Koi jawab dabao ya apna likho aur **Answer** dabao.
-6. **Browser use karne se pehle poochna.** *Allow*, *Allow for This Chat* (is chat mein dobara nahi poochega) ya
+7. **Browser use karne se pehle poochna.** *Allow*, *Allow for This Chat* (is chat mein dobara nahi poochega) ya
    *Don't*. Try saamne wale tab mein, page jaisa hai wahin se, steps chalata hai, aur run history mein nahi rehta.
-7. **Try ke beech bot check ya pause:** peeli patti batati hai. Browser mein use sambhalo, phir **Resume** dabao.
-8. **Save.** AI ka kuch bhi tab tak save nahi hota jab tak aap **Save Changes** (⌘S) nahi dabate. **Revert** sab
+8. **Try ke beech bot check ya pause:** peeli patti batati hai. Browser mein use sambhalo, phir **Resume** dabao.
+9. **Save.** AI ka kuch bhi tab tak save nahi hota jab tak aap **Save Changes** (⌘S) nahi dabate. **Revert** sab
    hata deta hai, sub-flows bhi, aur **Undo** (⌘Z) AI ka aakhri jawab ek baar mein wapas leta hai. Usne jo naye
    sub-flows banaye, woh flow ke saath save hote hain.
-9. **Stop** jo kuch woh kar raha hai turant rok deta hai, browser mein chal raha try bhi. **⋯ → New Chat** naye
+10. **Stop** jo kuch woh kar raha hai turant rok deta hai, browser mein chal raha try bhi. **⋯ → New Chat** naye
    sire se shuru karta hai; doosra flow kholne par bhi nayi chat shuru hoti hai.
 
 **Fix with AI.** **Runs** tab par fail hue run ke error ke bagal mein **Fix with AI** hota hai. AI woh run padhta
@@ -2294,7 +2324,7 @@ mode Part 8 aur Lesson 8 mein. Teen *Profile and proxy* actions 7.18 mein hain, 
 
 ## Part 10. Action reference
 
-Saare 105 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
+Saare 112 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
 setting tabhi aati hai jab koi doosri setting woh value rakhe. *Seconds or a range* wali settings `2` ya `2-5`
 leti hain (range mein random time). Har text setting mein `{{ }}` expressions chal sakte hain (Part 11). Har step
 mein **Timing, errors and notes** bhi hota hai (Part 7.4). Field ke naam aur options app jaise English mein hi
@@ -2981,9 +3011,10 @@ Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
 
 #### Ask AI
 
-Flow chalte waqt Claude se sawaal poochta hai, aapki apni API key se (6.5), aur jawab variable mein save karta hai.
-Gande page ko padhne, options mein se chunne, sort karne ya reply likhne ke liye achha hai. Yeh sirf padhta hai:
-page mein kabhi kuch dabata ya type nahi karta. Aapke Anthropic account par bill hota hai.
+Flow chalte waqt AI se sawaal poochta hai aur jawab variable mein save karta hai. Settings → AI (6.5) mein **Ask AI
+step** ke liye chuna AI use hota hai: jab tak aap doosra na chunein, aapki apni key wala Claude. Gande page ko padhne,
+options mein se chunne, sort karne ya reply likhne ke liye achha hai. Yeh sirf padhta hai: page mein kabhi kuch dabata
+ya type nahi karta. Us AI ke account par bill hota hai. **Model** setting sirf Claude par lagti hai.
 
 **Example:** Ask AI; Question or job: `Is this product in stock? Reply yes or no.`; Show it the page: The page's
 text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
@@ -2996,10 +3027,124 @@ text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
 | Values to give back | Text | haan | e.g. `name, price, in stock` | Answer as = Named values |
 | Choices | Text | haan | e.g. `positive, neutral, negative` | Answer as = One of a list |
 | Save the answer into | Variable ka naam | haan | e.g. `answer` |  |
+| Which AI | Ek option |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  |
 | Model | Ek option |  | **The one in Settings**, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5 (fastest), Claude Fable 5.2 |  |
 | Thinking | Ek option |  | Quick, **Normal**, Careful |  |
 
 **Values to give back** ka jawab ek object hota hai, dots se padho: `{{ answer.price }}`.
+
+### Accounts (7)
+
+Yeh steps sites par profile ke apne accounts banate aur use karte hain. Poori baat, hamesha lagu rehne wale rules ke
+saath, [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md) mein hai. Yeh profile ke apne browser mein chalte hain, phone ya cloud
+browser par nahi, aur Sign up step wala run ek hi profile par chalta hai.
+
+#### Sign up
+
+Site par profile ke apne email, naam aur birthday se account banata hai, screen dar screen, aur login save karta hai.
+Phone number, card ya ID check par aapke liye rukta hai.
+
+**Example:** Sign up; Site: `example.com`; Save the account into: `account`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Site | Text | haan | e.g. `https://example.com` |  | The site's home page or its sign-up page. |
+| Email | Ek option |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  | Set the address, name and birthday in the profile's Sign-up details. Gmail is read in this profile's own browser. |
+| If this profile already has an account there | Ek option |  | **Finish it, or log in**, Stop with an error, Do nothing |  |  |
+| Use Continue with Google when offered | On/off |  | **on** |  |  |
+| Look round the site first | On/off |  | **on** |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
+| Save the account into | Variable ka naam |  | e.g. `account` |  | {{ account.email }}, {{ account.username }}, {{ account.password }}, {{ account.status }}. |
+
+#### Sign up on several sites
+
+List ki har site par profile ka sign-up, ek ke baad ek, beech mein thoda ruk kar. Jo site ruke (phone number maange,
+mana ho, fail ho) woh note hoti hai aur agli shuru ho jaati hai. Run rokne se sab ruk jaata hai.
+
+**Example:** Sign up on several sites; Sites: `example.com, other.org, third.net`; Save the results into: `accounts`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Sites | Text | haan | e.g. `example.com, other.org` |  | Commas, spaces or new lines between them, or a list from {{ }}. Up to 20, each once. |
+| Email | Ek option |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  |  |
+| If this profile already has an account on one | Ek option |  | **Go on to the next site**, Finish it, or log in |  |  |
+| Use Continue with Google when offered | On/off |  | **on** |  |  |
+| Look round the site first | On/off |  | **on** |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
+| Pause between sites | Seconds |  | e.g. `30-90` |  | Empty: a random 30 to 90 seconds. |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
+| Save the results into | Variable ka naam |  | e.g. `accounts` |  | A list, one per site: {{ accounts[0].site }}, .status, .email, .username, .error. Passwords stay in the saved logins. |
+
+#### Log in
+
+Profile ke saved login se site par login karta hai, 2FA code save ho to woh bhi type karta hai.
+
+**Example:** Log in; Site: `https://example.com`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Site | Text | haan | e.g. `https://example.com` |  |  |
+| If the password is refused | Ek option |  | **Reset it by email and save the new one**, Stop with an error |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
+| Save how it went into | Variable ka naam |  | e.g. `login` |  |  |
+
+#### Get email code
+
+Profile ke inbox mein site ke mail ka intezaar karta hai, check karta hai ki sahi mail hai, phir usse code (ya link)
+padhta hai. Tab use karein jab aapke apne steps ne site se mail bhejwaya ho.
+
+**Example:** Get email code; From site: `example.com`; Put it in the page: on
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| From site | Text |  | e.g. The page's own site |  | Only mails from this site count. Empty: the site of the page in front. |
+| The site sends | Ek option |  | **Whatever the site sends**, Numbers, Letters and numbers, Words, A link |  |  |
+| Mails sent since | Ek option |  | **This step started**, A number of minutes ago |  |  |
+| Minutes | Number |  | e.g. `10` | Mails sent since is A number of minutes ago |  |
+| Wait for it up to | Seconds |  | e.g. `300` |  |  |
+| Put it in the page | On/off |  | **on** |  | Types the code into the page's code box, or opens the link in this tab. |
+| Email | Ek option |  | **The profile's own**, The profile's IMAP mailbox |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
+| Save the code into | Variable ka naam |  | e.g. `code` |  |  |
+
+#### Get 2FA code
+
+Site ke liye profile ke login mein saved 2FA secret se abhi ka code.
+
+**Example:** Get 2FA code; Site: `example.com`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Site | Text |  | e.g. The page's own site |  |  |
+| Type it into the page's code box | On/off |  | **on** |  |  |
+| Save the code into | Variable ka naam |  | e.g. `code` |  |  |
+
+#### Check account
+
+Site kholkar batata hai ki profile abhi bhi logged in hai ya nahi.
+
+**Example:** Check account; Site: `https://example.com/app`; Save the result into: `health`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Site | Text | haan | e.g. `https://example.com` |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
+| Save the result into | Variable ka naam |  | e.g. `health` |  | logged_in, logged_out, needs_verification or locked. |
+
+#### Close tutorials
+
+Welcome tours, "what's new" boxes aur doosre pop-ups band karta hai, jab tak page kuch second khaali na rahe.
+
+**Example:** Close tutorials; Keep looking for up to: `20`
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
+|---|---|---|---|---|---|
+| Keep looking for up to | Seconds |  | e.g. `20` |  |  |
+| Save how many it closed into | Variable ka naam |  |  |  |  |
 
 ### Phone (11)
 
@@ -4036,3 +4181,35 @@ browser par chalta flow nahi rokta.
 when Masq closes** ke saath start na hua ho. Woh time khatam hone tak ya aapke stop karne tak chalta rehta hai, aur
 jitna data use kare uska kharch hota rehta hai. Masq mein uska page phir kholo to Masq khud usse dobara connect ho
 jaata hai. Masq ke bahar start hua browser chhua nahi jaata.
+
+## Part 15. Clean Up
+
+Sidebar → **Storage** → **Clean Up**. Ye page dhoondhta hai ki Masq kya rakhe hue hai jo koi use nahi karta, aur use
+groups mein dikhata hai, har cheez kitni jagah leti hai uske saath. Aapke liye kuch tick nahi hota, aur jab tak aap
+tick karke **Delete…** nahi dabate kuch delete nahi hota; woh ek baar aur poochta hai.
+
+**Unused for** (upar right): *a week*, *a month* (default), *3 months*, *6 months* ya *a year*. Profiles, flows,
+schedules aur proxies tab unused gine jaate hain jab itne time se kisi ne unhe use nahi kiya. **Look Again** dobara
+dekhta hai.
+
+| Group | Isme kya hai | Delete karne se kya hota hai |
+|---|---|---|
+| **Browsers** | Download kiye browsers (AliasMode Chromium ya Firefox, CloakBrowser, Clearcote) jo koi profile use nahi karta. | Uske saare builds delete. Masq har start par use download nahi karta; jab koi profile use phir use kare, uska pehla launch (ya agla start) use download karta hai. |
+| **Browser caches** | Har profile ka pages aur pictures ka cache, sabse bada pehle, profile use mein ho ya nahi. | Sirf cache delete. Sign-ins, cookies, history aur saved logins rehte hain; browser chalte chalte cache phir bhar leta hai. Aksar sabse zyada jagah yahi. |
+| **Profiles** | Chuna hua time se na khula na usme kuch chala, aur kisi schedule, Run Plan ya warm-up mein nahi. Line batati hai last kab use hua aur kitne saved accounts aur logins hain. | Trash mein jaata hai, saved accounts aur logins ke saath, jaise profiles page ka **Delete**. |
+| **Flows** | Chuna hua time se na chala na badla, aur koi schedule, Run Plan ya doosra flow (Run flow step) use start nahi karta. | Flow aur har profile ki uski values delete. Purane runs history mein rehte hain. |
+| **Schedules** | Ab nahi chalega: beeta hua one-time schedule, jiska flow, plan ya saare profiles delete ho gaye, ya band hai aur chuna hua time se nahi chala. | Schedule delete. |
+| **Proxies** | Aapki proxy list mein, par kisi profile, phone ya flow step mein nahi; last check fail hua, ya chuna hua time pehle add hua. Jab tak kisi flow mein **Change proxy** step random spare proxy leta hai, sirf fail wale dikhte hain. | List se nikal deta hai. |
+| **Extensions** | Library mein, par koi profile load nahi karta. | Library se delete. |
+| **Groups** | Jin groups mein koi profile nahi. | Group delete (koi profile delete nahi hota). |
+| **Leftover files** | Un profiles ke folders jo ab Masq mein nahi, aur beech mein ruka CloakBrowser download. | Folders Trash mein; adhoora download delete. |
+
+**Kabhi nahi dikhta:** jo abhi khula ya busy hai (khula browser, chalta flow ya warm-up, sync), jo browser koi profile
+use karta hai, aur pichhle ek ghante mein badli files (ban raha ya restore ho raha profile).
+
+**Har cheez alag se jaati hai.** Agar ek nahi ja sakti (beech mein uska profile khul gaya, koi browser abhi usse chal
+raha hai), baaki phir bhi jaati hain, aur page batata hai kya reh gaya aur kyun. Backup ya restore chalte waqt Delete
+mana hai.
+
+**Khali hui jagah.** Neeche ka notice batata hai kitni jagah khali hui. Profiles aur leftover folders Trash mein jaate
+hain, isliye unki jagah Trash khali karne par wapas milti hai.

@@ -25,6 +25,7 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 | Use cloud phones, cloud browsers or AI agent runs | 2.7 and Part 14 |
 | Use your own Android phone as a mobile proxy (ADB) | [ANDROID_ADB.md](ANDROID_ADB.md) |
 | Keep Gmail accounts healthy | [GMAIL_ACCOUNTS.md](GMAIL_ACCOUNTS.md) |
+| Sign a profile up on a site with its own email, and the Accounts page | [SIGNUPS.md](SIGNUPS.md) |
 
 ## Contents
 
@@ -37,13 +38,14 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 7. Flows: automations without code](#part-7-flows-automations-without-code) (7.16 [The AI flow maker](#716-the-ai-flow-maker), 7.17 [Run Plans](#717-run-plans-many-profiles-in-rounds), 7.18 [New fingerprint or proxy in a flow](#718-a-new-fingerprint-or-proxy-in-the-middle-of-a-flow))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, from beginner to advanced](#part-9-lessons-from-beginner-to-advanced)
-- [Part 10. Action reference: all 105 actions and every setting](#part-10-action-reference)
+- [Part 10. Action reference: all 112 actions and every setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions and built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
 - [Part 14. Cloud Browsers: hosted browsers, take control, agent runs](#part-14-cloud-browsers)
+- [Part 15. Clean Up: delete what Masq doesn't use](#part-15-clean-up)
 
-**Other guides:** [Gmail accounts: keep them healthy](GMAIL_ACCOUNTS.md) · [Android and ADB, A to Z (your own phone as a mobile proxy)](ANDROID_ADB.md)
+**Other guides:** [Sign-ups and the Accounts page](SIGNUPS.md) · [Gmail accounts: keep them healthy](GMAIL_ACCOUNTS.md) · [Android and ADB, A to Z (your own phone as a mobile proxy)](ANDROID_ADB.md)
 
 ---
 
@@ -991,6 +993,9 @@ with `cc_lic_`). Hidden unless you press **Show**; the **⊖** removes it.
 3. **Release channel** for CloakBrowser: *Stable*, or *Preview* for new builds first.
 4. **Python interpreter.** Only for development builds that run without the bundled runner.
 
+A browser no profile uses can be deleted on the **Clean Up** page (Part 15). Masq then stops downloading it at each
+start until a profile uses it again; **Download** here gets an AliasMode one back at once.
+
 ### 6.3 Automation API
 
 Start and stop profiles and run flows from your own scripts, then drive the browsers with Playwright or Puppeteer.
@@ -1051,7 +1056,8 @@ The **Backup** tab is for moving the whole of Masq to another computer.
 ### 6.5 AI
 
 The **AI** tab sets up the AI flow maker (7.16) and the **Ask AI** step (Part 10). Both use Claude with **your own
-API key**: Anthropic bills your account for what they use.
+API key** unless you choose another AI for them (**Other AIs** and **Which AI does what**, below): Anthropic bills
+your account for what Claude does.
 
 - **Claude API key.** Make one at platform.claude.com, under **API Keys**, and paste it here (it starts with
   `sk-ant-`). **Save** asks Claude whether it takes the key (this costs nothing): an expired or deleted key, or a
@@ -1068,6 +1074,20 @@ API key**: Anthropic bills your account for what they use.
   Leave it empty for no limit. The chat's cost so far shows at its top.
 - **Ask before using a browser** (on by default). The AI asks you before it opens a profile's browser or tries
   steps in it.
+- **Other AIs.** **Add an AI** adds OpenAI (ChatGPT), Google Gemini, xAI Grok, DeepSeek, Mistral, Groq, OpenRouter,
+  Ollama or LM Studio (both on this computer), or a **Custom** one with its own address. Each has a key, a model
+  (**List** fetches them), optional prices for the spend caps, and **Test**. For a free AI on this computer
+  (Qwen3.5 9B on Ollama, tested by Masq), see [SIGNUPS.md](SIGNUPS.md#an-ai-on-this-computer-ollama).
+- **Ollama on this computer** (shown once an Ollama AI is added). **On** switches Ollama itself on or off at once (no
+  Save): the line under it says what model is loaded and how much memory it takes. Off stops Ollama and frees its
+  memory; AIs on Ollama can't answer until it is on again. Installed with Homebrew, Off also stops it starting at
+  login, and On starts it at login again. Ollama frees a model by itself 5 minutes after its last question.
+- **Which AI does what.** The AI for **Sign up** (the stuck-screen helper), the **Ask AI** step and **Persona packs**.
+  **AI flow maker**: Claude, or any AI that speaks like OpenAI (Ollama, LM Studio, OpenAI, Gemini…); the AI panel can
+  pick another for one chat (7.16). **If it fails, try** lists backups, tried in order when an AI refuses its key,
+  is rate-limited, out of credit or unreachable.
+
+The **Sign up** tab next to it holds the sign-up settings. Both are described in [SIGNUPS.md](SIGNUPS.md).
 
 ### 6.5.1 Captcha
 
@@ -1382,7 +1402,9 @@ Passwords you type become **secret variables**, never shown in the steps. Both r
    stays human-like at every pace; Distracted is a little slower than Normal, with more stops while typing, more
    slips, and now and then scrolling past the element and back), **Wait for the page up to** (seconds a step waits for its element), **When a step
    fails** (Stop the flow or Carry on), **When a bot check shows** (Pause for me, the default, or Try to solve it:
-   a reCAPTCHA or Turnstile is solved before the run would pause; see 6.5.1), **Leave browsers open when it ends**
+   a reCAPTCHA or Turnstile is solved before the run would pause; see 6.5.1), **Which AI** (for its Ask AI and
+   Accounts steps: As in Settings → AI, the default; On this computer (local), which uses only Ollama or LM Studio and
+   never an online AI; Online (API); or one AI by name. A step can choose its own), **Leave browsers open when it ends**
    (only browsers the run opened are ever closed), **Look at each new page first** (on by default: after a page
    loads, the first click waits about 1 to 4 seconds, as a person reading it would, longer on a page with more
    text; time the flow already spent waiting for the page counts).
@@ -1554,29 +1576,35 @@ phone, the run keeps a screenshot of the phone's screen.
 Describe a task in your own words and Claude builds the flow: it looks at the real page in one of your profiles,
 writes the steps, tries them, reads what happened and fixes what failed, until the flow works. It can also change
 a flow you made or recorded, explain it, make it sturdier, split parts into sub-flows, and find out why a run
-failed. It needs a Claude API key (6.5).
+failed. It uses Claude with your API key (6.5), or another AI you choose (step 3 below).
 
 1. **Start a chat.** On the Flows list press **New Flow with AI**, or open any flow and press **AI** at the top.
    The chat takes the place of the actions and step settings on the right; **AI** again (or **✕**) hides it.
 2. **Browser.** The profile whose browser the AI looks at and tries steps in. *Ask me when needed* lets the AI ask
    or choose; it can open a closed profile (it asks you first, unless you turned that off in 6.5).
-3. **Say what you want**, as you would to a person: *Open shop.example.com, search for {product}, and save the
+3. **AI.** Which AI builds the flow: **Claude**, or another from Settings → AI, one on this computer (such as Ollama)
+   or an online one that speaks like OpenAI. **Which AI does what → AI flow maker** (6.5) sets the usual one; a choice
+   here lasts until Masq quits, and changing it starts a new chat. Claude builds the best flows. A model on this
+   computer is free and private, but much slower (the first answer of a chat can take a minute or two) and makes more
+   mistakes: read what it built, and try it before you save. It needs a model that reads at least 32k tokens (the
+   flow maker's instructions alone are about 15,000): see [SIGNUPS.md](SIGNUPS.md#an-ai-on-this-computer-ollama).
+4. **Say what you want**, as you would to a person: *Open shop.example.com, search for {product}, and save the
    name and price of the first 10 results*. Return sends; Shift-Return makes a new line. The ideas in an empty chat
    are a start you can change.
-4. **Watch it work.** Each thing it does is a line: *Looked at the page*, *Checked the flow*, *Tried 3 steps*,
+5. **Watch it work.** Each thing it does is a line: *Looked at the page*, *Checked the flow*, *Tried 3 steps*,
    with a tick, a cross or what it found. Short grey lines say what it is about to do. Its changes show as a
    purple card (*2 added, 1 changed*); **Show** jumps to them. Steps it added or changed carry a small wand
    mark in the list until you save.
-5. **Questions.** When only you can decide (which account, what to type, what counts as done), it asks. Press an
+6. **Questions.** When only you can decide (which account, what to type, what counts as done), it asks. Press an
    answer or type your own and press **Answer**.
-6. **Asked before using a browser.** *Allow*, *Allow for This Chat* (no more asking in this chat) or *Don't*.
+7. **Asked before using a browser.** *Allow*, *Allow for This Chat* (no more asking in this chat) or *Don't*.
    A try runs the steps in the tab in front, from the page as it is, and is not kept in the run history.
-7. **A bot check or a pause** during a try: a yellow bar says so. Deal with it in the browser, then press
+8. **A bot check or a pause** during a try: a yellow bar says so. Deal with it in the browser, then press
    **Resume**.
-8. **Save.** Nothing the AI does is saved until you press **Save Changes** (⌘S). **Revert** drops all of it,
+9. **Save.** Nothing the AI does is saved until you press **Save Changes** (⌘S). **Revert** drops all of it,
    sub-flows included, and **Undo** (⌘Z) takes back the AI's last reply in one step. The new sub-flows it made are
    saved with the flow.
-9. **Stop** ends what it is doing at once, a try in the browser included. **⋯ → New Chat** starts again;
+10. **Stop** ends what it is doing at once, a try in the browser included. **⋯ → New Chat** starts again;
    opening another flow starts a new chat too.
 
 **Fix with AI.** On the **Runs** tab, a failed run shows **Fix with AI** beside its error. The AI reads that run,
@@ -2240,7 +2268,7 @@ and Lesson 8. The three *Profile and proxy* actions are in 7.18, and the 12 phon
 
 ## Part 10. Action reference
 
-All 105 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
+All 112 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
 only after another setting has that value. Settings marked *Seconds or a range* take `2` or `2-5` (a random time
 in the range). Every text setting can hold `{{ }}` expressions (Part 11). Every step also has **Timing, errors
 and notes** (Part 7.4).
@@ -2926,9 +2954,11 @@ The step's time limit does not apply (it runs as long as it needs).
 
 #### Ask AI
 
-Asks Claude a question while the flow runs, with your own API key (6.5), and saves the answer into a variable.
-Good for reading a messy page, choosing between options, sorting, or writing a reply. It only reads: it never
-presses or types in the page. Billed to your Anthropic account.
+Asks an AI a question while the flow runs, and saves the answer into a variable. It uses the AI chosen for
+**Ask AI step** in Settings → AI (6.5): Claude with your own API key unless you picked another. **Which AI** (or the
+flow's **Which AI**, 7.8) picks an AI on this computer, an online one, or one by name for this step instead. Good for reading a
+messy page, choosing between options, sorting, or writing a reply. It only reads: it never presses or types in the
+page. Billed to that AI's account. The **Model** setting applies to Claude only.
 
 **Example:** Ask AI; Question or job: `Is this product in stock? Reply yes or no.`; Show it the page: The page's
 text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
@@ -2941,8 +2971,122 @@ text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
 | Values to give back | Text | yes | e.g. `name, price, in stock` | Answer as is Named values | Comma separated. The answer is an object with them, read with dots: {{ answer.price }}. |
 | Choices | Text | yes | e.g. `positive, neutral, negative` | Answer as is One of a list | Comma separated. The answer is exactly one of them. |
 | Save the answer into | Variable name | yes | e.g. `answer` |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
 | Model | One choice |  | **The one in Settings**, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5 (fastest), Claude Fable 5.2 |  |  |
 | Thinking | One choice |  | Quick, **Normal**, Careful |  |  |
+
+### Accounts (7)
+
+These steps make and use the profile's own accounts on sites. The whole story, with the rules that are always on, is
+in [SIGNUPS.md](SIGNUPS.md). They run in the profile's own browser, not on phones or cloud browsers, and a run with
+a Sign up step runs on one profile.
+
+#### Sign up
+
+Makes an account on the site with the profile's own email, name and birthday, screen by screen, and saves the login.
+Stops for you on a phone number, card or ID check.
+
+**Example:** Sign up; Site: `example.com`; Save the account into: `account`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Site | Text | yes | e.g. `https://example.com` |  | The site's home page or its sign-up page. |
+| Email | One choice |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  | Set the address, name and birthday in the profile's Sign-up details. Gmail is read in this profile's own browser. |
+| If this profile already has an account there | One choice |  | **Finish it, or log in**, Stop with an error, Do nothing |  |  |
+| Use Continue with Google when offered | On/off |  | **on** |  |  |
+| Look round the site first | On/off |  | **on** |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
+| Save the account into | Variable name |  | e.g. `account` |  | {{ account.email }}, {{ account.username }}, {{ account.password }}, {{ account.status }}. |
+
+#### Sign up on several sites
+
+Signs the profile up on each site in a list, one after another with a pause between them. A site that stops (it
+wants a phone number, it's refused, it fails) is noted and the next one goes on. Stopping the run stops it all.
+
+**Example:** Sign up on several sites; Sites: `example.com, other.org, third.net`; Save the results into: `accounts`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Sites | Text | yes | e.g. `example.com, other.org` |  | Commas, spaces or new lines between them, or a list from {{ }}. Up to 20, each once. |
+| Email | One choice |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  |  |
+| If this profile already has an account on one | One choice |  | **Go on to the next site**, Finish it, or log in |  |  |
+| Use Continue with Google when offered | On/off |  | **on** |  |  |
+| Look round the site first | On/off |  | **on** |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
+| Pause between sites | Seconds |  | e.g. `30-90` |  | Empty: a random 30 to 90 seconds. |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
+| Save the results into | Variable name |  | e.g. `accounts` |  | A list, one per site: {{ accounts[0].site }}, .status, .email, .username, .error. Passwords stay in the saved logins. |
+
+#### Log in
+
+Logs in to the site with the profile's saved login, typing the 2FA code when one is saved.
+
+**Example:** Log in; Site: `https://example.com`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Site | Text | yes | e.g. `https://example.com` |  |  |
+| If the password is refused | One choice |  | **Reset it by email and save the new one**, Stop with an error |  |  |
+| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
+| Save how it went into | Variable name |  | e.g. `login` |  |  |
+
+#### Get email code
+
+Waits for the site's mail in the profile's inbox and reads the code (or the link) out of it, after checking it's the
+right mail. Use it after your own steps made the site send one.
+
+**Example:** Get email code; From site: `example.com`; Put it in the page: on
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| From site | Text |  | e.g. The page's own site |  | Only mails from this site count. Empty: the site of the page in front. |
+| The site sends | One choice |  | **Whatever the site sends**, Numbers, Letters and numbers, Words, A link |  |  |
+| Mails sent since | One choice |  | **This step started**, A number of minutes ago |  |  |
+| Minutes | Number |  | e.g. `10` | Mails sent since is A number of minutes ago |  |
+| Wait for it up to | Seconds |  | e.g. `300` |  |  |
+| Put it in the page | On/off |  | **on** |  | Types the code into the page's code box, or opens the link in this tab. |
+| Email | One choice |  | **The profile's own**, The profile's IMAP mailbox |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
+| Save the code into | Variable name |  | e.g. `code` |  |  |
+
+#### Get 2FA code
+
+The current code from the 2FA secret saved in the profile's login for the site.
+
+**Example:** Get 2FA code; Site: `example.com`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Site | Text |  | e.g. The page's own site |  |  |
+| Type it into the page's code box | On/off |  | **on** |  |  |
+| Save the code into | Variable name |  | e.g. `code` |  |  |
+
+#### Check account
+
+Opens the site and tells whether the profile is still logged in.
+
+**Example:** Check account; Site: `https://example.com/app`; Save the result into: `health`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Site | Text | yes | e.g. `https://example.com` |  |  |
+| Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
+| Save the result into | Variable name |  | e.g. `health` |  | logged_in, logged_out, needs_verification or locked. |
+
+#### Close tutorials
+
+Closes welcome tours, "what's new" boxes and other pop-ups until the page has been clear for a few seconds.
+
+**Example:** Close tutorials; Keep looking for up to: `20`
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Keep looking for up to | Seconds |  | e.g. `20` |  |  |
+| Save how many it closed into | Variable name |  |  |  |  |
 
 ### Phone (11)
 
@@ -3974,3 +4118,33 @@ browser.
 **When Masq closes**, every cloud browser it started ends with it, unless it was started with **Keep running when
 Masq closes**. That one goes on until its time runs out or you stop it, and keeps costing for the data it uses. Open
 its page in Masq again and Masq connects to it again by itself. A browser started outside Masq isn't touched.
+
+## Part 15. Clean Up
+
+Sidebar → **Storage** → **Clean Up**. The page looks for what Masq keeps that nothing uses and shows it in groups,
+with the room each thing takes. Nothing is ticked for you and nothing is deleted until you tick it and press
+**Delete…**, which asks once more.
+
+**Unused for** (top right): *a week*, *a month* (the default), *3 months*, *6 months* or *a year*. Profiles, flows,
+schedules and proxies count as unused once nothing has used them this long. **Look Again** looks once more.
+
+| Group | What is in it | What deleting does |
+|---|---|---|
+| **Browsers** | Downloaded browsers (AliasMode Chromium or Firefox, CloakBrowser, Clearcote) that no profile uses. | Deletes every build of it. Masq no longer downloads it at each start; when a profile uses it again, its first launch (or the next start) downloads it. |
+| **Browser caches** | Each profile's cache of pages and pictures, biggest first, whether or not the profile is in use. | Deletes the cache only. Sign-ins, cookies, history and saved logins stay; the browser fills its cache again as it goes. Often the most room. |
+| **Profiles** | Not opened or run in for the time chosen, and in no schedule, Run Plan or warm-up. The line says when it was last used and how many saved accounts and logins it has. | Moves it to the Trash, with its saved accounts and logins, as **Delete** on the profiles page does. |
+| **Flows** | Not run or changed for the time chosen, and no schedule, Run Plan or other flow (Run flow step) starts it. | Deletes the flow and each profile's values for it. Its past runs stay in the history. |
+| **Schedules** | Won't run again: a one-time schedule that is past, one whose flow, plan or profiles were all deleted, or one turned off and not run for the time chosen. | Deletes the schedule. |
+| **Proxies** | In your proxy list, but on no profile, no phone and in no flow step; failed their last check, or were added the time chosen ago. While a flow has a **Change proxy** step that picks a spare one at random, only the ones that failed are shown. | Takes them out of the list. |
+| **Extensions** | In the library, but no profile loads them. | Deletes them from the library. |
+| **Groups** | Groups with no profiles in them. | Deletes the group (no profile is deleted). |
+| **Leftover files** | Folders of profiles that are no longer in Masq, and a CloakBrowser download that stopped halfway. | Folders go to the Trash; the broken download is deleted. |
+
+**Never offered:** anything open or busy right now (a browser that is open, a running flow or warm-up, a sync), the
+browser a profile uses, and files changed in the last hour (a profile being made or restored).
+
+**Each thing goes on its own.** If one can't go (its profile was opened meanwhile, a browser still runs from it), the
+others still do, and the page says which stayed and why. Delete is refused while a backup or a restore is going on.
+
+**Freed room.** The notice at the bottom says how much was freed. Profiles and leftover folders go to the Trash, so
+their room comes back when you empty the Trash.

@@ -27,7 +27,7 @@ import { ProgressView } from "../ui";
 const groupSymbols: Record<string, string> = {
   browser: "globe", mouse: "cursorarrow.click", human: "person", keyboard: "keyboard", wait: "clock", read: "text.viewfinder", data: "curlybraces",
   files: "doc.text", web: "paperplane", site: "tray.full", logic: "arrow.triangle.branch", errors: "exclamationmark.shield", custom: "wrench.and.screwdriver", phone: "iphone",
-  ai: "wand.and.stars", profile: "fingerprint",
+  ai: "wand.and.stars", accounts: "person.badge.plus", profile: "fingerprint",
 };
 const typeSymbols: Record<string, string> = {
   loop: "repeat", js: "chevron.left.forwardslash.chevron.right", breakpoint: "ladybug", store: "cylinder", recall: "cylinder",
@@ -38,12 +38,14 @@ const typeSymbols: Record<string, string> = {
   wait_picture: "photo.badge.checkmark", if_picture: "photo.on.rectangle", define: "square.stack.3d.up", run_block: "play.square.stack",
   phone_tap: "hand.tap", phone_type: "keyboard", phone_link: "link", phone_wait: "clock", phone_read: "text.viewfinder",
   phone_clipboard: "doc.on.doc", phone_screenshot: "camera.viewfinder", phone_ai: "wand.and.stars", if_phone: "iphone",
+  signup: "person.badge.plus", signup_sites: "person.2", login: "person.badge.key", email_code: "envelope", totp_code: "key", account_check: "person.crop.circle.badge.checkmark",
+  tutorials: "xmark.rectangle",
 };
 /** Each group of actions has its own colour, so a flow's shape can be read at a glance. */
 const groupTints: Record<string, string> = {
   browser: "#2C9BD6", mouse: "#8D5BE0", human: "#86A52F", keyboard: "#3FA6A0", wait: "#D9822B", read: "#1FA97A", data: "#D6557A",
   files: "#B8922A", web: "#4C8DF0", site: "#7C8798", logic: "#5B67F1", errors: "#E0554E", custom: "#7C8798", phone: "#C25BB0",
-  ai: "#7C6CF6", profile: "#C0703A",
+  ai: "#7C6CF6", accounts: "#2E9E8F", profile: "#C0703A",
 };
 
 /** The symbol for a kind of step. */

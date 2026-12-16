@@ -59,6 +59,8 @@ export interface FlowSettings {
   look_first?: boolean;
   /** pause (for the person, the default) or solve (a reCAPTCHA or Turnstile, before pausing) */
   bot_checks?: string;
+  /** Which AI its AI steps use when they don't choose: "local", "online", an AI's id; missing for Settings → AI's. */
+  ai?: string;
 }
 
 export interface Flow {
@@ -180,6 +182,7 @@ function decodeSettings(o: JSONObject): FlowSettings {
   if (typeof o.keep_open === "boolean") s.keep_open = o.keep_open;
   if (typeof o.look_first === "boolean") s.look_first = o.look_first;
   if (typeof o.bot_checks === "string") s.bot_checks = o.bot_checks;
+  if (typeof o.ai === "string" && o.ai !== "") s.ai = o.ai;
   return s;
 }
 

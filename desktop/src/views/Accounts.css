@@ -1,0 +1,268 @@
+/* Automations → Accounts (Accounts.tsx). The table itself is ProfileList.css's. */
+
+.ac-waits {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 24px 14px;
+}
+.ac-wait {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+.ac-wait-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.ac-wait-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.ac-wait-title {
+  font-weight: 600;
+}
+.ac-wait-idea {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--sunken);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ac-wait-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ac-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 0 24px 12px;
+}
+.ac-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--text2);
+}
+.ac-summary b {
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.ac-none {
+  margin: 24px;
+  text-align: center;
+  color: var(--text2);
+}
+
+.ac-header > div,
+.ac-row > div {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.ac-row {
+  font-size: 12.5px;
+}
+.ac-col-site {
+  flex: 1 1 0 !important;
+  gap: 10px;
+  padding-left: 16px;
+  padding-right: 10px;
+  overflow: hidden;
+}
+.ac-col-profile {
+  flex: 0 1 130px !important;
+  padding-right: 10px;
+}
+.ac-col-status {
+  width: 146px;
+  padding-right: 10px;
+}
+.ac-col-health {
+  width: 120px;
+}
+.ac-col-where {
+  width: 70px;
+}
+.ac-col-when {
+  width: 110px;
+}
+.ac-col-more {
+  width: 66px;
+  justify-content: flex-end;
+  padding-right: 8px;
+  gap: 2px;
+}
+.ac-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text2);
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.ac-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ac-site {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ac-2fa {
+  flex: none;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.ac-who,
+.ac-ellipsis {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ac-who,
+.ac-sub {
+  font-size: 11.5px;
+  color: var(--text2);
+}
+.ac-dim {
+  color: var(--text3);
+}
+.ac-working {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text2);
+}
+
+/* The row and the note under it are one group: the line between rows goes under both. */
+.ac-rowwrap {
+  position: relative;
+}
+.ac-rowwrap:not(.ac-rowwrap-last)::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 1px;
+  bottom: 0;
+  height: 1px;
+  background: var(--line);
+}
+.ac-needs {
+  padding: 0 14px 12px 54px;
+}
+.ac-needs-cell {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ac-needs-warn .ac-needs-cell {
+  background: var(--warn-soft);
+  color: var(--text);
+  --icon-cutout: var(--surface);
+}
+.ac-needs-warn .ac-needs-cell > .m-icon {
+  color: var(--warn);
+}
+.ac-needs-bad .ac-needs-cell {
+  background: var(--bad-soft);
+}
+.ac-needs-bad .ac-needs-cell > .m-icon {
+  color: var(--bad);
+}
+.ac-needs-cell > .m-icon {
+  flex: none;
+  margin-top: 2px;
+}
+.ac-needs-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ac-idea {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--accent-text);
+}
+.ac-foot {
+  margin: 14px 24px 24px;
+  font-size: 11.5px;
+  color: var(--text2);
+  line-height: 1.5;
+}
+.ac-code {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--hover);
+}
+.ac-rules {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text2);
+}
+
+/* The login sheet. */
+.ac-secret {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+.ac-dots {
+  letter-spacing: 0.12em;
+  color: var(--text2);
+}
+.ac-code-big {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}

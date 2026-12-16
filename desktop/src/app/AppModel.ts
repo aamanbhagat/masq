@@ -21,6 +21,8 @@ import { FlowModel } from "./FlowModel";
 import { claudeKeyProblem } from "./claudeKey";
 import { PhonesModel } from "./PhonesModel";
 import { CloudModel } from "./CloudModel";
+import { AccountsModel } from "./AccountsModel";
+import { connectionsProblem } from "../kit/aiConnections";
 import { PlansModel } from "./PlansModel";
 
 /** Ends typing in the page, so what was typed counts before it is saved or left. (In Swift a number field took what
@@ -42,11 +44,13 @@ export type SidebarItem =
   | { kind: "group"; id: string }
   | { kind: "flows" }
   | { kind: "scrapers" }
+  | { kind: "accounts" }
   | { kind: "plans" }
   | { kind: "schedules" }
   | { kind: "proxies" }
   | { kind: "phones" }
   | { kind: "cloud" }
+  | { kind: "cleanup" }
   | { kind: "settings" };
 
 /** Swift `==` on SidebarItem. */
@@ -71,6 +75,7 @@ export function editorTabOf(key: string): EditorTab {
     case "humanize": case "human_preset": case "auto_launch": case "capture_preview": case "restore_tabs": case "start_urls": return "behavior";
     case "allow_3p_cookies": case "transparent_proxy": case "portable_cookies": case "search_engine": return "compatibility";
     case "extension_paths": case "launch_args": return "extensions";
+    case "signup": return "logins";
     default: return "identity";
   }
 }
@@ -98,7 +103,9 @@ export type Sheet =
   | { kind: "cloudLogin"; name?: string }
   | { kind: "cloudRename"; id: string }
   | { kind: "cloudShare"; id: string; video?: boolean }
-  | { kind: "cloudCookies"; id: string };
+  | { kind: "cloudCookies"; id: string }
+  | { kind: "signup"; profileId?: string; url?: string }
+  | { kind: "accountLogin"; id: string };
 
 /** Swift `sheet.id`. */
 export function sheetId(s: Sheet): string {
@@ -117,6 +124,8 @@ export function sheetId(s: Sheet): string {
     case "cloudRename": return `cloudRename-${s.id}`;
     case "cloudShare": return `cloudShare-${s.id}-${s.video ? "video" : "live"}`;
     case "cloudCookies": return `cloudCookies-${s.id}`;
+    case "signup": return "signup";
+    case "accountLogin": return `accountLogin-${s.id}`;
     case "check": return `check-${s.id}`;
     case "changeIp": return `changeIp-${s.id}`;
     case "mobilerunProxies": return "mobilerunProxies";
@@ -201,6 +210,7 @@ export class AppModel {
   readonly flows: FlowModel;
   readonly phones: PhonesModel;
   readonly cloud: CloudModel;
+  readonly accounts: AccountsModel;
   readonly plans: PlansModel;
 
   // What the core holds.
@@ -292,6 +302,7 @@ export class AppModel {
     this.flows = new FlowModel(this.api);
     this.phones = new PhonesModel(this.api);
     this.cloud = new CloudModel(this.api);
+    this.accounts = new AccountsModel(this.api);
     this.plans = new PlansModel(this.api);
   }
 
@@ -315,6 +326,18 @@ export class AppModel {
   /** The Cloud Browsers page (or a browser's, or a run's) is the one showing. */
   get inCloud(): boolean {
     return this.sidebar.kind === "cloud";
+  }
+  /** The Accounts page is the one showing. */
+  get inAccounts(): boolean {
+    return this.sidebar.kind === "accounts";
+  }
+  /** The Clean Up page is the one showing. */
+  get inCleanup(): boolean {
+    return this.sidebar.kind === "cleanup";
+  }
+  /** A page that isn't the profiles' is showing: a profile opened from elsewhere goes back to the profile list. */
+  get awayFromProfiles(): boolean {
+    return this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud || this.inAccounts || this.inPlans || this.inCleanup;
   }
 
   /** The Run Plans or Schedules page is the one showing. */
@@ -344,6 +367,7 @@ export class AppModel {
       this.sync = await this.api.syncState();
     });
     await this.flows.load();
+    void this.accounts.load(); // the sidebar counts the accounts that need the person
     void this.plans.load().catch(() => undefined); // the sidebar counts plans and schedules
     try {
       this.showUpdate(await this.api.browserUpdates());
@@ -428,7 +452,7 @@ export class AppModel {
         break;
       default:
         if (event.name.startsWith("cloud-")) this.cloud.handle(event.name, event.payload);
-        else {
+        else if (!this.accounts.handle(event.name, event.payload)) {
           if (event.name === "plans-changed" || event.name === "schedules-changed") this.plans.handle(event.name);
           this.flows.handle(event);
         }
@@ -827,11 +851,13 @@ export class AppModel {
       case "group": return this.profiles.filter((p) => p.group_id === item.id).length;
       case "flows": return this.flows.plainFlows.length;
       case "scrapers": return this.flows.scrapers.length;
+      case "accounts": return this.accounts.accounts.filter((a) => a.status === "needs_you").length;
       case "plans": return this.plans.plans.length;
       case "schedules": return this.plans.schedules.length;
       case "proxies": return this.proxyPool.length;
       case "phones": return this.phones.phones.length;
       case "cloud": return this.cloud.sessions.filter((x) => x.masq_held !== undefined).length;
+      case "cleanup":
       case "settings": return 0;
     }
   }
@@ -846,11 +872,13 @@ export class AppModel {
       case "group": return this.group(s.id)?.name ?? "Group";
       case "flows": return "Flows";
       case "scrapers": return "Scrapers";
+      case "accounts": return "Accounts";
       case "plans": return "Run Plans";
       case "schedules": return "Schedules";
       case "proxies": return "Proxies";
       case "phones": return "Phones";
       case "cloud": return "Cloud Browsers";
+      case "cleanup": return "Clean Up";
       case "settings": return "Settings";
     }
   }
@@ -983,10 +1011,22 @@ export class AppModel {
     this.telegram = await this.api.telegramState();
   }
 
-  async saveSettings(): Promise<boolean> {
+  private settingsQueue = ref(newQueue());
+  /** Saves the Settings page's edits. Saves follow each other: a second press waits for the first, then finds
+   *  nothing left to save. */
+  saveSettings(): Promise<boolean> {
+    return queued(this.settingsQueue, () => this.saveSettingsNow());
+  }
+
+  private async saveSettingsNow(): Promise<boolean> {
     commitEditing();
     const s = this.settingsDraft;
     if (!s || !this.settingsDirty) return true;
+    const problem = connectionsProblem(s.ai_connections);
+    if (problem !== undefined) {
+      this.settingsError = problem;
+      return false;
+    }
     this.savingSettings = true;
     try {
       const before = this.settingsSaved;
@@ -1046,7 +1086,7 @@ export class AppModel {
     if (id === this.open) return;
     this.guarded(() => {
       this.saveError = undefined;
-      if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud || this.inPlans) this.sidebar = { kind: "all" };
+      if (this.awayFromProfiles) this.sidebar = { kind: "all" };
       this.open = id;
       this.tab = "identity";
       this.syncDraft();
@@ -1074,6 +1114,10 @@ export class AppModel {
       this.open = undefined;
       this.syncDraft();
       if (item.kind === "settings") void this.loadSettings();
+      if (item.kind === "accounts") {
+        void this.accounts.load();
+        void this.accounts.loadWaits();
+      }
       if (item.kind === "phones") {
         this.phones.open = undefined;
         void this.phones.load();
@@ -1316,7 +1360,7 @@ export class AppModel {
         const p = await this.api.cloneProfile(id);
         this.profiles = [...this.profiles, p];
         void this.attempt(() => this.loadProxyPool()); // the copy uses its proxy too
-        if (this.inAutomations || this.settingsInFront || this.inProxies || this.inPhones || this.inCloud || this.inPlans) this.sidebar = { kind: "all" };
+        if (this.awayFromProfiles) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.open = p.id;
         this.tab = "identity";
@@ -1402,6 +1446,7 @@ export function createApp(backend: Backend): AppModel {
   app.flows.connect(app);
   app.phones.connect(app);
   app.cloud.connect(app);
+  app.accounts.connect(app);
   app.plans.connect(app);
   return app;
 }

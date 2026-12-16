@@ -91,7 +91,12 @@ pub struct Telegram {
     chats: Mutex<HashMap<i64, Chat>>,
     /// Runs started from a chat, so that chat hears how each ended.
     started: Mutex<HashMap<String, i64>>,
+    /// Sign-ups that stopped for the person, waiting for the next look at the runs: (run id, message).
+    notices: Mutex<Vec<(Option<String>, View)>>,
 }
+
+/// The most needs-you notices kept for the bot to send; more are dropped (the app shows them all).
+const NOTICES_KEPT: usize = 20;
 
 /// How many of the newest runs `watch` follows.
 const WATCHED: usize = 40;
@@ -131,8 +136,13 @@ impl Watcher {
                 out.push((mine, run_ended(r)));
             }
             if running {
-                for it in r["items"].as_array().into_iter().flatten() {
+                for (i, it) in r["items"].as_array().into_iter().flatten().enumerate() {
                     let pid = it["profile_id"].as_str().unwrap_or("");
+                    // A sign-up asking what to do on a screen it is stuck on: told once per question, with the answers.
+                    let rescue = &it["rescue"];
+                    if it["status"] == "paused" && rescue.is_object() && self.told.insert(format!("{id}:{pid}:r:{rescue}")) && !first {
+                        out.push((mine, rescue_view(r, &id, i, it)));
+                    }
                     let check = it["status"] == "paused" && it["note"].as_str().is_some_and(|n| n.starts_with("A bot check"));
                     // One already waiting when the bot started was told by the bot before it, if by any.
                     if check && self.told.insert(format!("{id}:{pid}")) && !first {
@@ -246,6 +256,27 @@ impl Core {
 
     fn telegram_linked(&self, id: i64) -> bool {
         self.with_db(load_linked).map(|u| u.iter().any(|u| u.id == id)).unwrap_or(false)
+    }
+
+    /// A sign-up that stopped for the person (a phone number, a card, an ID check, or a screen nothing got past),
+    /// for the chats: the one its run was started from, else everyone linked when Settings says to tell every run.
+    /// Sent at the bot's next look at the runs.
+    pub(crate) fn telegram_needs_you(&self, run: Option<&str>, profile: &str, site: &str, reason: &str, suggestion: &str) {
+        if !self.settings().is_ok_and(|s| s.telegram_enabled) {
+            return;
+        }
+        let mut t = format!("🙋 The sign-up on <b>{}</b> in <b>{}</b> needs you.", esc(site), esc(profile));
+        if !reason.trim().is_empty() {
+            t += &format!("\n{}", esc(&clip(reason.trim(), 400)));
+        }
+        if !suggestion.trim().is_empty() {
+            t += &format!("\n\nThe AI suggests: {}", esc(&clip(suggestion.trim(), 400)));
+        }
+        let kb = run.map(|r| vec![vec![b("Run details", format!("r:{r}"))]]).unwrap_or_default();
+        let mut q = self.telegram.notices.lock().unwrap();
+        if q.len() < NOTICES_KEPT {
+            q.push((run.map(String::from), view(t, kb)));
+        }
     }
 }
 
@@ -495,6 +526,11 @@ impl Bot {
                     self.tell(chat, v).await;
                 }
             }
+            let queued: Vec<(Option<String>, View)> = std::mem::take(&mut *self.tg().notices.lock().unwrap());
+            for (run, v) in queued {
+                let chat = run.and_then(|r| self.tg().started.lock().unwrap().get(&r).copied());
+                self.tell(chat, v).await;
+            }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
@@ -639,6 +675,12 @@ impl Bot {
                 "new" if !arg.is_empty() => self.new_profile(chat, arg).await,
                 "new" => self.ask(chat, Awaiting::NewProfile, "Send a name for the new profile. Put a proxy on a second line if it needs one.").await,
                 "run" => self.quick_run(chat, arg).await,
+                "signup" => self.signup(chat, arg).await,
+                "accounts" if arg.is_empty() => self.show(here, self.accounts(None)?).await,
+                "accounts" => match self.find_profile(arg)? {
+                    Found::One(id) => self.show(here, self.accounts(Some(&id))?).await,
+                    other => self.show(here, self.choose(other, "profile", "ac")).await,
+                },
                 "cancel" => {
                     let had = self.chat(chat, |c| c.awaiting.take().is_some());
                     self.say(chat, if had { "Left as it was." } else { "Nothing to cancel." }).await;
@@ -816,6 +858,25 @@ impl Bot {
         }
         self.chat(chat, |c| c.draft = Some(Draft { flow: Some(flow), profiles: chosen, ..Default::default() }));
         self.show(here, self.draft(chat)?).await
+    }
+
+    /// `/signup site.com Shop 1`: signs the profile up on the site, and tells this chat how it went. Several sites
+    /// go with commas and no spaces: `/signup a.com,b.org Shop 1`.
+    async fn signup(&self, chat: i64, arg: &str) -> Result<()> {
+        let Some((site, name)) = arg.split_once(char::is_whitespace).map(|(s, n)| (s.trim(), n.trim())).filter(|(_, n)| !n.is_empty()) else {
+            bail!("Send the site and the profile, like <code>/signup example.com Shop 1</code>.");
+        };
+        let sites: Vec<String> = site.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
+        let id = match self.find_profile(name)? {
+            Found::One(id) => id,
+            Found::None => bail!("No profile is called {name:?}."),
+            Found::Many(_) => bail!("More than one profile matches {name:?}. Use its whole name."),
+        };
+        let run = self.core.signup_sites_start(&id, &sites, Value::Null, "telegram").await?;
+        self.tg().started.lock().unwrap().insert(run.clone(), chat);
+        let p = self.core.get(&id)?;
+        self.show(Where { chat, edit: None }, view(format!("▶️ Signing <b>{}</b> up on <b>{}</b>. I'll tell you here when it ends, or if it needs you.", esc(&p.fields.name), esc(&sites.join(", "))),
+                                                  vec![vec![b("Run details", format!("r:{run}")), b("Menu", "m")]])).await
     }
 
     // ----- buttons ----------------------------------------------------------
@@ -1046,6 +1107,21 @@ impl Bot {
                 self.show(w, self.run_view(a)?).await
             }
             "ri" => self.run_pictures(w.chat, a).await,
+            "ra" => {
+                // "ra:<run>:<item><d|s|x>": an answer to a sign-up waiting on a stuck screen.
+                let Some(last) = c.chars().last() else { bail!("That button is from an older Masq. Send /menu.") };
+                let value = match last { 'd' => "do", 's' => "self", 'x' => "stop", _ => bail!("That button is from an older Masq. Send /menu.") };
+                let run = self.core.run(a)?;
+                let it = run.items.get(c[..c.len() - 1].parse::<usize>().unwrap_or(usize::MAX)).ok_or_else(|| anyhow!("That part of the run is gone."))?;
+                if !run.active() || it.rescue.is_none() {
+                    bail!("That sign-up isn't waiting for an answer any more.");
+                }
+                self.core.run_answer(a, &it.profile_id, value).await?;
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                self.show(w, self.run_view(a)?).await
+            }
+            "al" => self.show(w, self.accounts(None)?).await,
+            "ac" => self.show(w, self.accounts(Some(a))?).await,
             "sl" => self.show(w, self.schedules(None)?).await,
             "st" => {
                 let mut s = self.schedule_of(a)?;
@@ -1231,7 +1307,8 @@ impl Bot {
         view(text, vec![
             vec![b("Profiles", "pl:0"), b("Flows", "fl:0")],
             vec![b("Runs", "rl:0"), b("Schedules", "sl")],
-            vec![b("Warm-ups", "wl"), b("Screenshot open profiles", "sa")],
+            vec![b("Warm-ups", "wl"), b("Accounts", "al")],
+            vec![b("Screenshot open profiles", "sa")],
             vec![b("New profile", "pn"), b("Help", "h")],
         ])
     }
@@ -1525,7 +1602,9 @@ impl Bot {
                 let shown: Vec<String> = out.iter().take(6).map(|(k, v)| format!("{k} = {}", clip(&show_value(v), 80))).collect();
                 t += &format!("\n    {}", esc(&shown.join(", ")));
             }
-            if st == "paused" && run.active() {
+            if st == "paused" && run.active() && it.rescue.is_some() {
+                kb.push(rescue_row(id, i));
+            } else if st == "paused" && run.active() {
                 kb.push([b(clip(&format!("Continue {}", it.profile_name), 40), format!("rk:{id}:{i}"))].into_iter().chain(shot_button(&it.profile_id)).collect());
             }
         }
@@ -1574,6 +1653,35 @@ impl Bot {
         row.extend(new);
         kb.push(row);
         Ok(view(t, kb))
+    }
+
+    /// Accounts Sign up made: all of them, or one profile's. Never a password.
+    fn accounts(&self, profile: Option<&str>) -> Result<View> {
+        let all = self.core.accounts(profile, None)?;
+        let whose = match profile {
+            Some(id) => format!(" of <b>{}</b>", esc(&self.core.get(id)?.fields.name)),
+            None => String::new(),
+        };
+        if all.is_empty() {
+            return Ok(view(format!("No accounts{whose} yet. Send <code>/signup example.com Profile name</code> to make one."), vec![vec![b("Menu", "m")]]));
+        }
+        let mut t = format!("<b>Accounts</b>{whose}: {}", all.len());
+        for a in all.iter().take(30) {
+            let text = |k: &str| a[k].as_str().unwrap_or("").to_string();
+            let who = if text("email").is_empty() { text("username") } else { text("email") };
+            t += &format!("\n{} <b>{}</b>", account_icon(&text("status")), esc(&text("site")));
+            if profile.is_none() {
+                t += &format!(" · {}", esc(&text("profile_name")));
+            }
+            if !who.is_empty() {
+                t += &format!(" · {}", esc(&who));
+            }
+            t += &format!(" · {}", esc(&account_word(&text("status"), &text("health"))));
+        }
+        if all.len() > 30 {
+            t += &format!("\n…and {} more. The Accounts page in Masq has them all.", all.len() - 30);
+        }
+        Ok(view(t, vec![vec![b("Refresh", profile.map(|p| format!("ac:{p}")).unwrap_or_else(|| "al".into())), b("Menu", "m")]]))
     }
 
     fn warmups(&self) -> Result<View> {
@@ -1628,6 +1736,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("open", "Open a profile: /open name"),
     ("close", "Close a profile: /close name"),
     ("run", "Run a flow: /run Flow on Profile 1, Profile 2"),
+    ("signup", "Sign up on sites: /signup example.com,other.org Profile name"),
+    ("accounts", "Accounts made by Sign up: /accounts, or /accounts Profile name"),
     ("new", "New profile: /new name"),
     ("cancel", "Stop what I asked for"),
     ("unlink", "Stop this Telegram account using Masq"),
@@ -1991,6 +2101,56 @@ fn step_label(s: &Value) -> String {
         }
     }
     kind
+}
+
+/// A sign-up waiting on a stuck screen, as a message: what it is stuck on, the AI's idea, and the three answers.
+fn rescue_view(r: &Value, run: &str, index: usize, it: &Value) -> View {
+    let q = &it["rescue"];
+    let text = |k: &str| q[k].as_str().unwrap_or("").trim().to_string();
+    let mut t = format!("🙋 <b>{}</b> needs you in <b>{}</b>.", esc(r["flow_name"].as_str().unwrap_or("")), esc(it["profile_name"].as_str().unwrap_or("")));
+    if !text("why").is_empty() {
+        t += &format!("\n{}", esc(&clip(&text("why"), 400)));
+    }
+    if !text("suggestion").is_empty() {
+        t += &format!("\n\nThe AI suggests: {}", esc(&clip(&text("suggestion"), 400)));
+    }
+    t += "\n\n<b>Do it</b>: carry that out. <b>I'll do it</b>: you finish this screen in the browser, then continue the run. <b>Stop</b>: leave this sign-up for later.";
+    let pid = it["profile_id"].as_str().unwrap_or("");
+    view(t, vec![rescue_row(run, index), shot_button(pid).into_iter().chain([b("Run details", format!("r:{run}"))]).collect()])
+}
+
+fn rescue_row(run: &str, index: usize) -> Vec<(String, String)> {
+    vec![b("Do it", format!("ra:{run}:{index}d")), b("I'll do it", format!("ra:{run}:{index}s")), b("Stop", format!("ra:{run}:{index}x"))]
+}
+
+fn account_icon(status: &str) -> &'static str {
+    match status {
+        "created" | "verified" => "✅",
+        "working" => "⏳",
+        "needs_you" => "🙋",
+        "failed" => "❌",
+        _ => "ℹ️",
+    }
+}
+
+fn account_word(status: &str, health: &str) -> String {
+    let s = match status {
+        "working" => "being made",
+        "created" => "made",
+        "verified" => "made and confirmed",
+        "needs_you" => "needs you",
+        "failed" => "failed",
+        "existing" => "had one already",
+        "already" => "the site says it exists",
+        other => other,
+    };
+    match health {
+        "logged_in" => format!("{s}, logged in"),
+        "logged_out" => format!("{s}, logged out"),
+        "needs_verification" => format!("{s}, wants verification"),
+        "locked" => format!("{s}, locked"),
+        _ => s.to_string(),
+    }
 }
 
 fn run_icon(r: &Value) -> &'static str {

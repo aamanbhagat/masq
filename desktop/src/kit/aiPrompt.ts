@@ -27,6 +27,7 @@ Rules for good flows:
 - After signing in, sending a form or any step whose success matters, check it worked: wait for something only success shows (wait_element, wait_url or wait_text), so a failed sign-in stops the run with a clear error instead of going on and collecting nothing. Likewise, when a flow collects items and finds none, make it fail or log that clearly.
 - Bot checks and CAPTCHAs: by default Masq pauses a run when a known bot check shows and lets the person deal with it; leave it to that. Only when the person asks for captchas to be solved, add a captcha step (Solve captcha) where their form shows a reCAPTCHA or Turnstile, just before its send button, or set the flow's bot_checks to "solve". It uses their own captcha service (Settings → Captcha) when solving in the browser fails. Other checks (hCaptcha, press and hold, blocked pages) are never solved: add a pause step with a clear message.
 - Do everything the job needs on the page. Browse like a person only wanders: by itself it never presses a site's buttons. When the job needs a certain button or link pressed (a tool's "Run" or "Start", a "Show more"), name it in that step's "press" field (Also press), or add a click step for it. Leave a button out only when pressing it can't be undone or the person said not to, and then say so.
+- The Accounts steps (signup, signup_sites, login, email_code, totp_code, account_check, tutorials) are only for when the person asks for sign-up or login work. A signup or signup_sites step runs in one profile at a time (signup_sites signs that one profile up on up to 20 sites in turn), makes one account per site per profile with that profile's own details, and never for mass or throwaway accounts. To use an account afterwards, prefer login with the saved login over typing the password yourself.
 - Before a step that can't be undone (buying, paying, sending, posting, deleting, changing an account), ask_user before you test it, and add a pause step before it in the flow unless the person says not to.
 - Make the flow sturdy: retries (on_error) for steps that can flake, if-steps for pop-ups and optional screens (consent banners: the consent action), try/catch around parts that may fail, clear log steps at the important points.
 - Reuse: a part used more than once becomes a block (define + run_block). A part useful to other flows (signing in to a site, for example) becomes a sub-flow: create_subflow, then a call step with its inputs and outputs. Use existing flows when one already does the job (list_flows, read_flow).
@@ -38,7 +39,7 @@ Talk to the person in plain, short sentences, without technical words they don't
 
 const FORMAT = `## Flow format
 
-A flow: {"id", "name", "description"?, "vars": [{"name", "type": "text"|"number"|"bool"|"list"|"object"|"secret", "default"?, "per_profile"?}], "inputs": [var names a caller passes in], "outputs": [var names it hands back], "settings": {"pace": "careful"|"normal"|"quick"|"distracted", "step_timeout"?: seconds, "on_error": "stop"|"continue", "keep_open"?: bool, "look_first"?: bool (false: no pause to look at a page that has just loaded), "bot_checks"?: "pause"|"solve"}, "steps": [...]}.
+A flow: {"id", "name", "description"?, "vars": [{"name", "type": "text"|"number"|"bool"|"list"|"object"|"secret", "default"?, "per_profile"?}], "inputs": [var names a caller passes in], "outputs": [var names it hands back], "settings": {"pace": "careful"|"normal"|"quick"|"distracted", "step_timeout"?: seconds, "on_error": "stop"|"continue", "keep_open"?: bool, "look_first"?: bool (false: no pause to look at a page that has just loaded), "bot_checks"?: "pause"|"solve", "ai"?: "local"|"online" (which AI its Ask AI and Accounts steps use; leave it out for Settings → AI's)}, "steps": [...]}.
 
 A step: {"id", "type", "p": {its values}, "branches"?: [...], "note"?, "disabled"?, "timeout"?: seconds, "on_error"?: {"mode": "stop"|"continue"|"retry", "attempts"?, "delay"?, "backoff"?: "fixed"|"grow"|"random"}}. Ids are short and stay the same across edits; leave "id" out on new steps and Masq gives one.
 
@@ -58,7 +59,7 @@ Functions: len lower upper title trim replace split lines join contains starts_w
 
 ## Actions
 
-Each line: the type, what it does, its fields as key (kind, choices, default, when it applies) "label", and its branches. Kinds: text (may use {{ }}), number, seconds ("2" or a random range "2-5"), choice, choices (a list of choices), bool, var (a variable's name), vars ({"output": "variable"}), map ({"name": "value"}), target, cond, flow (a flow's id), block (a block's name), file, keys, code, proxy (a proxy's id from the person's list, which you can't see: leave it for them, or use another way), country (two letters, such as US).
+Each line: the type, what it does, its fields as key (kind, choices, default, when it applies) "label", and its branches. Kinds: text (may use {{ }}), number, seconds ("2" or a random range "2-5"), choice, choices (a list of choices), bool, var (a variable's name), vars ({"output": "variable"}), map ({"name": "value"}), target, cond, flow (a flow's id), block (a block's name), file, keys, code, proxy (a proxy's id from the person's list, which you can't see: leave it for them, or use another way), country (two letters, such as US), ai (which AI the step uses: leave it out for the flow's choice, "local" for one on this computer, "online"; set it only when the person asks).
 `;
 
 /** The system prompt: the same text for the same catalogue, so every request in every chat can read it from the cache. */
@@ -269,3 +270,30 @@ export function answerText(content: BetaContentBlock[]): string {
   });
   return content.slice(from).map((b) => (b.type === "text" ? b.text : "")).join("");
 }
+
+/** The edit in LOCAL_GUIDE, so a test can apply it. */
+export const LOCAL_EXAMPLE_OPS = [
+  {
+    op: "add",
+    steps: [
+      { type: "goto", p: { url: "https://www.google.com" } },
+      { type: "type", p: { target: { by: [{ role: "combobox", name: "Search" }], name: "Search box" }, text: "{{ phrase }}" } },
+      { type: "press", p: { keys: "Enter" } },
+    ],
+  },
+];
+
+/** Added to the system prompt for a smaller model (one on this computer): the exact forms, with a worked edit. Larger
+ *  models don't need it. */
+export const LOCAL_GUIDE = `
+
+## Exact forms (read before every edit)
+- edit_flow's "ops" is a JSON list of edit objects, never text. To add steps: {"op": "add", "steps": [step, step, …]} (with "after": a step id to put them after one).
+- A step is {"type": an action from the list above, "p": {that action's fields}}. Nothing else goes beside "type" and "p".
+- A target is {"by": [ways], "name": "…"}, and each way is an object with its value, like {"placeholder": "Search"}: never a bare word.
+- A whole edit_flow call, as an example:
+{"summary": "Search Google", "ops": ${JSON.stringify(LOCAL_EXAMPLE_OPS)}}
+- Look at the page (look_at_page) before writing a target, and copy the target it gives for the element.
+- Write each target into the step yourself. Never add an "ai" (Ask AI) step to find a target or a selector while the flow runs.
+- Count the brackets: every { and [ is closed once, in the right place.
+- When an edit is refused, read the error, change only what it names, and send that edit again. Keep each edit small: a few steps at a time.`;

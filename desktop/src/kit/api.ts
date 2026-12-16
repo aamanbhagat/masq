@@ -1,6 +1,7 @@
 // Port of the `API` struct in MasqKit/CoreClient.swift: the core's requests by name, with their arguments and answers
 // typed. (CoreProcess, the child process, is the Tauri shell's job now: see backend.ts.) Every method throws what the
 // core said went wrong (a CoreError from backend.ts); show it with `errorText(e)` from format.ts.
+import type { Cleaned, CleanupItem, CleanupScan } from "./cleanup.ts";
 import type { Backend } from "../backend.ts";
 import { decodeFlow, type Flow } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, member, asInt, type JSONObject, type JSONValue } from "./json.ts";
@@ -8,6 +9,7 @@ import {
   decodeSchedule, decodePlan, decodePlanRun, type Plan, type PlanRun, profileFields, type AppSettings, type TelegramState, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
   type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
+  withSettingsDefaults, type AccountItem, type AccountSecret, type AiAnswer, type AiConnection, type AiTestResult, type OllamaState, type SignupOptions, type SignupRoute,
   type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup, type Persona,
 } from "./models.ts";
 import type { GoogleInfo } from "./google.ts";
@@ -238,6 +240,14 @@ export class API {
   installEngine(engine: Engine): Promise<void> {
     return this.run("install_engine", { engine });
   }
+  /** What nothing has used for `days` (see core/src/cleanup.rs). Reads sizes on disk: can take a few seconds. */
+  cleanupScan(days: number): Promise<CleanupScan> {
+    return this.get("cleanup_scan", { days });
+  }
+  /** Deletes the items given, each on its own; what couldn't go is in `failed`. */
+  cleanupDelete(items: Pick<CleanupItem, "kind" | "id">[]): Promise<Cleaned> {
+    return this.get("cleanup_delete", { items: items.map((i) => ({ kind: i.kind, id: i.id })) });
+  }
   listExtensions(): Promise<ExtensionInfo[]> {
     return this.get("list_extensions");
   }
@@ -257,11 +267,11 @@ export class API {
   removeExtension(id: string): Promise<void> {
     return this.run("remove_extension", { id });
   }
-  getSettings(): Promise<AppSettings> {
-    return this.get("get_settings");
+  async getSettings(): Promise<AppSettings> {
+    return withSettingsDefaults(await this.get<AppSettings>("get_settings"));
   }
-  saveSettings(settings: AppSettings): Promise<AppSettings> {
-    return this.get("save_settings", { settings: wire(settings) });
+  async saveSettings(settings: AppSettings): Promise<AppSettings> {
+    return withSettingsDefaults(await this.get<AppSettings>("save_settings", { settings: wire(settings) }));
   }
   /** The saved captcha service's balance in US dollars (a free call). */
   captchaBalance(): Promise<number> {
@@ -624,6 +634,72 @@ export class API {
   }
   aiStop(profileId: string, runId: string): Promise<void> {
     return this.run("ai_stop", { profile_id: profileId, run_id: runId });
+  }
+
+  // Other AIs (docs/dev/signup-engine.md §4.4): the connection as it is on the page, saved or not.
+  aiTest(connection: AiConnection): Promise<AiTestResult> {
+    return this.get("ai_test", { connection: wire(connection) });
+  }
+  async aiModelList(connection: AiConnection): Promise<string[]> {
+    const got = await this.get<{ models?: unknown }>("ai_models", { connection: wire(connection) });
+    return Array.isArray(got?.models) ? got.models.filter((m): m is string => typeof m === "string") : [];
+  }
+  /** One request of the AI flow maker to an AI that speaks like OpenAI, through the core (its key and address stay
+   *  there): an OpenAI-style /chat/completions body; the reply comes back whole. */
+  aiChat(connectionId: string, body: JSONObject): Promise<JSONObject> {
+    return this.get("ai_chat", { connection_id: connectionId, body });
+  }
+  /** Ollama on this computer: on or off, and what it has loaded. */
+  ollamaState(): Promise<OllamaState> {
+    return this.get("ollama_state");
+  }
+  /** Turns Ollama on or off (as it was installed) and answers once it has: its new state. */
+  ollamaSet(on: boolean): Promise<OllamaState> {
+    return this.get("ollama_set", { on });
+  }
+  /** One question to the AI a job uses (with its backups): `schema` makes `value` the parsed answer. */
+  aiAsk(ask: { job: string; system: string; prompt: string; schema?: JSONObject; max_tokens: number; connection_ids?: string[] }): Promise<AiAnswer> {
+    return this.get("ai_ask", wire(ask) as unknown as Record<string, unknown>);
+  }
+
+  // Accounts the sign-up engine made (docs/dev/signup-engine.md §5)
+  listAccounts(filter: { profile?: string; site?: string } = {}): Promise<AccountItem[]> {
+    return this.get("list_accounts", wire(filter) as unknown as Record<string, unknown>);
+  }
+  /** Takes the account off the list. Its saved login stays (the page asks about that separately). */
+  deleteAccount(id: string): Promise<void> {
+    return this.run("delete_account", { id });
+  }
+  /** Its username, password and 2FA code now, from the saved login. */
+  accountPassword(id: string): Promise<AccountSecret> {
+    return this.get("account_password", { id });
+  }
+  /** Writes a CSV (with passwords) to `path`; `ids` left out: every account. */
+  exportAccounts(path: string, ids?: string[]): Promise<void> {
+    return this.run("export_accounts", ids === undefined ? { path } : { path, ids: wire(ids) });
+  }
+  /** Starts a run of one Sign up step in one profile. Answers the run's id. */
+  signupStart(profile: string, url: string, options: SignupOptions): Promise<string> {
+    return this.get("signup_start", { profile, url, options: wire(options) });
+  }
+  signupSitesStart(profile: string, urls: string[], options: SignupOptions): Promise<string> {
+    return this.get("signup_sites_start", { profile, urls, options: wire(options) });
+  }
+  accountCheckStart(id: string): Promise<string> {
+    return this.get("account_check_start", { id });
+  }
+  loginStart(id: string): Promise<string> {
+    return this.get("login_start", { id });
+  }
+  signupRoutes(): Promise<SignupRoute[]> {
+    return this.get("signup_routes", {});
+  }
+  signupRouteDelete(site: string): Promise<void> {
+    return this.run("signup_route_delete", { site });
+  }
+  /** Answers a run waiting on the AI's idea: "do" it, "self" (the person finishes the screen, then Resume), or "stop". */
+  runAnswer(run: string, profile: string, value: "do" | "self" | "stop"): Promise<void> {
+    return this.run("run_answer", { run, profile, value });
   }
 }
 

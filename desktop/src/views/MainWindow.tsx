@@ -22,6 +22,8 @@ import { AddProxiesSheet, ChangeIpSheet, MobilerunProxiesSheet, NewMobilerunProx
 import { NewPhoneSheet, PhonesArea } from "./Phones";
 import { CloudArea, CloudCookiesSheet, CloudLoginSheet, CloudRenameSheet, CloudShareSheet, NewCloudBrowserSheet, NewCloudRunSheet } from "./Cloud";
 import { SettingsView } from "./SettingsView";
+import { CleanupPage } from "./Cleanup";
+import { AccountLoginSheet, AccountsPage, SignupSheet } from "./Accounts";
 import { BulkCreateSheet, ClearDataSheet, GroupSheet, ProxySheet, SyncSheet } from "./Sheets";
 import { BulkWarmupSheet } from "./Warmup";
 import "./MainWindow.css";
@@ -167,9 +169,11 @@ export function MainWindow() {
 function Page() {
   const model = useApp();
   if (model.settingsInFront) return <SettingsView />;
+  if (model.inCleanup) return <CleanupPage />;
   if (model.inProxies) return <ProxiesPage />;
   if (model.inPhones) return <PhonesArea />;
   if (model.inCloud) return <CloudArea />;
+  if (model.inAccounts) return <AccountsPage />;
   if (model.inAutomations) return <FlowsArea />;
   if (model.inPlans) return <PlansArea />;
   const profile = model.selected, fields = model.fields;
@@ -228,6 +232,10 @@ function SheetRouter() {
       return <BackupSheet key={key} profiles={model.profiles} whole />;
     case "restore":
       return <RestoreSheet key={key} file={sheet.file} />;
+    case "signup":
+      return <SignupSheet key={key} profileId={sheet.profileId} url={sheet.url} />;
+    case "accountLogin":
+      return <AccountLoginSheet key={key} id={sheet.id} />;
   }
 }
 
@@ -328,6 +336,7 @@ export function Sidebar() {
           <Heading title="Automations" />
           {row({ kind: "flows" }, "Flows", "arrow.triangle.branch")}
           {row({ kind: "scrapers" }, "Scrapers", "tablecells")}
+          {row({ kind: "accounts" }, "Accounts", "person.badge.plus", model.count({ kind: "accounts" }) === 0 ? undefined : warm)}
           {row({ kind: "plans" }, "Run Plans", "list.number")}
           {row({ kind: "schedules" }, "Schedules", "calendar.badge.clock")}
 
@@ -337,6 +346,9 @@ export function Sidebar() {
           <Heading title="Cloud" />
           {row({ kind: "cloud" }, "Cloud Browsers", "cloud")}
           {row({ kind: "phones" }, "Phones", "iphone")}
+
+          <Heading title="Storage" />
+          {row({ kind: "cleanup" }, "Clean Up", "trash")}
         </div>
       </div>
 

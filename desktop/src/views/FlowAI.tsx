@@ -4,6 +4,7 @@
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
 import type { ChatItem } from "../app/AiModel";
 import { dollars } from "../kit/aiFlow";
+import { flowMakerChoice, flowMakerChoices } from "../kit/aiConnections";
 import { useStore } from "../store";
 import { Button, Dropdown, Icon, InlineNotice, Menu, ProgressView, Spacer, TextArea } from "../ui";
 import { useApp } from "./context";
@@ -93,7 +94,10 @@ export function FlowAI() {
   const ai = flows.ai;
   const end = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
-  const keyMissing = app.settingsSaved !== undefined && app.settingsSaved.claude_api_key === "";
+  const saved = app.settingsSaved;
+  const engine = saved ? flowMakerChoice(saved, ai.engine) : (ai.engine ?? "claude");
+  const engines = saved ? flowMakerChoices(saved) : [{ id: "claude", label: "Claude" }];
+  const keyMissing = saved !== undefined && engine === "claude" && saved.claude_api_key === "";
 
   useEffect(() => {
     if (!app.settingsSaved) void app.loadSettings();
@@ -126,7 +130,7 @@ export function FlowAI() {
       <div className="ai-head">
         <Icon name="wand.and.stars" size={15} weight="semibold" className="ai-head-icon" />
         <span className="ai-head-title">AI</span>
-        {ai.spent > 0 && <span className="ai-cost" title={`What this chat has cost so far with ${ai.modelName}, at Anthropic's prices`}>{dollars(ai.spent)}</span>}
+        {ai.spent > 0 && <span className="ai-cost" title={`What this chat has cost so far with ${ai.modelName}, at its prices`}>{dollars(ai.spent)}</span>}
         <Spacer />
         <Menu
           kind="plain"
@@ -157,6 +161,19 @@ export function FlowAI() {
           ]}
         />
       </div>
+      <div className="ai-browser">
+        <span className="fe-callout fe-text2">AI</span>
+        <Dropdown
+          title="AI that builds the flow"
+          small
+          value={engine}
+          current={engines.find((e) => e.id === engine)?.label ?? "Claude"}
+          help="Claude makes the best flows. A model on this computer (Ollama, LM Studio) is free and private, but slower and makes more mistakes. Changing it starts a new chat."
+          disabled={ai.busy}
+          onChange={(v) => ai.choose(v)}
+          options={engines.map((e) => ({ value: e.id, label: e.label }))}
+        />
+      </div>
       <div className="ai-scroll">
         {ai.items.length === 0 ? (
           <div className="ai-empty">
@@ -165,7 +182,7 @@ export function FlowAI() {
               The AI builds the steps, looks at the real page in a profile's browser, tries them and fixes what fails. It can also change, explain or repair the flow you have open, and make sub-flows. Nothing is saved until you press Save.
             </div>
             {keyMissing && (
-              <InlineNotice tone="caution" text="Add your Claude API key first.">
+              <InlineNotice tone="caution" text="Add your Claude API key first, or choose another AI above.">
                 <Button onClick={() => openAISettings(app)}>Open AI Settings</Button>
               </InlineNotice>
             )}

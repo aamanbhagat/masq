@@ -230,6 +230,9 @@ struct Entry {
     extensions: Vec<Ext>,
     warmup: Option<Value>,
     logins: Vec<(Login, Secret)>,
+    /// Its sign-up accounts, used mails and the routes of their sites (none in a backup from before them).
+    #[serde(default)]
+    signup: crate::accounts::Carried,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -577,6 +580,7 @@ fn undo_profile_rows(c: &Connection, j: &Journal) -> Result<()> {
         profiles::delete(&tx, id)?;
         warmup::delete(&tx, id)?;
         crate::logins::delete_profile(&tx, id)?;
+        crate::accounts::delete_profile(&tx, id)?;
     }
     let all = profiles::list(&tx)?;
     for g in &j.groups {
@@ -819,6 +823,7 @@ impl Core {
                 group: p.fields.group_id.as_ref().and_then(|g| groups.iter().find(|x| &x.id == g)).map(|g| (g.name.clone(), g.color.clone())),
                 warmup: self.with_db(|c| warmup::get(c, id))?.map(serde_json::to_value).transpose()?,
                 logins: self.logins_with_secrets(id)?,
+                signup: self.with_db(|c| crate::accounts::carry(c, id))?,
                 created_at: p.created_at.clone(),
                 fields: p.fields,
                 extensions,
@@ -1021,6 +1026,7 @@ impl Core {
                     p = self.with_db(|c| profiles::store(c, &p.id, &ProfileFields { proxy, ..p.fields.clone() }))?;
                 }
                 self.logins_import(&p.id, entry.logins.clone())?;
+                self.with_db(|c| crate::accounts::adopt(c, &p.id, &entry.signup))?;
                 if let Some(w) = &entry.warmup {
                     let mut w: warmup::Warmup = serde_json::from_value(w.clone())?;
                     w.profile_id = p.id.clone();
@@ -1219,6 +1225,7 @@ impl Core {
         if s.claude_api_key.is_empty() {
             s.claude_api_key = ours.claude_api_key;
         }
+        merge_ai(&mut s, ours.ai_connections);
         if s.captcha_key.is_empty() {
             (s.captcha_provider, s.captcha_key, s.captcha_share_proxy) = (ours.captcha_provider, ours.captcha_key, ours.captcha_share_proxy);
         }
@@ -1291,6 +1298,21 @@ impl Core {
         tx.commit()?;
         Ok(json!({ "app": true, "profiles": profiles, "flows": flows, "missing_extensions": missing, "paused_warmups": paused_warmups,
             "paused_schedules": paused_schedules, "telegram_off": telegram_off }))
+    }
+}
+
+/// The backup's AI connections, each without a key given ours for the same connection; and ours that it doesn't
+/// have added after them. Jobs and backups stay as the backup set them.
+fn merge_ai(s: &mut profiles::Settings, ours: Vec<profiles::AiConnection>) {
+    for c in s.ai_connections.iter_mut().filter(|c| c.key.is_empty()) {
+        if let Some(o) = ours.iter().find(|o| o.id == c.id && !o.key.is_empty()) {
+            c.key = o.key.clone();
+        }
+    }
+    for o in ours {
+        if !s.ai_connections.iter().any(|c| c.id == o.id) {
+            s.ai_connections.push(o);
+        }
     }
 }
 
@@ -1367,6 +1389,11 @@ mod tests {
         std::fs::write(here.paths.state_dir(&p.id).join("runner.log"), b"log").unwrap();
         std::fs::write(here.paths.state_dir(&p.id).join("runner.old.log"), b"older log").unwrap();
         here.login_save(LoginInput { profile_id: p.id.clone(), site: "example.com".into(), username: "ann".into(), password: Some("pa55word".into()), ..Default::default() }).unwrap();
+        here.with_db(|c| {
+            crate::accounts::upsert(c, &p.id, &json!({ "site": "example.com", "email": "ann@x.com", "status": "created" }))?;
+            crate::accounts::route_save(c, "example.com", &json!({ "screens": ["email", "password"] }))?;
+            crate::accounts::mail_used(c, &p.id, "gmail:1", "example.com")
+        }).unwrap();
         let plan = json!({"timezone": "Europe/Athens", "locale": "el-GR", "lang": "el", "country": "GR", "persona": {}, "sessions": [{"at": "2026-12-06T10:00:00Z", "minutes": 10}]});
         let w = warmup::Warmup::from_plan(&p.id, 14, true, vec![], &[], &plan).unwrap();
         here.with_db(|c| warmup::save(c, &w)).unwrap();
@@ -1397,6 +1424,12 @@ mod tests {
         assert_eq!(there.login_reveal(&there.logins(&q.id).unwrap()[0].id).unwrap()["password"], "pa55word");
         let w2 = there.with_db(|c| warmup::get(c, &q.id)).unwrap().unwrap();
         assert_eq!(w2.state, warmup::State::Paused);
+        // Its sign-up accounts come with it, under new ids, with their used mails and their sites' routes.
+        let accts = there.accounts(Some(&q.id), None).unwrap();
+        assert_eq!((accts.len(), accts[0]["email"].as_str(), accts[0]["status"].as_str()), (1, Some("ann@x.com"), Some("created")));
+        assert_ne!(accts[0]["id"], here.accounts(Some(&p.id), None).unwrap()[0]["id"]);
+        assert_eq!(there.with_db(|c| crate::accounts::used_mails(c, &q.id, 10)).unwrap(), vec!["gmail:1"]);
+        assert_eq!(there.signup_routes().unwrap()[0]["screens"], json!(["email", "password"]));
 
         // Restored again beside itself: a second profile, told apart by its name.
         let again = there.restore(file.to_str().unwrap(), "correct horse").unwrap();
@@ -1436,6 +1469,10 @@ mod tests {
         let mut s = here.settings().unwrap();
         s.license_keys = vec!["cloak-old".into()];
         s.python_path = "/old/python".into();
+        // An AI saved without its key in the backup (kept on the old computer), and one with.
+        let ai = |id: &str, key: &str| profiles::AiConnection { id: id.into(), provider: "openai".into(), name: "OpenAI".into(), base_url: "https://api.openai.com/v1".into(),
+                                                             style: "openai".into(), key: key.into(), model: "gpt-x".into(), ..Default::default() };
+        s.ai_connections = vec![ai("c_00000001", ""), ai("c_00000002", "sk-theirs")];
         s.global_vars.insert("shop".into(), "contoso".into());
         (s.telegram_enabled, s.telegram_token) = (true, "123456:bot-token".into());
         here.with_db(|c| profiles::save_settings(c, &s)).unwrap();
@@ -1455,6 +1492,10 @@ mod tests {
         std::fs::write(udd.join("Default/Cookies"), b"locked rows").unwrap();
         std::fs::write(udd.join("Default/History"), b"history rows").unwrap();
         here.login_save(LoginInput { profile_id: p.id.clone(), site: "example.com".into(), username: "ann".into(), password: Some("pa55word".into()), ..Default::default() }).unwrap();
+        here.with_db(|c| {
+            crate::accounts::upsert(c, &p.id, &json!({ "site": "example.com", "email": "ann@x.com", "status": "verified" }))?;
+            crate::accounts::route_save(c, "example.com", &json!({ "screens": ["email"] }))
+        }).unwrap();
         let plan = json!({"timezone": "Europe/Athens", "locale": "el-GR", "lang": "el", "country": "GR", "persona": {}, "sessions": [{"at": "2026-12-06T10:00:00Z", "minutes": 10}]});
         here.with_db(|c| warmup::save(c, &warmup::Warmup::from_plan(&p.id, 14, true, vec![], &[], &plan).unwrap())).unwrap();
         let flow = here.with_db(|c| automation::save_flow(c, json!({ "name": "Check orders", "steps": [] }))).unwrap();
@@ -1480,6 +1521,7 @@ mod tests {
         let mut s = there.settings().unwrap();
         s.license_keys = vec!["cloak-new".into()];
         s.python_path = "/new/python".into();
+        s.ai_connections = vec![ai("c_00000001", "sk-ours"), ai("c_00000002", "sk-ours-2"), ai("c_00000003", "sk-only-here")];
         there.with_db(|c| profiles::save_settings(c, &s)).unwrap();
         let got = there.restore(file.to_str().unwrap(), "correct horse").unwrap();
         assert_eq!(got["app"], true);
@@ -1502,6 +1544,10 @@ mod tests {
         assert_eq!(there.proxy_pool().unwrap().len(), 1);
         let s = there.settings().unwrap();
         assert_eq!(s.license_keys, vec!["cloak-old".to_string(), "cloak-new".to_string()]);
+        let keys: Vec<(&str, &str)> = s.ai_connections.iter().map(|c| (c.id.as_str(), c.key.as_str())).collect();
+        assert_eq!(keys, vec![("c_00000001", "sk-ours"), ("c_00000002", "sk-theirs"), ("c_00000003", "sk-only-here")]);
+        assert_eq!(there.accounts(Some(&p.id), None).unwrap()[0]["status"], "verified");
+        assert_eq!(there.signup_routes().unwrap().len(), 1);
         assert_eq!((s.python_path.as_str(), s.global_vars.get("shop").map(String::as_str)), ("/new/python", Some("contoso")));
         assert!(!there.paths.root.join(".restoring").exists());
         // The bot comes over turned off, with its token and linked accounts: two Masqs on one bot make Telegram refuse both.

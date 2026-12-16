@@ -51,6 +51,11 @@
 //   sheet-phonenetwork
 //   cloud, cloud-nokey, cloud-browser, cloud-control, cloud-ended, cloud-runs, cloud-run, cloud-run-waiting,
 //   cloud-logins, sheet-newcloud, sheet-newrun, sheet-cloudlogin, sheet-cloudshare
+//   accounts, accounts-none, accounts-rescue, accounts-signup, accounts-login, accounts-delete   the Accounts page
+//   settings-signup, settings-ai-new, settings-ai-test   Settings → Sign up; a new Custom AI; an AI tested
+//   details-signup            a profile's Sign-up details (Logins tab); details-signup-imap with an IMAP mailbox
+//   flow-rescue               a run waiting on the AI's idea (Do it / I'll do it / Stop)
+//   flow-accounts-1 … flow-accounts-6   the Accounts steps, each chosen
 import type { AppModel } from "./app/AppModel";
 import type { Backend, CoreEvent } from "./backend";
 import { Catalog } from "./kit/catalog";
@@ -58,16 +63,18 @@ import { isoString, proxyLabel } from "./kit/format";
 import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
-  countryFlag, newSchedule, sameProxyAddress, tagColors, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type TelegramState, type TelegramUser, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
+  countryFlag, emptySignupDetails, newSchedule, sameProxyAddress, tagColors, type AccountItem, type AiConnection, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type TelegramState, type TelegramUser, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
   type RecordedEditBody, type RunSummary, type RuntimeInfo, type Schedule, type Plan, type PlanRun, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy, type Persona,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
 import type { CloudLogin, CloudRun, CloudSession, NewCloudBrowser, NewCloudRun } from "./kit/cloud";
 import { browserDialogs } from "./native";
+import type { CleanupItem } from "./kit/cleanup";
 import { openSettingsAt } from "./views/SettingsView";
 import { personaScreen } from "./views/Personas";
 import { emptyPersona } from "./kit/persona";
+import { newConnection } from "./kit/aiConnections";
 
 /** The screen the address asks for (`#screen=<name>`), or "profiles". */
 export function screenName(): string {
@@ -88,6 +95,8 @@ function nextDaily(time: string, days: number[]): string {
   return at(86400);
 }
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** Ollama on this computer in the demo: on until the switch turns it off. */
+let mockOllamaOn = true;
 
 // MARK: Profiles and the rest of the core's state
 
@@ -116,7 +125,19 @@ function profiles(): Profile[] {
     profile("p4", "Client Northwind", { engine: "clearcote", group: "g2", proxy: "http://user:pass@res.example.org:8000", seed: 55210, launched: ago(600) }),
     profile("p5", "Client Contoso", { group: "g2", proxy: "socks5://user:pass@gate.example.net:1081", tags: [["Paused", 3]], seed: 19384, launched: ago(86400 * 9) }),
     profile("p6", "Scratch", { engine: "aliasmode-chromium", seed: 90215 }),
-  ].map((p) => (p.id === "p5" ? { ...p, extension_paths: [libraryPath("ddkjiahejlhfcafbddmgiahcphecmpfh"), "/Users/you/Extensions/order-helper"] } : p));
+  ].map((p) => (p.id === "p5" ? { ...p, extension_paths: [libraryPath("ddkjiahejlhfcafbddmgiahcphecmpfh"), "/Users/you/Extensions/order-helper"] } : p))
+    .map((p) => {
+      if (p.id === "p1") return { ...p, signup: { ...emptySignupDetails(), first_name: "Maria", last_name: "Keller", birthday: "1991-04-17", username: "mariak" } };
+      if (p.id === "p5") {
+        return {
+          ...p, signup: {
+            ...emptySignupDetails(), first_name: "Dana", last_name: "Ortiz", birthday: "1987-09-02", mail: "imap" as const, address: "ops@contoso.example",
+            imap_host: "imap.contoso.example", imap_user: "ops@contoso.example", imap_password: "app-password-demo",
+          },
+        };
+      }
+      return p;
+    });
 }
 
 const libraryPath = (id: string) => `/Users/you/Library/Application Support/Masq/extensions/${id}`;
@@ -278,7 +299,63 @@ function settings(): AppSettings {
     claude_api_key: "", ai_model: "claude-opus-5-5", ai_effort: "high", ai_budget: 5, ai_ask_first: true,
     telegram_enabled: false, telegram_token: "", telegram_notify: true,
     captcha_provider: "2captcha", captcha_key: "demo0000000000000000000000c4p7", captcha_max_paid: 10, captcha_share_proxy: false, captcha_auto: true,
+    ai_connections: [
+      {
+        id: "c_3fa91b20", provider: "gemini", name: "Gemini", base_url: "https://generativelanguage.googleapis.com/v1beta/openai", style: "openai",
+        key: "AIzaSyDemo000000000000000000000000k9", model: "gemini-flash-latest", headers: {}, price_in: 0.3, price_out: 2.5, json_mode: "schema", vision: true,
+        tested_at: ago(3 * 86400),
+      },
+      {
+        id: "c_8d02e7aa", provider: "ollama", name: "Ollama", base_url: "http://localhost:11434/v1", style: "openai", key: "", model: "qwen3.5:9b-16k",
+        headers: {}, price_in: 0, price_out: 0, json_mode: "", vision: false, tested_at: "",
+      },
+    ],
+    ai_jobs: { signup: "c_3fa91b20", ask: "", persona: "", flow: "" },
+    ai_backup: ["c_8d02e7aa"],
+    signup: {
+      rescue: "auto", max_rescues: 8, rescue_budget: 0.2, never_send_mail: false, google_button: true, browse_first: true, mail_wait: 300,
+      extra_words: { create: ["Get started free"], next: ["Weiter"], skip: [] }, block_list: ["bank.example.com"], shots_days: 7, tidy_mail: true,
+    },
   };
+}
+
+/** Accounts the sign-up engine made in the demo profiles. Their passwords are in `accountSecrets`. */
+function accounts(): AccountItem[] {
+  const a = (id: string, profile_id: string, profile_name: string, site: string, o: Partial<AccountItem>): AccountItem => ({
+    id, profile_id, profile_name, site, url: `https://${site}/`, email: "", username: "", status: "created", note: "", screen: "", suggestion: "", country: "US",
+    trail: [], health: "", checked_at: "", verified_at: "", has_totp: false, shots: [], created_at: ago(86400), updated_at: ago(86400), ...o,
+  });
+  return [
+    a("a1", "p1", "Shop A", "notes.example", {
+      email: "maria.k.shop@gmail.com", username: "mariak", status: "verified", health: "logged_in", country: "DE", trail: ["email", "code", "details", "onboarding"],
+      created_at: ago(5 * 86400), verified_at: ago(5 * 86400 - 120), checked_at: ago(7200), has_totp: true,
+    }),
+    a("a2", "p1", "Shop A", "sketchpad.example", {
+      email: "maria.k.shop@gmail.com", status: "created", health: "", country: "DE", trail: ["email", "password", "link"], created_at: ago(2 * 86400),
+    }),
+    a("a3", "p2", "Shop B", "forum.example.org", {
+      email: "shop.b.orders@outlook.example", username: "shopb_orders", status: "needs_you", country: "US", screen: "phone",
+      note: "The site wants a phone number to finish. Masq never gives one: add it yourself, or leave the account.", trail: ["email", "password", "details", "phone"],
+      suggestion: "", created_at: ago(3 * 3600),
+    }),
+    a("a4", "p4", "Client Northwind", "crm.example.io", {
+      email: "ops@northwind.example", status: "needs_you", country: "GB", screen: "details", trail: ["email", "details"],
+      note: "Two buttons both say Continue and the first did nothing.", suggestion: "Press the blue Continue under the form, not the one in the cookie bar.", created_at: ago(1800),
+    }),
+    a("a5", "p5", "Client Contoso", "shop.example.net", {
+      email: "contoso.ops@gmail.com", status: "failed", country: "US", screen: "email", note: "The site said this address can't be used.", trail: ["email"], created_at: ago(4 * 86400),
+    }),
+    a("a6", "p5", "Client Contoso", "learn.example.com", {
+      email: "contoso.ops@gmail.com", username: "contoso_ops", status: "verified", health: "needs_verification", country: "US", trail: ["email", "password", "code", "terms"],
+      created_at: ago(9 * 86400), verified_at: ago(9 * 86400 - 300), checked_at: ago(86400),
+    }),
+    a("a7", "p1", "Shop A", "tasks.example.app", {
+      email: "maria.k.shop@gmail.com", status: "working", country: "DE", trail: ["email"], note: "Waiting for the code mail", created_at: ago(40), updated_at: ago(5),
+    }),
+    a("a8", "p6", "Scratch", "news.example", {
+      email: "scratch.box@gmail.com", status: "existing", health: "logged_out", country: "FR", trail: ["email", "magic"], created_at: ago(12 * 86400), checked_at: ago(3 * 86400),
+    }),
+  ];
 }
 
 /** AliasMode builds for Windows x64, Linux x64 and Macs; the core reports others (Arm Windows or Linux) as not supported. */
@@ -639,6 +716,22 @@ export class MockBackend implements Backend {
    *  made-up key. Only this stand-in core has it; the real app always talks to Anthropic. */
   readonly aiBaseURL: string | undefined = /(?:^#|&)ai=([^&]+)/.exec(typeof location === "undefined" ? "" : location.hash)?.[1];
   profiles: Profile[] = profiles();
+  /** What Clean Up finds. */
+  unused: CleanupItem[] = [
+    { kind: "browser", id: "cloak", name: "CloakBrowser", why: "No profile uses it", bytes: 409_000_000 },
+    { kind: "browser", id: "aliasmode-firefox", name: "AliasMode Firefox", why: "No profile uses it", bytes: 370_200_000 },
+    { kind: "cache", id: "p3", name: "Client Northwind", why: "Last used 2 days ago", bytes: 1_480_000_000 },
+    { kind: "cache", id: "p1", name: "Shop A", why: "Last used today", bytes: 1_310_000_000 },
+    { kind: "cache", id: "p6", name: "Research", why: "Last used 3 months ago", bytes: 612_000_000 },
+    { kind: "profile", id: "p6", name: "Research", why: "Last used 3 months ago, has 1 saved login", bytes: 214_000_000 },
+    { kind: "flow", id: "f9", name: "Old price check", why: "Last run 2 months ago" },
+    { kind: "flow", id: "f8", name: "Flow 1", why: "Never run, last changed 41 days ago" },
+    { kind: "schedule", id: "s9", name: "Schedule for Restock check", why: "Ran once 40 days ago, nothing left to run" },
+    { kind: "proxy", id: "x9", name: "socks5://pr.example.net:7777", why: "On no profile, its last check failed" },
+    { kind: "extension", id: "eimadpbcbfnmbkopoojfekhnkhdbieeh", name: "Dark Reader", why: "No profile loads it", bytes: 3_100_000 },
+    { kind: "group", id: "g9", name: "Summer sale", why: "No profiles in it" },
+    { kind: "leftover", id: "profile:0b6d3c1e-0000-4000-8000-000000000001", name: "Files of a deleted profile (0b6d3c1e)", why: "No profile in Masq has these files", bytes: 96_000_000 },
+  ];
   /** Live Google checks done in this mock, by profile id; the first few profiles start with one. */
   google: Record<string, { state: string; title: string; detail: string; email: string; checked_at: string }> = {};
   googleOf(id: string): JSONValue {
@@ -690,6 +783,14 @@ export class MockBackend implements Backend {
   private fadingPhones = new Map<string, number>();
   /** Saved logins, with what the real app keeps locked. */
   logins: (Login & { password: string; totp: string | null })[] = sampleLogins();
+  /** Accounts the sign-up engine made, and the passwords their saved logins hold. */
+  accounts: AccountItem[] = accounts();
+  accountSecrets: Record<string, { username: string; password: string; totp: boolean }> = {
+    a1: { username: "maria.k.shop@gmail.com", password: "Tq4-larch-Velvet-19", totp: true },
+    a2: { username: "maria.k.shop@gmail.com", password: "pine.Harbor.7731", totp: false },
+    a3: { username: "shopb_orders", password: "mX2!copper-Fjord", totp: false },
+    a6: { username: "contoso_ops", password: "Delta-quill-2048", totp: false },
+  };
   sync: SyncState | null = null;
   flows: Flow[] = restockFlows();
   runs: MockRun[] = restockRuns();
@@ -790,6 +891,17 @@ export class MockBackend implements Backend {
         step("wait_picture", { image: blue, seek: "scroll" }),
       ];
       this.flows = [flowOf("f12", "Pictures", steps)];
+      this.marks.steps = steps.map((s) => s.id);
+    } else if (screen.startsWith("flow-accounts")) {
+      const steps = [
+        step("signup", { url: "https://notes.example.com", mail: "profile", exists: "resume", google: true, browse: true, tutorials: true, into: "account" }),
+        step("login", { url: "https://notes.example.com", recover: "reset", tutorials: true }),
+        step("email_code", { site: "notes.example.com", shape: "auto", since: "minutes", minutes: "10", fill: true, mail: "profile", into: "code" }),
+        step("totp_code", { site: "notes.example.com", fill: true, into: "code" }),
+        step("account_check", { url: "https://notes.example.com", into: "health" }),
+        step("tutorials", { seconds: "20" }),
+      ];
+      this.flows = [flowOf("f40", "Notes account", steps)];
       this.marks.steps = steps.map((s) => s.id);
     } else if (screen.startsWith("flow-blocks")) {
       const blue = badge("rgb(92, 102, 242)"), green = badge("rgb(31, 168, 122)");
@@ -1532,6 +1644,20 @@ export class MockBackend implements Backend {
       case "delete_flow":
         this.flows = this.flows.filter((f) => f.id !== a.id);
         return null;
+      case "cleanup_scan":
+        return sleep(500).then(() => ({ items: this.unused }));
+      case "cleanup_delete": {
+        const picks = (a.items as { kind: string; id: string }[]).map((p) => `${p.kind}:${p.id}`);
+        const gone = this.unused.filter((i) => picks.includes(`${i.kind}:${i.id}`));
+        this.unused = this.unused.filter((i) => !gone.includes(i));
+        const trash = (i: CleanupItem) => i.kind === "profile" || i.id.startsWith("profile:");
+        return sleep(900).then(() => ({
+          deleted: gone.length,
+          freed: gone.filter((i) => !trash(i)).reduce((n, i) => n + (i.bytes ?? 0), 0),
+          trashed: gone.filter(trash).reduce((n, i) => n + (i.bytes ?? 0), 0),
+          failed: [],
+        }));
+      }
       case "check_flow":
         return [];
       case "flow_inputs":
@@ -1648,9 +1774,128 @@ export class MockBackend implements Backend {
         return { status: "ok", error: null, outputs: {}, steps_run: (a.flow as Flow).steps.length };
       case "ai_stop":
         return null;
+
+      // Other AIs
+      case "ai_test": {
+        const c = a.connection as AiConnection;
+        return sleep(this.screen === "settings-ai-testing" ? 600000 : 900).then(() => {
+          if (c.provider === "ollama") return { ok: false, error: "Nothing answered at http://localhost:11434. Is Ollama open?", json_mode: null, vision: null, models: [], reply_ms: null };
+          if (c.key === "" && c.provider !== "lmstudio" && c.provider !== "custom") return { ok: false, error: "The key was refused (401). Check it was pasted whole." };
+          return { ok: true, error: null, json_mode: "schema", vision: c.provider !== "deepseek", models: mockModels(c.provider), reply_ms: 1180 };
+        });
+      }
+      case "ai_models":
+        return sleep(400).then(() => ({ models: mockModels((a.connection as AiConnection).provider) }));
+      case "ai_ask":
+        return sleep(1500).then(() => ({ value: null, text: "", provider: "gemini", model: "gemini-flash-latest", cost: 0.002 }));
+      case "ollama_state":
+      case "ollama_set": {
+        if (method === "ollama_set") mockOllamaOn = a.on === true;
+        const st = { address: "http://localhost:11434", installed: true, how: "brew", on: mockOllamaOn, version: mockOllamaOn ? "0.40.22" : null,
+                     loaded: mockOllamaOn ? [{ name: "qwen3.5:9b-64k", bytes: 8_200_000_000 }] : [], at_login: mockOllamaOn };
+        return sleep(method === "ollama_set" ? 1500 : 100).then(() => st);
+      }
+      case "ai_chat": {
+        // The flow maker on another AI: adds a step once, then says what it did.
+        const msgs = ((a.body as { messages?: { role: string }[] }).messages ?? []);
+        const answered = msgs.some((m) => m.role === "tool");
+        const message = answered
+          ? { role: "assistant", content: "I added a **Go to** step for google.com. Next I would look at the page to find the search box." }
+          : { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "edit_flow", arguments: JSON.stringify({ summary: "Open Google", ops: [{ op: "add", steps: [{ type: "goto", p: { url: "https://www.google.com" } }] }] }) } }] };
+        return sleep(900).then(() => ({ choices: [{ message, finish_reason: answered ? "stop" : "tool_calls" }], usage: { prompt_tokens: 15800, completion_tokens: 90 } }));
+      }
+
+      // Accounts
+      case "list_accounts":
+        return this.accounts.filter((x) => (a.profile == null || x.profile_id === a.profile) && (a.site == null || x.site === a.site));
+      case "delete_account":
+        this.accounts = this.accounts.filter((x) => x.id !== a.id);
+        this.emit("accounts-changed", { profile: null });
+        return null;
+      case "account_password": {
+        const sec = this.accountSecrets[String(a.id)];
+        if (!sec) throw new Error("This account has no saved login. It may have stopped before a password was chosen.");
+        const t = Math.floor(Date.now() / 30000);
+        return { username: sec.username, password: sec.password, code: sec.totp ? String((t * 7919) % 1000000).padStart(6, "0") : null };
+      }
+      case "export_accounts":
+        return sleep(300).then(() => null);
+      case "signup_start": {
+        const pid = String(a.profile), url = String(a.url);
+        const site = url.replace(/^[a-z]+:\/\//, "").replace(/[/?#].*$/, "").replace(/^www\./, "");
+        if (this.accounts.some((x) => x.profile_id === pid && x.site === site && x.status !== "failed")) throw new Error(`This profile already has an account on ${site}. One account per site per profile.`);
+        const run = this.id("r");
+        const now = ago(0);
+        this.accounts.unshift({
+          id: this.id("a"), profile_id: pid, profile_name: this.profiles.find((p) => p.id === pid)?.name ?? pid, site, url, email: "", username: "", status: "working",
+          note: "Looking round the site", screen: "", suggestion: "", country: "US", trail: [], health: "", checked_at: "", verified_at: "", has_totp: false, shots: [],
+          created_at: now, updated_at: now,
+        });
+        this.emit("accounts-changed", { profile: pid });
+        return run;
+      }
+      case "signup_sites_start": {
+        const pid = String(a.profile);
+        const now = ago(0);
+        for (const url of (a.urls as string[]) ?? []) {
+          const site = url.replace(/^[a-z]+:\/\//, "").replace(/[/?#].*$/, "").replace(/^www\./, "");
+          if (this.accounts.some((x) => x.profile_id === pid && x.site === site && x.status !== "failed")) continue;
+          this.accounts.unshift({
+            id: this.id("a"), profile_id: pid, profile_name: this.profiles.find((p) => p.id === pid)?.name ?? pid, site, url, email: "", username: "", status: "working",
+            note: "Waiting its turn", screen: "", suggestion: "", country: "US", trail: [], health: "", checked_at: "", verified_at: "", has_totp: false, shots: [],
+            created_at: now, updated_at: now,
+          });
+        }
+        this.emit("accounts-changed", { profile: pid });
+        return this.id("r");
+      }
+      case "account_check_start":
+      case "login_start":
+        return this.id("r");
+      case "signup_routes":
+        return [{ site: "notes.example", screens: ["email", "code", "details", "onboarding"], updated_at: ago(5 * 86400) }];
+      case "signup_route_delete":
+        return null;
+      case "run_answer": {
+        for (const r of this.runs) for (const it of r.run?.items ?? []) if (r.summary.id === a.run && it.profile_id === a.profile) it.status = "running";
+        for (const r of this.runs) for (const it of r.summary.items) if (r.summary.id === a.run && it.profile_id === a.profile) {
+          it.status = a.value === "stop" ? "failed" : "running";
+          it.note = null;
+        }
+        this.emit("runs-changed", null);
+        return null;
+      }
       default:
         return null; // as MasqShots: anything else is answered with nothing
     }
+  }
+}
+
+/** What a run waiting on the AI's idea holds in its message. */
+function rescueMessage(): string {
+  return JSON.stringify({
+    screen: "details", why: "Two buttons both say Continue, and the first did nothing.",
+    suggestion: "Press the blue Continue under the form, not the one in the cookie bar.", action: "click",
+  });
+}
+
+/** A sign-up run, waiting on the person's answer to the AI's idea. */
+function rescueRun(pid: string, name: string): MockRun {
+  const note = `Paused: ${rescueMessage()}`;
+  return {
+    flowId: "",
+    summary: { id: "r9", flow_name: "Sign up on crm.example.io", trigger: "manual", started_at: ago(300), status: "running", items: [{ profile_id: pid, profile_name: name, status: "paused", note, error: null }] },
+    run: { id: "r9", status: "running", items: [{ profile_id: pid, profile_name: name, status: "paused", note, error: null, started_at: ago(300), step: null, steps_run: 1, log: [], outputs: null, screenshot: null }] },
+  };
+}
+
+/** What a provider's model list says, here. */
+function mockModels(provider: string): string[] {
+  switch (provider) {
+    case "openai": return ["gpt-5.2-mini", "gpt-5.2", "gpt-4.1-mini"];
+    case "gemini": return ["gemini-flash-latest", "gemini-pro-latest", "gemini-flash-lite-latest"];
+    case "ollama": return ["qwen3.5:9b", "qwen3.5:9b-16k", "gemma4:e4b"];
+    default: return [`${provider}-large`, `${provider}-small`];
   }
 }
 
@@ -1707,6 +1952,17 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
   };
   const nth = (prefix: string) => Number(name.slice(prefix.length)) || 1;
 
+  if (name.startsWith("cleanup")) {
+    if (name === "cleanup-empty") backend.unused = [];
+    app.show({ kind: "cleanup" });
+    if (name === "cleanup-ask" || name === "cleanup-chosen") {
+      await sleep(1000);
+      for (const t of [...document.querySelectorAll<HTMLElement>(".cu-all .m-check")].slice(0, 2)) t.click();
+      await sleep(50);
+      if (name === "cleanup-ask") [...document.querySelectorAll<HTMLButtonElement>(".cu-bar button")].find((b) => b.textContent?.startsWith("Delete"))?.click();
+    }
+    return;
+  }
   if (name.startsWith("proxies")) {
     if (name === "proxies-none") backend.pool = [];
     await app.loadProxyPool();
@@ -1838,10 +2094,60 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     app.show({ kind: "settings" });
     return;
   }
+  if (name === "settings-ai-new" || name === "settings-ai-test") {
+    openSettingsAt("ai");
+    app.show({ kind: "settings" });
+    await sleep(150);
+    if (name === "settings-ai-new" && app.settingsDraft) {
+      app.settingsDraft.ai_connections = [...app.settingsDraft.ai_connections, newConnection("custom", app.settingsDraft.ai_connections)];
+      await sleep(100);
+      document.querySelector(".m-formpage")?.scrollTo({ top: 99999 });
+      const panels = document.querySelectorAll(".m-panel");
+      panels[panels.length - 3]?.scrollIntoView({ block: "start" });
+    }
+    if (name === "settings-ai-test") {
+      const panels = [...document.querySelectorAll<HTMLElement>(".m-panel")];
+      const gemini = panels.find((p) => p.querySelector(".m-panel-title")?.textContent === "Gemini");
+      gemini?.scrollIntoView({ block: "start" });
+      [...(gemini?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === "Test")?.click();
+    }
+    return;
+  }
   if (name.startsWith("settings") && name !== "settings-unsaved") {
-    const tab = name.includes("browsers") ? "browsers" : name === "settings-ai" ? "ai" : name === "settings-captcha" ? "captcha" : name.includes("api") ? "api" : name.includes("backup") ? "backup" : "licenses";
+    const tab = name.includes("browsers") ? "browsers" : name === "settings-ai" ? "ai" : name === "settings-signup" ? "signup" : name === "settings-captcha" ? "captcha" : name.includes("api") ? "api" : name.includes("backup") ? "backup" : "licenses";
     openSettingsAt(tab);
     app.show({ kind: "settings" });
+    return;
+  }
+  if (name.startsWith("accounts")) {
+    if (name === "accounts-none") backend.accounts = [];
+    if (name === "accounts-rescue") backend.runs.unshift(rescueRun("p4", "Client Northwind"));
+    app.show({ kind: "accounts" });
+    await app.accounts.load();
+    await app.accounts.loadWaits();
+    if (name === "accounts-signup") app.sheet = { kind: "signup", profileId: "p2", url: "https://notes.example.com" };
+    if (name === "accounts-login") app.sheet = { kind: "accountLogin", id: "a1" };
+    if (name === "accounts-delete") app.accounts.deleting = app.accounts.accounts.find((a) => a.id === "a2");
+    return;
+  }
+  if (name === "details-signup" || name === "details-signup-imap") {
+    app.openProfile(name === "details-signup" ? "p1" : "p5");
+    app.tab = "logins";
+    return;
+  }
+  if (name === "flow-rescue") {
+    const r2 = backend.runs.find((r) => r.summary.id === "r2");
+    const note = `Paused: ${rescueMessage()}`;
+    for (const it of [...(r2?.summary.items ?? []), ...(r2?.run?.items ?? [])]) if (it.profile_id === "p2") it.note = note;
+    app.show({ kind: "flows" });
+    await open("f1");
+    flows.watch("r2", "p2");
+    return;
+  }
+  if (name.startsWith("flow-accounts-")) {
+    app.show({ kind: "flows" });
+    await open(flows.flows[0]?.id ?? "");
+    pickNth(nth("flow-accounts-"));
     return;
   }
 
@@ -2092,6 +2398,18 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       }
       return;
     }
+    case "flow-ai-local": {
+      // The flow maker on the Ollama connection: a real round through the stand-in ai_chat.
+      app.show({ kind: "flows" });
+      await open("f1");
+      await app.loadSettings();
+      const ai = flows.ai;
+      ai.open = true;
+      ai.choose("c_8d02e7aa");
+      ai.input = "";
+      await ai.send("Open google.com first.");
+      return;
+    }
     case "plans":
     case "plans-edit":
     case "plans-new":
@@ -2127,6 +2445,16 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       flows.pick("sMissing");
       flows.edit((f) => (f.name = "Restock check (edited)"), "name");
       return;
+    case "flow-ai-step": {
+      app.show({ kind: "flows" });
+      await open("f1");
+      flows.edit((f) => {
+        f.settings.ai = "local";
+        f.steps.push({ id: "sAsk", type: "ai", p: { prompt: "Is this product in stock? Reply yes or no.", answer: "yesno", into: "in_stock" } });
+      }, "ai");
+      flows.pick("sAsk");
+      return;
+    }
     case "flow-condition":
     case "flow-call":
     case "flow-browse":

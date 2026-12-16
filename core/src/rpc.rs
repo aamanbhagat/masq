@@ -13,7 +13,7 @@ fn arg<T: DeserializeOwned>(params: &Value, key: &str) -> Result<T> {
 /// Writes a file only its owner can read (on macOS and Linux): exported cookies are sign-ins in plain text. It is
 /// written whole beside the target, then renamed over it, so a file of that name already there (readable by
 /// others) is replaced rather than written into, and a write cut off never takes the name.
-fn write_private(path: &std::path::Path, data: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
     let name = path.file_name().ok_or_else(|| anyhow!("Choose a file to save to"))?;
     let part = path.with_file_name(format!(".{}.{}.part", name.to_string_lossy(), uuid::Uuid::new_v4()));
@@ -53,6 +53,9 @@ pub const METHODS: &[&str] = &[
     "cloud_list", "cloud_get", "cloud_create", "cloud_stop", "cloud_label", "cloud_attach", "cloud_live_start", "cloud_live_send", "cloud_live_stop",
     "cloud_tabs", "cloud_tab", "cloud_share", "cloud_events", "cloud_save_recording", "cloud_profiles", "cloud_profile_delete",
     "cloud_import_cookies", "cloud_cookies_to_profile", "cloud_runs", "cloud_run_create", "cloud_run_get", "cloud_run_cancel", "cloud_handoff_done",
+    "list_accounts", "delete_account", "account_password", "export_accounts", "signup_start", "signup_sites_start", "account_check_start", "login_start",
+    "signup_routes", "signup_route_delete", "run_answer", "ai_test", "ai_models", "ai_ask", "ai_chat", "ollama_state", "ollama_set",
+    "cleanup_scan", "cleanup_delete",
 ];
 
 pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value> {
@@ -178,6 +181,8 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "browser_updates" => json!(core.browser_updates()),
         "setup" => core.setup().await?,
         "list_engines" => core.engines().await?,
+        "cleanup_scan" => core.cleanup_scan(arg::<i64>(&p, "days")?).await?,
+        "cleanup_delete" => json!(core.cleanup_delete(arg(&p, "items")?).await?),
         "install_engine" => json!(core.engine_install(&arg::<String>(&p, "engine")?).await?),
         "list_extensions" => json!(core.extensions()?),
         "add_extension" => json!(core.extension_add(&arg::<String>(&p, "link")?).await?),
@@ -321,6 +326,32 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         ).await?,
         "scrape_preview" => core.scrape_look(&arg::<String>(&p, "profile_id")?, arg(&p, "scraper")?, false).await?,
         "scrape_detect" => core.scrape_look(&arg::<String>(&p, "profile_id")?, Value::Null, true).await?,
+        // ----- sign-ups and accounts (accounts.rs) -----
+        "list_accounts" => json!(core.accounts(arg::<Option<String>>(&p, "profile")?.as_deref(), arg::<Option<String>>(&p, "site")?.as_deref())?),
+        "delete_account" => json!(core.account_delete(&arg::<String>(&p, "id")?)?),
+        // The keychain may ask the person first: off the async threads.
+        "account_password" => {
+            let (core, id) = (core.clone(), arg::<String>(&p, "id")?);
+            tokio::task::spawn_blocking(move || core.account_password(&id)).await??
+        }
+        "export_accounts" => {
+            let (core, path, ids) = (core.clone(), arg::<String>(&p, "path")?, arg::<Option<Vec<String>>>(&p, "ids")?);
+            tokio::task::spawn_blocking(move || core.export_accounts(&path, ids)).await??
+        }
+        "signup_start" => json!(core.signup_start(&arg::<String>(&p, "profile")?, &arg::<String>(&p, "url")?,
+                                                  arg::<Option<Value>>(&p, "options")?.unwrap_or(Value::Null), "manual").await?),
+        "signup_sites_start" => json!(core.signup_sites_start(&arg::<String>(&p, "profile")?, &arg::<Vec<String>>(&p, "urls")?,
+                                                              arg::<Option<Value>>(&p, "options")?.unwrap_or(Value::Null), "manual").await?),
+        "account_check_start" => json!(core.account_check_start(&arg::<String>(&p, "id")?, "manual").await?),
+        "login_start" => json!(core.login_start(&arg::<String>(&p, "id")?, "manual").await?),
+        "signup_routes" => json!(core.signup_routes()?),
+        "signup_route_delete" => json!(core.signup_route_delete(&arg::<String>(&p, "site")?)?),
+        "run_answer" => json!(core.run_answer(&arg::<String>(&p, "run")?, &arg::<String>(&p, "profile")?, &arg::<String>(&p, "value")?).await?),
+        "ai_test" | "ai_models" => core.ai_connection(method, &arg::<Value>(&p, "connection")?).await?,
+        "ai_ask" => core.ai_ask(p).await?,
+        "ai_chat" => core.ai_chat(&arg::<String>(&p, "connection_id")?, p.get("body").cloned().unwrap_or(Value::Null)).await?,
+        "ollama_state" => crate::ollama::state(&core.settings()?).await,
+        "ollama_set" => crate::ollama::set(&core.settings()?, arg::<bool>(&p, "on")?).await?,
         other => bail!("The core doesn't know the request {other:?}"),
     })
 }

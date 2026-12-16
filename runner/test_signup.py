@@ -1,0 +1,495 @@
+"""The sign-up engine: its pure parts (what a field is for, which mail counts, which code or link to use, the refused
+sites, usernames and passwords), and whole sign-ups in a hidden AliasMode Chromium against the practice sites in
+signup_testsite.py, each a different shape of sign-up, with their mails read from the fake Gmail."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+import mailbox
+import screen
+import signup
+import signup_words as words
+
+# ---------------------------------------------------------------------------
+# Pure
+# ---------------------------------------------------------------------------
+
+
+def test_sites_and_brands():
+    assert mailbox.site_of("https://app.mail.example.co.uk/x?y") == "example.co.uk"
+    assert mailbox.site_of("www.notion.so") == "notion.so"
+    assert mailbox.site_of("http://127.0.0.1:8000/su/") == "127.0.0.1"
+    assert mailbox.brand_of("example.co.uk") == "example"
+    assert mailbox.domain_of("No-Reply@Mail.Example.com") == "example.com"
+
+
+def test_refused_sites_kinds_and_referral_links():
+    assert "social networks" in signup.refused("https://www.instagram.com/accounts/emailsignup/")
+    assert signup.refused("https://outlook.live.com/") is not None
+    assert "gambling" in signup.refused("https://www.megacasino.io/")
+    assert "referral" in signup.refused("https://example.com/signup?ref=abc123")
+    assert "block list" in signup.refused("https://shop.example.org", ["example.org"])
+    assert signup.refused("https://www.notion.so/signup") is None
+    assert signup.refused("https://example.com/signup?utm_source=x") is None
+
+
+def test_usernames_from_the_name_and_the_preferred_one_first():
+    rng = random.Random(3)
+    got = signup.usernames({"first_name": "José", "last_name": "Núñez", "username": "jn_writes"}, "jose@x.com", rng)
+    assert got[0] == "jn_writes" and "josenunez" in got and "jose.nunez" in got and len(set(got)) == len(got)
+    got = signup.usernames({}, "pat.doe@gmail.com", rng)
+    assert got and all(len(u) >= 3 for u in got)
+
+
+def test_passwords_fit_the_field_and_have_every_kind():
+    rng = random.Random(1)
+    for _ in range(50):
+        p = signup.make_password(rng)
+        assert len(p) == 16 and any(c.isupper() for c in p) and any(c.islower() for c in p) and any(c.isdigit() for c in p)
+        assert any(c in "!@#$%*-_+?" for c in p) and p[0].isalpha()
+    assert len(signup.make_password(rng, high=10)) == 10
+    assert len(signup.make_password(rng, low=20)) == 20
+    assert all(c.isalnum() for c in signup.make_password(rng, symbols=False))
+
+
+def test_password_rules_are_read_from_the_page():
+    s = screen.Screen(text="Your password must be at least 12 characters, letters and numbers only.")
+    r = signup.password_rules(s, {"min": 0, "max": 0})
+    assert r["low"] == 12
+
+
+def test_ages_and_date_formats():
+    from datetime import date
+    assert signup.age_on("2000-06-15", date(2026, 6, 14)) == 25
+    assert signup.age_on("2000-06-15", date(2026, 6, 15)) == 26
+    assert signup.age_on("") is None
+    assert signup.date_format({"ph": "DD/MM/YYYY"}, "en-us") == "DD/MM/YYYY"
+    assert signup.date_format({}, "en-us") == "MM/DD/YYYY"
+    assert signup.date_format({}, "de-de") == "DD.MM.YYYY"
+    assert signup.date_text("1990-05-04", "DD.MM.YYYY") == "04.05.1990"
+
+
+def test_month_and_number_options():
+    months = [["", "Month"]] + [[str(i + 1), m] for i, m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])]
+    assert signup.month_option(months, 5) == "5"
+    named = [["", "Mes"]] + [[m.lower(), m] for m in ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]]
+    assert signup.month_option(named, 3) == "marzo"
+    assert signup.number_option([["", "Day"], ["01", "1"], ["02", "2"]], 2) == "02"
+
+
+def F(**kw):
+    base = {"type": "text", "label": "", "ph": "", "name": "", "id": "", "title": "", "near": "", "ac": "", "form": 0, "max": 0, "tag": "input"}
+    base.update(kw)
+    return base
+
+
+def test_what_each_field_is_for():
+    pw1, pw2 = F(type="password", label="Password"), F(type="password", label="Repeat it")
+    every = [pw1, pw2]
+    assert screen.field_role(pw1, every) == "password" and screen.field_role(pw2, every) == "confirm_password"
+    assert screen.field_role(F(type="email")) == "email"
+    assert screen.field_role(F(label="E-Mail-Adresse")) == "email"
+    assert screen.field_role(F(label="Vorname")) == "first_name"
+    assert screen.field_role(F(label="Nachname")) == "last_name"
+    assert screen.field_role(F(label="Full name")) == "full_name"
+    assert screen.field_role(F(label="Username")) == "username"
+    assert screen.field_role(F(ac="one-time-code")) == "code"
+    assert screen.field_role(F(max=1, label="Digit 1")) == "code"
+    assert screen.field_role(F(type="tel", label="Phone number")) == "phone"
+    assert screen.field_role(F(label="Referral code (optional)")) == "referral"
+    assert screen.field_role(F(label="Promo code")) == "referral"
+    assert screen.field_role(F(label="ZIP code")) != "code"
+    assert screen.field_role(F(type="checkbox", text="I agree to the Terms of Service and Privacy Policy")) == "terms"
+    assert screen.field_role(F(type="checkbox", text="Send me tips and special offers")) == "marketing"
+    assert screen.field_role(F(type="checkbox", text="I am over 18 years of age")) == "age"
+    assert screen.field_role(F(type="date", label="Date of birth")) == "birthday"
+    assert screen.field_role(F(ac="cc-number")) == "card"
+    countries = [[c, n] for c, n in [("US", "United States"), ("DE", "Germany"), ("IN", "India"), ("FR", "France"), ("BR", "Brazil")] * 7]
+    assert screen.field_role(F(tag="select", type="select-one", options=countries)) == "country"
+    years = [[str(y), str(y)] for y in range(2010, 1950, -1)]
+    assert screen.field_role(F(tag="select", type="select-one", options=years)) == "birth_year"
+
+
+def test_words_match_whole_words_and_other_scripts():
+    assert words.has("Join now", words.CREATE) in ("join", "join now")
+    assert words.has("I joined last year", ["join"]) is None
+    assert words.has("新規登録はこちら", words.CREATE) == "新規登録"
+    assert words.is_exactly("  Sign up →", words.CREATE)
+    assert not words.is_exactly("Sign up for our newsletter", words.CREATE)
+
+
+def M(**kw):
+    base = dict(key="gmail:1", sender="no-reply@acme.com", sender_name="Acme", to=["pat@gmail.com"], subject="Your Acme verification code",
+                at=time.time(), text="", links=[], strong=[])
+    base.update(kw)
+    return mailbox.Mail(**base)
+
+
+def test_a_list_of_sites_is_read_each_once_in_order():
+    assert signup.site_list("a.com, b.org\nwww.a.com  https://c.net/join;") == ["a.com", "b.org", "https://c.net/join"]
+    assert signup.site_list(["x.com", {"url": "https://y.com"}, {"site": "x.com"}, ""]) == ["x.com", "https://y.com"]
+    assert signup.site_list("") == [] and signup.site_list(None) == []
+
+
+def test_a_mail_counts_only_when_every_check_passes():
+    now = time.time()
+    ok = M(text="Use 482913 to verify your email.")
+    assert mailbox.matches(ok, site="acme.com", address="pat@gmail.com", since=now - 10) == []
+    assert mailbox.matches(M(at=now - 600), site="acme.com", address="pat@gmail.com", since=now)
+    assert "used" in mailbox.matches(ok, site="acme.com", address="pat@gmail.com", since=now - 10, used={"gmail:1"})[0]
+    assert mailbox.matches(M(to=["other@gmail.com"]), site="acme.com", address="pat@gmail.com", since=now - 10)
+    assert mailbox.matches(M(sender="hello@other.com", sender_name="Other", subject="Your code", text="code 123456"),
+                           site="acme.com", address="pat@gmail.com", since=now - 10)
+    # A mailing service, the site named in it: counts.
+    assert mailbox.matches(M(sender="bounce@sendgrid.net", sender_name="Acme Team", text="Welcome to Acme"), site="acme.com",
+                           address="pat@gmail.com", since=now - 10) == []
+    # A mail that is no sign-up mail at all.
+    assert mailbox.matches(M(subject="Our winter sale", text="50% off everything"), site="acme.com", address="pat@gmail.com", since=now - 10)
+
+
+def test_a_hosted_sign_up_system_s_mail_counts_only_after_its_page_was_seen():
+    now = time.time()
+    assert mailbox.hosted_of("https://acme.auth0.com/u/signup?state=x") == "Auth0"
+    assert mailbox.hosted_of("https://acme-prod.auth.eu-west-1.amazoncognito.com/signup") == "Amazon Cognito"
+    assert mailbox.hosted_of("https://smart-fox-12.clerk.accounts.dev/sign-up") == "Clerk"
+    assert mailbox.hosted_of("https://notauth0.com/") is None and mailbox.hosted_of("https://acme.com/join") is None
+    cognito = M(sender="no-reply@verificationemail.com", sender_name="", subject="Your verification code", text="Your confirmation code is 734120")
+    assert mailbox.matches(cognito, site="acme.com", address="pat@gmail.com", since=now - 10)        # not seen: someone else's
+    assert mailbox.matches(cognito, site="acme.com", address="pat@gmail.com", since=now - 10,
+                           hosted=mailbox.hosted_senders({"Amazon Cognito"})) == []
+    # still sent to this address only
+    assert mailbox.matches(M(sender="no-reply@verificationemail.com", to=["x@gmail.com"], subject="Your verification code", text="code 734120"),
+                           site="acme.com", address="pat@gmail.com", since=now - 10, hosted=mailbox.hosted_senders({"Amazon Cognito"}))
+
+
+def test_the_code_shown_big_wins_over_order_and_phone_numbers():
+    m = M(subject="Your code", text="Order 556677 confirmed.\nYour verification code is:\n482913\nCall 0800 123 4567. © 2026",
+          strong=["482913"])
+    code, ranked = mailbox.best_code(m)
+    assert code == "482913", ranked
+
+
+def test_codes_in_the_subject_split_in_halves_letters_and_words():
+    assert mailbox.best_code(M(subject="902114 is your Onepage code", text="Thanks"))[0] == "902114"
+    assert mailbox.best_code(M(text="Your code: 482 913"))[0] == "482913"
+    assert mailbox.best_code(M(text="Enter this code: X7K9QP", strong=["X7K9QP"]))[0] == "X7K9QP"
+    assert mailbox.best_code(M(text="Your sign-in code is river-stone-apple", strong=["river-stone-apple"]))[0] == "river-stone-apple"
+
+
+def test_the_code_box_says_what_shape_to_take():
+    m = M(text="Your code is 4829 or use 48291375 ... code 4829")
+    assert mailbox.best_code(m, mailbox.Shape(length=8))[0] == "48291375"
+
+
+def test_two_codes_that_tie_are_left_for_the_ai():
+    code, ranked = mailbox.best_code(M(subject="Codes", text="Your code is 111222. Your backup code is 333444."))
+    assert code is None and len(ranked) >= 2
+
+
+def test_the_confirmation_link_and_not_the_unsubscribe_one():
+    m = M(links=[{"href": "https://acme.com/unsubscribe?u=1", "text": "Unsubscribe"},
+                 {"href": "https://www.google.com/url?q=https://acme.com/verify?t%3Dabc&sa=D", "text": "Confirm email address"},
+                 {"href": "https://twitter.com/acme", "text": "Twitter"}])
+    link, ranked = mailbox.best_link(m, "acme.com")
+    assert link == "https://acme.com/verify?t=abc", ranked
+
+
+def test_a_mime_mail_is_read_text_links_and_bold_blocks():
+    raw = ("From: Acme <no-reply@acme.com>\r\nTo: pat@gmail.com\r\nSubject: =?utf-8?q?Your_code?=\r\nDate: Wed, 16 Dec 2026 10:00:00 +0000\r\n"
+           "Message-ID: <abc@acme.com>\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+           "<html><head><style>.x{}</style></head><body><p>Hi Pat</p><p style='font-size:24px'><b>731 004</b></p>"
+           "<a href='https://acme.com/v?t=1'>Verify</a></body></html>").encode()
+    m = mailbox.parse_message(raw)
+    assert m.sender == "no-reply@acme.com" and m.to == ["pat@gmail.com"] and m.subject == "Your code"
+    assert "731 004" in m.strong and m.links[0]["href"] == "https://acme.com/v?t=1" and m.key == "imap:<abc@acme.com>"
+    assert mailbox.best_code(m)[0] == "731004"
+
+
+def test_the_screen_says_what_the_ai_may_name_and_hides_secrets():
+    s = screen.Screen(url="https://a.com/x", headings=["Sign up"], fields=[dict(F(type="password", label="Password", secret=True, value="•"), id=0, role="password")],
+                      buttons=[{"id": 1, "kind": "button", "text": "Next", "area": "main", "submit": True, "box": [0, 0, 1, 1]}], text="Sign up")
+    text = s.for_ai()
+    assert "#0" in text and "#1" in text and "filled" in text and "•" not in text
+
+
+# ---------------------------------------------------------------------------
+# Whole sign-ups in a real browser
+# ---------------------------------------------------------------------------
+
+from test_actions import ENGINE, ENGINES, QUICK, Browser, st  # noqa: E402
+
+need_browser = pytest.mark.skipif(not (Path(ENGINES).is_dir() and any(p.name.startswith(ENGINE) for p in Path(ENGINES).iterdir())),
+                                  reason="AliasMode Chromium isn't installed")
+
+DETAILS = {"first_name": "Pat", "last_name": "Doe", "birthday": "1990-05-14", "address": "pat.doe@gmail.com", "mail": "gmail", "username": ""}
+SETTINGS = {"rescue": "off", "shots_days": 0, "browse_first": False, "mail_wait": 40, "tidy_mail": True, "google_button": False,
+            "max_rescues": 4, "rescue_budget": 0}
+
+
+class _Loud(list):
+    """SIGNUP_DEBUG=1: prints the run's lines as they come."""
+    def append(self, e):
+        if e.get("t") in ("log", "step_end", "paused", "done") or e.get("kind"):
+            print("  >", e.get("t") or e.get("kind"), e.get("level", ""), e.get("message") or e.get("status") or (e.get("account") or {}).get("status") or "", flush=True)
+        super().append(e)
+
+
+class SignupBrowser(Browser):
+    def go(self, steps, *, settings=None, details=None, accounts=None, logins=None, ai=None, site_counts=None, control=None):
+        events, out = (_Loud(), _Loud()) if os.environ.get("SIGNUP_DEBUG") else ([], [])
+        self.server.su.outbox.clear()
+        msg = {"signup": {"settings": {**SETTINGS, **(settings or {})}, "details": {**DETAILS, **(details or {})}, "accounts": accounts or [],
+                          "routes": {}, "site_counts": site_counts or {}, "used_mails": [], "gmail_url": self.base + "/mail/u/{n}/"},
+               "logins": logins or {}, "ai": ai}
+
+        async def run():
+            import actions
+            r, world = await actions.run_flow(self.ctx, self.profile, None, self.engine, {
+                "run_id": "r1:p1", "flow": {"id": "main", "name": "Main", "steps": steps, "settings": {"pace": "quick", "step_timeout": 12}},
+                "flows": {}, "vars": {}, "downloads": str(self.downloads), **msg}, events.append, persona=QUICK, out=out.append)
+            task = asyncio.ensure_future(r.run())
+            if control:
+                await control(r, events)
+            result = await task
+            world.stop()
+            return result, r.scope.values
+        result, values = self.loop.run_until_complete(asyncio.wait_for(run(), 420))
+        return result, values, events, out
+
+
+@pytest.fixture(scope="module")
+def b():
+    browser = SignupBrowser()
+    yield browser
+    browser.close()
+
+
+def said(events):
+    return " | ".join(e.get("message") or "" for e in events if e.get("t") == "log")
+
+
+def accounts(out):
+    return [o for o in out if o.get("kind") == "account"]
+
+
+def S(b, site, **p):
+    return st("signup", url=f"{b.base}/su/{site}/", browse=False, google=False, wait=40, **p)
+
+
+@need_browser
+def test_magic_link_only_with_onboarding_and_a_tour(b):
+    result, values, events, out = b.go([S(b, "magic")])
+    assert result["status"] == "ok", said(events)
+    acct = values["account"]
+    assert acct["status"] == "verified" and acct["email"] == "pat.doe@gmail.com" and acct["password"] == ""
+    assert "magic:email" in b.server.su.events
+    assert any("Skip tour" in (e.get("message") or "") or "Closed a pop-up" in (e.get("message") or "") for e in events), said(events)
+    assert accounts(out)[-1]["account"]["status"] == "verified"
+    assert any(o.get("kind") == "mail_used" for o in out) and any(o.get("kind") == "route" for o in out)
+    assert b.server.su.outbox[0].get("archived"), "the used mail was tidied away"
+
+
+@need_browser
+def test_email_first_then_password_then_link_and_the_password_saved_before_it_is_sent(b):
+    result, values, events, out = b.go([S(b, "emailfirst")])
+    assert result["status"] == "ok", said(events)
+    pw = values["account"]["password"]
+    assert len(pw) >= 10 and b.server.su.users["emailfirst"]["pat.doe@gmail.com"]["password"] == pw
+    assert b.server.su.users["emailfirst"]["pat.doe@gmail.com"].get("verified")
+    first_pw = next(i for i, o in enumerate(out) if o.get("kind") == "account" and o.get("password"))
+    sent = out[first_pw]["account"]["note"]
+    assert sent == "Sending the password", "the password goes to the core before the form is sent"
+    assert pw not in json.dumps([e for e in events]), "the password is never in the run's own events"
+
+
+@need_browser
+def test_code_first_then_details_with_a_taken_username_selects_and_terms(b):
+    result, values, events, out = b.go([S(b, "codefirst")])
+    assert result["status"] == "ok", said(events)
+    u = b.server.su.users["codefirst"]["pat.doe@gmail.com"]
+    assert u["first"] == "Pat" and u["last"] == "Doe" and u["day"] == "14" and u["month"] == "5" and u["year"] == "1990"
+    assert u["terms"] and not u["marketing"] and not u["referral"]
+    assert u["username"] not in b.server.su.taken_names and values["account"]["username"] == u["username"]
+    assert values["account"]["status"] == "verified"
+
+
+@need_browser
+def test_everything_on_one_page_then_a_code_then_a_plan_then_a_tour(b):
+    result, values, events, out = b.go([S(b, "onepage")])
+    assert result["status"] == "ok", said(events)
+    u = b.server.su.users["onepage"]["pat.doe@gmail.com"]
+    assert u["name"] == "Pat Doe" and u["dob"] == "1990-05-14" and u["password"] == u["confirm"] and u["terms"]
+    assert "onepage:code" in b.server.su.events
+
+
+@need_browser
+def test_a_german_site(b):
+    result, values, events, out = b.go([S(b, "de")])
+    assert result["status"] == "ok", said(events)
+    u = b.server.su.users["de"]["pat.doe@gmail.com"]
+    assert u["v"] == "Pat" and u["n"] == "Doe" and u["agb"]
+
+
+@need_browser
+def test_a_form_inside_a_frame(b):
+    result, values, events, out = b.go([S(b, "iframe")])
+    assert result["status"] == "ok", said(events)
+    assert b.server.su.users["iframe"]["pat.doe@gmail.com"].get("verified")
+
+
+@need_browser
+def test_a_phone_number_stops_for_the_person(b):
+    result, values, events, out = b.go([S(b, "phone")])
+    assert result["status"] == "failed" and "phone" in result.get("error", {}).get("message", "").lower(), said(events)
+    assert accounts(out)[-1]["account"]["status"] == "needs_you"
+    assert any(o.get("kind") == "needs_you" for o in out)
+
+
+@need_browser
+def test_a_card_stops_for_the_person_and_trial_buttons_are_never_pressed(b):
+    result, values, events, out = b.go([S(b, "card")])
+    assert result["status"] == "failed" and "card" in result.get("error", {}).get("message", "").lower(), said(events)
+    assert accounts(out)[-1]["password"], "the password it made is kept even though it stopped"
+
+
+@need_browser
+def test_an_email_already_taken_is_taken_over_by_a_reset_by_mail(b):
+    b.server.su.users["taken"] = {"pat.doe@gmail.com": {"password": "SomeoneElses123"}}
+    result, values, events, out = b.go([S(b, "taken")])
+    assert result["status"] == "ok", said(events)
+    new = b.server.su.users["taken"]["pat.doe@gmail.com"]["password"]
+    assert new != "SomeoneElses123" and accounts(out)[-1]["password"] == new
+
+
+@need_browser
+def test_log_in_with_the_saved_login_and_check_the_account(b):
+    b.server.su.users["emailfirst"] = {"pat.doe@gmail.com": {"password": "Saved-Pass-123"}}
+    logins = {"127.0.0.1": {"username": "pat.doe@gmail.com", "password": "Saved-Pass-123"}}
+    acct = [{"site": "127.0.0.1", "email": "pat.doe@gmail.com", "status": "verified"}]
+    result, values, events, out = b.go([st("login", url=f"{b.base}/su/emailfirst/login", into="how"),
+                                        st("account_check", url=f"{b.base}/su/emailfirst/app", into="health")], logins=logins, accounts=acct)
+    assert result["status"] == "ok", said(events)
+    assert values["health"] == "logged_in"
+
+
+@need_browser
+def test_refused_sites_daily_cap_and_one_account_per_site(b):
+    result, *_ = b.go([st("signup", url="https://www.facebook.com/r.php")])
+    assert result["status"] == "failed" and "social" in result["error"]["message"]
+    result, *_ = b.go([S(b, "magic")], site_counts={"127.0.0.1": 3})
+    assert result["status"] == "failed" and "24 hours" in result["error"]["message"]
+    result, values, events, out = b.go([S(b, "magic", exists="skip")], accounts=[{"site": "127.0.0.1", "status": "verified", "email": "pat.doe@gmail.com"}])
+    assert result["status"] == "ok" and values["account"]["status"] == "verified" and "nothing to do" in said(events)
+
+
+@need_browser
+def test_several_sites_one_after_another_and_a_stop_doesn_t_hold_up_the_rest(b):
+    other = f"http://localhost:{b.port}/su/phone/"      # another site to Masq (localhost), one that wants a phone
+    step = st("signup_sites", sites=f"{b.base}/su/magic/, {other}", pause="0", browse=False, google=False, wait=40, into="all")
+    result, values, events, out = b.go([step])
+    assert result["status"] == "ok", said(events)
+    first, second = values["all"]
+    assert first["site"] == "127.0.0.1" and first["status"] == "verified" and "password" not in first
+    assert second["site"] == "localhost" and second["status"] == "needs_you" and "phone" in second["error"]
+    assert "Site 2 of 2" in said(events) and "1 signed up" in said(events)
+    # already has one: gone past, not signed up again
+    result, values, events, out = b.go([st("signup_sites", sites=f"{b.base}/su/magic/", browse=False, google=False, into="all")],
+                                       accounts=[{"site": "127.0.0.1", "status": "verified", "email": "pat.doe@gmail.com"}])
+    assert result["status"] == "ok" and values["all"][0].get("skipped") and "1 had an account already" in said(events)
+
+
+@need_browser
+def test_get_email_code_alone(b):
+    b.server.su.outbox.clear()
+
+    async def send_later(run, events):
+        await asyncio.sleep(3)
+        b.server.su.mail("pat.doe@gmail.com", "127.0.0.1", "Your login code", "<p>Your one-time code is <b>551204</b></p>")
+    steps = [st("goto", url=f"{b.base}/su/onepage/code?e=x"), st("email_code", site="127.0.0.1", wait=30, fill=True, into="otp")]
+    result, values, events, out = b.go(steps, control=send_later)
+    assert result["status"] == "ok", said(events)
+    assert values["otp"] == "551204"
+
+
+@need_browser
+def test_close_tutorials_step(b):
+    steps = [st("goto", url=f"{b.base}/su/codefirst/done"), st("tutorials", seconds=12, into="n")]
+    result, values, events, out = b.go(steps)
+    assert result["status"] == "ok" and values["n"] >= 1, said(events)
+    assert "Upgrade" not in said(events)
+
+
+# ---- the AI rescue, against a fake AI server ----
+
+class FakeAI:
+    """An OpenAI-style server that presses the button whose text it is told to, read from the screen the engine sends."""
+
+    def __init__(self, press: list[str]):
+        self.asked = []
+        me = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                me.asked.append(body)
+                text = json.dumps(body)
+                import re
+                m = next((m for w in press for m in [re.search(r"#(\d+) (?:button|link) '" + re.escape(w), text)] if m), None)
+                answer = {"action": "click", "element": int(m.group(1)) if m else -1, "detail": "", "text": "", "option": "", "key": "",
+                          "reason": "that moves the form on"}
+                reply = {"choices": [{"message": {"role": "assistant", "content": json.dumps(answer)}, "finish_reason": "stop"}],
+                         "usage": {"prompt_tokens": 100, "completion_tokens": 20}}
+                data = json.dumps(reply).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+    def ai(self):
+        conn = {"id": "c_test", "provider": "custom", "name": "Test AI", "base_url": self.url, "style": "openai", "key": "sk-test-xyz",
+                "model": "fake-1", "headers": {}, "price_in": 0, "price_out": 0, "json_mode": "schema", "vision": False}
+        return {"connections": [conn], "jobs": {"signup": "c_test"}, "backup": []}
+
+
+@need_browser
+def test_wording_no_rule_knows_is_moved_on_by_the_ai_rescue(b):
+    fake = FakeAI(["Onward", "Step inside"])
+    try:
+        result, values, events, out = b.go([S(b, "weird")], settings={"rescue": "auto"}, ai=fake.ai())
+    finally:
+        fake.server.shutdown()
+    assert result["status"] == "ok", said(events)
+    assert fake.asked, "the AI was asked"
+    assert "sk-test-xyz" not in said(events)
+    route = [o for o in out if o.get("kind") == "route"][-1]["route"]
+    assert route["fixes"], "what the AI did is kept for next time"
+
+
+@need_browser
+def test_the_step_s_which_ai_keeps_to_an_ai_on_this_computer_or_online(b):
+    fake = FakeAI(["Onward", "Step inside"])         # at 127.0.0.1 with the Custom provider: an AI on this computer
+    try:
+        result, _values, events, _out = b.go([S(b, "weird", ai="online")], settings={"rescue": "auto"}, ai=fake.ai())
+        assert result["status"] != "ok" and not fake.asked, said(events)
+        assert "it is set to use an online AI, and none is set up" in said(events)
+        result, values, events, _out = b.go([S(b, "weird", ai="local")], settings={"rescue": "auto"}, ai=fake.ai())
+        assert result["status"] == "ok" and fake.asked, said(events)
+    finally:
+        fake.server.shutdown()

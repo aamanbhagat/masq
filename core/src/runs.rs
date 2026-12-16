@@ -81,28 +81,203 @@ struct Shared {
     ai: Value,
     /// The captcha service, when the flow can solve a captcha (captcha.rs); null otherwise.
     captcha: Value,
+    /// The flow has a sign-up step: each profile is sent its `msg.signup` (accounts.rs), made when its part starts.
+    signup: bool,
+    settings: crate::profiles::Settings,
 }
 
-/// Does a flow, or a flow it may run, have an Ask AI step?
-fn uses_ai(flow: &Value, flows: &Value) -> bool {
-    fn has(v: &Value) -> bool {
+/// Step types that ask an AI: Ask AI, and the account steps (a stuck sign-up asks one for help).
+const AI_STEPS: [&str; 7] = ["ai", "signup", "signup_sites", "login", "email_code", "totp_code", "account_check"];
+/// Step types that need the profile's sign-up details, accounts and routes (`msg.signup`).
+const SIGNUP_STEPS: [&str; 6] = ["signup", "signup_sites", "login", "email_code", "totp_code", "account_check"];
+
+/// Does a flow, or a flow it may run, have a step of one of these types?
+fn uses_step(flow: &Value, flows: &Value, types: &[&str]) -> bool {
+    fn has(v: &Value, types: &[&str]) -> bool {
         match v {
-            Value::Object(o) => o.get("type").and_then(Value::as_str) == Some("ai") || o.values().any(has),
-            Value::Array(a) => a.iter().any(has),
+            Value::Object(o) => o.get("type").and_then(Value::as_str).is_some_and(|t| types.contains(&t)) || o.values().any(|v| has(v, types)),
+            Value::Array(a) => a.iter().any(|v| has(v, types)),
             _ => false,
         }
     }
-    has(&flow["steps"]) || flows.as_object().map(|m| m.values().any(|f| has(&f["steps"]))).unwrap_or(false)
+    has(&flow["steps"], types) || flows.as_object().map(|m| m.values().any(|f| has(&f["steps"], types))).unwrap_or(false)
 }
 
-/// What a runner needs for Ask AI steps, from the settings: the key and the model, or null without a key.
-pub(crate) fn ai_config(s: &crate::profiles::Settings) -> Value {
-    if s.claude_api_key.trim().is_empty() {
-        Value::Null
-    } else {
-        json!({ "key": s.claude_api_key, "model": s.ai_model })
-    }
+/// Does a flow, or a flow it may run, have an Ask AI step (or another that may ask an AI)?
+fn uses_ai(flow: &Value, flows: &Value) -> bool {
+    uses_step(flow, flows, &AI_STEPS)
 }
+
+fn uses_signup(flow: &Value, flows: &Value) -> bool {
+    uses_step(flow, flows, &SIGNUP_STEPS)
+}
+
+/// Does the flow itself, or a flow one of its Run a flow steps calls (and so on), have a Sign up step that is
+/// turned on? Only flows it really calls count: a Sign up step in some other saved flow is no reason to refuse.
+fn reaches_signup(flow: &Value, flows: &Value) -> bool {
+    fn walk<'a>(v: &'a Value, flows: &'a Value, seen: &mut Vec<String>) -> bool {
+        match v {
+            Value::Object(o) => {
+                if o.get("disabled").and_then(Value::as_bool) == Some(true) && o.contains_key("type") {
+                    return false;
+                }
+                match o.get("type").and_then(Value::as_str) {
+                    Some("signup") | Some("signup_sites") => return true,
+                    Some("call") => {
+                        if let Some(id) = o.get("p").and_then(|p| p["flow"].as_str()) {
+                            if !seen.iter().any(|s| s == id) {
+                                seen.push(id.to_string());
+                                if flows.get(id).is_some_and(|f| walk(&f["steps"], flows, seen)) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                o.values().any(|v| walk(v, flows, seen))
+            }
+            Value::Array(a) => a.iter().any(|v| walk(v, flows, seen)),
+            _ => false,
+        }
+    }
+    let mut seen: Vec<String> = flow["id"].as_str().map(String::from).into_iter().collect();
+    walk(&flow["steps"], flows, &mut seen)
+}
+
+/// What a runner needs to ask an AI, from the settings: Claude's key and model (as Ask AI always had them), every
+/// AI connection with a model chosen (Claude first when it has a key), which one does each job and the backups.
+/// Null when there is no AI at all (the keys go nowhere they aren't needed).
+pub(crate) fn ai_config(s: &crate::profiles::Settings) -> Value {
+    let mut connections: Vec<Value> = Vec::new();
+    if !s.claude_api_key.trim().is_empty() {
+        connections.push(json!({
+            "id": "claude", "provider": "anthropic", "name": "Claude", "base_url": "https://api.anthropic.com", "style": "anthropic",
+            "key": s.claude_api_key, "model": s.ai_model, "headers": {}, "price_in": 0.0, "price_out": 0.0, "json_mode": "schema", "vision": true,
+        }));
+    }
+    for c in s.ai_connections.iter().filter(|c| !c.model.trim().is_empty()) {
+        connections.push(json!({
+            "id": c.id, "provider": c.provider, "name": c.name, "base_url": c.base_url, "style": c.style, "key": c.key, "model": c.model,
+            "headers": c.headers, "price_in": c.price_in, "price_out": c.price_out, "json_mode": c.json_mode, "vision": c.vision,
+        }));
+    }
+    if connections.is_empty() {
+        return Value::Null;
+    }
+    let job = |id: &str| if id.is_empty() { "claude".to_string() } else { id.to_string() };
+    json!({
+        "key": s.claude_api_key, "model": s.ai_model, "connections": connections,
+        "jobs": { "signup": job(&s.ai_jobs.signup), "ask": job(&s.ai_jobs.ask), "persona": job(&s.ai_jobs.persona) },
+        "backup": s.ai_backup,
+    })
+}
+
+/// `ai_chat`'s request to one connection.
+async fn chat_with(c: &crate::profiles::AiConnection, mut body: Value, limit: Duration) -> Result<Value> {
+    let name = if c.name.trim().is_empty() { "The AI" } else { c.name.trim() };
+    if c.style != "openai" {
+        bail!("{name} speaks like Anthropic. The flow maker can use Claude itself, or an AI that speaks like OpenAI.");
+    }
+    if c.model.trim().is_empty() {
+        bail!("Choose a model for {name} in Settings → AI.");
+    }
+    if !body.is_object() {
+        bail!("Send {name} a chat request.");
+    }
+    body["model"] = json!(c.model.trim());
+    let base = c.base_url.trim().trim_end_matches('/');
+    let local = matches!(c.provider.as_str(), "ollama" | "lmstudio");
+    let http = reqwest::Client::builder().timeout(limit).connect_timeout(Duration::from_secs(15)).build()?;
+    let mut req = http.post(format!("{base}/chat/completions")).json(&body);
+    let key = c.key.trim();
+    if !key.is_empty() {
+        req = req.bearer_auth(key);
+    }
+    for (k, v) in &c.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let res = req.send().await.map_err(|e| {
+        if e.is_timeout() {
+            anyhow!("{name} didn't answer within {} minutes.", limit.as_secs() / 60)
+        } else if e.is_connect() && local {
+            if c.provider == "ollama" {
+                anyhow!("Couldn't reach {name} at {base}. Is Ollama on? Turn it on in Settings → AI (Ollama on this computer).")
+            } else {
+                anyhow!("Couldn't reach {name} at {base}. Is it running? (LM Studio: start its server.)")
+            }
+        } else {
+            anyhow!("Couldn't reach {name}: {}", e.without_url())
+        }
+    })?;
+    let status = res.status();
+    let text = res.text().await.unwrap_or_default();
+    let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if !status.is_success() {
+        let said = data["error"]["message"].as_str().or_else(|| data["error"].as_str()).map(String::from)
+            .unwrap_or_else(|| text.chars().take(300).collect());
+        let said = if key.is_empty() { said } else { said.replace(key, "…") };
+        bail!("{name} refused the request ({}): {}", status.as_u16(), said.trim());
+    }
+    if !data["choices"].is_array() {
+        bail!("{name} sent back something that isn't an answer.");
+    }
+    Ok(data)
+}
+
+/// One connection for Test or the model list: one from Settings as the app sends it (perhaps not saved yet), or
+/// Claude's by its id "claude", with the saved key when the app sent none.
+fn connection_for(s: &crate::profiles::Settings, conn: &Value) -> Result<Value> {
+    if !conn.is_object() {
+        bail!("Choose an AI connection.");
+    }
+    if conn["id"] == "claude" && conn["base_url"].as_str().is_none_or(str::is_empty) {
+        let key = conn["key"].as_str().filter(|k| !k.trim().is_empty()).map(String::from).unwrap_or_else(|| s.claude_api_key.clone());
+        let model = conn["model"].as_str().filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| s.ai_model.clone());
+        return Ok(json!({
+            "id": "claude", "provider": "anthropic", "name": "Claude", "base_url": "https://api.anthropic.com", "style": "anthropic",
+            "key": key, "model": model, "headers": {}, "price_in": 0.0, "price_out": 0.0, "json_mode": "schema", "vision": true,
+        }));
+    }
+    let mut c = conn.clone();
+    if c["key"].as_str().is_none_or(|k| k.trim().is_empty()) {
+        if let Some(saved) = s.ai_connections.iter().find(|x| Some(x.id.as_str()) == conn["id"].as_str()) {
+            c["key"] = json!(saved.key);
+        }
+    }
+    Ok(c)
+}
+
+/// The most one Ask AI job (`ai_ask`) may take, the AI's thinking included.
+const AI_ASK_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// One request of the AI flow maker on another AI: a model on this computer can take minutes over a long chat.
+const AI_CHAT_LIMIT: Duration = Duration::from_secs(15 * 60);
+
+/// An inline flow of one step, run like any other (it shows in the run history): Sign up, Check account, Log in.
+fn one_step_flow(name: &str, kind: &str, p: Value) -> Value {
+    json!({ "id": "", "name": name, "vars": [], "settings": {}, "steps": [{ "id": "s1", "type": kind, "p": p }] })
+}
+
+/// A site's address as typed, made into a page to open: https:// in front when it has no scheme.
+fn site_url(typed: &str) -> Result<(String, String)> {
+    let typed = typed.trim();
+    let url = if typed.contains("://") { typed.to_string() } else { format!("https://{typed}") };
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        bail!("Write the site as its address, like example.com or https://example.com/signup.");
+    }
+    let site = crate::logins::site_key(&url)?;
+    if !site.contains('.') && site != "localhost" {
+        bail!("Write the site as its address, like example.com.");
+    }
+    Ok((url, site))
+}
+
+/// At most this many new accounts on one site in a day, every profile counted (a rule, not a setting).
+pub const SIGNUPS_PER_SITE_A_DAY: i64 = 3;
+
+/// At most this many sites in one "sign up on these sites" run.
+pub const SIGNUP_SITES_A_RUN: usize = 20;
 
 fn item_stopped(i: &mut RunItem) {
     i.status = ItemStatus::Stopped;
@@ -355,15 +530,19 @@ impl Core {
             }
         }
         let flow_id = flow["id"].as_str().unwrap_or("").to_string();
+        let mut flows = self.flow_map(&req.extra_flows)?;
+        if !flow_id.is_empty() {
+            flows[flow_id.as_str()] = flow.clone();
+        }
+        // One account per site per profile, and a sign-up that may stop for the person: never many at once.
+        if items.len() > 1 && reaches_signup(&flow, &flows) {
+            bail!("A Sign up step runs on one profile at a time.");
+        }
         let known: Vec<String> = req.vars.keys().cloned().chain(req.rows.values().flat_map(|r| r.keys().cloned())).collect();
         let problems = self.flow_check(flow.clone(), known, &req.extra_flows).await?;
         if let Some(list) = problems.as_array().filter(|l| !l.is_empty()) {
             let more = if list.len() > 1 { format!(" (and {} more)", list.len() - 1) } else { String::new() };
             bail!("This flow can't run yet. {}{more}", list[0]["message"].as_str().unwrap_or("It has a problem."));
-        }
-        let mut flows = self.flow_map(&req.extra_flows)?;
-        if !flow_id.is_empty() {
-            flows[flow_id.as_str()] = flow.clone();
         }
         let run = Run {
             id: uuid::Uuid::new_v4().to_string(),
@@ -386,13 +565,14 @@ impl Core {
         let globals = serde_json::to_value(&settings.global_vars).unwrap_or_default();
         let ai = if uses_ai(&flow, &flows) { ai_config(&settings) } else { Value::Null };
         let captcha = if crate::captcha::used_by(&flow, &flows) { crate::captcha::config(&settings) } else { Value::Null };
+        let signup = uses_signup(&flow, &flows);
         self.with_db(|c| automation::save_run(c, &run))?;
         let run_id = run.id.clone();
         let limit = run.concurrency;
         self.active.lock().unwrap().insert(run_id.clone(), run);
         self.runs_changed(&run_id);
 
-        let shared = Arc::new(Shared { flow, flows, req, data, globals, ai, captcha });
+        let shared = Arc::new(Shared { flow, flows, req, data, globals, ai, captcha, signup, settings });
         let core = self.clone();
         let id = run_id.clone();
         tokio::spawn(async move { core.drive(id, ids, limit, shared).await });
@@ -560,11 +740,12 @@ impl Core {
                 Err(e) => (json!({}), json!(e.to_string())),
             }
         };
+        let signup = if sh.signup { self.signup_payload(pid, &sh.settings).unwrap_or(Value::Null) } else { Value::Null };
         let msg = json!({
             "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
             "vars": automation::run_vars(&sh.flow, data, &sh.req.vars, sh.req.rows.get(pid)),
             "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
-            "logins": logins, "logins_error": logins_error, "ai": sh.ai, "captcha": sh.captcha,
+            "logins": logins, "logins_error": logins_error, "ai": sh.ai, "captcha": sh.captcha, "signup": signup,
             "from_step": sh.req.from_step, "mode": sh.req.mode,
             "share": { "index": place.0, "of": place.1 },
         });
@@ -750,7 +931,8 @@ impl Core {
             "cmd": "flow_run", "run_id": format!("{run_id}:{pid}"), "flow": sh.flow, "flows": sh.flows,
             "vars": automation::run_vars(&sh.flow, data, &sh.req.vars, sh.req.rows.get(pid)),
             "store": data.map(|d| d.store.clone()).unwrap_or_default(), "globals": sh.globals,
-            "logins": {}, "logins_error": no_logins, "ai": sh.ai, "captcha": sh.captcha,
+            // A phone or a cloud browser has no profile to sign up with: account steps there say so.
+            "logins": {}, "logins_error": no_logins, "ai": sh.ai, "captcha": sh.captcha, "signup": Value::Null,
             "from_step": sh.req.from_step, "mode": sh.req.mode,
             "share": { "index": place.0, "of": place.1 },
         });
@@ -780,6 +962,131 @@ impl Core {
         }
         self.sup.command(profile_id, json!({ "cmd": "flow_ctl", "run_id": format!("{run_id}:{profile_id}"), "op": op })).await?;
         Ok(())
+    }
+
+    /// The person's answer to a sign-up waiting on a stuck screen (an item paused for "rescue"): `do` carries out the
+    /// AI's idea, `self` leaves the screen to the person (who then presses Resume), `stop` ends the sign-up for them.
+    pub async fn run_answer(&self, run_id: &str, profile_id: &str, value: &str) -> Result<()> {
+        if !matches!(value, "do" | "self" | "stop") {
+            bail!("Answer do, self or stop.");
+        }
+        let waiting = self.active.lock().unwrap().get(run_id).and_then(|r| r.items.iter().find(|i| i.profile_id == profile_id).map(|i| i.rescue.is_some()));
+        match waiting {
+            None => {
+                self.run(run_id)?;
+                bail!("That run has already finished.");
+            }
+            Some(false) => bail!("That sign-up isn't waiting for an answer any more."),
+            Some(true) => {}
+        }
+        self.sup.command(profile_id, json!({ "cmd": "flow_ctl", "run_id": format!("{run_id}:{profile_id}"), "op": "answer", "value": value })).await?;
+        Ok(())
+    }
+
+    /// Signs a profile up on a site, in a run of its own (a one-step flow). `options`: the Sign up step's other
+    /// fields (catalog.json), as the step takes them.
+    pub async fn signup_start(self: &Arc<Self>, profile_id: &str, url: &str, options: Value, trigger: &str) -> Result<String> {
+        self.signup_sites_start(profile_id, &[url.to_string()], options, trigger).await
+    }
+
+    /// Signs one profile up on several sites in one run, one after another with a pause between them. A site that
+    /// fails or needs the person doesn't stop the others; a site the profile already has an account on is skipped
+    /// unless the options say otherwise.
+    pub async fn signup_sites_start(self: &Arc<Self>, profile_id: &str, urls: &[String], options: Value, trigger: &str) -> Result<String> {
+        self.get(profile_id)?;
+        let typed: Vec<&str> = urls.iter().map(|u| u.trim()).filter(|u| !u.is_empty()).collect();
+        if typed.is_empty() {
+            bail!("Write the site to sign up on, like example.com.");
+        }
+        if typed.len() > SIGNUP_SITES_A_RUN {
+            bail!("One run signs up on at most {SIGNUP_SITES_A_RUN} sites. Split the list.");
+        }
+        let settings = self.settings()?;
+        let made = self.with_db(|c| crate::accounts::site_counts(c, Utc::now() - chrono::Duration::hours(24)))?;
+        let base = match options {
+            Value::Object(o) => Value::Object(o),
+            Value::Null => json!({}),
+            _ => bail!("The sign-up's options are a set of named values."),
+        };
+        let mut sites: Vec<String> = Vec::new();
+        let mut steps: Vec<Value> = Vec::new();
+        for t in &typed {
+            let (url, site) = site_url(t)?;
+            if settings.signup.block_list.iter().any(|b| *b == site || site.ends_with(&format!(".{b}"))) {
+                bail!("{site} is on your block list (Settings → Sign up).");
+            }
+            if made.get(&site).and_then(Value::as_i64).unwrap_or(0) >= SIGNUPS_PER_SITE_A_DAY {
+                bail!("Masq has made {SIGNUPS_PER_SITE_A_DAY} accounts on {site} in the last 24 hours. Try again tomorrow.");
+            }
+            if sites.contains(&site) {
+                bail!("{site} is in the list twice.");
+            }
+            let mut step = base.clone();
+            step["url"] = json!(url);
+            if typed.len() > 1 && step.get("exists").is_none() {
+                step["exists"] = json!("skip");
+            }
+            if !steps.is_empty() {
+                steps.push(json!({ "id": format!("w{}", steps.len() + 1), "type": "wait", "p": { "seconds": "30-90" } }));
+            }
+            steps.push(json!({ "id": format!("s{}", steps.len() + 1), "type": "signup", "p": step }));
+            sites.push(site);
+        }
+        let flow = if sites.len() == 1 {
+            json!({ "id": "", "name": format!("Sign up on {}", sites[0]), "vars": [], "settings": {}, "steps": steps })
+        } else {
+            json!({ "id": "", "name": format!("Sign up on {} sites", sites.len()), "vars": [], "settings": { "on_error": "continue" }, "steps": steps })
+        };
+        self.run_start(RunRequest { flow: Some(flow), profile_ids: vec![profile_id.to_string()], concurrency: Some(1), trigger: Some(trigger.into()), ..Default::default() }).await
+    }
+
+    /// Checks an account (is the profile still logged in there?) in a run of its own.
+    pub async fn account_check_start(self: &Arc<Self>, account_id: &str, trigger: &str) -> Result<String> {
+        self.account_run(account_id, "account_check", "Check account on", trigger).await
+    }
+
+    /// Logs the profile in to an account's site with its saved login, in a run of its own.
+    pub async fn login_start(self: &Arc<Self>, account_id: &str, trigger: &str) -> Result<String> {
+        self.account_run(account_id, "login", "Log in to", trigger).await
+    }
+
+    async fn account_run(self: &Arc<Self>, account_id: &str, kind: &str, what: &str, trigger: &str) -> Result<String> {
+        let a = self.with_db(|c| crate::accounts::get(c, account_id))?;
+        let url = if a.url.trim().is_empty() { format!("https://{}", a.site) } else { a.url.clone() };
+        let flow = one_step_flow(&format!("{what} {}", a.site), kind, json!({ "url": url }));
+        self.run_start(RunRequest { flow: Some(flow), profile_ids: vec![a.profile_id], concurrency: Some(1), trigger: Some(trigger.into()), ..Default::default() }).await
+    }
+
+    /// Asks a runner job about an AI: `ai_test` (does it answer, how it gives JSON, does it read pictures, its
+    /// models) or `ai_models`. `connection` as Settings → AI has it, saved or not.
+    pub async fn ai_connection(&self, cmd: &str, connection: &Value) -> Result<Value> {
+        let s = self.settings()?;
+        let conn = connection_for(&s, connection)?;
+        runner::oneshot(&s, &self.paths.engines(), cmd, json!({ "connection": conn }), &self.paths.state).await
+    }
+
+    /// One question to an AI for a job (the persona maker's, when that job isn't Claude's): the request as the app
+    /// sends it, with the AIs from Settings added.
+    pub async fn ai_ask(&self, mut req: Value) -> Result<Value> {
+        let s = self.settings()?;
+        if !req.is_object() {
+            bail!("Ask the AI something.");
+        }
+        let ai = ai_config(&s);
+        if ai.is_null() {
+            bail!("Add an AI in Settings → AI first.");
+        }
+        req["ai"] = ai;
+        runner::oneshot_within(&s, &self.paths.engines(), "ai_ask", req, &self.paths.state, AI_ASK_LIMIT).await
+    }
+
+    /// One request of the AI flow maker on an AI that isn't Claude: an OpenAI-style /chat/completions body, sent to the
+    /// connection as Settings → AI has it (its address, key, headers and model), the reply handed back whole. Here,
+    /// not in the app's window, so a model on this computer answers without its own browser-access settings.
+    pub async fn ai_chat(&self, connection_id: &str, body: Value) -> Result<Value> {
+        let s = self.settings()?;
+        let c = s.ai_connections.iter().find(|c| c.id == connection_id).ok_or_else(|| anyhow!("That AI isn't in Settings → AI any more. Choose another."))?;
+        chat_with(c, body, AI_CHAT_LIMIT).await
     }
 
     /// Stops a whole run: running parts are told to stop, waiting parts never start.
@@ -946,12 +1253,13 @@ impl Core {
         };
         let ai = if uses_ai(&flow, &flows) { ai_config(&settings) } else { Value::Null };
         let captcha = if crate::captcha::used_by(&flow, &flows) { crate::captcha::config(&settings) } else { Value::Null };
+        let signup = if uses_signup(&flow, &flows) { self.signup_payload(id, &settings)? } else { Value::Null };
         let msg = json!({
             "cmd": "flow_run", "run_id": format!("{run_id}:{id}"), "flow": flow, "flows": flows,
             "vars": automation::run_vars(&flow, data.as_ref(), &vars, None),
             "store": data.as_ref().map(|d| d.store.clone()).unwrap_or_default(),
             "globals": serde_json::to_value(&settings.global_vars).unwrap_or_default(),
-            "logins": logins, "logins_error": logins_error, "ai": ai, "captcha": captcha,
+            "logins": logins, "logins_error": logins_error, "ai": ai, "captcha": captcha, "signup": signup,
         });
         self.sup.command_within(id, msg, Duration::from_secs(15 * 60)).await
     }
@@ -981,7 +1289,7 @@ impl Core {
         Ok(())
     }
 
-    /// Something a profile's runner streamed: a flow's step or log line, or a recorded step.
+    /// Something a profile's runner streamed: a flow's step or log line, a recorded step, or what a sign-up did.
     pub(crate) fn runner_event(&self, profile_id: &str, ev: Value) {
         match ev["event"].as_str() {
             Some("flow") => {
@@ -998,6 +1306,8 @@ impl Core {
             Some("record") => (self.notify)("flow-recorded", json!({ "profile": profile_id, "event": ev })),
             // Solve captchas while I browse: what it did, for a notice.
             Some("captcha") => (self.notify)("captcha-notice", json!({ "profile": profile_id, "text": ev["text"], "error": ev["error"] })),
+            // What a sign-up made or learned (accounts.rs). May hold a password: never logged.
+            Some("signup") => self.signup_event(profile_id, &ev),
             _ => {}
         }
     }
@@ -1005,7 +1315,154 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
-    use super::closes_after;
+    use super::*;
+    use crate::paths::Paths;
+    use crate::profiles::{AiConnection, ProfileFields};
+    use crate::runner::StatusInfo;
+
+    fn core(dir: &std::path::Path) -> Arc<Core> {
+        Core::open(Paths::new(dir.join("data"), dir.join("cache")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}),
+                   Arc::new(|_: &str, _: Value| {})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_flow_maker_s_request_reaches_the_connection_with_its_key_model_and_headers() {
+        use axum::http::HeaderMap;
+        use axum::routing::post;
+        use axum::{Json, Router};
+        let app = Router::new().route("/v1/chat/completions", post(|h: HeaderMap, Json(body): Json<Value>| async move {
+            if h.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer sk-right") {
+                return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({ "error": { "message": "Incorrect API key sk-wrong" } })));
+            }
+            (axum::http::StatusCode::OK, Json(json!({ "choices": [{ "message": { "role": "assistant", "content": "ok" } }],
+                                                      "model": body["model"], "extra": h.get("x-extra").and_then(|v| v.to_str().ok()),
+                                                      "tools": body["tools"] })))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut c = AiConnection { id: "c_00000001".into(), provider: "custom".into(), name: "Box".into(), base_url: base, style: "openai".into(),
+                                   key: "sk-right".into(), model: "qwen3.5:9b-64k".into(), ..Default::default() };
+        c.headers.insert("X-Extra".into(), "yes".into());
+        let body = json!({ "model": "whatever", "messages": [{ "role": "user", "content": "hi" }], "tools": [{ "type": "function" }] });
+        let got = chat_with(&c, body.clone(), Duration::from_secs(10)).await.unwrap();
+        assert_eq!((got["model"].as_str(), got["extra"].as_str(), got["tools"][0]["type"].as_str()), (Some("qwen3.5:9b-64k"), Some("yes"), Some("function")));
+        c.key = "sk-wrong".into();
+        let said = chat_with(&c, body.clone(), Duration::from_secs(10)).await.unwrap_err().to_string();
+        assert!(said.contains("Box refused the request (401)") && !said.contains("sk-wrong"), "{said}");
+        c.style = "anthropic".into();
+        assert!(chat_with(&c, body.clone(), Duration::from_secs(10)).await.unwrap_err().to_string().contains("speaks like Anthropic"));
+        let gone = AiConnection { id: "c_2".into(), provider: "ollama".into(), name: "Ollama".into(), base_url: "http://127.0.0.1:9/v1".into(),
+                                  style: "openai".into(), model: "m".into(), ..Default::default() };
+        let said = chat_with(&gone, body, Duration::from_secs(10)).await.unwrap_err().to_string();
+        assert!(said.contains("Is Ollama on? Turn it on in Settings → AI"), "{said}");
+    }
+
+    #[test]
+    fn only_a_sign_up_step_the_flow_really_reaches_counts() {
+        let flows = json!({
+            "sub": { "id": "sub", "steps": [{ "type": "if", "branches": [{ "steps": [{ "type": "signup", "p": {} }] }] }] },
+            "loop": { "id": "loop", "steps": [{ "type": "call", "p": { "flow": "loop" } }] },
+            "other": { "id": "other", "steps": [{ "type": "signup", "p": {} }] },
+        });
+        assert!(reaches_signup(&json!({ "steps": [{ "type": "signup", "p": {} }] }), &flows));
+        assert!(reaches_signup(&json!({ "steps": [{ "type": "call", "p": { "flow": "sub" } }] }), &flows), "through a flow it runs");
+        assert!(!reaches_signup(&json!({ "steps": [{ "type": "goto", "p": {} }] }), &flows), "a Sign up step in a flow it never runs doesn't count");
+        assert!(!reaches_signup(&json!({ "steps": [{ "type": "signup", "disabled": true, "p": {} }] }), &flows), "nor one turned off");
+        assert!(!reaches_signup(&json!({ "id": "loop", "steps": [{ "type": "call", "p": { "flow": "loop" } }] }), &flows), "a flow calling itself ends");
+        assert!(uses_signup(&json!({ "steps": [{ "type": "email_code", "p": {} }] }), &json!({})));
+        assert!(uses_ai(&json!({ "steps": [{ "type": "account_check", "p": {} }] }), &json!({})));
+        assert!(!uses_signup(&json!({ "steps": [{ "type": "ai", "p": {} }] }), &json!({})));
+    }
+
+    #[test]
+    fn the_runner_is_sent_every_ai_with_a_model_claude_first_and_the_jobs() {
+        let mut s = crate::profiles::Settings::default();
+        assert!(ai_config(&s).is_null(), "no AI at all");
+        s.ai_connections = vec![
+            AiConnection { id: "c_00000001".into(), provider: "groq".into(), name: "Groq".into(), base_url: "https://api.groq.com/openai/v1".into(),
+                           style: "openai".into(), key: "gsk".into(), model: "llama".into(), ..Default::default() },
+            AiConnection { id: "c_00000002".into(), provider: "openai".into(), model: String::new(), ..Default::default() },
+        ];
+        s.ai_jobs.signup = "c_00000001".into();
+        s.ai_backup = vec!["claude".into()];
+        let ai = ai_config(&s);
+        assert_eq!(ai["connections"].as_array().map(Vec::len), Some(1), "one without a model can't be used");
+        assert_eq!((ai["key"].as_str(), ai["jobs"]["signup"].as_str(), ai["jobs"]["ask"].as_str()), (Some(""), Some("c_00000001"), Some("claude")));
+        s.claude_api_key = "sk-ant-x".into();
+        let ai = ai_config(&s);
+        assert_eq!((ai["connections"][0]["id"].as_str(), ai["connections"][0]["style"].as_str(), ai["connections"][1]["key"].as_str()), (Some("claude"), Some("anthropic"), Some("gsk")));
+        assert_eq!(ai["backup"], json!(["claude"]));
+        // Test with Claude's own key when the app sends none; another's saved key for one sent without it.
+        assert_eq!(connection_for(&s, &json!({ "id": "claude" })).unwrap()["key"], "sk-ant-x");
+        assert_eq!(connection_for(&s, &json!({ "id": "c_00000001", "provider": "groq", "base_url": "https://x/v1", "model": "m" })).unwrap()["key"], "gsk");
+        assert!(connection_for(&s, &json!("claude")).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sign_up_runs_on_one_profile_at_a_time_and_within_the_site_limit() {
+        let t = tempfile::tempdir().unwrap();
+        let core = core(t.path());
+        let a = core.create(ProfileFields { name: "A".into(), ..Default::default() }).unwrap();
+        let b = core.create(ProfileFields { name: "B".into(), ..Default::default() }).unwrap();
+        let sub = core.save_flow(json!({ "name": "Join", "steps": [{ "id": "s1", "type": "signup", "p": { "url": "https://example.com" } }] })).unwrap();
+        let caller = json!({ "name": "Main", "steps": [{ "id": "s1", "type": "call", "p": { "flow": sub["id"] } }] });
+        let req = |flow: Value, ids: Vec<String>| RunRequest { flow: Some(flow), profile_ids: ids, ..Default::default() };
+        let said = core.run_start(req(caller, vec![a.id.clone(), b.id.clone()])).await.unwrap_err().to_string();
+        assert_eq!(said, "A Sign up step runs on one profile at a time.");
+        let several = json!({ "name": "Many", "steps": [{ "id": "s1", "type": "signup_sites", "p": { "sites": "a.com, b.com" } }] });
+        let said = core.run_start(req(several, vec![a.id.clone(), b.id.clone()])).await.unwrap_err().to_string();
+        assert_eq!(said, "A Sign up step runs on one profile at a time.");
+        let said = core.run_start(RunRequest { flow_id: sub["id"].as_str().map(String::from), profile_ids: vec![a.id.clone(), b.id.clone()], ..Default::default() })
+            .await.unwrap_err().to_string();
+        assert_eq!(said, "A Sign up step runs on one profile at a time.");
+
+        let mut s = core.settings().unwrap();
+        s.signup.block_list = vec!["blocked.com".into()];
+        core.with_db(|c| crate::profiles::save_settings(c, &s)).unwrap();
+        assert!(core.signup_start(&a.id, "shop.blocked.com", Value::Null, "manual").await.unwrap_err().to_string().contains("block list"));
+        assert!(core.signup_start(&a.id, "ftp://x.com", Value::Null, "manual").await.is_err());
+        assert!(core.signup_start(&a.id, "nodots", Value::Null, "manual").await.is_err());
+        assert!(core.signup_start(&a.id, "x.com", json!("fast"), "manual").await.is_err());
+        assert!(core.signup_start("no-such-profile", "x.com", Value::Null, "manual").await.unwrap_err().downcast_ref::<crate::db::Missing>().is_some());
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(core.signup_sites_start(&a.id, &list(&["a.com", "shop.blocked.com"]), Value::Null, "manual").await.unwrap_err().to_string().contains("block list"));
+        assert!(core.signup_sites_start(&a.id, &list(&["a.com", "https://www.a.com/join"]), Value::Null, "manual").await.unwrap_err().to_string().contains("twice"));
+        assert!(core.signup_sites_start(&a.id, &list(&["", " "]), Value::Null, "manual").await.is_err());
+        let many: Vec<String> = (0..21).map(|i| format!("site{i}.com")).collect();
+        assert!(core.signup_sites_start(&a.id, &many, Value::Null, "manual").await.unwrap_err().to_string().contains("at most 20"));
+        core.with_db(|c| {
+            for p in ["p1", "p2", "p3"] {
+                crate::accounts::upsert(c, p, &json!({ "site": "busy.com", "status": "created" }))?;
+            }
+            Ok(())
+        }).unwrap();
+        assert!(core.signup_start(&a.id, "https://busy.com/join", Value::Null, "manual").await.unwrap_err().to_string().contains("3 accounts on busy.com"));
+        assert!(core.account_check_start("gone", "manual").await.unwrap_err().downcast_ref::<crate::db::Missing>().is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_goes_only_to_a_sign_up_that_is_waiting_for_one() {
+        let t = tempfile::tempdir().unwrap();
+        let core = core(t.path());
+        assert!(core.run_answer("r", "p", "maybe").await.unwrap_err().to_string().contains("do, self or stop"));
+        assert!(core.run_answer("r", "p", "do").await.unwrap_err().downcast_ref::<crate::db::Missing>().is_some());
+        let mut run = Run { id: "r".into(), flow_id: String::new(), flow_name: "Sign up on x.com".into(), trigger: "manual".into(), started_at: Utc::now(),
+                            ended_at: None, concurrency: 1, status: "running".into(), items: vec![RunItem::new("p", "P")], flow: json!({}), schedule_id: None, groups: None, plan_run_id: None };
+        run.items[0].apply(&json!({ "t": "paused", "reason": "challenge" }));
+        core.active.lock().unwrap().insert("r".into(), run);
+        assert!(core.run_answer("r", "p", "do").await.unwrap_err().to_string().contains("isn't waiting"));
+        core.active.lock().unwrap().get_mut("r").unwrap().items[0].apply(&json!({ "t": "paused", "reason": "rescue",
+            "message": json!({ "screen": "survey", "why": "Nothing on this screen moves it on.", "suggestion": "Press Skip", "action": {} }).to_string() }));
+        let item = core.run("r").unwrap().items[0].clone();
+        assert_eq!(item.note.as_deref(), Some("The sign-up needs you: Nothing on this screen moves it on."));
+        assert_eq!(item.rescue.as_ref().unwrap()["suggestion"], "Press Skip");
+        assert_eq!(core.run("r").unwrap().summary()["items"][0]["rescue"]["screen"], "survey");
+        // Waiting, so it is sent on: here no runner is there to take it.
+        assert!(core.run_answer("r", "p", "self").await.unwrap_err().to_string().contains("not running"));
+        core.active.lock().unwrap().get_mut("r").unwrap().items[0].apply(&json!({ "t": "resumed" }));
+        assert!(core.run("r").unwrap().items[0].rescue.is_none());
+    }
 
     #[test]
     fn a_close_the_browser_step_closes_it_whatever_the_run_was_told() {

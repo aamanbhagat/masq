@@ -44,6 +44,17 @@
   flex: 1;
   min-width: 0;
 }
+/* Browser and AI: the two labels one width, so the choices line up. */
+.ai-browser > .fe-callout:first-child {
+  min-width: 52px;
+}
+.ai-browser:has(+ .ai-browser) {
+  border-bottom: none;
+  padding-bottom: 3px;
+}
+.ai-browser + .ai-browser {
+  padding-top: 3px;
+}
 
 .ai-scroll {
   flex: 1;

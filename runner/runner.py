@@ -753,7 +753,8 @@ async def read_stdin_lines(session: Session) -> None:
             await session.browser_for(msg.get("flow") or {}, msg.get("flows") or {})
         # In the tab in front, even on a profile someone has open: a run never opens a tab of its own.
         run, world = await actions.run_flow(session.ctx, session.profile, session.state_dir, engine_of(session.profile), msg,
-                                            lambda e: emit({"event": "flow", "run": run_id, **redact_errors(e)}), phone=device)
+                                            lambda e: emit({"event": "flow", "run": run_id, **redact_errors(e)}), phone=device,
+                                            out=emit)
         if isinstance(session, Session):
             # A profile's own browser: a step may change the profile (identity.py) and open the browser again.
             async def reopener(profile: dict) -> Any:
@@ -912,7 +913,7 @@ async def read_stdin_lines(session: Session) -> None:
             run_id, op = str(msg.get("run_id") or ""), str(msg.get("op") or "")
             run = flows.get(run_id)
             if run:
-                run.control(op)
+                run.control(op, msg.get("value"))
             elif op == "stop" and run_id:
                 early_stops.add(run_id)  # its flow_run is still being set up
             known = bool(run) or op == "stop"
@@ -1301,8 +1302,12 @@ def oneshot_setup(payload: dict) -> dict:
 
     engines_dir = payload.get("engines_dir") or os.environ.get("MASQ_ENGINES_DIR") or ""
     settings = payload.get("settings") or {}
-    items = engines.downloads(engines_dir)
-    for find in (cloak_download, clearcote_engine.download_job):
+    # Browsers Clean up took away that no profile uses: not downloaded again until one does.
+    skip = set(payload.get("skip") or [])
+    items = engines.downloads(engines_dir, skip)
+    for name, find in (("cloak", cloak_download), ("clearcote", clearcote_engine.download_job)):
+        if name in skip:
+            continue
         try:
             items += find(settings, engines_dir)
         except Exception as e:  # its check failed (offline, say): it downloads at its first launch instead
@@ -1425,6 +1430,12 @@ def main() -> int:
                 data = oneshot_warmup_plan(cfg)
             elif cmd == "warmup_upkeep":
                 data = oneshot_warmup_upkeep(cfg)
+            elif cmd == "cleanup_browsers":
+                import cleanup
+                data = cleanup.installed(cfg.get("engines_dir") or "", cfg.get("settings") or {})
+            elif cmd == "cleanup_remove_browser":
+                import cleanup
+                data = cleanup.remove(cfg.get("engines_dir") or "", cfg.get("settings") or {}, cfg.get("engine") or "")
             elif cmd == "engines":
                 import engines
                 data = engines.status(cfg.get("engines_dir") or "")
@@ -1460,6 +1471,15 @@ def main() -> int:
                     engine, cfg.get("engines_dir") or os.environ.get("MASQ_ENGINES_DIR") or "",
                     headless=not cfg.get("visible"), reps=int(cfg.get("reps") or 2), key=keys[0] if keys else ""))
                 data = humanscore.checks(cap)
+            elif cmd == "ai_test":
+                import llm
+                data = asyncio.run(llm.test(cfg.get("connection") or {}))
+            elif cmd == "ai_models":
+                import llm
+                data = {"models": asyncio.run(llm.models(cfg.get("connection") or {}))}
+            elif cmd == "ai_ask":
+                import llm
+                data = asyncio.run(llm.ask_once(cfg))
             elif cmd in ("cookies_export", "cookies_import"):
                 data = asyncio.run(oneshot_cookies(cmd, cfg))
             else:

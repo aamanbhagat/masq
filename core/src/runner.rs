@@ -433,7 +433,7 @@ impl Supervisor {
                                     }
                                 }
                             }
-                            Some("flow") | Some("record") | Some("captcha") | Some("ask") => {
+                            Some("flow") | Some("record") | Some("captcha") | Some("signup") | Some("ask") => {
                                 let _ = events.send((mid.clone(), ev));
                             }
                             Some("progress") => {
