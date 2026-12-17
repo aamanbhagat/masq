@@ -4,9 +4,11 @@ signup_testsite.py, each a different shape of sign-up, with their mails read fro
 from __future__ import annotations
 
 import asyncio
+import imaplib
 import json
 import os
 import random
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -201,6 +203,12 @@ def test_the_confirmation_link_and_not_the_unsubscribe_one():
                  {"href": "https://twitter.com/acme", "text": "Twitter"}])
     link, ranked = mailbox.best_link(m, "acme.com")
     assert link == "https://acme.com/verify?t=abc", ranked
+    for site in ("dropbox.com", "helpscout.com"):        # a name that ends in x, or holds "help", is no link to skip
+        m = M(links=[{"href": f"https://www.{site}/verify?t=1", "text": "Verify email"}, {"href": "https://x.com/acme", "text": "Confirm"}])
+        assert mailbox.best_link(m, site)[0] == f"https://www.{site}/verify?t=1"
+    # Outlook's safe links hold the address encoded once: what the site encoded itself stays as it was
+    assert mailbox.unwrap("https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Facme.com%2Fv%3Ft%3Da%252Bb&data=1") \
+        == "https://acme.com/v?t=a%2Bb"
 
 
 def test_a_mime_mail_is_read_text_links_and_bold_blocks():
@@ -212,6 +220,93 @@ def test_a_mime_mail_is_read_text_links_and_bold_blocks():
     assert m.sender == "no-reply@acme.com" and m.to == ["pat@gmail.com"] and m.subject == "Your code"
     assert "731 004" in m.strong and m.links[0]["href"] == "https://acme.com/v?t=1" and m.key == "imap:<abc@acme.com>"
     assert mailbox.best_code(m)[0] == "731004"
+
+
+def test_mails_written_oddly_are_still_read():
+    head = "From: =?utf-8?q?Acme=2C_Inc?= <no-reply@acme.com>\r\nTo: =?utf-8?q?Doe=2C_Pat?= <pat@gmail.com>\r\nSubject: Hi\r\n"
+    m = mailbox.parse_message((head + "Content-Type: text/plain; charset=x-nobody-knows\r\n\r\nYour code is 482913\r\n").encode())
+    assert m.sender == "no-reply@acme.com" and m.sender_name == "Acme, Inc" and m.to == ["pat@gmail.com"]
+    assert "482913" in m.text
+    m = mailbox.parse_message((head + "\r\nConfirm here: https://acme.com/confirm/abc. Thanks\r\n").encode())
+    assert m.links[0]["href"] == "https://acme.com/confirm/abc"
+    m = mailbox.parse_message((head + "Content-Type: text/html\r\n\r\n<html><head><meta charset=utf-8><body><p>Code <b>482913</b></p></body></html>").encode())
+    assert "482913" in m.text and m.strong == ["482913"]
+    both = ('Content-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nYour code is 482913\r\n'
+            '--b\r\nContent-Type: text/html\r\n\r\n<html><body><img src="https://acme.com/all.png"></body></html>\r\n--b--\r\n')
+    assert "482913" in mailbox.parse_message((head + both).encode()).text
+
+
+class FakeImap:
+    """An IMAP server's answers, with the arrival time after the mail and a connection that drops when told to."""
+    drops: list = []
+
+    def __init__(self, *a):
+        if self.drops and self.drops.pop(0):
+            raise ConnectionResetError("reset")
+
+    def login(self, *a):
+        pass
+
+    logout = login
+
+    def list(self):
+        return "OK", [b'(\\HasNoChildren) "/" "INBOX"']
+
+    def select(self, *a, **kw):
+        return "OK", [b"2"]
+
+    def uid(self, what, *a):
+        if what == "search":
+            return "OK", [b"1 2"]
+        if a[0] == b"1":
+            raise imaplib.IMAP4.abort("socket error: EOF")
+        mail = b"From: a@acme.com\r\nTo: pat@gmail.com\r\nSubject: Your code\r\nMessage-ID: <2@acme.com>\r\n\r\nYour code is 482913\r\n"
+        return "OK", [(b"2 (UID 2 BODY[] {%d}" % len(mail), mail), b' INTERNALDATE "16-Dec-2026 10:00:00 +0000")']
+
+
+def test_an_imap_mailbox_that_drops_the_connection_keeps_what_it_read(monkeypatch):
+    monkeypatch.setattr(mailbox, "_ImapTunnel", FakeImap)
+    cfg = {"imap_host": "imap.example.com", "imap_user": "pat", "imap_password": "x"}
+    since = 1797415200.0                                  # 2026-12-16 10:00 UTC, when the mail arrived
+    got = mailbox._imap_fetch(cfg, since, "acme.com", "pat@gmail.com", set(), None)
+    assert [(m.key, m.at) for m in got] == [("imap:<2@acme.com>", since)]
+    assert mailbox._imap_fetch(cfg, since + 600, "acme.com", "pat@gmail.com", set(), None) == []
+
+    class Run:
+        async def sleep(self, s):
+            pass
+
+    async def wait(drops):
+        FakeImap.drops = drops
+        return await mailbox.wait_for_mail(Run(), None, kind="imap", cfg=cfg, address="pat@gmail.com", site="other.org", since=since, used=set(),
+                                           wait=0.2, proxy=None, log=said.append)
+    said: list = []
+    assert asyncio.run(wait([False, True, False])) is None and any("Trying again" in s for s in said)
+    with pytest.raises(mailbox.MailError):                # never reached at all: said at once
+        asyncio.run(wait([True]))
+
+
+def test_a_socks_proxy_that_answers_in_pieces_still_carries_the_mailbox():
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def answer():
+        for pieces in ((b"\x05", b"\x00"), None):
+            s, _ = srv.accept()
+            with s:
+                s.recv(64)
+                for p in pieces or ():
+                    s.sendall(p)
+                    time.sleep(0.05)
+                if pieces:
+                    s.recv(64)
+                    s.sendall(b"\x05\x00\x00\x01" + bytes(6) + b"* OK")
+    threading.Thread(target=answer, daemon=True).start()
+    proxy = f"socks5://127.0.0.1:{srv.getsockname()[1]}"
+    with mailbox.tunnel("imap.example.com", 993, proxy, 5) as s:
+        assert s.recv(4) == b"* OK"
+    with pytest.raises(mailbox.MailError, match="closed the connection"):
+        mailbox.tunnel("imap.example.com", 993, proxy, 5)
+    srv.close()
 
 
 def test_the_screen_says_what_the_ai_may_name_and_hides_secrets():
