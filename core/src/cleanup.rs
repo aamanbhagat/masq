@@ -578,7 +578,7 @@ impl Core {
                 let (udd, cache, state) = self.dirs(&p)?;
                 let dirs = ProfileDirs { udd: &udd, cache: cache.as_deref(), state: &state, firefox: p.fields.engine == profiles::ENGINE_FIREFOX };
                 let bytes: u64 = clear::targets(&dirs, &[Category::Cache])?.iter().map(|t| size_of(t)).sum();
-                self.clear_data(id, &[Category::Cache]).map_err(|e| anyhow!("{}'s cache: {e:#}", p.fields.name))?;
+                self.clear_data(id, &[Category::Cache]).await.map_err(|e| anyhow!("{}'s cache: {e:#}", p.fields.name))?;
                 Ok((bytes, 0))
             }
             Kind::Profile => {

@@ -803,7 +803,7 @@ impl Core {
             let p = self.get(id)?;
             // Nothing may open it until its files are in the backup. Taken before it is asked whether it is open: a
             // launch holds the same place until its browser is up, so one can't slip in between.
-            held.push(self.begin_launch(id, "A profile being backed up is starting. Back it up once it is closed.")?);
+            held.push(self.hold_blocking(id, "A profile being backed up is starting. Back it up once it is closed.")?);
             if self.sup.is_active(id) {
                 bail!("Close {} first: its files change while it is open.", p.fields.name);
             }
@@ -887,7 +887,7 @@ impl Core {
         let mut locked_cookies = Vec::new();
         for p in &all {
             // Held first, then asked whether it is open (as in `backup`).
-            held.push(self.begin_launch(&p.id, "A profile is starting. Back up once every profile is closed.")?);
+            held.push(self.hold_blocking(&p.id, "A profile is starting. Back up once every profile is closed.")?);
             if self.sup.is_active(&p.id) {
                 bail!("Close every profile first ({} is open): a browser changes its files while it is open.", p.fields.name);
             }

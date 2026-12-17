@@ -165,7 +165,7 @@ impl Core {
         let s = self.settings()?;
         // The hidden browser opens the profile's own folder: nothing else may start on it meanwhile. Held before it
         // is asked whether the profile is open: a launch holds the same place until its browser is up.
-        let _done = self.begin_launch(id, "This profile is starting. Try again once it is closed.")?;
+        let _done = self.hold_for_launch(id, "This profile is starting. Try again once it is closed.").await?;
         if self.sup.is_active(id) {
             bail!("This profile is open. Close it to check its Google sign-in, or look at Gmail in its window.");
         }

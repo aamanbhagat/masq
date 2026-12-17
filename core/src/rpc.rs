@@ -145,7 +145,7 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
             // the ones after it as they were.
             let (mut total, mut failed) = (0, Vec::new());
             for id in &ids {
-                match core.clear_data(id, &categories) {
+                match core.clear_data(id, &categories).await {
                     Ok(n) => total += n,
                     Err(e) => failed.push(format!("{e:#}")),
                 }

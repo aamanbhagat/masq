@@ -347,7 +347,7 @@ impl Core {
         // was deleted is told to the lists either way.
         let mut failed: Vec<String> = Vec::new();
         for id in ids {
-            if let Err(e) = self.delete_one(id) {
+            if let Err(e) = self.delete_one(id).await {
                 failed.push(format!("{e:#}"));
             }
         }
@@ -359,12 +359,12 @@ impl Core {
         }
     }
 
-    fn delete_one(&self, id: &str) -> Result<()> {
+    async fn delete_one(&self, id: &str) -> Result<()> {
         let p = self.get(id)?;
         // Not while a browser is starting on its folder, or a backup or a hidden browser (cookies, Google check) is
         // reading it: the folder would go to the Trash under it, and a backup would quietly lack its files.
-        let _idle = self.begin_launch(id, "is starting, or its files are being read (a backup, cookies, a Google check). Delete it once that is done.")
-            .map_err(|e| anyhow!("{} {e}", p.fields.name))?;
+        let _idle = self.hold_for_launch(id, "is starting, or its files are being read (a backup, cookies, a Google check). Delete it once that is done.")
+            .await.map_err(|e| anyhow!("{} {e}", p.fields.name))?;
         let dirs = self.dirs(&p)?;
         let trash: Vec<&Path> = [Some(dirs.0.as_path()), dirs.1.as_deref(), Some(dirs.2.as_path())]
             .into_iter()
@@ -653,10 +653,10 @@ impl Core {
 
     // ----- data -----------------------------------------------------------
 
-    pub fn clear_data(&self, id: &str, cats: &[Category]) -> Result<usize> {
+    pub async fn clear_data(&self, id: &str, cats: &[Category]) -> Result<usize> {
         // Starting, or its cookies are being read by the hidden browser: its files are in use. Taken before it is
         // asked whether it is open: a launch holds the same place until its browser is up.
-        let _idle = self.begin_launch(id, "This profile is starting. Clear its data once it is stopped.")?;
+        let _idle = self.hold_for_launch(id, "This profile is starting. Clear its data once it is stopped.").await?;
         if self.sup.is_active(id) {
             bail!("Stop the profile before clearing its data");
         }
@@ -681,7 +681,7 @@ impl Core {
         self.dirs(&p)?;
         let s = self.settings()?;
         // The hidden browser below opens the profile's own folder: nothing else may start on it meanwhile.
-        let _done = self.begin_launch(id, "This profile is starting. Try again once it is open.")?;
+        let _done = self.hold_for_launch(id, "This profile is starting. Try again once it is open.").await?;
         if self.sup.is_active(id) {
             bail!("This profile has just opened. Try again."); // between the look above and the hold
         }
