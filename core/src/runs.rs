@@ -364,7 +364,15 @@ impl Core {
             }
         }
         automation::check_rule(&s.rule)?;
-        s.next = if s.enabled { automation::next_for(&s, Local::now(), automation::chance()) } else { None };
+        // Saved again with the same times (other profiles, say), it keeps the start it has: a new one is counted from
+        // now, which loses today's run when the rule's time is past and its spread isn't. When it last ran is Masq's
+        // to say, not the app's copy's.
+        let old = self.schedules()?.into_iter().find(|o| o.id == s.id);
+        if let Some(o) = &old {
+            s.last_run = o.last_run;
+        }
+        let same = old.filter(|o| o.enabled && o.rule == s.rule && o.spread_minutes == s.spread_minutes).and_then(|o| o.next).filter(|n| *n > Utc::now());
+        s.next = if s.enabled { same.or_else(|| automation::next_for(&s, Local::now(), automation::chance())) } else { None };
         if s.enabled && s.next.is_none() {
             bail!("That time has already passed.");
         }
@@ -392,7 +400,7 @@ impl Core {
             let missed = s.missed == automation::Missed::Skip && s.next.map(|n| now - n > automation::MISSED_AFTER).unwrap_or(false);
             let (started, note) = if missed {
                 let due = s.next.map(|n| n.with_timezone(&Local).format("%-d %b %H:%M").to_string()).unwrap_or_default();
-                (false, Some(format!("Skipped the run due {due}: Masq wasn't open then.")))
+                (false, Some(format!("Skipped the run due {due}: Masq wasn't open, or the computer was asleep.")))
             } else if still_going {
                 (false, Some("Skipped a run: the one before it was still going.".to_string()))
             } else if let Some(plan) = s.plan_id.as_deref() {
@@ -410,6 +418,9 @@ impl Core {
                     Err(e) => (false, Some(format!("Didn't run: {e:#}"))),
                 }
             };
+            if !started && self.quitting() {
+                return; // Masq began to close meanwhile: the schedule stays due, as above
+            }
             // Starting a run takes a moment (the flow is checked first), so this changes only what the tick decided,
             // on the schedule as it is now: one deleted or saved again meanwhile keeps what the person did.
             let _ = self.with_db(|c| {
@@ -544,6 +555,9 @@ impl Core {
             let more = if list.len() > 1 { format!(" (and {} more)", list.len() - 1) } else { String::new() };
             bail!("This flow can't run yet. {}{more}", list[0]["message"].as_str().unwrap_or("It has a problem."));
         }
+        if self.quitting() {
+            bail!("Masq is closing."); // asked again: the checks above take a moment
+        }
         let run = Run {
             id: uuid::Uuid::new_v4().to_string(),
             flow_id: flow_id.clone(),
@@ -654,7 +668,8 @@ impl Core {
             return;
         }
         let until = Utc::now() + chrono::Duration::seconds(secs as i64);
-        let note = format!("{what} at {}", until.with_timezone(&Local).format("%H:%M:%S"));
+        let at = until.with_timezone(&Local);
+        let note = format!("{what} at {}", at.format(if at.date_naive() == Local::now().date_naive() { "%H:%M:%S" } else { "%H:%M on %-d %b" }));
         for pid in waiting {
             self.item(run_id, pid, |i| i.note = Some(note.clone()));
         }
@@ -1398,6 +1413,27 @@ mod tests {
         assert_eq!(connection_for(&s, &json!({ "id": "claude" })).unwrap()["key"], "sk-ant-x");
         assert_eq!(connection_for(&s, &json!({ "id": "c_00000001", "provider": "groq", "base_url": "https://x/v1", "model": "m" })).unwrap()["key"], "gsk");
         assert!(connection_for(&s, &json!("claude")).is_err());
+    }
+
+    /// Daily at 09:00 with a spread, due at 10:30 and edited at 09:30: today's run still comes.
+    #[tokio::test]
+    async fn a_schedule_saved_again_with_the_same_times_keeps_its_next_start() {
+        let t = tempfile::tempdir().unwrap();
+        let core = core(t.path());
+        let a = core.create(ProfileFields { name: "A".into(), ..Default::default() }).unwrap();
+        let flow = core.save_flow(json!({ "name": "F", "steps": [] })).unwrap();
+        let sent = core.save_schedule(Schedule { flow_id: flow["id"].as_str().unwrap().into(), profile_ids: vec![a.id.clone()], rule: Rule::Every { minutes: 60 },
+                                                 enabled: true, spread_minutes: 30, ..Default::default() }).unwrap();
+        // Since the app read it, it ran, and is due again in 5 minutes.
+        let (ran, due) = (Utc::now() - chrono::Duration::minutes(70), Utc::now() + chrono::Duration::minutes(5));
+        core.with_db(|c| automation::save_schedule(c, Schedule { last_run: Some(ran), next: Some(due), ..sent.clone() })).unwrap();
+        let saved = core.save_schedule(Schedule { concurrency: 2, ..sent.clone() }).unwrap();
+        assert_eq!((saved.next, saved.last_run, saved.concurrency), (Some(due), Some(ran), 2));
+        let moved = core.save_schedule(Schedule { rule: Rule::Every { minutes: 120 }, ..sent.clone() }).unwrap();
+        assert!(moved.next.unwrap() > Utc::now() + chrono::Duration::minutes(119), "other times start from now");
+        let off = core.save_schedule(Schedule { enabled: false, ..moved.clone() }).unwrap();
+        assert_eq!(off.next, None);
+        assert!(core.save_schedule(Schedule { enabled: true, ..off }).unwrap().next.unwrap() > Utc::now() + chrono::Duration::minutes(119));
     }
 
     #[tokio::test(flavor = "multi_thread")]

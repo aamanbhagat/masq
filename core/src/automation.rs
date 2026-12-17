@@ -310,7 +310,7 @@ pub fn next_due<Tz: TimeZone>(rule: &Rule, after: DateTime<Tz>) -> Option<DateTi
                 if !days.is_empty() && !days.contains(&(date.weekday().num_days_from_monday() as u8)) {
                     return None;
                 }
-                // A time the clocks skip in spring doesn't exist that day: use the first moment after the gap.
+                // A time the clocks skip in spring doesn't exist that day: use the same time an hour later.
                 let local = tz.from_local_datetime(&date.and_time(time)).earliest()
                     .or_else(|| tz.from_local_datetime(&(date.and_time(time) + Duration::hours(1))).earliest())?;
                 (local > after).then(|| local.with_timezone(&Utc))
