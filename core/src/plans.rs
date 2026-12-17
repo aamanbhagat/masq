@@ -203,6 +203,22 @@ pub fn delete(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// A deleted profile leaves the stages that have others. One it was alone in keeps its name, so the plan still runs
+/// the rest, skips that stage and says why.
+pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
+    for mut p in list(conn)? {
+        let mut left = false;
+        for s in p.stages.iter_mut().filter(|s| s.profile_ids.len() > 1 && s.profile_ids.iter().any(|id| id == profile_id)) {
+            s.profile_ids.retain(|id| id != profile_id);
+            left = true;
+        }
+        if left {
+            conn.execute("UPDATE plans SET data = ?2 WHERE id = ?1", params![p.id, serde_json::to_string(&p)?])?;
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Plan runs
 // ---------------------------------------------------------------------------
@@ -624,6 +640,15 @@ mod tests {
         assert!(get(&conn, &p.id).is_err());
         let left: Vec<String> = automation::list_schedules(&conn).unwrap().into_iter().map(|s| s.id).collect();
         assert_eq!(left, [other.id], "only the plan's schedule goes: {}", sched.id);
+    }
+
+    #[test]
+    fn a_deleted_profile_leaves_the_plans_that_have_others() {
+        let conn = crate::db::memory();
+        let p = save(&conn, Plan { name: "Day".into(), stages: vec![stage(Who::Chosen, &["a", "b"]), stage(Who::Chosen, &["a"]), stage(Who::Passed, &[])], ..Default::default() }).unwrap();
+        automation::forget_profile(&conn, "a").unwrap();
+        let left: Vec<Vec<String>> = get(&conn, &p.id).unwrap().stages.into_iter().map(|s| s.profile_ids).collect();
+        assert_eq!(left, [vec!["b".to_string()], vec!["a".into()], vec![]], "a stage with nobody else is still skipped, saying why, and the rest of the plan runs");
     }
 
     #[test]

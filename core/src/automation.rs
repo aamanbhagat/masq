@@ -167,7 +167,7 @@ pub fn save_store(conn: &Connection, flow_id: &str, profile_id: &str, store: Map
     put_data(conn, flow_id, profile_id, |d| d.store = store)
 }
 
-/// A deleted profile leaves every flow's data and every schedule. A schedule left with no profile is turned off,
+/// A deleted profile leaves every flow's data, every run plan and every schedule. A schedule left with no profile is turned off,
 /// since it can't run, and says why.
 pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
     conn.execute("DELETE FROM flow_data WHERE profile_id = ?1", [profile_id])?;
@@ -180,7 +180,7 @@ pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
         }
         conn.execute("UPDATE schedules SET data = ?2 WHERE id = ?1", params![s.id, serde_json::to_string(&s)?])?;
     }
-    Ok(())
+    crate::plans::forget_profile(conn, profile_id)
 }
 
 /// A phone deleted from Masq leaves every schedule; one left with nothing to run on is turned off, like one whose

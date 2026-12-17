@@ -353,6 +353,7 @@ impl Core {
             }
         }
         (self.notify)("schedules-changed", Value::Null);
+        (self.notify)("plans-changed", Value::Null); // it leaves the stages it was in
         match failed.len() {
             0 => Ok(()),
             n if n == ids.len() => bail!("{}", failed[0]),
