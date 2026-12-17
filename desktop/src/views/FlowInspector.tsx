@@ -907,7 +907,7 @@ export function TargetEditor({ value, onChange }: { value: JSONValue | undefined
               options={Target.kinds.map((x) => ({ value: x.key, label: x.label }))}
               width={118}
             />
-            {kind === "role" && <Input aria-label="Role" value={textOf(cand.role)} onChange={(r) => setWay(i, { ...cand, role: r })} prompt="button" width={70} />}
+            {kind === "role" && <Input aria-label="Role" value={textOf(cand.role)} onChange={(r) => setWay(i, { ...cand, role: r })} prompt="button" width={76} boxStyle={{ flexShrink: 0 }} />}
             <Input
               aria-label="Value"
               className="fi-grow"

@@ -1,7 +1,7 @@
 // Automations → Run Plans and Schedules. A run plan runs flows on many profiles in stages: each stage one flow, on the
 // profiles chosen or on those of the stage before, in groups with waits between (core plans.rs). A plan is edited
 // in a sheet and saved with Save. The Schedules page lists every schedule of every flow and plan.
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { plural, ruleText, timeAgo, whenText } from "../kit/format";
@@ -434,12 +434,12 @@ function ScheduleLine({ schedule: s, compact = false }: { schedule: Schedule; co
   const app = useApp();
   const plans = app.plans;
   const last = timeAgo(s.last_run);
-  const what: ReactNode = s.plan_id
+  const what = s.plan_id
     ? `Run plan: ${plans.plans.find((p) => p.id === s.plan_id)?.name ?? "a deleted plan"}`
     : flowName(app, s.flow_id);
   return (
     <div className={compact ? "pl-sched pl-sched-compact" : "pl-sched"}>
-      <Knob checked={s.enabled} aria-label={s.enabled ? "On" : "Off"} onChange={(on) => plans.setScheduleOn(s, on)} />
+      <Knob checked={s.enabled} aria-label={`${what}, ${scheduleWhen(s, ruleText)}`} onChange={(on) => plans.setScheduleOn(s, on)} />
       <div className="pl-sched-words">
         <div>
           {!compact && <span className="fe-medium">{what} · </span>}
