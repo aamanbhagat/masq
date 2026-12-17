@@ -8,6 +8,7 @@
 //! When the input closes (the app quit), every browser is closed properly and the process ends.
 mod accounts;
 mod api;
+mod autoclear;
 mod automation;
 mod backup;
 mod captcha;

@@ -107,7 +107,7 @@ S = {
  "20-settings-licenses": ("settings-licenses", 880, [], [
     (1, "text=Licenses | text=Automation API", "l", 4, 40), (2, "text=cb_demo…a1b2", "g"), (3, "text=Invalid", "l", 4, 40), (4, "text=In use by Shop A", "t", 4, 28),
     (5, "css=input[placeholder='Paste another key'] >> nth=0", "g"), (6, "role=button:Add >> nth=0", "r", 4, 40), (7, "text=Clearcote keys", "g"), (8, "role=button:Save Changes", "t", 4, 40)]),
- "21-settings-browsers": ("settings-browsers", 880, [], [(1, "text=Ready", "r", 4, 40), (2, "role=button:Download", "r", 4, 40), (3, "text=Release channel", "g"), (4, "text=Python interpreter", "g")]),
+ "21-settings-browsers": ("settings-browsers", 880, [], [(1, "text=Ready", "r", 4, 40), (2, "role=button:Download", "r", 4, 40), (3, "text=Release channel", "g"), (4, "text=Python interpreter", "g"), (5, "text=Delete the cache when a profile closes", "g")]),
  "22-settings-api": ("settings-api", 880, [], [(1, "text=Turn on the local API", "g"), (2, "text=Port", "g"), (3, "text=Access token", "g"), (4, "text=Example", "g")]),
  "23-flows": ("flows", 880, [], [(1, "role=button:Import…", "b"), (2, "role=button:New Flow", "b"), (3, "label=Run Restock check", "t", 4, 30), (4, "role=button:Open >> nth=0", "t", 4, 30), (5, "text=Used as an action", "t", 4, 26), (6, "label=More for Restock check", "r", 4, 24)]),
  "24-flow-editor": ("flow-steps", 880, [], [

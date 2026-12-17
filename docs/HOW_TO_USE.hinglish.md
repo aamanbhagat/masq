@@ -1031,6 +1031,16 @@ keys** se ek key. Yeh `cc_live_` se shuru hoti hai. Yeh upar wali Clearcote lice
 2. **Download**: agli start ka wait kiye bina abhi lo.
 3. CloakBrowser ka **Release channel**: *Stable*, ya pehle naye builds ke liye *Preview*.
 4. **Python interpreter.** Sirf un development builds ke liye jo bundled runner ke bina chalte hain.
+5. **Delete the cache when a profile closes** (shuru mein off). Jab bhi kisi profile ka browser band hota hai, aap
+   band karo, koi flow ya warm-up kare, ya woh khud ruk jaaye, Masq uska cache delete kar deta hai: pictures, scripts
+   aur doosri files ki copies jo pages ko jaldi kholti hain, bilkul **Clear…** → cached images and files jaisa.
+   Cookies, sign-ins, history, passwords, khule tabs aur extensions rehte hain. Agli baar sites thoda dheere load
+   hoti hain, jaise pehli visit par. On karne ke liye **Save Changes** dabao.
+   - Agar Masq profiles khule rehte hue band hua (ya Mac shut down hua), to bacha hua cache agli baar Masq start
+     hone par delete hota hai.
+   - Jis profile ka cache delete ho raha ho, use kholo to woh ek pal ruk kar khulta hai.
+   - Band profile ki cookies padhne ya Google sign-in check karne wale chhote hidden browsers ko band hona nahi gina
+     jaata.
 
 Jo browser koi profile use nahi karta, use **Clean Up** page (Part 15) par delete kar sakte ho. Uske baad Masq har
 start par use download nahi karta, jab tak koi profile use phir se use na kare; yahan **Download** se AliasMode wala
@@ -4195,7 +4205,7 @@ dekhta hai.
 | Group | Isme kya hai | Delete karne se kya hota hai |
 |---|---|---|
 | **Browsers** | Download kiye browsers (AliasMode Chromium ya Firefox, CloakBrowser, Clearcote) jo koi profile use nahi karta. | Uske saare builds delete. Masq har start par use download nahi karta; jab koi profile use phir use kare, uska pehla launch (ya agla start) use download karta hai. |
-| **Browser caches** | Har profile ka pages aur pictures ka cache, sabse bada pehle, profile use mein ho ya nahi. | Sirf cache delete. Sign-ins, cookies, history aur saved logins rehte hain; browser chalte chalte cache phir bhar leta hai. Aksar sabse zyada jagah yahi. |
+| **Browser caches** | Har profile ka pages aur pictures ka cache, sabse bada pehle, profile use mein ho ya nahi. | Sirf cache delete. Sign-ins, cookies, history aur saved logins rehte hain; browser chalte chalte cache phir bhar leta hai. Har baar profile band hone par ye apne aap ho, iske liye Settings → Browsers (6.2) dekho. Aksar sabse zyada jagah yahi. |
 | **Profiles** | Chuna hua time se na khula na usme kuch chala, aur kisi schedule, Run Plan ya warm-up mein nahi. Line batati hai last kab use hua aur kitne saved accounts aur logins hain. | Trash mein jaata hai, saved accounts aur logins ke saath, jaise profiles page ka **Delete**. |
 | **Flows** | Chuna hua time se na chala na badla, aur koi schedule, Run Plan ya doosra flow (Run flow step) use start nahi karta. | Flow aur har profile ki uski values delete. Purane runs history mein rehte hain. |
 | **Schedules** | Ab nahi chalega: beeta hua one-time schedule, jiska flow, plan ya saare profiles delete ho gaye, ya band hai aur chuna hua time se nahi chala. | Schedule delete. |
