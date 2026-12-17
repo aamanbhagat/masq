@@ -591,9 +591,33 @@ def test_check_knows_blocks_their_inputs_and_wrong_names():
     ("price > 999", {"price": "1,299"}, True), ("half * 2", {"half": ".5"}, 1.0),
     ("round(2.5)", {}, 3), ("round(0.5)", {}, 1), ("round(-2.5)", {}, -3), ("round(1.005, 2)", {}, 1.01), ("round(1250, -2)", {}, 1300),
     ("{**a, 'b': 1}", {"a": {"x": 2}}, {"x": 2, "b": 1}),
+    ("id in seen", {"id": "2", "seen": [1, 2]}, True), ("contains(seen, 2)", {"seen": ["1", "2"]}, True), ("id not in seen", {"id": "x", "seen": [1, 2]}, True),
+    ("days_between('2026-01-01T00:00:00Z', parse_date('2026-01-03T00:00:00+00:00'))", {}, 2.0),
 ])
 def test_numbers_and_objects_read_as_people_expect(src, env, want):
     assert val(src, **env) == want
+
+
+def test_a_number_typed_in_a_condition_is_found_in_a_list_of_numbers():
+    """"equals" took "2" and 2 for the same, and "contains" beside it didn't."""
+    for op, left, right, want in (("contains", "{{ ids }}", "2", "yes"), ("not_contains", "{{ ids }}", "2", "no"), ("in", "2", "{{ ids }}", "yes"), ("in", "4", "{{ ids }}", "no")):
+        steps = [st("if", [br("then", [st("set", name="r", value="yes")], cond=rows((left, op, right))), br("else", [st("set", name="r", value="no")])])]
+        assert run(steps, {"ids": [1, 2, 3]})[1]["r"] == want, (op, left)
+
+
+def test_days_between_a_time_with_a_zone_and_one_without():
+    here = flow.datetime.now()
+    assert abs(val("days_between(a, b)", a=here.isoformat(), b=(here.astimezone() + flow.timedelta(days=1)).isoformat()) - 1) < 0.05
+
+
+def test_stop_gets_through_a_loop_that_never_waits():
+    r = Run({"id": "main", "name": "Main", "steps": [st("loop", [br("body", [st("comment", text="nothing yet")])], mode="times", count="100000000")]},
+            handlers=flow.CORE, emit=lambda _e: None, values={}, flows={})
+
+    async def go():
+        asyncio.get_event_loop().call_later(0.1, r.control, "stop")
+        return await asyncio.wait_for(r.run(), 20)
+    assert asyncio.run(go())["status"] == "stopped"
 
 
 def test_words_that_python_would_take_for_numbers_are_not_numbers():

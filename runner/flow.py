@@ -303,6 +303,18 @@ def _is_empty(v: Any) -> bool:
     return v is None or (isinstance(v, (str, list, dict)) and len(v.strip() if isinstance(v, str) else v) == 0)
 
 
+def _days_between(a: Any, b: Any) -> float:
+    a, b = _date(a), _date(b)
+    if (a.tzinfo is None) != (b.tzinfo is None):   # only one names its time zone: the other is this computer's time
+        a, b = a.astimezone(), b.astimezone()
+    return (b - a).total_seconds() / 86400
+
+
+def _among(v: Any, items: list) -> bool:
+    """Whether a list holds a value: "5" and 5 are the same one, as they are when compared by themselves."""
+    return v in items or (_numeric(v) and (to_number(v) if isinstance(v, str) else to_text(v)) in items)
+
+
 def _add_time(d: Any, days: Any = 0, hours: Any = 0, minutes: Any = 0, seconds: Any = 0) -> str:
     return (_date(d) + timedelta(days=to_number(days), hours=to_number(hours), minutes=to_number(minutes), seconds=to_number(seconds))).isoformat(timespec="seconds")
 
@@ -339,7 +351,7 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "split": lambda v, sep=None: to_text(v).split(None if sep is None else to_text(sep)),
     "lines": lambda v: [ln for ln in to_text(v).splitlines() if ln.strip()],
     "join": _join,
-    "contains": lambda v, x: (x in v) if isinstance(v, (list, dict)) else to_text(x) in to_text(v),
+    "contains": lambda v, x: _among(x, v) if isinstance(v, list) else (x in v) if isinstance(v, dict) else to_text(x) in to_text(v),
     "starts_with": lambda v, x: to_text(v).startswith(to_text(x)), "ends_with": lambda v, x: to_text(v).endswith(to_text(x)),
     "slice": _slice,
     "pad_left": lambda v, n, ch=" ": to_text(v).rjust(min(int(to_number(n)), 10_000), to_text(ch)[:1] or " "),
@@ -371,7 +383,7 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "today": lambda: datetime.now().strftime("%Y-%m-%d"), "timestamp": lambda: int(time.time()),
     "format_date": lambda d, fmt="%Y-%m-%d %H:%M": _date(d).strftime(to_text(fmt)),
     "parse_date": lambda v, fmt=None: (_date(v) if fmt is None else datetime.strptime(to_text(v).strip(), to_text(fmt))).isoformat(timespec="seconds"),
-    "add_time": _add_time, "days_between": lambda a, b: (_date(b) - _date(a)).total_seconds() / 86400,
+    "add_time": _add_time, "days_between": _days_between,
     # random
     "random_int": lambda a, b: random.randint(int(to_number(a)), int(to_number(b))),
     "random_float": lambda a=0, b=1: random.uniform(to_number(a), to_number(b)),
@@ -416,7 +428,7 @@ def _mul(a: Any, b: Any) -> Any:
 
 def _compare(op: ast.cmpop, a: Any, b: Any) -> bool:
     if isinstance(op, (ast.In, ast.NotIn)):
-        inside = (to_text(a) in b) if isinstance(b, str) else (a in b) if isinstance(b, (list, dict)) else False
+        inside = (to_text(a) in b) if isinstance(b, str) else _among(a, b) if isinstance(b, list) else (a in b) if isinstance(b, dict) else False
         return inside if isinstance(op, ast.In) else not inside
     a, b = _pair(a, b)
     if isinstance(op, ast.Eq):
@@ -656,12 +668,12 @@ VALUE_OPS: dict[str, Callable[[Any, Any], bool]] = {
     "ne": lambda a, b: not (_compare(ast.Eq(), a, b) or to_text(a) == to_text(b)),
     "gt": lambda a, b: _compare(ast.Gt(), *_pair2(a, b)), "ge": lambda a, b: _compare(ast.GtE(), *_pair2(a, b)),
     "lt": lambda a, b: _compare(ast.Lt(), *_pair2(a, b)), "le": lambda a, b: _compare(ast.LtE(), *_pair2(a, b)),
-    "contains": lambda a, b: (b in a) if isinstance(a, list) else to_text(b).lower() in to_text(a).lower(),
-    "not_contains": lambda a, b: not ((b in a) if isinstance(a, list) else to_text(b).lower() in to_text(a).lower()),
+    "contains": lambda a, b: _among(b, a) if isinstance(a, list) else to_text(b).lower() in to_text(a).lower(),
+    "not_contains": lambda a, b: not (_among(b, a) if isinstance(a, list) else to_text(b).lower() in to_text(a).lower()),
     "starts": lambda a, b: to_text(a).startswith(to_text(b)), "ends": lambda a, b: to_text(a).endswith(to_text(b)),
     "matches": _matches,
     "empty": lambda a, _b: _is_empty(a), "not_empty": lambda a, _b: not _is_empty(a),
-    "in": lambda a, b: (a in b) if isinstance(b, list) else to_text(a) in [s.strip() for s in to_text(b).split(",")],
+    "in": lambda a, b: _among(a, b) if isinstance(b, list) else to_text(a) in [s.strip() for s in to_text(b).split(",")],
     "true": lambda a, _b: truthy(a), "false": lambda a, _b: not truthy(a),
 }
 
@@ -1213,6 +1225,9 @@ class Run:
                 except _Break:
                     break
                 i += 1
+                if i % 1000 == 0:           # rounds with nothing in them that waits still let Stop through
+                    await asyncio.sleep(0)
+                    await self.gate()
                 if mode == "until" and await self.test(p.get("cond")):
                     break
                 more = (i < len(items)) if items is not None else True
