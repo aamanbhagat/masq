@@ -14,8 +14,8 @@ def test_launch_options_use_the_seed_key_and_a_mac_persona():
     off = next(a for a in o["args"] if a.startswith("--disable-features="))[len("--disable-features="):].split(",")
     assert cc.NO_CODE_SIGN_CLONE in off
     assert cc.NO_RESTORE_BUBBLE in o["args"]
-    # Clearcote's build makes developer checks fatal: "Aw, Snap! error code 5" on ad-heavy pages unless switched off.
-    assert {"PartitionAllocDanglingPtr", "DcheckIsFatal"} <= set(off)
+    # Clearcote's build has the dangling-pointer check on: "Aw, Snap! error code 5" on ad-heavy pages unless switched off.
+    assert "PartitionAllocDanglingPtr" in off
 
 
 def test_manual_location_proxy_and_offline():
