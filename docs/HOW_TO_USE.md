@@ -3873,7 +3873,7 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | A cloud browser ended when Masq closed | Start it with **Keep running when Masq closes** (14.10). |
 | Your own Android phone isn't seen, or adb says `unauthorized` | See [ANDROID_ADB.md](ANDROID_ADB.md), Part 11. |
 | macOS says the app can't be opened | System Settings → Privacy & Security → **Open Anyway** (see [INSTALL.md](../INSTALL.md)). |
-| Where is my data? | macOS `~/Library/Application Support/Masq`, Windows `%APPDATA%\Masq`, Linux `~/.local/share/Masq`. Each profile's folder is on its Data tab. |
+| Where is my data? | macOS `~/Library/Application Support/Masq`, Windows `%LOCALAPPDATA%\Masq`, Linux `~/.local/share/Masq`. Each profile's folder is on its Data tab. |
 
 **What Masq never does**, by design: solve a captcha anywhere but in a flow that asks for it or, with *Solve captchas
 while I browse* on, a profile you opened yourself (6.5.1), solve

@@ -3929,7 +3929,7 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 | Warm-up ka build khatam ho gaya par profile par *Warmed* tag nahi hai | Tag kamaya jaata hai, din poore hone se nahi milta: Warm-up tab ke *What it has built* mein dikhta hai ki kya kam hai (Part 4.3). Aage chalane ke liye **Upkeep** on karo. |
 | Warm-up kehta hai ki problem proxy ke IP mein hai | Sites us IP ko baar baar mana kar rahi hain ya bot check dikha rahi hain. Warm-up IP ki reputation theek nahi kar sakta: proxy badlo aur naya warm-up shuru karo. |
 | macOS kehta hai app khul nahi sakta | System Settings → Privacy & Security → **Open Anyway** ([INSTALL.md](../INSTALL.md) dekho). |
-| Mera data kahan hai? | macOS `~/Library/Application Support/Masq`, Windows `%APPDATA%\Masq`, Linux `~/.local/share/Masq`. Har profile ka folder uske Data tab par hai. |
+| Mera data kahan hai? | macOS `~/Library/Application Support/Masq`, Windows `%LOCALAPPDATA%\Masq`, Linux `~/.local/share/Masq`. Har profile ka folder uske Data tab par hai. |
 
 **Masq ye kabhi nahi karta**, jaan bujh kar: us flow ke alawa, ya *Solve captchas while I browse* on hone par aapke
 khud khole profile ke alawa, kahin captcha solve karna (6.5.1),

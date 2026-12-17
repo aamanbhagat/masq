@@ -295,7 +295,7 @@ with sync_playwright() as p:
 | System | Folder |
 |---|---|
 | macOS | `~/Library/Application Support/Masq` |
-| Windows | `%APPDATA%\Masq` |
+| Windows | `%LOCALAPPDATA%\Masq` |
 | Linux | `~/.local/share/Masq` |
 
 Profiles, flows, runs aur settings wahan ek database mein hain, aur har profile ka apna browser folder hai (uske

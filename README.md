@@ -285,7 +285,7 @@ with sync_playwright() as p:
 | System | Folder |
 |---|---|
 | macOS | `~/Library/Application Support/Masq` |
-| Windows | `%APPDATA%\Masq` |
+| Windows | `%LOCALAPPDATA%\Masq` |
 | Linux | `~/.local/share/Masq` |
 
 Profiles, flows, runs and settings live in a database there, and each profile has its own browser folder

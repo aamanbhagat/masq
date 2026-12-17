@@ -37,7 +37,7 @@ Linux PC. Arm Windows and Arm Linux have no AliasMode builds.
    **More info → Run anyway**.
 3. Masq needs Microsoft Edge WebView2, which Windows 10 and 11 already have. If it's missing, the installer
    downloads it.
-4. Your data is in `%APPDATA%\Masq`.
+4. Your data is in `%LOCALAPPDATA%\Masq`.
 
 ### Linux
 Pick one:
