@@ -88,19 +88,25 @@ impl Core {
                         p.address
                     }
                     "random" => {
-                        let pool = self.proxy_pool()?;
                         let want = Want { unused: change["unused"] != false, working: change["working"] == true, country: text(change, "country") };
-                        let fits = candidates(&pool, id, &current, &want);
-                        if fits.is_empty() {
-                            let mut why = vec![];
-                            if want.unused { why.push("not on another profile".to_string()) }
-                            if want.working { why.push("passed its last check".to_string()) }
-                            if !want.country.is_empty() { why.push(format!("in {}", want.country.to_uppercase())) }
-                            bail!("No other proxy in your list {}.", if why.is_empty() { "to change to".into() } else { format!("is {}", why.join(" and ")) });
-                        }
-                        let p = &fits[(uuid::Uuid::new_v4().as_u128() % fits.len() as u128) as usize].proxy;
-                        said["proxy"] = json!(shown(p));
-                        p.address.clone()
+                        // Picked and put on the profile in one go: profiles of one group that ask at the same moment
+                        // would all find the same proxy unused.
+                        let p = self.with_db(|c| {
+                            let pool = proxies::entries(c, &profiles::list(c)?)?;
+                            let fits = candidates(&pool, id, &current, &want);
+                            if fits.is_empty() {
+                                let mut why = vec![];
+                                if want.unused { why.push("not on another profile".to_string()) }
+                                if want.working { why.push("passed its last check".to_string()) }
+                                if !want.country.is_empty() { why.push(format!("in {}", want.country.to_uppercase())) }
+                                bail!("No other proxy in your list {}.", if why.is_empty() { "to change to".into() } else { format!("fits: {}", why.join(", ")) });
+                            }
+                            let p = fits[(uuid::Uuid::new_v4().as_u128() % fits.len() as u128) as usize].proxy.clone();
+                            profiles::set_proxies(c, &[(id.to_string(), p.address.clone())])?;
+                            Ok(p)
+                        })?;
+                        said["proxy"] = json!(shown(&p));
+                        p.address
                     }
                     "address" => {
                         let a = text(change, "address");
@@ -185,6 +191,36 @@ mod tests {
         assert_eq!(ids(Want { unused: true, working: true, ..Default::default() }), ["free-de"]);
         assert_eq!(ids(Want { country: "us", ..Default::default() }), ["taken", "free-bad"]);
         assert!(ids(Want { unused: true, working: true, country: "US" }).is_empty());
+    }
+
+    /// The profiles of one group often reach their Change proxy step at the same moment: each gets a proxy of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn profiles_changing_to_an_unused_proxy_at_once_never_share_one() {
+        let t = tempfile::tempdir().unwrap();
+        let core = Core::open(crate::paths::Paths::new(t.path().join("data"), t.path().join("cache")), Arc::new(|_| {}), Arc::new(|_| {}), Arc::new(|_| {}), Arc::new(|_, _| {})).unwrap();
+        let ids: Vec<String> = (0..8).map(|i| core.create(profiles::ProfileFields { name: format!("P{i}"), ..Default::default() }).unwrap().id).collect();
+        core.proxies_add(&(0..8).map(|i| format!("http://h{i}.example:80")).collect::<Vec<_>>()).unwrap();
+        let _claims: Vec<_> = ids.iter().map(|id| core.claim(id, Role::Flow).unwrap()).collect();
+        for _ in 0..5 {
+            core.set_proxies(&ids.iter().map(|id| (id.clone(), String::new())).collect::<Vec<_>>()).unwrap();
+            let start = Arc::new(tokio::sync::Barrier::new(ids.len()));
+            let going: Vec<_> = ids.iter().map(|id| {
+                let (core, id, start) = (core.clone(), id.clone(), start.clone());
+                tokio::spawn(async move {
+                    start.wait().await;
+                    core.profile_change(&id, &json!({ "kind": "proxy", "use": "random" })).await
+                })
+            }).collect();
+            for g in going {
+                g.await.unwrap().unwrap();
+            }
+            let used: std::collections::HashSet<String> = core.list().unwrap().into_iter().map(|p| p.fields.proxy).collect();
+            assert_eq!(used.len(), 8, "{used:?}");
+        }
+        let said = core.profile_change(&ids[0], &json!({ "kind": "proxy", "use": "random", "working": true, "country": "us" })).await.unwrap_err().to_string();
+        assert_eq!(said, "No other proxy in your list fits: not on another profile, passed its last check, in US.");
+        let said = core.profile_change(&ids[0], &json!({ "kind": "proxy", "use": "random", "unused": false, "country": "us" })).await.unwrap_err().to_string();
+        assert_eq!(said, "No other proxy in your list fits: in US.");
     }
 
     #[test]
