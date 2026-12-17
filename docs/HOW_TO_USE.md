@@ -3968,7 +3968,8 @@ The device is always a Windows computer.
 
 | Switch | Default | What it does |
 |---|---|---|
-| **Solve are-you-human checks** | On | Clearcote solves sliders, tick boxes and press-and-hold checks, free. |
+| **Solve are-you-human checks** | On | Clearcote solves sliders and press-and-hold checks, free. |
+| **Let Clearcote tick are-you-human boxes** | Off | Clearcote clicks "I'm not a robot" and Turnstile boxes itself. Leave it off when flows solve captchas: Masq and Clearcote pressing the same box undo each other (Clearcote clicks the box again while a challenge is open, which shuts it). On a cloud browser where it is on (or one started before this switch existed), Solve captcha keeps its hands off the box: it waits for Clearcote's click to pass it, then hands over to your captcha service, if you have one. |
 | **Block ads** | Off | Less data, so it costs less. |
 | **Record a video** | Off | A video of the session, kept 14 days; save or share it from the browser's page (14.6). |
 | **Keep running when Masq closes** | Off | Otherwise it ends when Masq closes (14.10). |

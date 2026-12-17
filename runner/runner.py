@@ -633,8 +633,10 @@ async def run_cloud(cfg: dict) -> None:
     state_dir = Path(cfg["state_dir"])
     state_dir.mkdir(parents=True, exist_ok=True)
     # What a flow sees as {{ profile }}. Its browser steps go by Chromium, which Clearcote's browser is.
+    # `box_clicks`: Clearcote clicks "verify you are human" boxes there by itself (None: not known, Clearcote's default
+    # is on). Solve captcha keeps its hands off those boxes then (captcha.clearcote_clicks).
     profile = {"id": str(cfg.get("id") or "cloud"), "name": str(cfg.get("name") or "Cloud browser"), "engine": "clearcote",
-               "tags": [], "notes": "", "proxy": ""}
+               "tags": [], "notes": "", "proxy": "", "cloud": True, "box_clicks": cfg.get("box_clicks")}
     session = CloudSession(profile, state_dir)
     await session.connect(endpoint)
     emit({"event": "ready"})

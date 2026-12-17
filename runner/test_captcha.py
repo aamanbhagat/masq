@@ -346,6 +346,82 @@ def test_service_only_without_a_service_says_where_to_add_one(b):
     assert result["status"] != "ok" and "Settings → Captcha" in result["error"]["message"]
 
 
+def _as_cloud(b, monkeypatch, box_clicks):
+    """b's flows run as on a Clearcote cloud browser whose own box clicker is on (True), off (False) or not known (None)."""
+    monkeypatch.setitem(b.profile, "cloud", True)
+    monkeypatch.setitem(b.profile, "box_clicks", box_clicks)
+
+
+def _clearcote(then: str):
+    """A run's `control`: once the form's box has loaded, counts every press on it, then acts as Clearcote's own
+    box clicker would a moment later (`then`, a script in the page: passed() or openChallenge())."""
+    async def control(run, events):
+        page = None
+        for _ in range(100):
+            await asyncio.sleep(0.1)
+            page = run.world.page if getattr(run, "world", None) else None
+            anchor = next((f for f in (page.frames if page else []) if "/recaptcha/api2/anchor" in f.url), None)
+            if anchor is not None:
+                try:
+                    await anchor.wait_for_selector("#recaptcha-anchor", timeout=5000)
+                    await anchor.evaluate("document.addEventListener('mousedown', () => { parent.downs = (parent.downs || 0) + 1; }, true)")
+                    break
+                except Exception:
+                    pass
+        await asyncio.sleep(1.5)
+        await page.evaluate(then)
+        control.page = page
+    return control
+
+
+@pytestmark_browser
+@pytest.mark.parametrize("box_clicks", [None, True])
+def test_on_a_cloud_browser_whose_own_clicker_is_on_masq_keeps_off_the_box(b, monkeypatch, box_clicks):
+    # Seen live 2026-12-17: Masq and Clearcote both pressed the box, each shutting what the other opened, until it expired.
+    _as_cloud(b, monkeypatch, box_clicks)
+    control = _clearcote("passed()")
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=dead"), st("captcha", into="how"),
+                                    st("read_text", target="#result", into="result")], control=control)
+    ok(result)
+    said = _said(events)
+    assert values["how"] == "local" and values["result"] == "callback:LOCAL-TOKEN", said
+    assert "box clicker" in said and "Clearcote's click passed it" in said and "Pressing the reCAPTCHA box" not in said
+    assert not b.loop.run_until_complete(control.page.evaluate("window.downs || 0")), "Masq never pressed the box"
+
+
+@pytestmark_browser
+def test_on_such_a_cloud_browser_a_challenge_clearcotes_click_opens_goes_to_the_service(b, monkeypatch, service):
+    _as_cloud(b, monkeypatch, None)
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=audio"), st("captcha", into="how"),
+                                    st("read_text", target="#result", into="result")],
+                                   control=_clearcote("openChallenge()"), captcha={"provider": "2captcha", "key": "good-key", "max_paid": 1})
+    ok(result)
+    said = _said(events)
+    assert values["how"] == "service" and values["result"] == "callback:SERVICE-TOKEN", said
+    assert "Clearcote's click opened a challenge" in said and "Switching to the audio challenge" not in said
+
+
+@pytestmark_browser
+def test_on_such_a_cloud_browser_without_a_service_it_says_what_to_do(b, monkeypatch):
+    _as_cloud(b, monkeypatch, None)
+    monkeypatch.setattr(captcha, "CLEARCOTE_WAIT", 2.0)
+    result, _values, events = b.run([st("goto", url=b.base + "/captchaform?mode=dead"), st("captcha")])
+    assert result["status"] != "ok"
+    msg = result["error"]["message"]
+    assert "didn't pass in 2 seconds" in msg and "Start a new cloud browser from Masq" in msg
+    assert "Pressing the reCAPTCHA box" not in _said(events)
+
+
+@pytestmark_browser
+def test_a_cloud_browser_started_with_clearcotes_clicker_off_is_solved_as_a_profile_is(b, monkeypatch):
+    _as_cloud(b, monkeypatch, False)
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=pass"), st("captcha", into="how"),
+                                    st("read_text", target="#result", into="result")])
+    ok(result)
+    assert values["how"] == "local" and values["result"] == "callback:LOCAL-TOKEN"
+    assert "Pressing the reCAPTCHA box" in _said(events) and "box clicker" not in _said(events)
+
+
 @pytestmark_browser
 def test_turnstile_passes_by_itself_or_with_a_press(b, monkeypatch):
     monkeypatch.setattr(captcha, "TURNSTILE_HOST", "/fake-turnstile/")

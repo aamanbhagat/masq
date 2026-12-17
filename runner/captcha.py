@@ -557,6 +557,53 @@ async def local_turnstile(run: Run, w: Any, found: Found, seconds: float = 25.0)
     return False, "it didn't pass in the browser"
 
 
+CLEARCOTE_WAIT = 20.0        # seconds Clearcote's own box clicker gets to pass a captcha in a cloud browser
+
+
+def clearcote_clicks(w: Any) -> bool:
+    """A Clearcote cloud browser that clicks "verify you are human" boxes by itself (its solveCheckboxes, on unless
+    Masq started the browser with it off). Masq's hands must keep off the box there: on an open reCAPTCHA challenge
+    the box still reads "not ticked", so Clearcote clicks it again (up to three times a page), which shuts the
+    challenge being answered, and Masq presses it open again, until the captcha expires (seen live 2026-12-17)."""
+    profile = getattr(w, "profile", None) or {}
+    return bool(profile.get("cloud")) and profile.get("box_clicks") is not False
+
+
+async def clearcote_box(run: Run, w: Any, found: Found, seconds: float | None = None) -> tuple[bool, str]:
+    """In a cloud browser whose own clicker is on: nothing is pressed here. Clearcote's click often passes it on its
+    own; if it doesn't, or a challenge opens, it is left (for the service, which only puts a token in: no clicks)."""
+    page, _hands, d = await w.tools()
+    why = ("this cloud browser clicks are-you-human boxes itself (Clearcote's box clicker), which shuts a challenge "
+           "while it is being answered, so Masq doesn't press or answer it there. Start a new cloud browser from Masq: "
+           "the box clicker is off unless you turn it on")
+    run.log("This cloud browser's own box clicker (Clearcote's) is on: letting it press the box, hands off.")
+    seconds = CLEARCOTE_WAIT if seconds is None else seconds
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if found.kind == "recaptcha":
+            if await _token_in_form(w):
+                return True, "Clearcote's click passed it"
+            anchor = await _anchor(found)
+            if anchor is not None and await _attr(anchor, "#recaptcha-anchor", "aria-checked") == "true":
+                return True, "Clearcote's click passed it"
+            bf = await bframe(page)
+            if bf and await _shown(bf) is not None and await _visible(bf, "#rc-imageselect, .rc-audiochallenge, .rc-doscaptcha-header"):
+                return False, "Clearcote's click opened a challenge; " + why
+        else:
+            if found.interstitial:
+                from warmup import challenged
+                if not await challenged(page):
+                    return True, "it passed (Clearcote's click)"
+            else:
+                try:
+                    if (await d.call(PAGE_FACTS_JS) or {}).get("tvalue"):
+                        return True, "it passed (Clearcote's click)"
+                except Exception:
+                    pass
+        await run.sleep(0.4)
+    return False, f"it didn't pass in {seconds:g} seconds; " + why
+
+
 # ---------------------------------------------------------------------------
 # Service
 # ---------------------------------------------------------------------------
@@ -736,7 +783,10 @@ async def solve(run: Run, want: str = "auto", method: str = "auto", wait: float 
         own = hands.p
         hands.p = _brisk(own)
         try:
-            ok, note = await (local_recaptcha(run, w, found) if found.kind == "recaptcha" else local_turnstile(run, w, found))
+            if clearcote_clicks(w) and not found.invisible:    # an invisible one has no box for Clearcote to click
+                ok, note = await clearcote_box(run, w, found)
+            else:
+                ok, note = await (local_recaptcha(run, w, found) if found.kind == "recaptcha" else local_turnstile(run, w, found))
         finally:
             hands.p = own
         if ok:

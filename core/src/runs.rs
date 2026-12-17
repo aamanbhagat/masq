@@ -898,7 +898,8 @@ impl Core {
         };
         let name = self.active.lock().unwrap().get(run_id).and_then(|r| r.items.iter().find(|i| i.profile_id == pid).map(|i| i.profile_name.clone()));
         let state_dir = self.paths.state.join("cloud").join(id);
-        let config = json!({ "endpoint": relay.url, "id": pid, "name": name, "state_dir": state_dir });
+        // Whether Clearcote's own box clicker is on there (null: not known): a flow's Solve captcha keeps off its boxes then.
+        let config = json!({ "endpoint": relay.url, "id": pid, "name": name, "state_dir": state_dir, "box_clicks": self.cloud_box_clicks(id) });
         let what = ("cloud", "cloud browser's", "Saved logins belong to profiles: a cloud browser has none.");
         let result = self.run_remote(run_id, pid, place, sh, what, &settings, config, state_dir).await;
         let _ = self.sup.stop(pid).await;

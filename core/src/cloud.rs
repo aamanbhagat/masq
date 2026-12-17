@@ -84,8 +84,13 @@ pub struct NewBrowser {
     pub login: String,
     pub save_login: bool,
     pub block_ads: bool,
-    /// The free solvers (sliders, checkboxes, press and hold) are on unless turned off.
+    /// The free solvers (sliders and press-and-hold) are on unless turned off.
     pub solvers: Option<bool>,
+    /// Clearcote's own clicking of "verify you are human" boxes (reCAPTCHA's, Turnstile's): off unless asked for.
+    /// Masq's flows press those boxes themselves (Solve captcha), and two clickers on one box undo each other: on an
+    /// open reCAPTCHA challenge the box still reads "not ticked", so Clearcote clicks it again (up to three times a
+    /// page) and shuts the challenge Masq is answering, until the captcha expires (seen live 2026-12-17).
+    pub box_clicks: bool,
     pub record: bool,
     pub keep_running: bool,
     /// Ends after this many minutes (Clearcote: at most 4 hours).
@@ -172,10 +177,11 @@ pub fn browser_body(new: &NewBrowser, proxy: Option<Value>, nth: u32) -> Result<
         b.insert("adblock".into(), json!(true));
     }
     if new.solvers == Some(false) {
-        for key in ["solveSliders", "solveCheckboxes", "solvePressHold"] {
+        for key in ["solveSliders", "solvePressHold"] {
             b.insert(key.into(), json!(false));
         }
     }
+    b.insert("solveCheckboxes".into(), json!(new.box_clicks && new.solvers != Some(false)));
     if new.record {
         b.insert("record".into(), json!(true));
     }
@@ -978,11 +984,29 @@ impl Core {
             };
             let id = created["id"].as_str().unwrap_or("").to_string();
             path_id(&id)?;
+            self.cloud_remember(&id, &body);
             let url = connect_url(&created)?;
             self.cloud_hold(&id, url, new.keep_running, new.idle_minutes.is_some(), key.clone(), Some((body, RELAUNCHES)));
             made.push(created);
         }
         Ok(made)
+    }
+
+    /// Notes what Clearcote was asked for that it doesn't tell again (its browser view has no options): whether its
+    /// own box clicker is on, which a flow's Solve captcha needs to know (`cloud_box_clicks`).
+    fn cloud_remember(&self, id: &str, body: &Value) {
+        let dir = self.paths.state.join("cloud").join(id);
+        let facts = json!({ "solveCheckboxes": body.get("solveCheckboxes") != Some(&json!(false)) });
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::write(dir.join("clearcote.json"), facts.to_string());
+        }
+    }
+
+    /// Whether Clearcote clicks "verify you are human" boxes in this browser by itself: Some(false) only for one Masq
+    /// started with that off. None: not known (started elsewhere, or by an older Masq), which is Clearcote's default, on.
+    pub(crate) fn cloud_box_clicks(&self, id: &str) -> Option<bool> {
+        let text = std::fs::read_to_string(self.paths.state.join("cloud").join(id).join("clearcote.json")).ok()?;
+        serde_json::from_str::<Value>(&text).ok()?.get("solveCheckboxes")?.as_bool()
     }
 
     /// Connects to a browser and keeps it awake for as long as Masq is open. `relaunch` is what it was started with,
@@ -1019,6 +1043,7 @@ impl Core {
                             match client.create(&body).await {
                                 Ok(created) => {
                                     if let (Some(new_id), Ok(url)) = (created["id"].as_str().filter(|i| path_id(i).is_ok()), connect_url(&created)) {
+                                        core.cloud_remember(new_id, &body);
                                         core.cloud.held.lock().unwrap().remove(&sid);
                                         core.cloud_hold(new_id, url, keep_alive, idle_limit, key.clone(), Some((body, left - 1)));
                                         (core.notify)("cloud-changed", json!({ "id": sid, "replaced_by": created }));
@@ -1707,17 +1732,21 @@ mod tests {
         assert_eq!(browser_body(&new, None, 1).unwrap(), json!({
             "note": "Shop", "url": "https://example.com", "country": "de", "state": "Bavaria", "city": "Munich", "proxySession": "shop",
             "fingerprint": "shop-1", "brand": "Edge", "profile": { "name": "shop-a", "persist": true }, "adblock": true,
-            "solveSliders": false, "solveCheckboxes": false, "solvePressHold": false, "record": true, "keepAlive": true,
+            "solveSliders": false, "solvePressHold": false, "solveCheckboxes": false, "record": true, "keepAlive": true,
             "timeoutSec": 1800, "idleTimeoutSec": 600, "maxGb": 0.5, "humanize": false }));
-        assert_eq!(browser_body(&NewBrowser::default(), None, 1).unwrap(), json!({ "humanize": false }), "nothing asked: Clearcote's defaults, but for its humanizing (Masq's flows do their own)");
+        assert_eq!(browser_body(&NewBrowser::default(), None, 1).unwrap(), json!({ "solveCheckboxes": false, "humanize": false }),
+                   "nothing asked: Clearcote's defaults, but for its humanizing and its box clicking (Masq's flows do their own)");
+        assert_eq!(browser_body(&NewBrowser { box_clicks: true, ..Default::default() }, None, 1).unwrap()["solveCheckboxes"], json!(true));
+        assert_eq!(browser_body(&NewBrowser { box_clicks: true, solvers: Some(false), ..Default::default() }, None, 1).unwrap()["solveCheckboxes"], json!(false),
+                   "all the free solvers off: the box clicker too");
         // Several at once: each its own name, IP label and device.
         let many = NewBrowser { name: "Shop".into(), sticky: "s".into(), device: "d".into(), count: Some(3), ..Default::default() };
-        assert_eq!(browser_body(&many, None, 2).unwrap(), json!({ "note": "Shop 2", "proxySession": "s-2", "fingerprint": "d-2", "humanize": false }));
+        assert_eq!(browser_body(&many, None, 2).unwrap(), json!({ "note": "Shop 2", "proxySession": "s-2", "fingerprint": "d-2", "solveCheckboxes": false, "humanize": false }));
         let save_many = NewBrowser { login: "x".into(), save_login: true, count: Some(2), ..Default::default() };
         assert!(browser_body(&save_many, None, 1).unwrap_err().to_string().contains("Only one browser"));
         let proxy = proxy_of("socks5://us%40er:p%3As@gate.example.net:1080").unwrap();
         assert_eq!(proxy, json!({ "server": "socks5://gate.example.net:1080", "username": "us@er", "password": "p:s" }));
-        assert_eq!(browser_body(&NewBrowser::default(), Some(proxy.clone()), 1).unwrap(), json!({ "proxy": proxy, "humanize": false }));
+        assert_eq!(browser_body(&NewBrowser::default(), Some(proxy.clone()), 1).unwrap(), json!({ "proxy": proxy, "solveCheckboxes": false, "humanize": false }));
         let both = NewBrowser { country: "us".into(), ..Default::default() };
         assert!(browser_body(&both, Some(proxy), 1).unwrap_err().to_string().contains("not both"));
         assert!(proxy_of("socks4://h:1").unwrap_err().to_string().contains("HTTP or SOCKS5"));

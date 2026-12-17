@@ -1451,7 +1451,11 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
         <SheetGroup title="While it runs">
           <Switch checked={b.solvers} onChange={(v) => set("solvers", v)}>
             Solve are-you-human checks
-            <span>Sliders, tick boxes and press-and-hold, free.</span>
+            <span>Sliders and press-and-hold, free.</span>
+          </Switch>
+          <Switch checked={b.solvers && b.box_clicks} onChange={(v) => set("box_clicks", v)} disabled={!b.solvers}>
+            Let Clearcote tick are-you-human boxes
+            <span>Leave off when flows solve captchas: Masq and Clearcote pressing the same box undo each other.</span>
           </Switch>
           <Switch checked={b.block_ads} onChange={(v) => set("block_ads", v)}>
             Block ads

@@ -4027,7 +4027,8 @@ Device hamesha ek Windows computer hota hai.
 
 | Switch | Default | Kya karta hai |
 |---|---|---|
-| **Solve are-you-human checks** | On | Clearcote sliders, tick boxes aur press-and-hold checks solve karta hai, free. |
+| **Solve are-you-human checks** | On | Clearcote sliders aur press-and-hold checks solve karta hai, free. |
+| **Let Clearcote tick are-you-human boxes** | Off | Clearcote "I'm not a robot" aur Turnstile boxes khud click karta hai. Flows captcha solve karte hain to ise off rakho: Masq aur Clearcote ek hi box dabate hain to ek-doosre ka kaam ulta kar dete hain (challenge khula ho tab bhi Clearcote box dobara click karta hai, jisse woh band ho jata hai). Jis cloud browser mein yeh on hai (ya jo is switch se pehle start hua), wahan Solve captcha box ko haath nahi lagata: Clearcote ke click se pass hone ka wait karta hai, phir aapki captcha service ko deta hai, agar hai. |
 | **Block ads** | Off | Kam data, to kam kharch. |
 | **Record a video** | Off | Session ka video, 14 din rakha jaata hai; browser ke page se save ya share karo (14.6). |
 | **Keep running when Masq closes** | Off | Warna Masq band hone par yeh khatam ho jaata hai (14.10). |
