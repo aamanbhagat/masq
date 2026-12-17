@@ -801,17 +801,45 @@ async def still_checking(page: Any, d: Any, check: str | None = None) -> str | N
     return check if found else None
 
 
+# The flow setting "When a bot check shows" (settings.bot_checks), also set mid-run by a "Bot checks from here" step:
+#   pause     Pause for me (the default)
+#   solve     Try to solve it, then pause: a reCAPTCHA or Turnstile is solved, anything else (or a failed solve) pauses
+#   solve_go  Try to solve it, never pause: as solve, but a check left showing is left to the flow's own steps
+#   ignore    Ignore it: no solving, no pause; the flow's own steps (an If, a Solve captcha step) deal with it
+BOT_CHECKS = ("pause", "solve", "solve_go", "ignore")
+
+
+def bot_checks(run: Run) -> str:
+    """What this run does when a bot check shows (BOT_CHECKS); anything unknown is the default, pause."""
+    mode = to_text(run.settings.get("bot_checks") or "pause")
+    return mode if mode in BOT_CHECKS else "pause"
+
+
+async def do_bot_checks(run: Run, _step: dict, p: dict) -> None:
+    """Bot checks from here: changes the flow's "When a bot check shows" for the rest of this flow. A flow it runs
+    after this goes by it too, unless that flow has its own setting; a step inside a run flow lasts until it ends."""
+    mode = to_text(run.value(p.get("mode")) or "ignore").strip()
+    if mode not in BOT_CHECKS:
+        raise FlowError("value", f"Unknown choice for bot checks: {mode}. It is one of {', '.join(BOT_CHECKS)}.")
+    run.settings = {**run.settings, "bot_checks": mode}
+    run.log({"pause": "From here a bot check pauses the run for you.",
+             "solve": "From here a reCAPTCHA or Turnstile is solved when it shows; anything else pauses for you.",
+             "solve_go": "From here a reCAPTCHA or Turnstile is solved when it shows, and the run never pauses for a bot check.",
+             "ignore": "From here bot checks are ignored: the run never solves or pauses for one by itself."}[mode])
+
+
 async def on_bot_check(run: Run, w: Any) -> str | None:
     """Called where a flow meets a bot check (World.landed): 'solved', 'left' (for the flow's own step) or None.
-    - The flow's setting "When a bot check shows" is "Try to solve it": solve it, local first.
-    - Otherwise, when the flow has a Solve captcha step, a captcha widget inside a page is left for that step."""
+    - The flow's setting "When a bot check shows" is a "Try to solve it": solve it, local first.
+    - Otherwise, when the flow has a Solve captcha step, a captcha widget inside a page is left for that step.
+    (Ignore it never gets here: World.landed returns first.)"""
     if w.leaves_bot_checks:
         return None
     page, _hands, d = await w.tools()
     found = await find(page, d)
     if not found or (found.invisible and not found.challenge_open):
         return None
-    if (run.settings.get("bot_checks") or "pause") == "solve":
+    if bot_checks(run) in ("solve", "solve_go"):
         try:
             await solve(run, found=found)
         except FlowError as e:
@@ -825,7 +853,7 @@ async def on_bot_check(run: Run, w: Any) -> str | None:
     return None
 
 
-HANDLERS = {"captcha": do_captcha}
+HANDLERS = {"captcha": do_captcha, "bot_checks": do_bot_checks}
 
 
 # ---------------------------------------------------------------------------

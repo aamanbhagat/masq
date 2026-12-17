@@ -1,6 +1,6 @@
 # Masq flow reference
 
-Everything needed to write a Masq flow as JSON: the flow format, all 112 actions with every field, and checked examples. Made from Masq 0.4.36's own action list on 2026-12-17.
+Everything needed to write a Masq flow as JSON: the flow format, all 113 actions with every field, and checked examples. Made from Masq 0.4.37's own action list on 2026-12-17.
 
 ## Contents
 
@@ -16,7 +16,7 @@ Actions by group:
 - **Browser**: `goto`, `back`, `forward`, `reload`, `new_tab`, `switch_tab`, `close_tab`, `close_browser`, `dialog`, `download_dir`
 - **Profile and proxy**: `new_seed`, `set_proxy`, `mobilerun_proxy`
 - **Mouse**: `click`, `dblclick`, `rclick`, `hold`, `dblhold`, `image`, `hover`, `drag`, `scroll`
-- **Like a person**: `browse`, `social`, `mouse_move`, `consent`, `captcha`
+- **Like a person**: `browse`, `social`, `mouse_move`, `consent`, `captcha`, `bot_checks`
 - **Keyboard**: `type`, `press`, `clear`, `select`, `check`, `upload`
 - **Wait**: `wait`, `wait_element`, `wait_picture`, `wait_text`, `wait_url`, `wait_load`, `wait_cond`, `wait_download`, `wait_tab`, `wait_response`
 - **Read from page**: `read_text`, `read_attr`, `read_value`, `read_list`, `read_table`, `count`, `page_info`, `screenshot`, `scrape`
@@ -108,7 +108,7 @@ This is the same description Masq's built-in AI flow maker works from.
 
 ### Flow format
 
-A flow: {"id", "name", "description"?, "vars": [{"name", "type": "text"|"number"|"bool"|"list"|"object"|"secret", "default"?, "per_profile"?}], "inputs": [var names a caller passes in], "outputs": [var names it hands back], "settings": {"pace": "careful"|"normal"|"quick"|"distracted", "step_timeout"?: seconds, "on_error": "stop"|"continue", "keep_open"?: bool, "look_first"?: bool (false: no pause to look at a page that has just loaded), "bot_checks"?: "pause"|"solve", "ai"?: "local"|"online" (which AI its Ask AI and Accounts steps use; leave it out for Settings → AI's)}, "steps": [...]}.
+A flow: {"id", "name", "description"?, "vars": [{"name", "type": "text"|"number"|"bool"|"list"|"object"|"secret", "default"?, "per_profile"?}], "inputs": [var names a caller passes in], "outputs": [var names it hands back], "settings": {"pace": "careful"|"normal"|"quick"|"distracted", "step_timeout"?: seconds, "on_error": "stop"|"continue", "keep_open"?: bool, "look_first"?: bool (false: no pause to look at a page that has just loaded), "bot_checks"?: "pause"|"solve"|"solve_go"|"ignore", "ai"?: "local"|"online" (which AI its Ask AI and Accounts steps use; leave it out for Settings → AI's)}, "steps": [...]}.
 
 A step: {"id", "type", "p": {its values}, "branches"?: [...], "note"?, "disabled"?, "timeout"?: seconds, "on_error"?: {"mode": "stop"|"continue"|"retry", "attempts"?, "delay"?, "backoff"?: "fixed"|"grow"|"random"}}. Ids are short and stay the same across edits; leave "id" out on new steps and Masq gives one.
 
@@ -157,7 +157,7 @@ The **Kind** column in the action tables means:
 
 ## 4. All actions
 
-112 actions in 17 groups, as Masq's step list shows them. A step is `{"type": "<type>", "p": {<field>: <value>, …}}`; fields not given take their default.
+113 actions in 17 groups, as Masq's step list shows them. A step is `{"type": "<type>", "p": {<field>: <value>, …}}`; fields not given take their default.
 
 ### Browser
 
@@ -416,6 +416,14 @@ Solves a reCAPTCHA v2 or Cloudflare Turnstile on the page, in this profile's own
 | `method` | choice |  | `auto` (In the browser first, then my captcha service), `local` (Only in the browser (free)), `service` (Only with my captcha service) | `"auto"` |  | Solve it. In the browser: Masq presses the box like a person and, for reCAPTCHA, answers the audio challenge with speech-to-text on this computer. The service is the one in Settings → Captcha, paid per solve. |
 | `wait` | seconds |  |  |  |  | Wait for it up to. Seconds. No captcha by then is fine: the flow carries on. |
 | `into` | var |  |  |  |  | Save how it went into. local, service, or none when no captcha showed. |
+
+#### `bot_checks`: Bot checks from here
+
+Changes the flow's setting When a bot check shows (How it runs) for the steps after this one. Use it when a flow solves captchas its own way and shouldn't stop for you.
+
+| Field | Kind | Required | Choices | Default | Only when | What it is |
+|---|---|---|---|---|---|---|
+| `mode` | choice |  | `ignore` (Ignore it), `solve_go` (Try to solve it, never pause), `solve` (Try to solve it, then pause), `pause` (Pause for me) | `"ignore"` |  | When a bot check shows. Ignore it: the run never solves or pauses for a bot check by itself, so your own steps (an If on the address, a Solve captcha step with Retries) deal with it. Try to solve it, never pause: a reCAPTCHA or Turnstile is solved (in the browser, then your captcha service), and a check left showing doesn't stop the run. |
 
 ### Keyboard
 

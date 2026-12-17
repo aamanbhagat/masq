@@ -31,7 +31,7 @@ const groupSymbols: Record<string, string> = {
 };
 const typeSymbols: Record<string, string> = {
   loop: "repeat", js: "chevron.left.forwardslash.chevron.right", breakpoint: "ladybug", store: "cylinder", recall: "cylinder",
-  browse: "eyeglasses", social: "person.2", mouse_move: "cursorarrow.motionlines", consent: "checkmark.shield", captcha: "person.badge.shield.checkmark",
+  browse: "eyeglasses", social: "person.2", mouse_move: "cursorarrow.motionlines", consent: "checkmark.shield", captcha: "person.badge.shield.checkmark", bot_checks: "shield.slash",
   close_browser: "xmark.rectangle", sometimes: "dice", one_of: "shuffle",
   new_seed: "fingerprint", set_proxy: "network", mobilerun_proxy: "network",
   hold: "hand.tap", dblhold: "hand.tap", image: "photo",

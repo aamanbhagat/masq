@@ -57,7 +57,7 @@ export interface FlowSettings {
   keep_open?: boolean;
   /** false: no look at a page that has just loaded before the first click on it (on when missing) */
   look_first?: boolean;
-  /** pause (for the person, the default) or solve (a reCAPTCHA or Turnstile, before pausing) */
+  /** pause (for the person, the default), solve (a reCAPTCHA or Turnstile, then pause), solve_go (solve, never pause) or ignore */
   bot_checks?: string;
   /** Which AI its AI steps use when they don't choose: "local", "online", an AI's id; missing for Settings → AI's. */
   ai?: string;

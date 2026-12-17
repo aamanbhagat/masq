@@ -403,6 +403,61 @@ def test_without_the_setting_or_a_step_it_still_pauses_and_a_hand_solve_counts(b
     assert [e for e in events if e["t"] == "paused"].__len__() == 1      # ticked by hand: no second pause
 
 
+def _never_paused(b):
+    """A run's control that stops it at once if it pauses, so a wrong pause fails the test instead of hanging it."""
+    async def control(run, events):
+        while not any(e["t"] == "done" for e in events):
+            if any(e["t"] == "paused" for e in events):
+                run.control("stop")
+                return
+            await asyncio.sleep(0.05)
+    return control
+
+
+@pytestmark_browser
+def test_ignore_it_neither_solves_nor_pauses(b):
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=pass"), st("read_text", target="h1", into="h1")],
+                                   flow={"settings": {"pace": "quick", "step_timeout": 12, "bot_checks": "ignore"}}, control=_never_paused(b))
+    ok(result)
+    said = _said(events)
+    assert values["h1"] and not any(e["t"] == "paused" for e in events) and "Solving" not in said
+    assert "this flow ignores bot checks, so it carries on" in said
+
+
+@pytestmark_browser
+def test_try_to_solve_never_pause_carries_on_when_it_cant(b):
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=dead"), st("read_text", target="h1", into="h1")],
+                                   flow={"settings": {"pace": "quick", "step_timeout": 60, "bot_checks": "solve_go"}}, control=_never_paused(b))
+    ok(result)
+    said = _said(events)
+    assert "Solving" in said and "this flow never pauses for one, so it carries on" in said
+    assert not any(e["t"] == "paused" for e in events)
+
+
+@pytestmark_browser
+def test_the_bot_checks_step_changes_the_setting_for_the_steps_after_it(b):
+    result, _values, events = b.run([st("bot_checks", mode="ignore"), st("goto", url=b.base + "/captchaform?mode=pass"),
+                                     st("bot_checks", mode="solve_go"), st("goto", url=b.base + "/captchaform?mode=pass"),
+                                     st("read_text", target="#result", into="result")], control=_never_paused(b))
+    ok(result)
+    said = _said(events)
+    assert "From here bot checks are ignored" in said and "this flow ignores bot checks" in said
+    assert "Solved reCAPTCHA" in said and not any(e["t"] == "paused" for e in events)
+
+
+def test_the_bot_checks_step_refuses_an_unknown_choice():
+    from types import SimpleNamespace
+
+    from flow import FlowError
+
+    run = SimpleNamespace(settings={}, value=lambda v: v, log=lambda *a: None)
+    with pytest.raises(FlowError, match="Unknown choice"):
+        asyncio.run(captcha.do_bot_checks(run, {}, {"mode": "sometimes"}))
+    asyncio.run(captcha.do_bot_checks(run, {}, {}))
+    assert run.settings == {"bot_checks": "ignore"} and captcha.bot_checks(run) == "ignore"
+    assert captcha.bot_checks(SimpleNamespace(settings={"bot_checks": "odd"})) == "pause"
+
+
 def test_warm_up_never_solves():
     from types import SimpleNamespace
 
