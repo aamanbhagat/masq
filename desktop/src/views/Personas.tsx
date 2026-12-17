@@ -4,10 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { errorText, plural } from "../kit/format";
-import { aiModels, personaFocus, type Persona, type PersonaInterest, type Warmup } from "../kit/models";
+import { personaFocus, type Persona, type PersonaInterest, type Warmup } from "../kit/models";
 import { dollars } from "../kit/aiFlow";
 import { choiceGone, emptyInterest, emptyPersona, fromReady, MAX_INTERESTS, packTemplate, personaCounts, personaProblem, readyByCountry, tidySites, tidyWords, type ReadyPersona } from "../kit/persona";
-import { makePersona, PersonaAIError } from "../app/personaAI";
+import { makePersona, PersonaAIError, personaMaker } from "../app/personaAI";
 import { openSettingsAt } from "./SettingsView";
 import {
   Alert,
@@ -178,10 +178,14 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
   const [interests, setInterests] = useState<DraftInterest[]>(() => start.interests.map(draftOf));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ text: string; settings?: boolean } | undefined>(undefined);
+  const [made, setMade] = useState(false);
+  /** What making it cost; undefined when the AI doesn't say. */
   const [cost, setCost] = useState<number | undefined>(undefined);
   const [unknown, setUnknown] = useState<string[]>([]);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [model, setModel] = useState<string | undefined>(undefined);
+  const [maker, setMaker] = useState({ name: "Claude", claude: true });
+  /** The pack a Save here kept: closing the sheet after it hands it on, whichever button closes it. */
+  const [saved, setSaved] = useState<Persona | undefined>(undefined);
   /** The packs Masq ships, read when a new pack is described (they are a file of their own, loaded only then). */
   const [ready, setReady] = useState<ReadyPersona[]>([]);
   /** The ready-made pack this one started from. */
@@ -190,7 +194,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
 
   useEffect(() => {
     void app.api.getSettings().then(
-      (s) => setModel(s.ai_model),
+      (s) => setMaker(personaMaker(s)),
       () => undefined,
     );
     return () => stop.current?.abort();
@@ -216,6 +220,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
     setBrief(p.brief);
     setInterests(p.interests.map(draftOf));
     setReadyFrom(r);
+    setMade(false);
     setCost(undefined);
     setUnknown([]);
     setError(undefined);
@@ -234,7 +239,10 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
         const s = await app.api.getSettings();
         const baseURL = (app.api.backend as { aiBaseURL?: string }).aiBaseURL;
         const got = await makePersona(s, brief, focus, ctl.signal, baseURL, app.api);
-        setCost((c) => (c ?? 0) + got.cost);
+        setMaker(personaMaker(s));
+        setMade(true);
+        const price = got.cost;
+        if (price !== undefined) setCost((c) => (c ?? 0) + price);
         setReadyFrom(undefined);
         // Making it again keeps the name the person gave a pack that was saved already.
         if (id === "" || name.trim() === "") setName(got.persona.name);
@@ -266,6 +274,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
         const got = await app.api.savePersona(p);
         await app.loadPersonas();
         setId(got.persona.id);
+        setSaved(got.persona);
         if (got.unknown_sites.length > 0) {
           setInterests(got.persona.interests.map(draftOf));
           setUnknown(got.unknown_sites);
@@ -303,14 +312,13 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
   };
 
   const patch = (i: number, change: Partial<DraftInterest>) => setInterests((all) => all.map((d, j) => (j === i ? { ...d, ...change } : d)));
-  const modelName = aiModels.find((m) => m.id === model)?.name ?? "Claude";
   const notice = error !== undefined && (
     <InlineNotice tone="caution" text={error.text}>
       {error.settings === true && (
         <Button
           small
           onClick={() => {
-            onDone();
+            onDone(saved);
             app.sheet = undefined; // a warm-up sheet this was opened from, too
             openSettingsAt("ai");
             app.show({ kind: "settings" });
@@ -328,7 +336,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
         setAgain(false);
         setError(undefined);
         setStage("edit");
-      } else onDone();
+      } else onDone(saved);
     };
     return (
       <Sheet open={true} onCancel={busy ? undefined : leave}>
@@ -376,7 +384,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
         >
           <StackedField
             title="Who is it?"
-            hint={`One request to ${modelName} with your API key (Settings → AI), usually a few cents. Only this description is sent.`}
+            hint={`One request to ${maker.name}${maker.claude ? " with your API key (Settings → AI), usually a few cents" : ", the AI chosen for Persona packs in Settings → AI"}. Only this description is sent.`}
           >
             <TextArea
               autoFocus
@@ -410,12 +418,12 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
   }
 
   return (
-    <Sheet open={true} onCancel={busy ? undefined : () => onDone()}>
+    <Sheet open={true} onCancel={busy ? undefined : () => onDone(saved)}>
       <SheetLayout
         title={isNew && id === "" ? "New persona" : "Edit persona"}
         message={
-          cost !== undefined
-            ? `Made by ${modelName} for ${dollars(cost)}. Change anything you like, then save.`
+          made
+            ? `Made by ${maker.name}${cost !== undefined ? ` for ${dollars(cost)}` : ""}. Change anything you like, then save.`
             : readyFrom !== undefined
               ? `Ready-made: ${readyFrom.label} (${readyFrom.country}). Change anything you like, then save.`
               : "One search, video or site per line."
@@ -442,7 +450,7 @@ export function PersonaSheet({ start, onDone }: { start: Persona; onDone: (saved
               </Button>
             )}
             <Spacer />
-            <Button keyboardShortcut="cancelAction" disabled={busy} onClick={() => onDone()}>
+            <Button keyboardShortcut="cancelAction" disabled={busy} onClick={() => onDone(saved)}>
               Cancel
             </Button>
             <Button kind="primary" keyboardShortcut="defaultAction" disabled={busy} onClick={() => save(persona())}>
