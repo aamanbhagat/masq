@@ -28,12 +28,27 @@ export class PlansModel {
     this.app = app;
   }
 
+  /** Counts the looks at each list: answers may come out of order, and only the newest look's is kept. */
+  private readonly looks = { plans: 0, runs: 0, schedules: 0 };
+  private async readPlans(): Promise<void> {
+    const mine = ++this.looks.plans;
+    const got = await this.api.listPlans();
+    if (mine === this.looks.plans) this.plans = got;
+  }
+  private async readRuns(): Promise<void> {
+    const mine = ++this.looks.runs;
+    const got = await this.api.listPlanRuns();
+    if (mine === this.looks.runs) this.runs = got;
+  }
+  private async readSchedules(): Promise<void> {
+    const mine = ++this.looks.schedules;
+    const got = await this.api.listSchedules();
+    if (mine === this.looks.schedules) this.schedules = got;
+  }
+
   async load(): Promise<void> {
     try {
-      const [plans, runs, schedules] = await Promise.all([this.api.listPlans(), this.api.listPlanRuns(), this.api.listSchedules()]);
-      this.plans = plans;
-      this.runs = runs;
-      this.schedules = schedules;
+      await Promise.all([this.readPlans(), this.readRuns(), this.readSchedules()]);
     } finally {
       this.loaded = true;
     }
@@ -41,10 +56,10 @@ export class PlansModel {
 
   handle(name: string): void {
     if (name === "plans-changed") {
-      void this.api.listPlanRuns().then((r) => (this.runs = r), () => undefined);
-      void this.api.listPlans().then((p) => (this.plans = p), () => undefined);
+      void this.readRuns().catch(() => undefined);
+      void this.readPlans().catch(() => undefined);
     }
-    if (name === "schedules-changed") void this.api.listSchedules().then((s) => (this.schedules = s), () => undefined);
+    if (name === "schedules-changed") void this.readSchedules().catch(() => undefined);
   }
 
   /** The plan run going on for plan `id`, if any. */
@@ -91,7 +106,7 @@ export class PlansModel {
   start(id: string): void {
     this.app?.run(async () => {
       await this.api.startPlan(id);
-      this.runs = await this.api.listPlanRuns();
+      await this.readRuns();
       this.app?.notify(`Started “${this.plans.find((p) => p.id === id)?.name ?? "the plan"}”`);
     });
   }
@@ -99,7 +114,7 @@ export class PlansModel {
   stop(runId: string): void {
     this.app?.run(async () => {
       await this.api.stopPlan(runId);
-      this.runs = await this.api.listPlanRuns();
+      await this.readRuns();
     });
   }
 
@@ -107,7 +122,7 @@ export class PlansModel {
     this.app?.run(async () => {
       await this.api.deletePlan(id);
       this.plans = this.plans.filter((p) => p.id !== id);
-      this.schedules = await this.api.listSchedules();
+      await this.readSchedules();
     });
   }
 
@@ -115,7 +130,7 @@ export class PlansModel {
     const ok = (await this.app?.attempt(() => this.api.saveSchedule(s))) === true;
     if (ok) {
       this.schedule = undefined;
-      this.schedules = await this.api.listSchedules();
+      await this.readSchedules().catch(() => undefined); // it is saved: a list that can't be read now comes with the next event
       this.app?.notify("Schedule saved");
     }
     return ok;
@@ -124,14 +139,14 @@ export class PlansModel {
   setScheduleOn(s: Schedule, on: boolean): void {
     this.app?.run(async () => {
       await this.api.saveSchedule({ ...s, enabled: on });
-      this.schedules = await this.api.listSchedules();
+      await this.readSchedules();
     });
   }
 
   deleteSchedule(id: string): void {
     this.app?.run(async () => {
       await this.api.deleteSchedule(id);
-      this.schedules = await this.api.listSchedules();
+      await this.readSchedules();
     });
   }
 }
