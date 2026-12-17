@@ -277,7 +277,8 @@ def scopes(page: Any, target: dict) -> list[Any]:
             for f in frames:
                 if rule.get("name") and f.name == rule["name"]:
                     nxt.append(f)
-                elif rule.get("url") and fnmatch.fnmatch(f.url, rule["url"] if any(ch in rule["url"] for ch in "*?") else f"*{rule['url']}*"):
+                # A part of the address (one with a ? in it too: "pay.example/form?id="), or a pattern with * for all of it.
+                elif rule.get("url") and (rule["url"].lower() in f.url.lower() or fnmatch.fnmatch(f.url, rule["url"])):
                     nxt.append(f)
         scope = nxt
     return scope

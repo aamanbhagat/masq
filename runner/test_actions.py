@@ -652,7 +652,7 @@ def test_an_empty_frame_rule_is_left_out_not_a_dead_end():
             self.name, self.url = name, url
 
     main = Frame("", "https://a.test/")
-    inner = Frame("pay", "https://pay.test/form")
+    inner = Frame("pay", "https://pay.test/form?id=3&step=2")
 
     class Page:
         frames = [main, inner]
@@ -662,6 +662,9 @@ def test_an_empty_frame_rule_is_left_out_not_a_dead_end():
     assert dom.scopes(page, {"frame": [{"url": ""}]}) == [page]
     assert dom.scopes(page, {"frame": [{}, {"name": ""}]}) == [page]
     assert dom.scopes(page, {"frame": [{"url": ""}, {"name": "pay"}]}) == [inner]
+    for part in ("pay.test", "/form?id=3", "https://pay.test/form?id=3&step=2", "https://pay.*", "*step=?"):
+        assert dom.scopes(page, {"frame": [{"url": part}]}) == [inner], part
+    assert dom.scopes(page, {"frame": [{"url": "/form?id=4"}]}) == []
 
 
 FIREFOX = "aliasmode-firefox"
