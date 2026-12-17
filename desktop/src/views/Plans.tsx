@@ -6,7 +6,7 @@ import { useStore } from "../store";
 import { useApp } from "./context";
 import { plural, ruleText, timeAgo, whenText } from "../kit/format";
 import {
-  engineShort, groupsText, newPlanSchedule, newSchedule, newStage, rangeText, scheduleTargets, scheduleWhen, whoText,
+  engineShort, groupsText, moveStage, newPlanSchedule, newSchedule, newStage, rangeText, removeStage, scheduleTargets, scheduleWhen, whoText,
   type GroupMode, type Plan, type PlanRun, type Profile, type Schedule, type Stage, type StageWho,
 } from "../kit/models";
 import {
@@ -14,7 +14,7 @@ import {
   Spacer, TopBar, type MenuEntry,
 } from "../ui";
 import { ProgressView } from "../ui";
-import { ScheduleSheet } from "./FlowRun";
+import { NumberField, ScheduleSheet } from "./FlowRun";
 import { StepIcon } from "./FlowEditor";
 import "./FlowEditor.css";
 import "./Plans.css";
@@ -77,7 +77,7 @@ function PlansPage() {
         leading={
           <>
             <span className="fe-title">Run Plans</span>
-            <span className="fe-count">{plans.plans.length}</span>
+            <span className="fe-count" aria-label={plural(plans.plans.length, "run plan")}>{plans.plans.length}</span>
           </>
         }
         trailing={
@@ -116,6 +116,11 @@ function PlansPage() {
 function flowName(app: ReturnType<typeof useApp>, id: string): string {
   const f = app.flows.flows.find((x) => x.id === id);
   return f === undefined ? "A deleted flow" : f.name || "Untitled flow";
+}
+
+/** A stage with only the profiles that are still there: deleted ones are left out of a run (plans.rs). */
+function still(app: ReturnType<typeof useApp>, s: Stage): Stage {
+  return { ...s, profile_ids: s.profile_ids.filter((id) => app.profiles.some((p) => p.id === id)) };
 }
 
 const runStatus: Record<string, { label: string; color: string; fill: string }> = {
@@ -210,7 +215,7 @@ function StageLine({ stage, index, last, run, current }: { stage: Stage; index: 
       <div className="pl-stage-words">
         <div>
           <span className="fe-medium">{flowName(app, stage.flow_id)}</span>
-          <span className="fe-text2">{` on ${whoText(stage)}`}</span>
+          <span className="fe-text2">{` on ${whoText(still(app, stage))}`}</span>
         </div>
         <div className="fe-callout fe-text2">
           {groupsText(stage.groups)}
@@ -274,16 +279,7 @@ function PlanSheet({ start }: { start: Plan }) {
   const plans = app.plans;
   const [plan, setPlan] = useState<Plan>(start);
   const setStage = (i: number, f: (s: Stage) => Stage) => setPlan((p) => ({ ...p, stages: p.stages.map((s, k) => (k === i ? f(s) : s)) }));
-  const move = (i: number, by: number) =>
-    setPlan((p) => {
-      const stages = [...p.stages];
-      const [s] = stages.splice(i, 1);
-      stages.splice(i + by, 0, s);
-      // The first stage has no stage before it: it runs on profiles of its own.
-      if (stages[0].who !== "chosen") stages[0] = { ...stages[0], who: "chosen", profile_ids: p.stages[i].who === "chosen" ? p.stages[i].profile_ids : stages[0].profile_ids };
-      return { ...p, stages };
-    });
-  const ready = plan.stages.length > 0 && plan.stages.every((s) => s.flow_id !== "" && (s.who !== "chosen" || s.profile_ids.length > 0));
+  const ready = plan.stages.length > 0 && plan.stages.every((s) => s.flow_id !== "" && (s.who !== "chosen" || still(app, s).profile_ids.length > 0));
   return (
     <SheetLayout
       title={start.id === "" ? "New run plan" : "Edit run plan"}
@@ -312,8 +308,8 @@ function PlanSheet({ start }: { start: Plan }) {
             index={i}
             count={plan.stages.length}
             onChange={(f) => setStage(i, f)}
-            onMove={(by) => move(i, by)}
-            onRemove={() => setPlan((p) => ({ ...p, stages: p.stages.filter((_, k) => k !== i) }))}
+            onMove={(by) => setPlan((p) => ({ ...p, stages: moveStage(p.stages, i, by) }))}
+            onRemove={() => setPlan((p) => ({ ...p, stages: removeStage(p.stages, i) }))}
           />
         ))}
       </div>
@@ -342,7 +338,7 @@ function StageEditor({ stage, index, count, onChange, onMove, onRemove }: {
   const flows = app.flows.flows.filter((f) => f.id !== "");
   const g = stage.groups;
   const setGroups = (next: Partial<Stage["groups"]>) => onChange((s) => ({ ...s, groups: { ...s.groups, ...next } }));
-  const chosen = stage.profile_ids.filter((id) => app.profiles.some((p) => p.id === id));
+  const chosen = still(app, stage).profile_ids;
   const groupsOf = stage.who === "chosen" && chosen.length > 0 ? Math.ceil(chosen.length / Math.max(1, g.size)) : undefined;
   return (
     <div className="pl-edit-stage">
@@ -386,16 +382,7 @@ function StageEditor({ stage, index, count, onChange, onMove, onRemove }: {
       )}
       <Row label={<Explained title="At once" hint="How many profiles run the flow at the same time." />}>
         <span className="pl-inline">
-          <Input
-            aria-label="At once"
-            width={52}
-            inputMode="numeric"
-            value={String(g.size)}
-            onChange={(t) => {
-              const n = Math.trunc(Number(t));
-              if (Number.isFinite(n) && n >= 1) setGroups({ size: Math.min(20, n) });
-            }}
-          />
+          <NumberField label="At once" value={g.size} min={1} max={20} width={52} onChange={(n) => setGroups({ size: n })} />
           <Segmented<GroupMode>
             aria-label="How a group starts"
             value={g.mode}
@@ -484,7 +471,7 @@ function SchedulesPage() {
         leading={
           <>
             <span className="fe-title">Schedules</span>
-            <span className="fe-count">{list.length}</span>
+            <span className="fe-count" aria-label={plural(list.length, "schedule")}>{list.length}</span>
           </>
         }
         trailing={

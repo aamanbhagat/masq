@@ -1445,6 +1445,25 @@ export function newStage(first: boolean): Stage {
   return { flow_id: "", who: first ? "chosen" : "passed", profile_ids: [], groups: { mode: "waves", size: 3, gap_min: 0, gap_max: 0 }, after_min: 0, after_max: 0, on_fail: "go_on" };
 }
 
+/** The first stage has no stage before it, so it runs on profiles of its own: those of the stage that was first. */
+function withFirstChosen(stages: Stage[], wasFirst: Stage): Stage[] {
+  if (stages.length === 0 || stages[0].who === "chosen") return stages;
+  return [{ ...stages[0], who: "chosen", profile_ids: wasFirst.profile_ids }, ...stages.slice(1)];
+}
+
+/** A plan's stages with stage `i` moved up (-1) or down (1). */
+export function moveStage(stages: Stage[], i: number, by: number): Stage[] {
+  const out = [...stages];
+  const [s] = out.splice(i, 1);
+  out.splice(i + by, 0, s);
+  return withFirstChosen(out, stages[0]);
+}
+
+/** A plan's stages without stage `i`. */
+export function removeStage(stages: Stage[], i: number): Stage[] {
+  return withFirstChosen(stages.filter((_, k) => k !== i), stages[0]);
+}
+
 export function newPlan(): Plan {
   return { id: "", name: "", stages: [newStage(true)] };
 }

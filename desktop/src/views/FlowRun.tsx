@@ -72,7 +72,7 @@ export function clock(date: Date): string {
 
 /** A whole-number field (`TextField(value:, format: .number)`): what is typed counts once it reads as a number,
  *  kept between `min` and `max`; leaving the field shows the number it took. */
-function NumberField({ value, onChange, min, max, width, label, prompt }: { value: number; onChange: (n: number) => void; min?: number; max?: number; width?: number; label: string; prompt?: string }) {
+export function NumberField({ value, onChange, min, max, width, label, prompt }: { value: number; onChange: (n: number) => void; min?: number; max?: number; width?: number; label: string; prompt?: string }) {
   const [text, setText] = useState<string | undefined>(undefined);
   const clamp = (n: number) => Math.min(max ?? Infinity, Math.max(min ?? -Infinity, n));
   return (

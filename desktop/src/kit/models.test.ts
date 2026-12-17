@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ruleText } from "./format.ts";
-import { newSchedule, rangeText, runTargets, scheduleWhen, waitText } from "./models.ts";
+import { moveStage, newSchedule, newStage, rangeText, removeStage, runTargets, scheduleWhen, waitText } from "./models.ts";
 
 test("aRunSaysWhatItRanInProfilesPhonesAndCloudBrowsers", () => {
   const items = (...ids: string[]) => ids.map((profile_id) => ({ profile_id }));
@@ -29,4 +29,14 @@ test("aSpreadPastMidnightSaysWhichDayItEnds", () => {
   assert.match(at("09:00", 120), /between 09:00 and 11:00$/);
   assert.match(at("23:00", 120), /between 23:00 and 01:00 the next day$/);
   assert.match(at("09:00", 2 * 1440), /between 09:00 and 09:00 2 days later$/);
+});
+
+test("theFirstStageAlwaysHasProfilesOfItsOwn", () => {
+  const a = { ...newStage(true), flow_id: "a", profile_ids: ["p1", "p2"] }, b = { ...newStage(false), flow_id: "b" }, c = { ...newStage(false), flow_id: "c" };
+  const first = (s: typeof a[]) => [s[0].flow_id, s[0].who, s[0].profile_ids];
+  assert.deepEqual(first(moveStage([a, b, c], 1, -1)), ["b", "chosen", ["p1", "p2"]], "stage 2 moved up takes over the profiles");
+  assert.deepEqual(first(moveStage([a, b, c], 0, 1)), ["b", "chosen", ["p1", "p2"]], "stage 1 moved down, the same");
+  assert.deepEqual(first(removeStage([a, b, c], 0)), ["b", "chosen", ["p1", "p2"]], "stage 1 removed: the next one can't run on a stage before it");
+  assert.deepEqual(removeStage([a, b, c], 1), [a, c]);
+  assert.deepEqual(moveStage([a, b, c], 2, -1), [a, c, b]);
 });
