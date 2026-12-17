@@ -577,7 +577,7 @@ Put this right after the step that makes the request (a click, opening a page). 
 |---|---|---|---|---|---|---|
 | `target` | target | yes |  |  |  | Elements (all that match) |
 | `what` | choice |  | `text` (Its text), `attr` (An attribute), `html` (Its HTML) | `"text"` |  | From each, take |
-| `name` | text |  |  |  | `what` is `attr` | Attribute |
+| `name` | text | yes |  |  | `what` is `attr` | Attribute |
 | `into` | var | yes |  |  |  | Save into variable |
 
 #### `read_table`: Read table

@@ -372,8 +372,10 @@ def test_check_lists_problems_with_their_steps():
     looped = {"id": "other", "name": "Other", "steps": [st("call", flow="main")]}
     e = st("call", flow="other")
     f = st("click", target="")
-    problems = flow.check({"id": "main", "vars": [{"name": "rows"}], "steps": [a, b, c, d, ok, e, f]}, {"other": looped})
+    g = st("read_list", target="a", what="attr", into="links")      # no attribute named: a list of nothings came back
+    problems = flow.check({"id": "main", "vars": [{"name": "rows"}], "steps": [a, b, c, d, ok, e, f, g]}, {"other": looped})
     by = {p["step"]: p["message"] for p in problems}
+    assert "Attribute is empty" in by[g["id"]]
     assert "no variable called missing" in by[a["id"]] and "inside a loop" in by[b["id"]] and "Address is empty" in by[c["id"]]
     assert "Can't read the expression" in by[d["id"]] and "leads back to this flow" in by[e["id"]] and "Element is empty" in by[f["id"]]
     assert ok["id"] not in by and all(s["id"] not in by for s in ok["branches"][0]["steps"])
