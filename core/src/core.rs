@@ -367,6 +367,10 @@ impl Core {
         // reading it: the folder would go to the Trash under it, and a backup would quietly lack its files.
         let _idle = self.hold_for_launch(id, "is starting, or its files are being read (a backup, cookies, a Google check). Delete it once that is done.")
             .await.map_err(|e| anyhow!("{} {e}", p.fields.name))?;
+        if self.sup.is_active(id) {
+            // Opened again while the profiles before it were deleted, or its browser couldn't be closed.
+            bail!("{} is open. Close it, then delete it.", p.fields.name);
+        }
         let dirs = self.dirs(&p)?;
         let trash: Vec<&Path> = [Some(dirs.0.as_path()), dirs.1.as_deref(), Some(dirs.2.as_path())]
             .into_iter()
@@ -548,7 +552,12 @@ impl Core {
         if let Some(info) = self.sup.open_or_busy(id)? {
             return Ok(info);
         }
-        let _done = self.hold_for_launch(id, "This profile is already starting").await?;
+        let taken = if self.restore.backing_up() {
+            "A backup is reading this profile's files. Open it once the backup is done."
+        } else {
+            "This profile is already starting, or its files are being read (cookies, a Google check). Try again in a moment."
+        };
+        let _done = self.hold_for_launch(id, taken).await?;
         self.launch_held(&p, &s, warmup).await
     }
 
@@ -1548,6 +1557,43 @@ mod e2e {
         drop(held);
         core.delete(std::slice::from_ref(&a.id)).await.unwrap();
         assert!(core.list().unwrap().is_empty());
+    }
+
+    /// The person opens a profile while the ones before it are being deleted: its folder stays where it is.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_profile_opened_again_before_its_turn_is_not_deleted_under_its_browser() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+                              Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let fake = tmp.path().join("fake-runner.sh");
+        std::fs::write(&fake, "#!/bin/sh\nread config\necho '{\"event\":\"ready\"}'\n\
+            while read line; do case \"$line\" in *'\"stop\"'*) echo '{\"event\":\"closed\"}'; exit 0;; esac; done\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut s = core.settings().unwrap();
+        s.python_path = fake.display().to_string();
+        core.save_settings(s).await.unwrap();
+        let p = core.create(ProfileFields { name: "Shop A".into(), engine: profiles::ENGINE_CHROMIUM.into(), ..Default::default() }).unwrap();
+        core.start(&p.id).await.unwrap();
+        let said = core.delete_one(&p.id).await.unwrap_err().to_string();
+        assert!(said.contains("Shop A is open"), "{said}");
+        assert!(core.get(&p.id).is_ok());
+        core.sup.stop(&p.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn opening_a_profile_whose_files_are_being_read_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+                              Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let p = core.create(ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+        let _held = core.begin_launch(&p.id, "x").unwrap();
+        let said = core.start(&p.id).await.unwrap_err().to_string();
+        assert!(said.contains("cookies, a Google check"), "{said}");
+        let _backup = core.restore.backing();
+        let said = core.start(&p.id).await.unwrap_err().to_string();
+        assert!(said.contains("A backup is reading"), "{said}");
     }
 
     #[tokio::test]

@@ -677,7 +677,7 @@ impl Drop for Running<'_> {
 }
 
 /// Held while a backup is written.
-struct Backing<'a>(&'a RestoreGate);
+pub(crate) struct Backing<'a>(&'a RestoreGate);
 
 impl Drop for Backing<'_> {
     fn drop(&mut self) {
@@ -686,7 +686,7 @@ impl Drop for Backing<'_> {
 }
 
 impl RestoreGate {
-    fn backing(&self) -> Backing<'_> {
+    pub(crate) fn backing(&self) -> Backing<'_> {
         self.backups.fetch_add(1, Ordering::SeqCst);
         Backing(self)
     }
