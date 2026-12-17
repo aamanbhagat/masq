@@ -303,6 +303,11 @@ def _is_empty(v: Any) -> bool:
     return v is None or (isinstance(v, (str, list, dict)) and len(v.strip() if isinstance(v, str) else v) == 0)
 
 
+def _title(v: Any) -> str:
+    """Each word with a capital: "it's the 3rd" → "It's The 3rd" (Python's own title() gives "It'S The 3Rd")."""
+    return re.sub(r"\w[\w'’]*", lambda m: m.group(0)[:1].upper() + m.group(0)[1:].lower(), to_text(v))
+
+
 def _days_between(a: Any, b: Any) -> float:
     a, b = _date(a), _date(b)
     if (a.tzinfo is None) != (b.tzinfo is None):   # only one names its time zone: the other is this computer's time
@@ -345,7 +350,7 @@ def _get(o: Any, key: Any, default: Any = None) -> Any:
 FUNCTIONS: dict[str, Callable[..., Any]] = {
     # text
     "len": lambda v: len(v) if isinstance(v, (str, list, dict)) else len(to_text(v)),
-    "lower": lambda v: to_text(v).lower(), "upper": lambda v: to_text(v).upper(), "title": lambda v: to_text(v).title(),
+    "lower": lambda v: to_text(v).lower(), "upper": lambda v: to_text(v).upper(), "title": _title,
     "trim": lambda v: to_text(v).strip(),
     "replace": _replace,
     "split": lambda v, sep=None: to_text(v).split(None if sep is None else to_text(sep)),
@@ -385,7 +390,7 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "parse_date": lambda v, fmt=None: (_date(v) if fmt is None else datetime.strptime(to_text(v).strip(), to_text(fmt))).isoformat(timespec="seconds"),
     "add_time": _add_time, "days_between": _days_between,
     # random
-    "random_int": lambda a, b: random.randint(int(to_number(a)), int(to_number(b))),
+    "random_int": lambda a, b: random.randint(*sorted((int(to_number(a)), int(to_number(b))))),
     "random_float": lambda a=0, b=1: random.uniform(to_number(a), to_number(b)),
     "random_choice": lambda v: random.choice(list(v)) if v else None,
     "shuffle": lambda v: random.sample(list(v or []), len(v or [])), "uuid": lambda: str(uuid.uuid4()),

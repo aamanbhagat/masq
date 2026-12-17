@@ -594,6 +594,7 @@ def test_check_knows_blocks_their_inputs_and_wrong_names():
     ("round(2.5)", {}, 3), ("round(0.5)", {}, 1), ("round(-2.5)", {}, -3), ("round(1.005, 2)", {}, 1.01), ("round(1250, -2)", {}, 1300),
     ("{**a, 'b': 1}", {"a": {"x": 2}}, {"x": 2, "b": 1}),
     ("id in seen", {"id": "2", "seen": [1, 2]}, True), ("contains(seen, 2)", {"seen": ["1", "2"]}, True), ("id not in seen", {"id": "x", "seen": [1, 2]}, True),
+    ("title(x)", {"x": "it's the 3RD o’clock-news"}, "It's The 3rd O’clock-News"), ("random_int(4, 4) + random_int(7, 6) > 9", {}, True),
     ("days_between('2026-01-01T00:00:00Z', parse_date('2026-01-03T00:00:00+00:00'))", {}, 2.0),
 ])
 def test_numbers_and_objects_read_as_people_expect(src, env, want):
