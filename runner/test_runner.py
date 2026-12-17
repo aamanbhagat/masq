@@ -334,6 +334,23 @@ def test_cloakbrowser_downloads_at_setup_only_with_an_accepted_key_from_settings
     assert got["key"] == "good"
 
 
+def test_setup_says_when_the_runners_python_lacks_a_package(tmp_path, monkeypatch):
+    """Run from source, `python3` may be one without the packages, while an updated CloakBrowser wrapper in the engines
+    folder still imports: setup logged "No module named 'httpx'" and answered that nothing was left to download."""
+    import cloakbrowser.download  # noqa: F401  (known before it is hidden below)
+
+    skip = ["aliasmode-chromium", "aliasmode-firefox"]
+    monkeypatch.setitem(runner.sys.modules, "cloakbrowser.download", None)   # importing it now fails
+    nothing = {"engines_dir": str(tmp_path), "skip": skip, "settings": {}}
+    assert runner.oneshot_setup(nothing) == {"downloaded": []}, "no key: CloakBrowser isn't asked for at all"
+    with pytest.raises(ImportError):
+        runner.oneshot_setup({**nothing, "settings": {"license_keys": ["good"]}})
+    said = runner.plain(ModuleNotFoundError("No module named 'httpx'"))
+    assert "package httpx" in said and "--deps" in said and runner.sys.executable in said
+    monkeypatch.setattr(runner.sys, "frozen", True, raising=False)
+    assert runner.plain(ModuleNotFoundError("No module named 'httpx'")) == "No module named 'httpx'"
+
+
 def test_cloakbrowser_already_downloaded_is_left_to_its_update(tmp_path, monkeypatch):
     _cloak(monkeypatch, installed=True)
     assert runner.cloak_download({"license_keys": ["good"]}, str(tmp_path)) == []

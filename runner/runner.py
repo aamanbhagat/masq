@@ -106,6 +106,17 @@ def redact(text: str) -> str:
     return _LOGIN_SWITCH.sub(r"\1•••", _LOGIN_BARE.sub("•••@", _LOGIN_IN_URL.sub(r"\1•••@", text)))
 
 
+def plain(e: BaseException) -> str:
+    """An error as the person reads it. Run from source, the runner uses whatever `python3` is (or Settings names), and
+    one without the packages only said "No module named 'httpx'". (The bundled runner has them all.)"""
+    text = redact(str(e))
+    gone = re.search(r"No module named '([^'.]+)", text)
+    if gone and not getattr(sys, "frozen", False):
+        return (f"Masq runs from source here, and the Python it uses ({sys.executable}) doesn't have the package {gone.group(1)}. "
+                "Run scripts/build-sidecar.sh --deps with that Python, or set one that has the packages in Settings → Browsers → Python interpreter.")
+    return text
+
+
 def redact_errors(d: dict) -> dict:
     """A flow's event or result with its error texts redacted (the data a flow made is left as it is)."""
     out = dict(d)
@@ -1268,6 +1279,9 @@ CLOAK_DOWNLOAD_ESTIMATE = 200_000_000
 def cloak_download(settings: dict, engines_dir: str) -> list:
     """CloakBrowser's first download, once a key in Settings is accepted. Only Settings' keys count here, never a
     key file another app left, and a key the server turns down is left out (Settings shows it as not valid)."""
+    keys = [k for k in settings.get("license_keys") or [] if k]
+    if not keys or not engines_dir:
+        return []
     import tempfile
 
     import engines
@@ -1276,8 +1290,8 @@ def cloak_download(settings: dict, engines_dir: str) -> list:
     channel = settings.get("release_channel") or None
     if binary_info(release_channel=channel).get("installed"):
         return []
-    key = _cloak_key([k for k in settings.get("license_keys") or [] if k])
-    if not key or not engines_dir:
+    key = _cloak_key(keys)
+    if not key:
         return []
     # CloakBrowser saves its archive as a temporary file; giving this runner its own temporary folder is how the
     # bytes so far can be counted.
@@ -1307,15 +1321,21 @@ def oneshot_setup(payload: dict) -> dict:
     # Browsers Clean up took away that no profile uses: not downloaded again until one does.
     skip = set(payload.get("skip") or [])
     items = engines.downloads(engines_dir, skip)
+    missing: ImportError | None = None
     for name, find in (("cloak", cloak_download), ("clearcote", clearcote_engine.download_job)):
         if name in skip:
             continue
         try:
             items += find(settings, engines_dir)
+        except ImportError as e:  # a Python without the runner's packages: its first launch would fail too, so it is said
+            missing = e
         except Exception as e:  # its check failed (offline, say): it downloads at its first launch instead
             print(f"setup: {find.__name__} failed: {e}", file=sys.stderr)
-    return engines.fetch_all(items, lambda done, total, estimated, labels: emit(
+    got = engines.fetch_all(items, lambda done, total, estimated, labels: emit(
         {"event": "setup", "done": done, "total": total, "estimated": estimated, "labels": labels}))
+    if missing:
+        raise missing
+    return got
 
 
 # Each update in its own runner finishes well inside the core's own limit for the whole check (20 minutes).
@@ -1491,12 +1511,12 @@ def main() -> int:
         raise ValueError(f"unknown mode {mode}")
     except Exception as e:
         if mode in ("phone", "cloud"):
-            emit({"event": "error", "message": redact(str(e))})
+            emit({"event": "error", "message": plain(e)})
         elif mode == "launch":
             import clearcote_engine
-            emit({"event": "error", "message": redact(str(e)), "code": clearcote_engine.error_code(e)})
+            emit({"event": "error", "message": plain(e), "code": clearcote_engine.error_code(e)})
         else:
-            emit({"ok": False, "error": redact(str(e))})
+            emit({"ok": False, "error": plain(e)})
         return 1
 
 
