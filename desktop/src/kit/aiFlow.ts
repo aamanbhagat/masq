@@ -88,6 +88,13 @@ export class Stash {
     return this.marker("secret", value);
   }
 
+  /** Is a secret's marker anywhere in `v`? */
+  holdsSecret(v: JSONValue | undefined): boolean {
+    if (typeof v === "string") return v.startsWith("[secret ") && this.byMarker.has(v);
+    if (Array.isArray(v)) return v.some((x) => this.holdsSecret(x));
+    return isJSONObject(v) && Object.values(v).some((x) => this.holdsSecret(x));
+  }
+
   /** A copy with every marker turned back into what it stood for. */
   restore(v: JSONValue): JSONValue {
     if (typeof v === "string") return MARK.test(v) && this.byMarker.has(v) ? cloneJSON(this.byMarker.get(v) as JSONValue) : v;
@@ -442,6 +449,8 @@ function normVars(v: JSONValue, stash: Stash | undefined, before: FlowVar[]): Fl
     names.add(raw.name);
     const type = typeof raw.type === "string" ? raw.type : "text";
     if (!VAR_TYPES.includes(type)) throw new EditError(`flow: variable ${raw.name}'s type is one of ${VAR_TYPES.join(", ")}.`);
+    // As another type its value would be in the next thing Claude is sent.
+    if (type !== "secret" && stash?.holdsSecret(raw.default)) throw new EditError(`flow: ${raw.name} holds a secret value, so its type stays "secret".`);
     const out: FlowVar = { name: raw.name, type };
     if (raw.default !== undefined && raw.default !== null) out.default = stash ? stash.restore(raw.default) : raw.default;
     if (raw.per_profile === true) out.per_profile = true;
@@ -553,11 +562,12 @@ export function applyEdits(flow: Flow, rawOps: unknown, cat: Catalog, stash?: St
   let next: Flow = cloneJSON(flow);
   let steps = next.steps;
   const taken: Taken = new Set(walk(steps).map((s) => s.id));
-  const fix = (v: unknown): unknown => (stash ? stash.restore(v as JSONValue) : v);
   ops.forEach((rawOp, i) => {
     if (!isJSONObject(rawOp) || typeof rawOp.op !== "string") throw new EditError(`Edit ${i + 1}: each edit is {"op": …}.`);
-    const op = fix(rawOp) as JSONObject;
-    const where = `Edit ${i + 1} (${op.op})`;
+    const where = `Edit ${i + 1} (${rawOp.op})`;
+    // A variable's value is put back in normVars. In a step the real one would be shown with the flow from then on.
+    if (rawOp.op !== "flow" && stash?.holdsSecret(rawOp)) throw new EditError(`${where}: [secret #n] stands for a value you aren't shown, so it can't go into a step. Use its variable there: {{ name }}.`);
+    const op = (rawOp.op !== "flow" && stash ? stash.restore(rawOp) : rawOp) as JSONObject;
     switch (op.op) {
       case "add": {
         const added = stepList(op.steps, where).map((s, j) => normStep(s, cat, taken, `${where}, step ${j + 1}`, warnings));

@@ -56,6 +56,15 @@ describe("Stash", () => {
     assert.equal(r2.flow.vars[0].default, "hunter2");
   });
 
+  test("a secret's value can't be moved to where Claude would see it", () => {
+    const f = sample();
+    const stash = new Stash();
+    flowForAI(f, stash);
+    const typed = [{ op: "update", id: "em", p: { text: "[secret #1]" } }];
+    assert.throws(() => applyEdits(f, typed, cat, stash), (e: Error) => e instanceof EditError && /Edit 1 \(update\): .*\{\{ name \}\}/.test(e.message));
+    assert.throws(() => applyEdits(f, [{ op: "flow", vars: [{ name: "password", type: "text", default: "[secret #1]" }] }], cat, stash), /its type stays "secret"/);
+  });
+
   test("an unknown marker is left as text", () => {
     const s = new Stash();
     assert.equal(s.restore("[picture #9]"), "[picture #9]");
