@@ -714,7 +714,11 @@ impl Core {
             i.started_at = Some(Utc::now());
         });
         // A browser on its way up or down is waited for, so it is never driven half open.
-        let was_open = self.open_now(pid).await;
+        // A stop ends that wait: it can be as long as a backup takes.
+        let was_open = tokio::select! {
+            open = self.open_now(pid) => open,
+            _ = async { while !self.stop_asked(run_id) { tokio::time::sleep(Duration::from_millis(250)).await } } => return self.item(run_id, pid, stopped),
+        };
         let keep = sh.req.keep_open || sh.flow["settings"]["keep_open"] == true;
         if !was_open {
             let mut rounds = 0;
@@ -1440,6 +1444,27 @@ mod tests {
         let off = core.save_schedule(Schedule { enabled: false, ..moved.clone() }).unwrap();
         assert_eq!(off.next, None);
         assert!(core.save_schedule(Schedule { enabled: true, ..off }).unwrap().next.unwrap() > Utc::now() + chrono::Duration::minutes(119));
+    }
+
+    /// A profile whose folder is in use (a backup of many GB, say) keeps its turn waiting; Stop ends that wait too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_ends_a_turn_that_waits_for_its_profile() {
+        let t = tempfile::tempdir().unwrap();
+        let core = core(t.path());
+        let p = core.create(ProfileFields { name: "A".into(), ..Default::default() }).unwrap();
+        let run = serde_json::from_value(json!({ "id": "r", "flow_id": "f", "flow_name": "F", "trigger": "manual", "started_at": Utc::now(), "concurrency": 1,
+                                                 "status": "running", "items": [RunItem::new(&p.id, "A")], "flow": {} })).unwrap();
+        core.active.lock().unwrap().insert("r".into(), run);
+        let shared = Shared { flow: json!({}), flows: json!({}), req: RunRequest::default(), data: HashMap::new(), globals: json!({}), ai: Value::Null,
+                              captcha: Value::Null, signup: false, settings: core.settings().unwrap() };
+        let _held = core.begin_launch(&p.id, "x").unwrap();
+        let (c2, pid) = (core.clone(), p.id.clone());
+        let turn = tokio::spawn(async move { c2.run_item("r", &pid, (0, 1), &shared).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!turn.is_finished());
+        core.run_stop("r").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), turn).await.expect("it stops at once").unwrap();
+        assert_eq!(core.run("r").unwrap().items[0].status, ItemStatus::Stopped);
     }
 
     #[tokio::test(flavor = "multi_thread")]
