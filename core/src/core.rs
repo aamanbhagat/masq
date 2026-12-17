@@ -167,6 +167,9 @@ impl Core {
         automation::interrupt_stale(&db)?;
         crate::plans::interrupt_stale(&db)?;
         crate::accounts::cut_off(&db, None, "Masq closed during the sign-up.")?;
+        if let Ok(s) = profiles::load_settings(&db) {
+            crate::accounts::sweep_shots(&paths, s.signup.shots_days);
+        }
         let engines = paths.engines();
         let (events, mut incoming) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
         let claims: Arc<Mutex<HashMap<String, Role>>> = Default::default();

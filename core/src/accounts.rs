@@ -343,6 +343,33 @@ fn own_shot(state_dir: &Path, shot: &str) -> bool {
     p.starts_with(state_dir.join("runs").join("signup")) && p.components().all(|c| matches!(c, Component::Normal(_) | Component::RootDir | Component::Prefix(_)))
 }
 
+/// Deletes the sign-up pictures of `state_dir` that `gone` picks, by file name and when each was taken.
+fn delete_shots(state_dir: &Path, gone: impl Fn(&str, std::time::SystemTime) -> bool) {
+    let Ok(files) = std::fs::read_dir(state_dir.join("runs").join("signup")) else { return };
+    for f in files.flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let taken = f.metadata().and_then(|m| m.modified()).unwrap_or_else(|_| std::time::SystemTime::now());
+        if name.ends_with(".jpg") && gone(&name, taken) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
+/// A sign-up picture of this site: "<site>-20261218-093000-01-form.jpg" (signup.py `shot`).
+fn shot_of(name: &str, site: &str) -> bool {
+    name.strip_prefix(site).and_then(|rest| rest.strip_prefix('-')).is_some_and(|rest| rest.len() > 9 && rest.as_bytes()[..8].iter().all(u8::is_ascii_digit) && rest.as_bytes()[8] == b'-')
+}
+
+/// Deletes every profile's sign-up pictures older than Settings → Sign up keeps them for. A sign-up clears its own
+/// profile's old ones too, but most profiles never sign up again.
+pub(crate) fn sweep_shots(paths: &crate::paths::Paths, days: u32) {
+    let keep = std::time::Duration::from_secs(u64::from(days) * 86400);
+    let Ok(profiles) = std::fs::read_dir(&paths.state) else { return };
+    for dir in profiles.flatten() {
+        delete_shots(&dir.path(), |_, taken| taken.elapsed().is_ok_and(|age| age >= keep));
+    }
+}
+
 impl Core {
     /// Accounts with their profile's name: one profile's, one site's, or all.
     pub fn accounts(&self, profile_id: Option<&str>, site: Option<&str>) -> Result<Vec<Value>> {
@@ -362,6 +389,7 @@ impl Core {
     /// Forgets an account. Its saved login stays (the app asks about that on its own).
     pub fn account_delete(&self, id: &str) -> Result<()> {
         let a = self.with_db(|c| delete(c, id))?;
+        delete_shots(&self.paths.state_dir(&a.profile_id), |name, _| shot_of(name, &a.site));
         (self.notify)("accounts-changed", json!({ "profile": a.profile_id }));
         Ok(())
     }
@@ -630,6 +658,34 @@ mod tests {
         assert_eq!((at("a.com").status.as_str(), at("a.com").note.as_str()), ("failed", "Masq closed during the sign-up."));
         assert_eq!(at("b.com").status, "needs_you", "its password is saved, so it can be finished");
         assert_eq!((at("c.com").status.as_str(), at("c.com").note.as_str()), ("verified", ""));
+    }
+
+    /// Pictures of sign-up screens go after the days Settings keeps them, in every profile, and with their account.
+    #[tokio::test]
+    async fn sign_up_pictures_go_with_their_account_and_after_their_days() {
+        let t = tempfile::tempdir().unwrap();
+        let first = core(t.path(), Default::default());
+        let p = first.create(ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+        let dir = first.paths.state_dir(&p.id).join("runs").join("signup");
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, days: u64| {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86400)).unwrap();
+        };
+        put("a.com-20261210-093000-01-form.jpg", 8);
+        put("a.com-20261216-093000-01-form.jpg", 2);
+        put("a.com-b.net-20261216-093000-01-form.jpg", 2);
+        let left = || {
+            let mut l: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            l.sort();
+            l
+        };
+        drop(first);
+        let core = core(t.path(), Default::default()); // 7 days, the setting's own default
+        assert_eq!(left(), ["a.com-20261216-093000-01-form.jpg", "a.com-b.net-20261216-093000-01-form.jpg"]);
+        let a = core.with_db(|c| upsert(c, &p.id, &json!({ "site": "a.com", "status": "created" }))).unwrap();
+        core.account_delete(&a.id).unwrap();
+        assert_eq!(left(), ["a.com-b.net-20261216-093000-01-form.jpg"], "another site's stay");
     }
 
     #[test]
