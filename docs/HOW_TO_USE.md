@@ -1633,6 +1633,19 @@ looks at that profile's browser if it is open, fixes the flow and tests the fix.
 - Cost: a simple flow is usually a few cents; a long chat with many tries and page pictures costs more. The spend
   limit (6.5) stops a chat before it surprises you.
 
+**Flows from claude.ai, without an API key.** Claude on claude.ai can write flows too, within your claude.ai plan.
+It can't see your profiles' browsers or test anything, so what it writes is a first draft. Set it up once, as
+[docs/claude-ai](claude-ai/README.md) explains: make a claude.ai project, paste
+[PROJECT_INSTRUCTIONS.md](claude-ai/PROJECT_INSTRUCTIONS.md) into its instructions and upload
+[MASQ_FLOW_REFERENCE.md](claude-ai/MASQ_FLOW_REFERENCE.md) (every action and setting, with examples). Then:
+1. Ask for a flow in a chat in that project. Claude answers with one block of JSON.
+2. A whole flow (it starts with `{"masq": "flows"`): save it as `name.masqflow.json` and use **Import…** on the
+   Flows list (7.1). Only some steps (it starts with `[`): copy them, select the step they go after, and press ⌘V.
+3. Fill in the variables Claude names, press **Test** on each step that finds an element, then **Run**: Run checks
+   the flow first and lists any problem. To fix it, press **AI** at the top and ask, or fix it by hand.
+`scripts/claude-ai/check.ts` checks the JSON before you import it, including settings Masq would silently drop.
+The folder also has five demo prompts with their right answers, to try it out.
+
 ### 7.17 Run Plans: many profiles in rounds
 
 A run plan runs flows on many profiles in **stages**, a few profiles at a time, with waits you choose. Example:

@@ -1,0 +1,138 @@
+{
+  "masq": "flows",
+  "version": 1,
+  "flows": [
+    {
+      "name": "Sign in to the test site",
+      "description": "Signs in on the-internet.herokuapp.com with its public test account and reads the message it shows.",
+      "vars": [
+        {
+          "name": "username",
+          "type": "text",
+          "default": "tomsmith"
+        },
+        {
+          "name": "password",
+          "type": "secret",
+          "default": "SuperSecretPassword!"
+        },
+        {
+          "name": "message",
+          "type": "text"
+        }
+      ],
+      "inputs": [],
+      "outputs": [
+        "message"
+      ],
+      "settings": {
+        "pace": "normal",
+        "on_error": "stop"
+      },
+      "steps": [
+        {
+          "type": "goto",
+          "p": {
+            "url": "https://the-internet.herokuapp.com/login"
+          }
+        },
+        {
+          "type": "type",
+          "p": {
+            "target": {
+              "by": [
+                {
+                  "label": "Username"
+                },
+                {
+                  "css": "#username"
+                }
+              ],
+              "name": "Username field"
+            },
+            "text": "{{ username }}",
+            "clear": true
+          }
+        },
+        {
+          "type": "type",
+          "p": {
+            "target": {
+              "by": [
+                {
+                  "label": "Password"
+                },
+                {
+                  "css": "#password"
+                }
+              ],
+              "name": "Password field"
+            },
+            "text": "{{ password }}",
+            "clear": true
+          }
+        },
+        {
+          "type": "wait",
+          "p": {
+            "seconds": "0.5-1.5"
+          }
+        },
+        {
+          "type": "click",
+          "p": {
+            "target": {
+              "by": [
+                {
+                  "role": "button",
+                  "name": "Login"
+                },
+                {
+                  "css": "button[type=submit]"
+                }
+              ],
+              "name": "Login button"
+            },
+            "expects_nav": true
+          }
+        },
+        {
+          "type": "wait_text",
+          "p": {
+            "text": "You logged into a secure area!"
+          },
+          "timeout": "15",
+          "note": "Only a good sign-in shows this, so a wrong password stops the run here."
+        },
+        {
+          "type": "read_text",
+          "p": {
+            "target": {
+              "by": [
+                {
+                  "css": "#flash"
+                }
+              ],
+              "name": "Message"
+            },
+            "into": "message"
+          }
+        },
+        {
+          "type": "set",
+          "p": {
+            "name": "message",
+            "value": "{{ trim(replace(message, \"×\", \"\")) }}"
+          },
+          "note": "The message box ends with its close button's ×."
+        },
+        {
+          "type": "log",
+          "p": {
+            "message": "Signed in: {{ message }}"
+          }
+        }
+      ]
+    }
+  ]
+}
