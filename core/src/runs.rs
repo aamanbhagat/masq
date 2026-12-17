@@ -1035,7 +1035,9 @@ impl Core {
             if settings.signup.block_list.iter().any(|b| *b == site || site.ends_with(&format!(".{b}"))) {
                 bail!("{site} is on your block list (Settings → Sign up).");
             }
-            if made.get(&site).and_then(Value::as_i64).unwrap_or(0) >= SIGNUPS_PER_SITE_A_DAY {
+            // Finishing the account the profile has there makes no new one (the runner counts the same way).
+            let has = self.with_db(|c| crate::accounts::by_site(c, profile_id, &site))?.is_some_and(|a| a.status != "failed");
+            if !has && made.get(&site).and_then(Value::as_i64).unwrap_or(0) >= SIGNUPS_PER_SITE_A_DAY {
                 bail!("Masq has made {SIGNUPS_PER_SITE_A_DAY} accounts on {site} in the last 24 hours. Try again tomorrow.");
             }
             if sites.contains(&site) {
@@ -1479,6 +1481,16 @@ mod tests {
             Ok(())
         }).unwrap();
         assert!(core.signup_start(&a.id, "https://busy.com/join", Value::Null, "manual").await.unwrap_err().to_string().contains("3 accounts on busy.com"));
+        // One of the three is this profile's own, left half made: finishing it makes no new account. (No Python, so it goes no further.)
+        s.python_path = t.path().join("no-python").display().to_string();
+        core.with_db(|c| crate::profiles::save_settings(c, &s)).unwrap();
+        let finish = |status: &'static str| {
+            core.with_db(|c| crate::accounts::upsert(c, &a.id, &json!({ "site": "busy.com", "status": status }))).unwrap();
+            core.signup_start(&a.id, "busy.com", Value::Null, "manual")
+        };
+        let said = finish("needs_you").await.unwrap_err().to_string();
+        assert!(!said.contains("3 accounts"), "{said}");
+        assert!(finish("failed").await.unwrap_err().to_string().contains("3 accounts on busy.com"), "one that failed starts again as a new one");
         assert!(core.account_check_start("gone", "manual").await.unwrap_err().downcast_ref::<crate::db::Missing>().is_some());
     }
 

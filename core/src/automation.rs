@@ -167,8 +167,8 @@ pub fn save_store(conn: &Connection, flow_id: &str, profile_id: &str, store: Map
     put_data(conn, flow_id, profile_id, |d| d.store = store)
 }
 
-/// A deleted profile leaves every flow's data, every run plan and every schedule. A schedule left with no profile is turned off,
-/// since it can't run, and says why.
+/// A deleted profile leaves every flow's data, every run plan and every schedule. A schedule left with no profile is
+/// turned off, since it can't run, and says why.
 pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
     conn.execute("DELETE FROM flow_data WHERE profile_id = ?1", [profile_id])?;
     for mut s in list_schedules(conn)?.into_iter().filter(|s| s.profile_ids.iter().any(|p| p == profile_id)) {
