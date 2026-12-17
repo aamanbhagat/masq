@@ -1067,7 +1067,7 @@ impl Core {
 
     // ----- warm-up --------------------------------------------------------
 
-    fn warmup_changed(&self, id: &str) {
+    pub(crate) fn warmup_changed(&self, id: &str) {
         (self.on_warmup)(id);
     }
 
