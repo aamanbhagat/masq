@@ -1298,7 +1298,7 @@ impl Core {
                 for s in w.sessions.iter_mut().filter(|s| s.state == SessionState::Running) {
                     // Nothing is running it (Masq quit mid-session): count it as interrupted.
                     s.state = SessionState::Failed;
-                    s.note = Some("interrupted: Masq closed during the session".into());
+                    s.note = Some(warmup::INTERRUPTED.into());
                     changed = true;
                 }
                 changed |= w.mark_missed(now);
@@ -1424,6 +1424,8 @@ impl Core {
                     w.sessions[i].state = SessionState::Pending;
                     w.sessions[i].retry_at = Some(chrono::Utc::now() + chrono::Duration::minutes(3));
                     w.sessions[i].note = Some("waiting for a free license key".into());
+                } else if self.quitting() {
+                    w.sessions[i].state = SessionState::Pending; // Masq closed while it was opening: nothing was browsed yet
                 } else {
                     w.sessions[i].state = SessionState::Failed;
                     w.sessions[i].note = Some(format!("couldn't open the browser: {msg}"));
@@ -1440,6 +1442,10 @@ impl Core {
         set(&|w| match &result {
             Ok(r) if r["aborted"] == "ip_changed" => w.pause_for_ip(i, r),
             Ok(r) => w.record(i, r, chrono::Utc::now()),
+            Err(_) if self.quitting() => {
+                w.sessions[i].state = SessionState::Failed;
+                w.sessions[i].note = Some(warmup::INTERRUPTED.into());
+            }
             Err(e) => {
                 w.sessions[i].state = SessionState::Failed;
                 w.sessions[i].note = Some(format!("{e:#}"));
@@ -1559,27 +1565,74 @@ mod e2e {
         assert!(core.list().unwrap().is_empty());
     }
 
-    /// The person opens a profile while the ones before it are being deleted: its folder stays where it is.
+    /// A core in `dir` whose browsers are a stand-in runner: it reads its config, then does `body` (shell).
     #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_profile_opened_again_before_its_turn_is_not_deleted_under_its_browser() {
+    async fn with_runner(dir: &Path, body: &str) -> Arc<Core> {
         use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+        let core = Core::open(Paths::new(dir.join("data"), dir.join("cache")),
                               Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
-        let fake = tmp.path().join("fake-runner.sh");
-        std::fs::write(&fake, "#!/bin/sh\nread config\necho '{\"event\":\"ready\"}'\n\
-            while read line; do case \"$line\" in *'\"stop\"'*) echo '{\"event\":\"closed\"}'; exit 0;; esac; done\n").unwrap();
+        let fake = dir.join("fake-runner.sh");
+        std::fs::write(&fake, format!("#!/bin/sh\nread config\n{body}\n")).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut s = core.settings().unwrap();
         s.python_path = fake.display().to_string();
         core.save_settings(s).await.unwrap();
+        core
+    }
+
+    /// Says it is ready, then that it closed when told to stop.
+    #[cfg(unix)]
+    const OPENS: &str = "echo '{\"event\":\"ready\"}'\n\
+        while read line; do case \"$line\" in *'\"stop\"'*) echo '{\"event\":\"closed\"}'; exit 0;; esac; done";
+
+    /// The person opens a profile while the ones before it are being deleted: its folder stays where it is.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_profile_opened_again_before_its_turn_is_not_deleted_under_its_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = with_runner(tmp.path(), OPENS).await;
         let p = core.create(ProfileFields { name: "Shop A".into(), engine: profiles::ENGINE_CHROMIUM.into(), ..Default::default() }).unwrap();
         core.start(&p.id).await.unwrap();
         let said = core.delete_one(&p.id).await.unwrap_err().to_string();
         assert!(said.contains("Shop A is open"), "{said}");
         assert!(core.get(&p.id).is_ok());
         core.sup.stop(&p.id).await.unwrap();
+    }
+
+    /// Quitting isn't a session failing: one that was running is called interrupted, one whose browser was still
+    /// starting goes back to waiting, and neither counts towards the failures that pause a warm-up.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_warm_up_session_cut_off_by_quitting_is_not_a_failure() {
+        let plan = json!({"timezone": "Europe/Athens", "locale": "el-GR", "lang": "el", "country": "GR", "persona": {}, "sessions":
+            [{"at": "2026-12-06T10:00:00Z", "minutes": 10}, {"at": "2026-12-07T10:00:00Z", "minutes": 10}, {"at": "2026-12-08T10:00:00Z", "minutes": 10},
+             {"at": "2099-12-09T10:00:00Z", "minutes": 10}]});
+        for (body, up, state, note) in [(OPENS, runner::Status::Running, SessionState::Failed, Some("interrupted: Masq closed during the session")),
+                                        ("sleep 60", runner::Status::Starting, SessionState::Pending, None)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let core = with_runner(tmp.path(), body).await;
+            let p = core.create(ProfileFields { name: "Shop".into(), engine: profiles::ENGINE_CHROMIUM.into(), ..Default::default() }).unwrap();
+            let mut w = Warmup::from_plan(&p.id, 3, false, vec![], &[], &plan).unwrap();
+            for s in &mut w.sessions[..2] {
+                (s.state, s.note) = (SessionState::Failed, Some("proxy refused".into()));
+            }
+            core.with_db(|c| warmup::save(c, &w)).unwrap();
+            let (c2, id) = (core.clone(), p.id.clone());
+            let session = tokio::spawn(async move { c2.warmup_session(&id, 2).await });
+            for _ in 0..200 {
+                if core.sup.status(&p.id).status == up {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await; // the session is asked for
+            core.begin_quit();
+            core.sup.quit().await;
+            session.await.unwrap();
+            let w = core.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap();
+            assert_eq!((w.sessions[2].state, w.sessions[2].note.as_deref()), (state, note));
+            assert_eq!(w.state, warmup::State::Active, "{:?}", w.reason);
+        }
     }
 
     #[tokio::test]
