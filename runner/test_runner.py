@@ -306,9 +306,13 @@ def test_replies_hide_proxy_logins_and_never_carry_nan(capsys):
     runner._PROTO = out
     try:
         runner.emit({"event": "reply", "data": {"n": float("nan"), "list": [1.5, float("-inf")]}})
+        # Half an emoji (a title the site cut short): the core can't read "\\ud83d" on its own and skipped the line.
+        runner.emit({"event": "reply", "data": {"title \ud83d": ["cut \ud83d", "\ude00 tail", "whole 😀", "\\ud83d"]}})
     finally:
         runner._PROTO = monkey
-    assert json.loads(out.getvalue()) == {"event": "reply", "data": {"n": None, "list": [1.5, None]}}
+    first, second = out.getvalue().splitlines()
+    assert json.loads(first) == {"event": "reply", "data": {"n": None, "list": [1.5, None]}}
+    assert json.loads(second) == {"event": "reply", "data": {"title �": ["cut �", "� tail", "whole 😀", "\\ud83d"]}}
 
 
 def _runner_with_nobody_reading(code: str, stdin: str = "") -> tuple:

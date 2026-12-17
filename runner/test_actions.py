@@ -218,6 +218,44 @@ def test_closing_the_other_tabs_and_accepting_a_cookie_banner(b):
     assert any("No cookie banner showed" in e.get("message", "") for e in events if e.get("t") == "log"), "a page without a banner is not an error"
 
 
+def test_closing_the_only_tab_keeps_the_browser_open(b):
+    """Masq stops a profile whose last tab closes: the step's new tab has to be there before the old one goes."""
+    left = []
+
+    def watch(page):
+        page.on("close", lambda _p: left.append(len([p for p in b.ctx.pages if p is not page])))
+
+    b.ctx.on("page", watch)
+    for page in b.ctx.pages:
+        watch(page)
+    try:
+        result, values, _ = b.run([st("goto", url=b.base + "/shop"), st("close_tab", which="others"), st("close_tab"), st("goto", url=b.base + "/"), st("page_info", what="url", into="at")])
+    finally:
+        b.ctx.remove_listener("page", watch)
+    ok(result)
+    assert values["at"] == b.base + "/" and len(b.ctx.pages) == 1
+    assert left and 0 not in left, "never a browser without a tab"
+
+
+def test_a_page_that_asks_before_it_is_left_doesnt_hold_the_flow(b):
+    """"Leave site? Changes may not be saved": answered No like every other dialog, it cancelled the flow's own Go to."""
+    asks = "addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'x' })"
+    result, values, _ = b.run([st("goto", url=b.base + "/"), st("type", target="#pw", text="a"), st("js", code=asks), st("goto", url=b.base + "/shop"),
+                               st("page_info", what="url", into="at")])
+    ok(result)
+    assert values["at"] == b.base + "/shop"
+
+
+def test_screenshots_are_saved_whatever_the_file_is_called(b, tmp_path):
+    steps = [st("goto", url=b.base + "/")]
+    for i, name in enumerate(("plain", "shot 10.30", "photo.jpg", "cell.PNG")):
+        steps.append(st("screenshot", path=str(tmp_path / name), into=f"s{i}", **({"target": "#pw"} if i % 2 else {})))
+    result, values, _ = b.run(steps)
+    ok(result)
+    assert [Path(values[f"s{i}"]).name for i in range(4)] == ["plain.png", "shot 10.30.png", "photo.jpg", "cell.PNG"]
+    assert [Path(values[f"s{i}"]).read_bytes()[:3] for i in range(4)] == [b"\x89PN", b"\x89PN", b"\xff\xd8\xff", b"\x89PN"]
+
+
 def test_scrolling_stops_at_the_bottom_and_goes_on_only_when_asked(b):
     at_end = "Math.round(innerHeight + scrollY) >= document.documentElement.scrollHeight - 2"
     posts = "document.querySelectorAll('.post').length"

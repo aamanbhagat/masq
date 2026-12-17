@@ -587,7 +587,8 @@ th{{background:#f3f3f7;position:sticky;top:0}}img{{max-width:120px;max-height:90
 def read_rows(path: Path, fmt: str) -> list[dict]:
     """Rows back from a file a scraper wrote (for "Add to the file"). Values from flat formats come back as text."""
     if fmt == "jsonl":
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        # Not splitlines(): a text may hold line separators of its own (U+2028), which JSON writes as they are.
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
     if fmt == "json":
         data = json.loads(path.read_text(encoding="utf-8") or "[]")
         return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
@@ -1390,17 +1391,17 @@ class Scrape:
                 out["screenshot_file"] = str(path)
             if "html" in want:
                 path = folder / (base + ".html")
-                page_html = await d.call(HTML_JS, None, timeout=30.0) or ""
+                page_html = _whole(await d.call(HTML_JS, None, timeout=30.0) or "")
                 # Nor go to the site by itself: a page that refreshes into another would, CSP or not.
                 page_html = re.sub(r"(?is)<meta\b[^>]*http-equiv\s*=\s*[\"']?\s*refresh\b[^>]*>", "", page_html)
                 # Opened later in a normal browser, the copy must not run the site's scripts or fetch from it.
                 path.write_text(f'<meta http-equiv="Content-Security-Policy" content="{OFFLINE_CSP}">\n' + page_html, encoding="utf-8")
                 out["html_file"] = str(path)
             if "markdown" in want or "text" in want:
-                got = await capture(d, [k for k in ("markdown", "text") if k in want])
+                got = _whole(await capture(d, [k for k in ("markdown", "text") if k in want]))
                 if "markdown" in want:
                     path = folder / (base + ".md")
-                    path.write_text(f"# {title}\n\n<{page.url}>\n\n" + (got.get("markdown") or ""), encoding="utf-8")
+                    path.write_text(f"# {_whole(title)}\n\n<{page.url}>\n\n" + (got.get("markdown") or ""), encoding="utf-8")
                     out["markdown_file"] = str(path)
                 if "text" in want:
                     path = folder / (base + ".txt")

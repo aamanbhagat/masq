@@ -74,14 +74,17 @@ HOME_URL = "https://www.google.com/"
 SKIP_URL_PREFIXES = ("about:", "chrome://", "chrome-error://", "devtools://", "chrome-extension://", "moz-extension://", "resource://")
 
 
-def _finite(v: Any) -> Any:
-    """JSON has no NaN or Infinity (the core can't read a line holding one): they go as null."""
+def _readable(v: Any) -> Any:
+    """The core skips a whole line holding a NaN or Infinity (JSON has none: they go as null) or half a character (a
+    site's own script can cut an emoji in two: the half goes as �)."""
     if isinstance(v, float) and not math.isfinite(v):
         return None
+    if isinstance(v, str):
+        return v.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     if isinstance(v, dict):
-        return {k: _finite(x) for k, x in v.items()}
+        return {_readable(k): _readable(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
-        return [_finite(x) for x in v]
+        return [_readable(x) for x in v]
     return v
 
 
@@ -93,8 +96,11 @@ def emit(obj: dict) -> bool:
         return False
     try:
         line = json.dumps(obj, allow_nan=False)
+        fine = "\\ud" not in line  # an emoji is written as two of these; one alone is half of it
     except ValueError:  # a NaN or Infinity somewhere in it
-        line = json.dumps(_finite(obj), allow_nan=False)
+        fine = False
+    if not fine:
+        line = json.dumps(_readable(obj), allow_nan=False)
     try:
         _PROTO.write(line + "\n")
         _PROTO.flush()

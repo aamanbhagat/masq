@@ -506,6 +506,43 @@ def test_written_files_read_back_whatever_was_in_them_before(tmp_path):
               st("file_write", path=str(data), format="json", value="{{ {'b': 3} }}", mode="append"),
               st("file_read", path=str(data), format="json", into="back")])
     assert got["back"] == [{"a": [1, 2]}, {"b": 3}]
+    # A text with a line separator of its own (U+2028, as pages have) stays in its value.
+    said = tmp_path / "said.json"
+    got = go([st("file_write", path=str(said), format="json", value="one\u2028two", mode="append"),
+              st("file_write", path=str(said), format="json", value="three", mode="append"), st("file_read", path=str(said), format="json", into="back")])
+    assert got["back"] == ["one\u2028two", "three"]
+    # A sheet split by ; (Excel where the comma is the decimal mark) is added to as it is: its rows came out empty.
+    semi = tmp_path / "semi.csv"
+    semi.write_bytes(b"item;count\r\nlamp;7\r\n")
+    got = go([st("file_write", path=str(semi), format="csv", value="{{ {'count': 2, 'item': 'desk'} }}", mode="append"), st("file_read", path=str(semi), format="csv", into="rows")])
+    assert got["rows"] == [{"item": "lamp", "count": "7"}, {"item": "desk", "count": "2"}]
+
+
+def test_files_with_odd_text_are_written_and_read(tmp_path):
+    import actions
+    said = []
+
+    def go(steps):
+        r = Run({"id": "main", "name": "Main", "steps": steps}, handlers={**flow.CORE, **actions.HANDLERS}, emit=said.append, values={"cut": "cut \ud83d"}, flows={})
+        result = asyncio.run(r.run())
+        assert result["status"] == "ok", result
+        return r.scope.values
+
+    # Half an emoji, as a page's own script can leave: it can't be written, and the file was already emptied.
+    for fmt, want in (("text", "cut �\n"), ("csv", "cut �\r\n"), ("json", '"cut �"\n')):
+        f = tmp_path / f"cut.{fmt}"
+        f.write_text("before", encoding="utf-8")
+        go([st("file_write", path=str(f), format=fmt, value="{{ cut }}", mode="overwrite")])
+        assert f.read_bytes().decode("utf-8") == want
+    # Rows with more cells than the header, saved by an old Mac program (\r alone ends its lines).
+    f = tmp_path / "long.csv"
+    f.write_bytes(b"a,b\r1,2,3\r4,5\r")
+    got = go([st("file_read", path=str(f), format="csv", into="rows"), st("file_write", path=str(tmp_path / "copy.csv"), format="csv", value="{{ rows }}")])
+    assert got["rows"] == [{"a": "1", "b": "2"}, {"a": "4", "b": "5"}]
+    assert any("more cells" in e.get("message", "") for e in said)
+    # One very long cell (a page's whole text).
+    f.write_text("a\n" + "x" * 200_000 + "\n", encoding="utf-8")
+    assert len(go([st("file_read", path=str(f), format="csv", into="rows")])["rows"][0]["a"]) == 200_000
 
 
 def test_a_block_runs_only_when_called_from_anywhere_like_a_function():
