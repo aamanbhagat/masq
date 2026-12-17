@@ -312,6 +312,7 @@ function settings(): AppSettings {
     ],
     ai_jobs: { signup: "c_3fa91b20", ask: "", persona: "", flow: "" },
     ai_backup: ["c_8d02e7aa"],
+    clear_cache_on_close: false,
     signup: {
       rescue: "auto", max_rescues: 8, rescue_budget: 0.2, never_send_mail: false, google_button: true, browse_first: true, mail_wait: 300,
       extra_words: { create: ["Get started free"], next: ["Weiter"], skip: [] }, block_list: ["bank.example.com"], shots_days: 7, tidy_mail: true,

@@ -98,6 +98,8 @@ pub struct Core {
     /// Profiles between "launch requested" and "runner registered", so a double click
     /// can't start the same profile twice (and take two keys).
     launching: Mutex<HashSet<String>>,
+    /// Profiles whose cache is being deleted after their browser closed (autoclear.rs): a launch waits for it.
+    pub(crate) clearing: Mutex<HashSet<String>>,
     /// Profiles a warm-up session is running in right now.
     pub(crate) warming: Mutex<HashSet<String>>,
     /// Tells the UI a profile's warm-up changed.
@@ -167,6 +169,7 @@ impl Core {
         let engines = paths.engines();
         let (events, mut incoming) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
         let claims: Arc<Mutex<HashMap<String, Role>>> = Default::default();
+        let (closed_tx, mut closed_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let emit: Emit = {
             let claims = claims.clone();
             Arc::new(move |info: &StatusInfo| {
@@ -174,6 +177,9 @@ impl Core {
                     let mut c = claims.lock().unwrap();
                     if c.get(&info.id) == Some(&Role::Record) {
                         c.remove(&info.id); // the browser being recorded closed
+                    }
+                    if !runner::is_remote(&info.id) {
+                        let _ = closed_tx.send(info.id.clone()); // its cache may be deleted now (autoclear.rs)
                     }
                 }
                 // The runner of a phone or a cloud browser isn't a profile's browser: the app would count it among
@@ -191,6 +197,7 @@ impl Core {
             keys: Default::default(),
             cc_keys: Arc::new(KeyPool::new("Clearcote key")),
             launching: Default::default(),
+            clearing: Default::default(),
             warming: Default::default(),
             on_warmup,
             api: Mutex::new(None),
@@ -212,6 +219,20 @@ impl Core {
             cloud: Default::default(),
             restore,
             telegram: Default::default(),
+        });
+        let closer = Arc::downgrade(&core);
+        tokio::spawn(async move {
+            while let Some(id) = closed_rx.recv().await {
+                let Some(core) = closer.upgrade() else { break };
+                tokio::spawn(core.closed(id));
+            }
+        });
+        // Held weakly until it runs: a core dropped before then (its data folder opened again) isn't kept alive.
+        let sweeper = Arc::downgrade(&core);
+        tokio::spawn(async move {
+            if let Some(core) = sweeper.upgrade() {
+                core.clear_left_caches().await;
+            }
         });
         let listener = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -525,7 +546,7 @@ impl Core {
         if let Some(info) = self.sup.open_or_busy(id)? {
             return Ok(info);
         }
-        let _done = self.begin_launch(id, "This profile is already starting")?;
+        let _done = self.hold_for_launch(id, "This profile is already starting").await?;
         self.launch_held(&p, &s, warmup).await
     }
 
@@ -1356,7 +1377,7 @@ impl Core {
         // profile's place in `launching` is taken first, then it is asked whether it is open: a launch holds the same
         // place until its browser is up, so the person can't open it in between, and the hold is kept until this
         // session's browser is up.
-        let hold = self.begin_launch(id, "starting");
+        let hold = self.hold_for_launch(id, "starting").await;
         let open = hold.is_err() || self.sup.is_active(id);
         let ready = self.with_db(|c| {
             let Some(mut w) = warmup::get(c, id)? else { return Ok(None) };

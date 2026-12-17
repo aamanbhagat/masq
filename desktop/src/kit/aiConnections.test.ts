@@ -96,6 +96,8 @@ describe("AI connections", () => {
     assert.equal(s.ai_connections[0].style, "openai");
     assert.deepEqual(s.ai_connections[0].headers, {});
     assert.equal(s.ai_connections[0].key, "");
+    assert.equal(s.clear_cache_on_close, false);
+    assert.equal(withSettingsDefaults({ clear_cache_on_close: true } as unknown as AppSettings).clear_cache_on_close, true);
   });
 
   test("a test in a line", () => {

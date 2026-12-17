@@ -358,6 +358,17 @@ function BrowserSettings({ settings }: { settings: AppSettings }) {
           <Input aria-label="Python interpreter" mono value={settings.python_path} onChange={(v) => (settings.python_path = v)} />
         </StackedField>
       </Panel>
+      <Panel
+        title="Cache"
+        note="A browser's cache keeps copies of pictures, scripts and other files from sites, so pages it has seen open faster. It can grow to hundreds of MB per profile."
+      >
+        <Switch checked={settings.clear_cache_on_close} onChange={(on) => (settings.clear_cache_on_close = on)}>
+          <Explained
+            title="Delete the cache when a profile closes"
+            hint="Each time a profile's browser closes, whether you close it, a flow or a warm-up does, or it stops by itself, its cache is deleted, the same as Clear history & data → Cache. Cookies, sign-ins, history, passwords, open tabs and extensions stay. Sites load a little slower the next time, as on a first visit. A cache left behind when Masq quit with profiles open is deleted the next time Masq starts. A profile opened while its cache is being deleted waits a moment for that."
+          />
+        </Switch>
+      </Panel>
     </>
   );
 }

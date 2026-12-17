@@ -392,6 +392,8 @@ export interface AppSettings {
   ai_backup: string[];
   /** The Sign up step's settings. */
   signup: SignupSettings;
+  /** Delete a profile's disk cache each time its browser closes (core/src/autoclear.rs). Cookies and sign-ins stay. */
+  clear_cache_on_close: boolean;
 }
 
 /** An AI other than the built-in Claude (docs/dev/signup-engine.md §1). */
@@ -475,6 +477,7 @@ export function withSettingsDefaults(s: AppSettings): AppSettings {
     })),
     ai_jobs: { signup: jobs.signup ?? "", ask: jobs.ask ?? "", persona: jobs.persona ?? "", flow: jobs.flow ?? "" },
     ai_backup: list(raw.ai_backup),
+    clear_cache_on_close: raw.clear_cache_on_close === true,
     signup: {
       rescue: got.rescue === "ask" || got.rescue === "off" ? got.rescue : "auto",
       max_rescues: typeof got.max_rescues === "number" ? got.max_rescues : d.max_rescues,

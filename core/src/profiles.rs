@@ -619,6 +619,8 @@ pub struct Settings {
     pub ai_backup: Vec<String>,
     /// How the Sign up step behaves.
     pub signup: SignupSettings,
+    /// Delete a profile's disk cache each time its browser closes (autoclear.rs). Cookies and sign-ins stay.
+    pub clear_cache_on_close: bool,
 }
 
 /// An AI the person added: a known provider's, or any address that speaks OpenAI's or Anthropic's way.
@@ -745,6 +747,7 @@ impl Default for Settings {
             ai_jobs: AiJobs::default(),
             ai_backup: Vec::new(),
             signup: SignupSettings::default(),
+            clear_cache_on_close: false,
         }
     }
 }

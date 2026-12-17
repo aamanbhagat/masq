@@ -992,6 +992,16 @@ with `cc_lic_`). Hidden unless you press **Show**; the **⊖** removes it.
 2. **Download**: get it now instead of at the next start.
 3. **Release channel** for CloakBrowser: *Stable*, or *Preview* for new builds first.
 4. **Python interpreter.** Only for development builds that run without the bundled runner.
+5. **Delete the cache when a profile closes** (off at first). Each time a profile's browser closes, whether you
+   close it, a flow or a warm-up does, or it stops by itself, Masq deletes its cache: the copies of pictures,
+   scripts and other files that make pages open faster, the same as **Clear…** → cached images and files. Cookies,
+   sign-ins, history, passwords, open tabs and extensions stay. Sites load a little slower the next time, as on a
+   first visit. Press **Save Changes** to turn it on.
+   - A cache left behind because Masq quit (or the Mac shut down) with profiles open is deleted the next time Masq
+     starts.
+   - A profile you open while its cache is being deleted waits a moment for that, then opens.
+   - The short hidden browsers that read a closed profile's cookies or check its Google sign-in don't count as
+     closing it.
 
 A browser no profile uses can be deleted on the **Clean Up** page (Part 15). Masq then stops downloading it at each
 start until a profile uses it again; **Download** here gets an AliasMode one back at once.
@@ -4131,7 +4141,7 @@ schedules and proxies count as unused once nothing has used them this long. **Lo
 | Group | What is in it | What deleting does |
 |---|---|---|
 | **Browsers** | Downloaded browsers (AliasMode Chromium or Firefox, CloakBrowser, Clearcote) that no profile uses. | Deletes every build of it. Masq no longer downloads it at each start; when a profile uses it again, its first launch (or the next start) downloads it. |
-| **Browser caches** | Each profile's cache of pages and pictures, biggest first, whether or not the profile is in use. | Deletes the cache only. Sign-ins, cookies, history and saved logins stay; the browser fills its cache again as it goes. Often the most room. |
+| **Browser caches** | Each profile's cache of pages and pictures, biggest first, whether or not the profile is in use. | Deletes the cache only. Sign-ins, cookies, history and saved logins stay; the browser fills its cache again as it goes. To have it done each time a profile closes, see Settings → Browsers (6.2). Often the most room. |
 | **Profiles** | Not opened or run in for the time chosen, and in no schedule, Run Plan or warm-up. The line says when it was last used and how many saved accounts and logins it has. | Moves it to the Trash, with its saved accounts and logins, as **Delete** on the profiles page does. |
 | **Flows** | Not run or changed for the time chosen, and no schedule, Run Plan or other flow (Run flow step) starts it. | Deletes the flow and each profile's values for it. Its past runs stay in the history. |
 | **Schedules** | Won't run again: a one-time schedule that is past, one whose flow, plan or profiles were all deleted, or one turned off and not run for the time chosen. | Deletes the schedule. |
