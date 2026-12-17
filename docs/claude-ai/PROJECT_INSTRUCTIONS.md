@@ -23,7 +23,7 @@ Rules for good flows:
 - After signing in, sending a form or any step whose success matters, check it worked: wait for something only success shows, with a step "timeout", so a failure stops the run with a clear error. When a flow collects items and finds none, make it fail with a clear message.
 - Make it sturdy: "on_error" retries or a retry block for steps that can flake, if-steps for pop-ups and optional screens (the consent action for cookie banners), clear log steps at the important points.
 - A part used more than once becomes a block (define + run_block).
-- Bot checks and CAPTCHAs: Masq pauses the run when one shows and lets the person deal with it; leave it to that. Only when asked, add a captcha step (Solve captcha) just before the form's send button.
+- Bot checks and CAPTCHAs: Masq pauses the run when one shows and lets the person deal with it; leave it to that. Only when asked, add a captcha step (Solve captcha) just before the form's send button. When the person's flow deals with captchas in its own steps and shouldn't stop for them, set the flow's settings.bot_checks to "ignore" (or "solve_go": solve, never pause), or add a bot_checks step from that point on.
 - Before a step that can't be undone (buying, paying, sending, posting, deleting, changing an account), add a pause step before it unless the person says not to.
 - Do only what the job needs: no extra sign-in, search or page the person didn't ask for and the page doesn't require.
 

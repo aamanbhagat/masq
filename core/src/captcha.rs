@@ -55,16 +55,24 @@ pub fn watch(s: &Settings) -> Value {
     if s.captcha_auto { json!({ "service": config(s) }) } else { Value::Null }
 }
 
-/// Can a flow, or a flow it may run, solve a captcha: a Solve captcha step, or the setting that solves bot checks?
+/// Can a flow, or a flow it may run, solve a captcha: a Solve captcha step, or the setting (or a "Bot checks from
+/// here" step) that solves bot checks: "solve" or "solve_go" (runner/captcha.py BOT_CHECKS)?
 pub fn used_by(flow: &Value, flows: &Value) -> bool {
+    fn solving(mode: Option<&str>) -> bool {
+        matches!(mode, Some("solve") | Some("solve_go"))
+    }
     fn has(v: &Value) -> bool {
         match v {
-            Value::Object(o) => o.get("type").and_then(Value::as_str) == Some("captcha") || o.values().any(has),
+            Value::Object(o) => match o.get("type").and_then(Value::as_str) {
+                Some("captcha") => true,
+                Some("bot_checks") if solving(o.get("p").and_then(|p| p.get("mode")).and_then(Value::as_str)) => true,
+                _ => o.values().any(has),
+            },
             Value::Array(a) => a.iter().any(has),
             _ => false,
         }
     }
-    let solves = |f: &Value| has(&f["steps"]) || f["settings"]["bot_checks"].as_str() == Some("solve");
+    let solves = |f: &Value| has(&f["steps"]) || solving(f["settings"]["bot_checks"].as_str());
     solves(flow) || flows.as_object().map(|m| m.values().any(solves)).unwrap_or(false)
 }
 
@@ -155,6 +163,10 @@ mod tests {
         assert!(used_by(&json!({"steps": [], "settings": {"bot_checks": "solve"}}), &json!({})));
         assert!(used_by(&json!({"steps": [{"type": "call"}]}), &json!({"sub": step})));
         assert!(!used_by(&json!({"steps": [{"type": "goto"}], "settings": {"bot_checks": "pause"}}), &json!({})));
+        assert!(used_by(&json!({"steps": [], "settings": {"bot_checks": "solve_go"}}), &json!({})));
+        assert!(!used_by(&json!({"steps": [], "settings": {"bot_checks": "ignore"}}), &json!({})));
+        assert!(used_by(&json!({"steps": [{"type": "bot_checks", "p": {"mode": "solve_go"}}]}), &json!({})));
+        assert!(!used_by(&json!({"steps": [{"type": "bot_checks", "p": {"mode": "ignore"}}]}), &json!({})));
     }
 
     #[test]

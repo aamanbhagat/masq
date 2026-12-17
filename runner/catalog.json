@@ -1611,6 +1611,41 @@
    "hint": "Solves a reCAPTCHA v2 or Cloudflare Turnstile on the page, in this profile's own browser. Put it where the captcha is, usually just before the form's send button. Fails the step if it can't be solved, so a Retry or Try block can take over."
   },
   {
+   "type": "bot_checks",
+   "group": "human",
+   "label": "Bot checks from here",
+   "summary": "Bot checks from here: {mode}",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "mode",
+     "label": "When a bot check shows",
+     "kind": "choice",
+     "options": [
+      [
+       "ignore",
+       "Ignore it"
+      ],
+      [
+       "solve_go",
+       "Try to solve it, never pause"
+      ],
+      [
+       "solve",
+       "Try to solve it, then pause"
+      ],
+      [
+       "pause",
+       "Pause for me"
+      ]
+     ],
+     "default": "ignore",
+     "hint": "Ignore it: the run never solves or pauses for a bot check by itself, so your own steps (an If on the address, a Solve captcha step with Retries) deal with it. Try to solve it, never pause: a reCAPTCHA or Turnstile is solved (in the browser, then your captcha service), and a check left showing doesn't stop the run."
+    }
+   ],
+   "hint": "Changes the flow's setting When a bot check shows (How it runs) for the steps after this one. Use it when a flow solves captchas its own way and shouldn't stop for you."
+  },
+  {
    "type": "type",
    "group": "keyboard",
    "label": "Type text",

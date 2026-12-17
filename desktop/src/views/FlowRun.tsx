@@ -686,6 +686,13 @@ export function RunLog() {
 
 // MARK: Variables
 
+/** The flow setting "When a bot check shows" (runner/captcha.py BOT_CHECKS); missing is pause. */
+const botChecks = [
+  { value: "pause", label: "Pause for me" },
+  { value: "solve", label: "Try to solve it, then pause" },
+  { value: "solve_go", label: "Try to solve it, never pause" },
+  { value: "ignore", label: "Ignore it" },
+];
 const varTypes: [string, string][] = [["text", "Text"], ["number", "Number"], ["bool", "True or false"], ["list", "List"], ["object", "Object"], ["secret", "Secret"]];
 
 function clean(name: string): string {
@@ -866,25 +873,22 @@ export function VariablesTab({ flow }: { flow: Flow }) {
           label={
             <Explained
               title="When a bot check shows"
-              hint="Try to solve it: a reCAPTCHA or Cloudflare Turnstile is solved in the browser first, then with your captcha service (Settings → Captcha). Other checks, or one that can't be solved, still pause for you."
+              hint="Try to solve it: a reCAPTCHA or Cloudflare Turnstile is solved in the browser first, then with your captcha service (Settings → Captcha); then pause: other checks, or one that can't be solved, still pause for you; never pause: the run carries on. Ignore it: the run never solves or pauses for one by itself, for flows that deal with captchas in their own steps (an If, a Solve captcha step). A Bot checks from here step changes it partway."
             />
           }
         >
           <Dropdown
             title="When a bot check shows"
-            value={flow.settings.bot_checks ?? "pause"}
+            value={botChecks.some((o) => o.value === flow.settings.bot_checks) ? flow.settings.bot_checks! : "pause"}
             onChange={(e) =>
               flows.edit((f) => {
-                if (e === "solve") f.settings.bot_checks = e;
-                else delete f.settings.bot_checks;
+                if (e === "pause") delete f.settings.bot_checks;
+                else f.settings.bot_checks = e;
               })
             }
-            current={flow.settings.bot_checks === "solve" ? "Try to solve it" : "Pause for me"}
-            options={[
-              { value: "pause", label: "Pause for me" },
-              { value: "solve", label: "Try to solve it" },
-            ]}
-            width={180}
+            current={(botChecks.find((o) => o.value === flow.settings.bot_checks) ?? botChecks[0]).label}
+            options={botChecks}
+            width={240}
           />
         </Row>
         <Row

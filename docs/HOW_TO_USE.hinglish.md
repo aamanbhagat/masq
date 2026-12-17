@@ -1464,8 +1464,11 @@ karte hain:
 7. Poore flow ka **How it runs**: **Pace** (Careful, Normal, Quick, Distracted: steps ke beech ke pause; input har
    pace par insaan jaisa; Distracted Normal se thoda slow hai, typing mein zyada ruk-ruk ke, zyada galtiyan, aur
    kabhi-kabhi element se aage scroll karke wapas aata hai), **Wait for the page up to** (step apne element ka kitne second wait kare), **When a step fails**
-   (Stop the flow ya Carry on), **When a bot check shows** (Pause for me, default, ya Try to solve it: reCAPTCHA ya
-   Turnstile run rukne se pehle solve hota hai; 6.5.1 dekho), **Which AI** (Ask AI aur Accounts steps ke liye: As in
+   (Stop the flow ya Carry on), **When a bot check shows** (Pause for me, default; Try to solve it, then pause:
+   reCAPTCHA ya Turnstile run rukne se pehle solve hota hai; Try to solve it, never pause: wahi, par check reh jaaye to
+   bhi run nahi rukta; Ignore it: run khud na solve karta hai na rukta hai, un flows ke liye jo captcha apne steps mein
+   sambhalte hain, jaise address par If aur Retries wala Solve captcha step; **Bot checks from here** step ise beech
+   mein badalta hai; 6.5.1 dekho), **Which AI** (Ask AI aur Accounts steps ke liye: As in
    Settings → AI, default; On this computer (local), jo sirf Ollama ya LM Studio use karta hai, kabhi online AI nahi;
    Online (API); ya naam se ek AI. Step apni alag choice rakh sakta hai), **Leave browsers open when it ends** (run ne jo
    browsers khud khole sirf wahi band hote hain), **Look at each new page first** (default on: page load hone ke
@@ -2704,6 +2707,22 @@ Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
 | Wait for it up to | Seconds ya range (2-5) |  | e.g. `5` |  |
 | Save how it went into | Variable ka naam |  |  |  |
 
+#### Bot checks from here
+
+Is step ke baad ke steps ke liye flow ki **When a bot check shows** setting (7.8) badalta hai. Tab use karo jab flow
+captcha apne tareeke se solve karta hai aur aapke liye rukna nahi chahiye: **Ignore it** par run khud kabhi bot check
+solve nahi karta aur na rukta hai, aapke apne steps (address par If, Retries wala Solve captcha step) use sambhalte
+hain; **Try to solve it, never pause** par page khulte hi reCAPTCHA ya Turnstile solve hota hai, aur check reh jaaye
+to bhi run nahi rukta. Iske baad chalaya gaya flow bhi yahi maanta hai, jab tak us flow ki apni setting na ho.
+
+Is step par step ka time limit nahi lagta.
+
+**Example:** Bot checks from here; When a bot check shows: Ignore it
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| When a bot check shows | Ek option |  | **Ignore it**, Try to solve it, never pause, Try to solve it, then pause, Pause for me |  |
+
 #### Warm up a social account
 
 Site ka home feed kholta hai aur use waise use karta hai jaise naya member karta hai: scroll karke padhta hai, videos dekhta hai, kabhi kabhi koi post kholkar wapas aata hai. Pehle profile mein account mein ek baar khud sign in karo: Masq kabhi sign in nahi karta. Pakke rules (option nahi): kabhi like, follow, comment, share, save, post ya message nahi. Koi signed in na ho to step fail hota hai. Identity check par run pause hota hai taaki aap browser mein account confirm karo, phir resume. Gmail inbox padhta hai (4.4).
@@ -3898,7 +3917,7 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 | *The browser didn't start: the proxy didn't connect* | Network tab par **Test Proxy**; address ka format check karo; rotating proxy ke liye **New Session**. SOCKS4 supported nahi hai. |
 | Step kehta hai element *wasn't found* | Page kholo, step par **Test** karo; dobara **Pick** karo; aur way jodo; *Give up after* badhao; uske pehle **Wait for element** jodo. |
 | Click se kuch nahi hota | Element dhaka ho sakta hai ya abhi hil raha ho: **Wait for element** *Stops moving* ya *Can be used* jodo; navigate karta ho to *This opens a new page* on karo. |
-| Flow bot check / CAPTCHA par rukta hai | Jab tak flow solve na kare (6.5.1), Masq rukta hai. Browser mein khud solve karo, phir **Resume**; ya **Solve captcha** step daalo, ya *When a bot check shows: Try to solve it* chuno. hCaptcha aur baaki checks par hamesha rukta hai. |
+| Flow bot check / CAPTCHA par rukta hai | Jab tak flow solve na kare (6.5.1), Masq rukta hai. Browser mein khud solve karo, phir **Resume**; ya **Solve captcha** step daalo, ya *When a bot check shows: Try to solve it* chuno. hCaptcha aur baaki checks par bhi rukta hai, jab tak setting *Try to solve it, never pause* ya *Ignore it* na ho (ya **Bot checks from here** step use set na kare). |
 | *Solve captcha* "Google refused the audio challenge" ke saath fail hota hai | Google ne proxy ki IP flag ki hai. Fallback ke liye captcha service set karo (Settings → Captcha), ya saaf IP use karo. |
 | *Solve captchas while I browse* solve nahi karta | Flow ya warm-up ke liye khule profiles mein yeh off hai, aur flow, warm-up, recording ya Sync ke dauran rukta hai. **Save** dabaya? Ek page par 6 fail tries ke baad woh wahan ruk kar wajah batata hai. |
 | *Solve captcha* kehta hai speech model ready nahi | Pehla audio challenge 145 MB ka model download karta hai; ek baar internet chahiye. Phir try karo; download wahin se chalta hai jahan ruka tha. |

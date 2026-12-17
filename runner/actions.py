@@ -517,6 +517,10 @@ class World:
             return
         import captcha
 
+        mode = captcha.bot_checks(run)
+        if mode == "ignore":     # Ignore it: the flow's own steps (an If, a Solve captcha step) deal with it
+            run.log(f"A bot check is showing ({check}); this flow ignores bot checks, so it carries on.")
+            return
         _page, _hands, d = await self.tools()
         check = await captcha.still_checking(self.page, d, check)
         if check:
@@ -525,6 +529,9 @@ class World:
                 return
             if done == "solved":
                 check = await captcha.still_checking(self.page, d)
+        if check and mode == "solve_go":
+            run.log(f"A bot check is still showing ({check}); this flow never pauses for one, so it carries on.", "warn")
+            return
         while check:
             run.log(f"A bot check is showing ({check}): deal with it in the browser, then resume.", "warn")
             await run.pause_for("challenge", f"Bot check: {check}")

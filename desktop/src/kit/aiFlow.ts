@@ -719,8 +719,8 @@ export function applyEdits(flow: Flow, rawOps: unknown, cat: Catalog, stash?: St
           }
           if (st.bot_checks !== undefined) {
             if (st.bot_checks === null || textOf(st.bot_checks) === "pause") delete s.bot_checks;
-            else if (textOf(st.bot_checks) === "solve") s.bot_checks = "solve";
-            else throw new EditError(`${where}: bot_checks is pause or solve.`);
+            else if (["solve", "solve_go", "ignore"].includes(textOf(st.bot_checks))) s.bot_checks = textOf(st.bot_checks);
+            else throw new EditError(`${where}: bot_checks is pause, solve, solve_go or ignore.`);
           }
           if (st.ai !== undefined) {
             const a = st.ai === null ? "" : textOf(st.ai);

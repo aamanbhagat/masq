@@ -1411,8 +1411,11 @@ Passwords you type become **secret variables**, never shown in the steps. Both r
 7. **How it runs** for the whole flow: **Pace** (Careful, Normal, Quick, Distracted: pauses between steps; input
    stays human-like at every pace; Distracted is a little slower than Normal, with more stops while typing, more
    slips, and now and then scrolling past the element and back), **Wait for the page up to** (seconds a step waits for its element), **When a step
-   fails** (Stop the flow or Carry on), **When a bot check shows** (Pause for me, the default, or Try to solve it:
-   a reCAPTCHA or Turnstile is solved before the run would pause; see 6.5.1), **Which AI** (for its Ask AI and
+   fails** (Stop the flow or Carry on), **When a bot check shows** (Pause for me, the default; Try to solve it, then
+   pause: a reCAPTCHA or Turnstile is solved before the run would pause; Try to solve it, never pause: the same, but a
+   check left showing doesn't stop the run; Ignore it: the run never solves or pauses for one by itself, for flows that
+   deal with captchas in their own steps, such as an If on the address and a Solve captcha step with Retries; a **Bot
+   checks from here** step changes it partway; see 6.5.1), **Which AI** (for its Ask AI and
    Accounts steps: As in Settings → AI, the default; On this computer (local), which uses only Ollama or LM Studio and
    never an online AI; Online (API); or one AI by name. A step can choose its own), **Leave browsers open when it ends**
    (only browsers the run opened are ever closed), **Look at each new page first** (on by default: after a page
@@ -2643,6 +2646,22 @@ The step's time limit does not apply (it runs as long as it needs).
 | Wait for it up to | Seconds or a range (2-5) |  | e.g. `5` |  | Seconds. No captcha by then is fine: the flow carries on. |
 | Save how it went into | Variable name |  |  |  | local, service, or none when no captcha showed. |
 
+#### Bot checks from here
+
+Changes the flow's setting **When a bot check shows** (7.8) for the steps after this one. Use it when a flow solves
+captchas its own way and shouldn't stop for you: with **Ignore it** the run never solves or pauses for a bot check by
+itself, so your own steps (an If on the address, a Solve captcha step with Retries) deal with it; with **Try to solve
+it, never pause** a reCAPTCHA or Turnstile is solved where a page lands, and a check left showing doesn't stop the run.
+A flow it runs after this goes by it too, unless that flow has its own setting.
+
+The step's time limit does not apply.
+
+**Example:** Bot checks from here; When a bot check shows: Ignore it
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| When a bot check shows | One choice |  | **Ignore it**, Try to solve it, never pause, Try to solve it, then pause, Pause for me |  | Ignore it: the run never solves or pauses for a bot check by itself. Try to solve it, never pause: a check left showing doesn't stop the run. |
+
 #### Warm up a social account
 
 Opens the site's home feed and uses it as a new member does: scrolls and reads, watches videos, opens a post now and
@@ -3837,7 +3856,7 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | *The browser didn't start: the proxy didn't connect* | Use **Test Proxy** on the Network tab; check the address format; for rotating proxies press **New Session**. SOCKS4 is not supported. |
 | A step says the element *wasn't found* | Open the page, use **Test** on the step; **Pick** it again; add another way; raise *Give up after*; add a **Wait for element** before it. |
 | A click does nothing | The element may be covered or still moving: add **Wait for element** *Stops moving* or *Can be used*; turn on *This opens a new page* if it navigates. |
-| A flow stops with a bot check / CAPTCHA | Masq pauses unless the flow solves it (6.5.1). Solve it in the browser, then **Resume**; or add a **Solve captcha** step, or set *When a bot check shows: Try to solve it*. hCaptcha and other checks always pause. |
+| A flow stops with a bot check / CAPTCHA | Masq pauses unless the flow solves it (6.5.1). Solve it in the browser, then **Resume**; or add a **Solve captcha** step, or set *When a bot check shows: Try to solve it*. hCaptcha and other checks pause too, unless the setting is *Try to solve it, never pause* or *Ignore it* (or a **Bot checks from here** step sets one). |
 | *Solve captcha* fails with "Google refused the audio challenge" | Google has flagged the proxy's IP. Set up a captcha service (Settings → Captcha) to fall back on, or use a cleaner IP. |
 | *Solve captchas while I browse* doesn't solve | It is off for profiles opened for a flow or a warm-up, and waits while a flow, warm-up, recording or Sync goes on. Did you press **Save**? After 6 failed tries on one page it stops there and tells you why. |
 | *Solve captcha* says the speech model isn't ready | The first audio challenge downloads a 145 MB model; it needs the internet once. Try again; the download picks up where it stopped. |
