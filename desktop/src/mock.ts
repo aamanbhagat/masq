@@ -293,7 +293,7 @@ const runtimeInfo: RuntimeInfo = {
 function settings(): AppSettings {
   return {
     license_keys: ["cb_demo0000000000000000a1b2", "cb_demo0000000000000000c3d4", "cb_demo0000000000000000e5f6"], release_channel: "stable",
-    clearcote_keys: ["cc_lic_demo00000000000009xk2"], python_path: "python3", api_enabled: true, api_port: 18200,
+    clearcote_keys: ["cc_lic_demo00000000000009xk2"], python_path: "python3", api_enabled: true, api_port: 35100,
     api_token: "demo-token-7f3a9c1e5b2d4f6a8c0e", global_vars: { site: "https://shop.example.com", team: "growth" },
     mobilerun_key: "dr_sk_demo000000000000000000m7q2", clearcote_api_key: "cc_live_demo0000000000000000k4v8",
     claude_api_key: "", ai_model: "claude-opus-5-5", ai_effort: "high", ai_budget: 5, ai_ask_first: true,

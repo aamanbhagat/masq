@@ -240,7 +240,7 @@ The lessons go in four levels:
 
 ## Automating Masq from your own code
 
-Turn it on in **Settings → Automation API**. It listens only on `127.0.0.1` (port 18200 by default) and every
+Turn it on in **Settings → Automation API**. It listens only on `127.0.0.1` (port 35100 by default) and every
 request needs the token shown there.
 
 | Request | What it does |
@@ -259,14 +259,14 @@ request needs the token shown there.
 
 ```sh
 TOKEN=...   # from Settings → Automation API
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:35100/v1/profiles
 curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"name": "Shop 4", "proxy": "socks5://user:pass@host:1080"}' \
-     http://127.0.0.1:18200/v1/profiles
+     http://127.0.0.1:35100/v1/profiles
 curl -X PATCH -H "Authorization: Bearer $TOKEN" -d '{"notes": "moved to the EU proxy"}' \
-     http://127.0.0.1:18200/v1/profiles/<id>
+     http://127.0.0.1:35100/v1/profiles/<id>
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
      -d '{"profile_ids": ["<id>"], "vars": {"limit": 40}, "concurrency": 2}' \
-     http://127.0.0.1:18200/v1/flows/<flow id>/run
+     http://127.0.0.1:35100/v1/flows/<flow id>/run
 ```
 
 ```python

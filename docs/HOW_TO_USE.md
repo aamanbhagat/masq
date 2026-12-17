@@ -1015,7 +1015,7 @@ Start and stop profiles and run flows from your own scripts, then drive the brow
 
 1. **Turn on the local API.** It listens on `127.0.0.1` only (this computer). Profiles started while it is on
    expose a CDP endpoint.
-2. **Port.** Default 18200.
+2. **Port.** Default 35100.
 3. **Access token.** Every request needs `Authorization: Bearer <token>`. Copy it with the copy button; the
    circle arrow makes a new one (old scripts then stop working).
 4. **Example** commands.
@@ -1036,12 +1036,12 @@ Start and stop profiles and run flows from your own scripts, then drive the brow
 
 ```sh
 TOKEN=...            # from Settings → Automation API
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles
-curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles/<id>/start
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:35100/v1/profiles
+curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:35100/v1/profiles/<id>/start
 # → {"cdp_ws": "ws://127.0.0.1:…/devtools/browser/…", ...}
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
      -d '{"profile_ids": ["<id>"], "vars": {"limit": 40}}' \
-     http://127.0.0.1:18200/v1/flows/<flow id>/run
+     http://127.0.0.1:35100/v1/flows/<flow id>/run
 ```
 
 ```python

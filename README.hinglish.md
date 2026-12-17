@@ -250,7 +250,7 @@ Lessons chaar levels mein:
 
 ## Apne code se Masq chalana
 
-**Settings → Automation API** mein on karo. Ye sirf `127.0.0.1` par sunta hai (default port 18200) aur har
+**Settings → Automation API** mein on karo. Ye sirf `127.0.0.1` par sunta hai (default port 35100) aur har
 request ko wahan dikhne wala token chahiye.
 
 | Request | Kya karta hai |
@@ -269,14 +269,14 @@ request ko wahan dikhne wala token chahiye.
 
 ```sh
 TOKEN=...   # Settings → Automation API se
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:35100/v1/profiles
 curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"name": "Shop 4", "proxy": "socks5://user:pass@host:1080"}' \
-     http://127.0.0.1:18200/v1/profiles
+     http://127.0.0.1:35100/v1/profiles
 curl -X PATCH -H "Authorization: Bearer $TOKEN" -d '{"notes": "EU proxy par shift kiya"}' \
-     http://127.0.0.1:18200/v1/profiles/<id>
+     http://127.0.0.1:35100/v1/profiles/<id>
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
      -d '{"profile_ids": ["<id>"], "vars": {"limit": 40}, "concurrency": 2}' \
-     http://127.0.0.1:18200/v1/flows/<flow id>/run
+     http://127.0.0.1:35100/v1/flows/<flow id>/run
 ```
 
 ```python

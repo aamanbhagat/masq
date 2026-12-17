@@ -1056,7 +1056,7 @@ Apne scripts se profiles start/stop karo aur flows chalao, phir browsers ko Play
 
 1. **Turn on the local API.** Sirf `127.0.0.1` (isi computer) par sunta hai. On hone ke dauran start hue profiles
    CDP endpoint dete hain.
-2. **Port.** Default 18200.
+2. **Port.** Default 35100.
 3. **Access token.** Har request ko `Authorization: Bearer <token>` chahiye. Copy button se copy karo; gol arrow
    naya token banata hai (purane scripts phir kaam nahi karenge).
 4. **Example** commands.
@@ -1077,12 +1077,12 @@ Apne scripts se profiles start/stop karo aur flows chalao, phir browsers ko Play
 
 ```sh
 TOKEN=...            # Settings → Automation API se
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles
-curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles/<id>/start
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:35100/v1/profiles
+curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:35100/v1/profiles/<id>/start
 # → {"cdp_ws": "ws://127.0.0.1:…/devtools/browser/…", ...}
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
      -d '{"profile_ids": ["<id>"], "vars": {"limit": 40}}' \
-     http://127.0.0.1:18200/v1/flows/<flow id>/run
+     http://127.0.0.1:35100/v1/flows/<flow id>/run
 ```
 
 ```python

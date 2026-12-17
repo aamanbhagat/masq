@@ -184,7 +184,8 @@ fn runner_command(settings: &Settings, engines_dir: &Path, args: &[&str]) -> Res
                 bail!("Masq's browser runner is missing. Install Masq again.");
             }
             let python = match settings.python_path.trim() {
-                "" if cfg!(windows) => "python",
+                // "python3" is the setting's default; Python's own Windows installer has no program of that name.
+                "" | "python3" if cfg!(windows) => "python",
                 "" => "python3",
                 p => p,
             };
