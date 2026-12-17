@@ -1689,6 +1689,21 @@ hai, us profile ka browser khula ho to use dekhta hai, flow theek karta hai aur 
 - Kharcha: simple flow aam taur par kuch cents ka hota hai; bahut saare tries aur page pictures wali lambi chat
   zyada ki. Spend limit (6.5) chat ko surprise kharche se pehle rok deti hai.
 
+**claude.ai se flows, bina API key ke.** claude.ai par Claude bhi flows likh sakta hai, aapke claude.ai plan mein.
+Woh aapke profiles ke browsers nahi dekh sakta aur kuch test nahi kar sakta, isliye jo likhta hai woh pehla draft
+hai. Ek baar set up karo, jaise [docs/claude-ai](claude-ai/README.hinglish.md) mein likha hai: claude.ai project
+banao, uske instructions mein [PROJECT_INSTRUCTIONS.md](claude-ai/PROJECT_INSTRUCTIONS.md) paste karo aur
+[MASQ_FLOW_REFERENCE.md](claude-ai/MASQ_FLOW_REFERENCE.md) upload karo (har action aur setting, examples ke saath).
+Phir:
+1. Us project ki chat mein flow maango. Claude JSON ka ek block deta hai.
+2. Poora flow (`{"masq": "flows"` se shuru): use `name.masqflow.json` naam se save karo aur Flows list par
+   **Import…** use karo (7.1). Sirf kuch steps (`[` se shuru): copy karo, jis step ke baad jaane hain use select
+   karo, aur ⌘V dabao.
+3. Claude jo variables bataye unhe bharo, element dhoondhne wale har step par **Test** dabao, phir **Run**: Run pehle
+   flow check karta hai aur har problem dikhata hai. Theek karne ke liye upar **AI** dabake poocho, ya haath se karo.
+`scripts/claude-ai/check.ts` import se pehle JSON check karta hai, un settings samet jo Masq chupchaap chhod deta.
+Folder mein paanch demo prompts bhi hain, unke sahi jawaab ke saath, try karne ke liye.
+
 ### 7.17 Run Plans: bahut saare profiles rounds mein
 
 Run plan flows ko bahut saare profiles par **stages** mein chalata hai, ek baar mein kuch profiles, aapke chune

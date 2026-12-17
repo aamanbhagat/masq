@@ -1,0 +1,112 @@
+{
+  "masq": "flows",
+  "version": 1,
+  "flows": [
+    {
+      "name": "Collect quotes",
+      "description": "Reads the quotes and authors on the first page of quotes.toscrape.com.",
+      "vars": [
+        {
+          "name": "start_url",
+          "type": "text",
+          "default": "https://quotes.toscrape.com/"
+        },
+        {
+          "name": "quotes",
+          "type": "list",
+          "default": []
+        }
+      ],
+      "inputs": [],
+      "outputs": [
+        "quotes"
+      ],
+      "settings": {
+        "pace": "normal",
+        "on_error": "stop"
+      },
+      "steps": [
+        {
+          "type": "goto",
+          "p": {
+            "url": "{{ start_url }}"
+          }
+        },
+        {
+          "type": "consent",
+          "p": {
+            "wait": "3"
+          }
+        },
+        {
+          "type": "wait_element",
+          "p": {
+            "target": {
+              "by": [
+                {
+                  "css": "div.quote"
+                }
+              ],
+              "name": "First quote"
+            }
+          }
+        },
+        {
+          "type": "read_table",
+          "p": {
+            "target": {
+              "by": [
+                {
+                  "css": "div.quote"
+                }
+              ],
+              "name": "Quotes"
+            },
+            "columns": [
+              {
+                "name": "text",
+                "selector": "span.text"
+              },
+              {
+                "name": "author",
+                "selector": "small.author"
+              }
+            ],
+            "into": "quotes"
+          }
+        },
+        {
+          "type": "if",
+          "branches": [
+            {
+              "k": "then",
+              "cond": {
+                "rows": [
+                  {
+                    "left": "{{ len(quotes) }}",
+                    "op": "eq",
+                    "right": "0"
+                  }
+                ]
+              },
+              "steps": [
+                {
+                  "type": "fail",
+                  "p": {
+                    "message": "No quotes were found on the page."
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "log",
+          "p": {
+            "message": "Collected {{ len(quotes) }} quotes."
+          }
+        }
+      ]
+    }
+  ]
+}

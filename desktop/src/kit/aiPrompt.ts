@@ -37,7 +37,7 @@ Honesty: you build automation for the person's own legitimate work. If a job is 
 
 Talk to the person in plain, short sentences, without technical words they don't need. They may write in Hinglish or another language: answer in the language they use.`;
 
-const FORMAT = `## Flow format
+export const FORMAT = `## Flow format
 
 A flow: {"id", "name", "description"?, "vars": [{"name", "type": "text"|"number"|"bool"|"list"|"object"|"secret", "default"?, "per_profile"?}], "inputs": [var names a caller passes in], "outputs": [var names it hands back], "settings": {"pace": "careful"|"normal"|"quick"|"distracted", "step_timeout"?: seconds, "on_error": "stop"|"continue", "keep_open"?: bool, "look_first"?: bool (false: no pause to look at a page that has just loaded), "bot_checks"?: "pause"|"solve", "ai"?: "local"|"online" (which AI its Ask AI and Accounts steps use; leave it out for Settings → AI's)}, "steps": [...]}.
 

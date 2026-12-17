@@ -92,7 +92,7 @@ mein wahi dikhte hain.
 
 ![Flow editor](docs/images/24-flow-editor.png)
 
-- **105 actions**, 16 groups mein: Browser, Profile and proxy (flow ke beech naya fingerprint, proxy badlo, naya Mobilerun proxy), Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Phone, Variables and
+- **112 actions**, 17 groups mein: Browser, Profile and proxy (flow ke beech naya fingerprint, proxy badlo, naya Mobilerun proxy), Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Accounts (Sign up, kai sites par Sign up, Log in, email aur 2FA codes), Phone, Variables and
   data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
   Stop flow), Errors and retries (Retry, Try, Fail), aur Custom and debug (sub-flows, JavaScript, Pause for me,
   stop points). Har ek ki saari settings [guide ke Part 10](docs/HOW_TO_USE.hinglish.md#part-10-action-reference)
@@ -118,6 +118,8 @@ mein wahi dikhte hain.
   banata hai, try karta hai aur jo fail ho use theek karta hai. Aapke banaye flows ko badalta, samjhata aur repair
   bhi karta hai, sub-flows banata hai, aur run kyun fail hua pata lagata hai (**Fix with AI**). Save dabane tak kuch
   save nahi hota. **Ask AI** step flow chalte waqt Claude se sawaal poochta hai.
+- **claude.ai se flows**: API key nahi hai? Taiyaar instructions aur poore action reference ke saath ek claude.ai
+  project banao; Claude wahan flows likhta hai jo aap Masq mein import karte ho ([docs/claude-ai](docs/claude-ai/README.hinglish.md)).
 
 ![Flow record karna](docs/images/31-recording.png)
 
@@ -214,6 +216,7 @@ kya hota hai.
 | [docs/HOW_TO_USE.hinglish.md](docs/HOW_TO_USE.hinglish.md) | Poori guide Hinglish mein |
 | [docs/GMAIL_ACCOUNTS.hinglish.md](docs/GMAIL_ACCOUNTS.hinglish.md) | Gmail accounts ko healthy kaise rakhein, aur Masq ke Gmail tools |
 | [docs/ANDROID_ADB.hinglish.md](docs/ANDROID_ADB.hinglish.md) | ADB A se Z tak: apna Android phone mobile proxy ki tarah |
+| [docs/claude-ai](docs/claude-ai/README.hinglish.md) | claude.ai mein flows likhna: project instructions, poora action reference, demo prompts |
 | [docs/HOW_TO_USE.md](docs/HOW_TO_USE.md) | Wahi guide English mein |
 | [INSTALL.md](INSTALL.md) | Har system par install aur build karna |
 
@@ -227,7 +230,7 @@ Guide ke 14 parts:
 | 7 | Flows: editor, steps, timing aur errors, conditions, chalana aur debug, stop points, recording, variables, har profile ka data, schedules, run history, pictures, blocks, Scraper action |
 | 8 | Scrapers |
 | 9 | Beginner se expert tak nau lessons |
-| 10 | Action reference: saare 105 actions, har setting, uske options aur default, aur ek example |
+| 10 | Action reference: saare 112 actions, har setting, uske options aur default, aur ek example |
 | 11 | Expressions: values, operators aur har function |
 | 12 | Keyboard shortcuts |
 | 13 | Problems aur FAQ |
@@ -351,6 +354,7 @@ aapko ijazat hai.
 | `scripts/build-desktop.sh` | Runner bundle, core, app aur uska installer banata hai |
 | `scripts/build-sidecar.sh` | Runner bundle karta hai (`--deps` sirf uske packages install karta hai) |
 | `scripts/docs-shots.py` | `docs/images` ke screenshots dobara banata hai |
+| `scripts/claude-ai/` | `make-reference.ts` action catalogue se `docs/claude-ai/MASQ_FLOW_REFERENCE.md` dobara banata hai; `check.ts` Masq ke bahar likha flow check karta hai |
 | `docs/` | User guide English aur Hinglish mein, aur uski images |
 | `.github/workflows/release.yml` | GitHub par teeno systems ke installers banata hai |
 | `app/` | Purana native Swift app, reference ke liye rakha hai |

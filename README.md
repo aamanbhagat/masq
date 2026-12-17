@@ -109,6 +109,8 @@ Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
   even one on your own computer through Ollama), looks at the real page, builds the flow, tries it and fixes what
   fails. It also changes, explains and repairs flows you made, makes sub-flows, and finds out why a run failed (**Fix
   with AI**). Nothing is saved until you press Save. The **Ask AI** step asks an AI a question while a flow runs.
+- **Flows from claude.ai**: no API key? Set up a claude.ai project with the ready instructions and the full action
+  reference, and Claude writes flows there that you import into Masq ([docs/claude-ai](docs/claude-ai/README.md)).
 
 ![Recording a flow](docs/images/31-recording.png)
 
@@ -205,6 +207,7 @@ arrows on the picture, and a numbered list under it saying what each part is, ho
 | [docs/SIGNUPS.md](docs/SIGNUPS.md) · [Hinglish](docs/SIGNUPS.hinglish.md) | Signing a profile up on a site with its own email, the AI helper, the Accounts page and steps |
 | [docs/GMAIL_ACCOUNTS.md](docs/GMAIL_ACCOUNTS.md) · [Hinglish](docs/GMAIL_ACCOUNTS.hinglish.md) | Keeping Gmail accounts healthy, and Masq's Gmail tools |
 | [docs/ANDROID_ADB.md](docs/ANDROID_ADB.md) · [Hinglish](docs/ANDROID_ADB.hinglish.md) | ADB from A to Z: your own Android phone as a mobile proxy |
+| [docs/claude-ai](docs/claude-ai/README.md) · [Hinglish](docs/claude-ai/README.hinglish.md) | Writing flows in claude.ai: project instructions, the full action reference, demo prompts |
 | [INSTALL.md](INSTALL.md) | Installing and building on each system |
 
 The guide in 14 parts:
@@ -339,6 +342,7 @@ fill forms, buy, post or download. Automate only accounts and sites you are allo
 | `scripts/build-desktop.sh` | Builds the runner bundle, the core, the app and its installer |
 | `scripts/build-sidecar.sh` | Bundles the runner (`--deps` only installs its packages) |
 | `scripts/docs-shots.py` | Regenerates the screenshots in `docs/images` |
+| `scripts/claude-ai/` | `make-reference.ts` remakes `docs/claude-ai/MASQ_FLOW_REFERENCE.md` from the action catalogue; `check.ts` checks a flow written outside Masq |
 | `docs/` | The user guide in English and Hinglish, and its images |
 | `.github/workflows/release.yml` | Builds installers for all three systems on GitHub |
 | `app/` | The earlier native Swift app, kept for reference |

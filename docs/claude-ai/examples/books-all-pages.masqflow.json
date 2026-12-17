@@ -1,0 +1,211 @@
+{
+  "masq": "flows",
+  "version": 1,
+  "flows": [
+    {
+      "name": "Books in a category",
+      "description": "Reads every book's title and price in one category of books.toscrape.com, page after page.",
+      "vars": [
+        {
+          "name": "category_url",
+          "type": "text",
+          "default": "https://books.toscrape.com/catalogue/category/books/mystery_3/index.html"
+        },
+        {
+          "name": "books",
+          "type": "list",
+          "default": []
+        },
+        {
+          "name": "page_books",
+          "type": "list",
+          "default": []
+        },
+        {
+          "name": "pages",
+          "type": "number",
+          "default": 0
+        }
+      ],
+      "inputs": [
+        "category_url"
+      ],
+      "outputs": [
+        "books",
+        "pages"
+      ],
+      "settings": {
+        "pace": "quick",
+        "on_error": "stop"
+      },
+      "steps": [
+        {
+          "type": "goto",
+          "p": {
+            "url": "{{ category_url }}"
+          }
+        },
+        {
+          "type": "loop",
+          "p": {
+            "mode": "times",
+            "count": 50,
+            "pause": "1-2"
+          },
+          "branches": [
+            {
+              "k": "body",
+              "steps": [
+                {
+                  "type": "wait_element",
+                  "p": {
+                    "target": {
+                      "by": [
+                        {
+                          "css": "article.product_pod"
+                        }
+                      ],
+                      "name": "First book"
+                    }
+                  }
+                },
+                {
+                  "type": "read_table",
+                  "p": {
+                    "target": {
+                      "by": [
+                        {
+                          "css": "article.product_pod"
+                        }
+                      ],
+                      "name": "Books"
+                    },
+                    "columns": [
+                      {
+                        "name": "title",
+                        "selector": "h3 a",
+                        "what": "attr",
+                        "attr": "title"
+                      },
+                      {
+                        "name": "price",
+                        "selector": "p.price_color"
+                      }
+                    ],
+                    "into": "page_books"
+                  }
+                },
+                {
+                  "type": "set",
+                  "p": {
+                    "name": "books",
+                    "value": "{{ books + page_books }}"
+                  }
+                },
+                {
+                  "type": "change",
+                  "p": {
+                    "name": "pages",
+                    "dir": "up",
+                    "by": 1
+                  }
+                },
+                {
+                  "type": "if",
+                  "branches": [
+                    {
+                      "k": "then",
+                      "cond": {
+                        "rows": [
+                          {
+                            "op": "missing",
+                            "target": {
+                              "by": [
+                                {
+                                  "css": "li.next a"
+                                }
+                              ],
+                              "name": "Next page link"
+                            }
+                          }
+                        ]
+                      },
+                      "steps": [
+                        {
+                          "type": "break"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "retry",
+                  "p": {
+                    "attempts": 3,
+                    "delay": "2"
+                  },
+                  "branches": [
+                    {
+                      "k": "body",
+                      "steps": [
+                        {
+                          "type": "click",
+                          "p": {
+                            "target": {
+                              "by": [
+                                {
+                                  "role": "link",
+                                  "name": "next"
+                                },
+                                {
+                                  "css": "li.next a"
+                                }
+                              ],
+                              "name": "Next page link"
+                            },
+                            "expects_nav": true
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "if",
+          "branches": [
+            {
+              "k": "then",
+              "cond": {
+                "rows": [
+                  {
+                    "left": "{{ len(books) }}",
+                    "op": "eq",
+                    "right": "0"
+                  }
+                ]
+              },
+              "steps": [
+                {
+                  "type": "fail",
+                  "p": {
+                    "message": "No books were found. Is the category address right?"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "log",
+          "p": {
+            "message": "Read {{ len(books) }} books from {{ pages }} pages."
+          }
+        }
+      ]
+    }
+  ]
+}
