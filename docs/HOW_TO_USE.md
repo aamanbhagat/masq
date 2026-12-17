@@ -1316,7 +1316,7 @@ Select a step; its settings open in the **Step** tab on the right.
 
 1. **Profiles** to run in. Each runs the flow in its own browser, with its own row from the Data tab.
 2. **Select All**.
-3. A profile that is **open** runs in a new tab of its browser; a closed one is launched.
+3. A profile that is **open** runs it in the tab in front; a closed one is launched.
 4. **Leave the browser open afterwards** (with one profile), so you can look at where it ended. A browser that was
    already open always stays open.
 

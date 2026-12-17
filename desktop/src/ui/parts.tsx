@@ -361,7 +361,7 @@ export interface PickerProfile {
 }
 
 /** A checklist of profiles. `unavailable` says why a profile can't be chosen, when it can't. The right-hand text is
- *  "Open: runs in a new tab" for a running profile (`isRunning`), else `engineShort(profile)`. */
+ *  "Open: uses the tab in front" for a running profile (`isRunning`), else `engineShort(profile)`. */
 export function ProfilePicker<P extends PickerProfile>({
   profiles,
   chosen,
@@ -434,7 +434,7 @@ export function ProfilePicker<P extends PickerProfile>({
               <Tick on={on} round={single} />
               <span className="m-picker-name">{p.name}</span>
               <Spacer />
-              <span className="m-picker-detail">{why || (isRunning(p.id) ? "Open: runs in a new tab" : engineShort(p))}</span>
+              <span className="m-picker-detail">{why || (isRunning(p.id) ? "Open: uses the tab in front" : engineShort(p))}</span>
             </button>
           );
         })}

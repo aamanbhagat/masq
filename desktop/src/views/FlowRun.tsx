@@ -1244,7 +1244,7 @@ export function ScheduleTab({ flow }: { flow: Flow }) {
               <HStack key={s.id} gap={10}>
                 <Knob
                   checked={s.enabled}
-                  aria-label={s.enabled ? "On" : "Off"}
+                  aria-label={scheduleWhen(s, ruleText)}
                   onChange={(on) => {
                     const next: Schedule = { ...s, enabled: on };
                     app.run(async () => {
@@ -1255,7 +1255,7 @@ export function ScheduleTab({ flow }: { flow: Flow }) {
                 />
                 <div className="fr-vstack" style={{ gap: 1 }}>
                   <span>
-                    {scheduleWhen(s, ruleText)} <span style={{ color: Paint.text2 }}>{`in ${scheduleTargets(s)}`}</span>
+                    {scheduleWhen(s, ruleText)} <span style={{ color: Paint.text2 }}>{`in ${scheduleTargets(s)}${s.missed === "skip" ? " · skipped if Masq was closed" : ""}`}</span>
                   </span>
                   <span className="fr-callout" style={{ color: Paint.text2 }}>
                     {`${s.enabled && s.next != null ? `Next: ${whenText(s.next) ?? ""}` : "Off"}${last !== undefined ? `. Last ran ${last}` : ""}${s.note != null ? `. ${s.note}` : ""}`}
