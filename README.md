@@ -4,10 +4,10 @@
 
 Masq is a desktop app for running many separate browser profiles from one window. Each profile is its own
 browser identity, with its own cookies, logins, proxy and fingerprint, so two profiles look like two different
-computers to a website. Masq also automates those browsers without code: you build **flows** from 87 ready-made
-actions (or record them), run them in many profiles at once, on a schedule or from your own scripts.
+computers to a website. Masq also automates those browsers without code: you build **flows** from more than
+110 ready-made actions (or record them), run them in many profiles at once, on a schedule or from your own scripts.
 
-Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
+macOS, Windows and Linux · [Install](INSTALL.md) ·
 [How to use it (full guide)](docs/HOW_TO_USE.md) · [Guide in Hinglish](docs/HOW_TO_USE.hinglish.md)
 
 ![The profiles list](docs/images/02-profiles.png)
@@ -85,7 +85,7 @@ Version **0.4.2** · macOS, Windows and Linux · [Install](INSTALL.md) ·
 
 ![The flow editor](docs/images/24-flow-editor.png)
 
-- **112 actions** in 17 groups: Browser, Profile and proxy (new fingerprint, change proxy, new Mobilerun proxy, mid-flow), Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Accounts (Sign up, Sign up on several sites, Log in, email and 2FA codes), Phone, Variables and
+- **More than 110 actions** in 17 groups: Browser, Profile and proxy (new fingerprint, change proxy, new Mobilerun proxy, mid-flow), Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Accounts (Sign up, Sign up on several sites, Log in, email and 2FA codes), Phone, Variables and
   data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
   Stop flow), Errors and retries (Retry, Try, Fail), and Custom and debug (sub-flows, JavaScript, Pause for me,
   stop points). Every one is described with all its settings in
@@ -172,9 +172,9 @@ AppArmor fix, are in **[INSTALL.md](INSTALL.md)**.
 
 1. **Start Masq.** The first time, it downloads the free browsers. If you have a license key, paste it in
    **Settings → Licenses** and click **Save**; Masq then downloads CloakBrowser and Clearcote too.
-2. **New Profile** (⌘N, or Ctrl+N on Windows and Linux). Give it a name, pick an engine (AliasMode Chromium is
-   fine to start with) and click **Create Profile**.
-3. Optional: open the profile, go to the **Network** tab, paste a proxy such as
+2. **New Profile** (⌘N, or Ctrl+N on Windows and Linux) makes one and opens it. Give it a name, pick an engine (AliasMode Chromium is
+   fine to start with) and click **Save Changes**.
+3. Optional: go to the **Network** tab, paste a proxy such as
    `http://user:pass@1.2.3.4:8000`, click **Test Proxy**, then **Save Changes**. Nothing in Masq saves by
    itself; each page has its own **Save** and **Revert**.
 4. Click **Launch** (⇧⌘L). A real browser window opens with that profile's identity. Close it or click
@@ -210,7 +210,7 @@ arrows on the picture, and a numbered list under it saying what each part is, ho
 | [docs/claude-ai](docs/claude-ai/README.md) · [Hinglish](docs/claude-ai/README.hinglish.md) | Writing flows in claude.ai: project instructions, the full action reference, demo prompts |
 | [INSTALL.md](INSTALL.md) | Installing and building on each system |
 
-The guide in 14 parts:
+The guide in 15 parts:
 
 | Part | Topic |
 |---|---|
@@ -220,11 +220,12 @@ The guide in 14 parts:
 | 7 | Flows: the editor, steps, timing and errors, conditions, running and debugging, stop points, recording, variables, per-profile data, schedules, run history, pictures, blocks, the Scraper action |
 | 8 | Scrapers |
 | 9 | Nine lessons from beginner to expert |
-| 10 | Action reference: all 112 actions with every setting, its options and default, and an example |
+| 10 | Action reference: every action with every setting, its options and default, and an example |
 | 11 | Expressions: values, operators and every function |
 | 12 | Keyboard shortcuts |
 | 13 | Troubleshooting and FAQ |
 | 14 | Cloud Browsers: hosted browsers, take control, cloud logins, agent runs, flows on them |
+| 15 | Clean Up: delete what Masq doesn't use |
 
 The lessons go in four levels:
 
@@ -302,8 +303,8 @@ On purpose, Masq solves a captcha only where you ask: in a flow (a **Solve captc
 *When a bot check shows: Try to solve it*), or in profiles you open yourself with *Solve captchas while I browse*
 on (Settings → Captcha), and only reCAPTCHA v2 and Cloudflare Turnstile: first for free in the
 profile's own browser, then with your own captcha service if you set one up. Every other bot check, and every
-captcha in warm-up, Browse and scrapers, pauses the run and tells you; solve it yourself and click **Resume**. It
-never clicks ads. Warm-up and *Browse like a person* never sign in,
+captcha in warm-up, Browse and scrapers, pauses the run and tells you; solve it yourself and click **Resume**
+(a flow can be told not to pause: *When a bot check shows: Ignore it*). It never clicks ads. Warm-up and *Browse like a person* never sign in,
 fill forms, buy, post or download. Automate only accounts and sites you are allowed to.
 
 ---
@@ -379,7 +380,7 @@ scripts/build-desktop.sh
 
 Each system builds only its own installer (`.dmg`, `.exe`/`.msi`, or AppImage/`.deb`/`.rpm`; paths in
 [INSTALL.md](INSTALL.md#build)). The **release** workflow builds all three on GitHub; pushing a tag such as
-`v0.4.2` attaches them to a draft release.
+`v1.2.3` attaches them to a draft release.
 
 ### Regenerate the documentation screenshots
 
@@ -390,7 +391,7 @@ the numbers.
 ```sh
 cd desktop && npm run dev -- --port 5183 --strictPort &       # the mock UI
 pip install playwright && playwright install chromium          # once
-python3 scripts/docs-shots.py                                  # all 43 images
+python3 scripts/docs-shots.py                                  # all images
 python3 scripts/docs-shots.py 24-flow-editor 31-recording     # or only some
 ```
 

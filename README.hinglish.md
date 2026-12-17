@@ -4,11 +4,11 @@
 
 Masq ek desktop app hai jisse aap ek hi window se bahut saare alag browser profiles chala sakte ho. Har profile
 ek alag browser identity hai: apni cookies, logins, proxy aur fingerprint ke saath, isliye website ko do profiles
-do alag computers jaise dikhte hain. Masq in browsers ko bina code ke automate bhi karta hai: aap 87 ready-made
-actions se **flows** banate ho (ya record karte ho), aur unhe ek saath kai profiles mein, schedule par ya apne
+do alag computers jaise dikhte hain. Masq in browsers ko bina code ke automate bhi karta hai: aap 110 se zyada
+ready-made actions se **flows** banate ho (ya record karte ho), aur unhe ek saath kai profiles mein, schedule par ya apne
 scripts se chalate ho.
 
-Version **0.4.2** · macOS, Windows aur Linux · [Install](INSTALL.md) ·
+macOS, Windows aur Linux · [Install](INSTALL.md) ·
 [Kaise use karein (poori guide)](docs/HOW_TO_USE.hinglish.md) · [English guide](docs/HOW_TO_USE.md)
 
 App ke buttons aur settings ke naam English mein hi likhe hain (**New Profile**, **Save Changes**), kyunki app
@@ -92,7 +92,7 @@ mein wahi dikhte hain.
 
 ![Flow editor](docs/images/24-flow-editor.png)
 
-- **112 actions**, 17 groups mein: Browser, Profile and proxy (flow ke beech naya fingerprint, proxy badlo, naya Mobilerun proxy), Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Accounts (Sign up, kai sites par Sign up, Log in, email aur 2FA codes), Phone, Variables and
+- **110 se zyada actions**, 17 groups mein: Browser, Profile and proxy (flow ke beech naya fingerprint, proxy badlo, naya Mobilerun proxy), Mouse, Like a person, Keyboard, Wait, Read from page, AI (Ask AI), Accounts (Sign up, kai sites par Sign up, Log in, email aur 2FA codes), Phone, Variables and
   data, Files, Web requests, Site data, Conditions and loops (If, Switch, Loop, Do one of, Sometimes, Blocks,
   Stop flow), Errors and retries (Retry, Try, Fail), aur Custom and debug (sub-flows, JavaScript, Pause for me,
   stop points). Har ek ki saari settings [guide ke Part 10](docs/HOW_TO_USE.hinglish.md#part-10-action-reference)
@@ -182,9 +182,9 @@ fix, **[INSTALL.md](INSTALL.md)** mein hain (English mein).
 
 1. **Masq kholo.** Pehli baar ye free browsers download karta hai. License key hai to **Settings → Licenses** mein
    paste karke **Save** dabao; phir Masq CloakBrowser aur Clearcote bhi download karta hai.
-2. **New Profile** (⌘N, Windows aur Linux par Ctrl+N). Naam do, engine chuno (shuru mein AliasMode Chromium
-   theek hai) aur **Create Profile** dabao.
-3. Chaho to: profile kholo, **Network** tab par jao, `http://user:pass@1.2.3.4:8000` jaisa proxy paste karo,
+2. **New Profile** (⌘N, Windows aur Linux par Ctrl+N) ek profile banakar khol deta hai. Naam do, engine chuno
+   (shuru mein AliasMode Chromium theek hai) aur **Save Changes** dabao.
+3. Chaho to: **Network** tab par jao, `http://user:pass@1.2.3.4:8000` jaisa proxy paste karo,
    **Test Proxy** dabao, phir **Save Changes**. Masq mein kuch bhi apne aap save nahi hota; har page ka apna
    **Save** aur **Revert** hai.
 4. **Launch** (⇧⌘L) dabao. Us profile ki identity ke saath ek asli browser window khulti hai. Kaam ho jaye to
@@ -220,7 +220,7 @@ kya hota hai.
 | [docs/HOW_TO_USE.md](docs/HOW_TO_USE.md) | Wahi guide English mein |
 | [INSTALL.md](INSTALL.md) | Har system par install aur build karna |
 
-Guide ke 14 parts:
+Guide ke 15 parts:
 
 | Part | Topic |
 |---|---|
@@ -230,11 +230,12 @@ Guide ke 14 parts:
 | 7 | Flows: editor, steps, timing aur errors, conditions, chalana aur debug, stop points, recording, variables, har profile ka data, schedules, run history, pictures, blocks, Scraper action |
 | 8 | Scrapers |
 | 9 | Beginner se expert tak nau lessons |
-| 10 | Action reference: saare 112 actions, har setting, uske options aur default, aur ek example |
+| 10 | Action reference: har action, har setting, uske options aur default, aur ek example |
 | 11 | Expressions: values, operators aur har function |
 | 12 | Keyboard shortcuts |
 | 13 | Problems aur FAQ |
 | 14 | Cloud Browsers: hosted browsers, take control, cloud logins, agent runs, unpar flows |
+| 15 | Clean Up: jo Masq use nahi karta woh delete karo |
 
 Lessons chaar levels mein:
 
@@ -312,8 +313,8 @@ Jaan bujh kar, Masq captcha sirf wahan solve karta hai jahan aap kaho: us flow m
 captcha** step, ya flow ki setting *When a bot check shows: Try to solve it*), ya *Solve captchas while I browse* on
 hone par (Settings → Captcha) aapke khud khole profiles mein, aur sirf reCAPTCHA v2 aur Cloudflare Turnstile: pehle profile
 ke apne browser mein free, phir aapki apni captcha service se agar set ki ho. Baaki har bot check, aur warm-up,
-Browse aur scrapers mein har captcha par run rukta hai aur aapko batata hai; khud solve karke **Resume** dabao. Ye
-kabhi ads click nahi karta. Warm-up aur *Browse like a person*
+Browse aur scrapers mein har captcha par run rukta hai aur aapko batata hai; khud solve karke **Resume** dabao
+(flow ko na rukne ko bhi keh sakte ho: *When a bot check shows: Ignore it*). Ye kabhi ads click nahi karta. Warm-up aur *Browse like a person*
 kabhi sign in, form bharna, kharidna, post ya download nahi karte. Sirf woh accounts aur sites automate karo jinki
 aapko ijazat hai.
 
@@ -390,7 +391,7 @@ scripts/build-desktop.sh
 ```
 
 Har system sirf apna installer banata hai (`.dmg`, `.exe`/`.msi`, ya AppImage/`.deb`/`.rpm`; paths
-[INSTALL.md](INSTALL.md#build) mein). **release** workflow GitHub par teeno banata hai; `v0.4.2` jaisa tag push
+[INSTALL.md](INSTALL.md#build) mein). **release** workflow GitHub par teeno banata hai; `v1.2.3` jaisa tag push
 karne par woh ek draft release mein jud jaate hain.
 
 ### Documentation ke screenshots dobara banana
@@ -402,7 +403,7 @@ guide ka text numbers samjhata hai.
 ```sh
 cd desktop && npm run dev -- --port 5183 --strictPort &       # mock UI
 pip install playwright && playwright install chromium          # ek baar
-python3 scripts/docs-shots.py                                  # saari 43 images
+python3 scripts/docs-shots.py                                  # saari images
 python3 scripts/docs-shots.py 24-flow-editor 31-recording     # ya sirf kuch
 ```
 

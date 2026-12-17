@@ -1,7 +1,7 @@
 // Checks flow text written outside Masq (by Claude on claude.ai, or by hand) the way Masq's own AI flow maker checks
 // its edits: every step's type and fields against the action catalogue, choices, targets, conditions, branches,
 // required fields, secrets with no value, Run flow and Run block steps that point at nothing. Pure: no files, no app.
-import { EditError, emptySecrets, normStep } from "../../desktop/src/kit/aiFlow.ts";
+import { applyEdits, EditError, emptySecrets, normStep } from "../../desktop/src/kit/aiFlow.ts";
 import { Catalog, type Action, type Field } from "../../desktop/src/kit/catalog.ts";
 import { decodeFlow, flowsInFile, NotAFlowFile, walk, type Flow, type Step } from "../../desktop/src/kit/flowTree.ts";
 import { isJSONObject, type JSONObject, type JSONValue } from "../../desktop/src/kit/json.ts";
@@ -84,7 +84,10 @@ function checkStep(s: Step, where0: string, blocks: Set<string>, allFlowIds: Set
   }
 }
 
-function checkFlow(flow: Flow, allFlowIds: Set<string>, out: Report, cat: Catalog): void {
+/** The settings a flow file can carry (flowTree.ts, decodeSettings). */
+const SETTINGS = ["pace", "step_timeout", "on_error", "keep_open", "look_first", "bot_checks", "ai"];
+
+function checkFlow(flow: Flow, settings: JSONObject, allFlowIds: Set<string>, out: Report, cat: Catalog): void {
   out.flows++;
   const name = flow.name ? `"${flow.name}"` : "the flow";
   const names = new Set(flow.vars.map((v) => v.name));
@@ -92,11 +95,18 @@ function checkFlow(flow: Flow, allFlowIds: Set<string>, out: Report, cat: Catalo
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name)) out.problems.push(`${name}: "${v.name}" isn't a variable name (letters, digits and _, not starting with a digit).`);
     if (!["text", "number", "bool", "list", "object", "secret"].includes(v.type)) out.problems.push(`${name}: variable ${v.name} has type "${v.type}"; use text, number, bool, list, object or secret.`);
   }
-  const allowed: Record<string, string[]> = { pace: ["careful", "normal", "quick", "distracted"], on_error: ["stop", "continue"], bot_checks: ["pause", "solve"] };
-  const settings = flow.settings as Record<string, unknown>;
-  for (const [k, list] of Object.entries(allowed)) {
-    const v = settings[k];
-    if (v !== undefined && !list.includes(String(v))) out.problems.push(`${name}: settings.${k} is "${String(v)}"; use ${list.join(", ")}.`);
+  // Each setting through the app's own edit, so a choice Masq learns is never called wrong here. As written, not as
+  // decoded: decoding has already dropped what Masq can't use.
+  for (const [k, v] of Object.entries(settings)) {
+    if (!SETTINGS.includes(k)) out.problems.push(`${name}: settings.${k} isn't a setting Masq knows; use ${SETTINGS.join(", ")}.`);
+    else {
+      try {
+        applyEdits({ ...flow, steps: [] }, [{ op: "flow", settings: { [k]: v } }], cat);
+      } catch (e) {
+        if (!(e instanceof EditError)) throw e;
+        out.problems.push(`${name}: settings.${e.message.replace(/^.*?: /, "")}`);
+      }
+    }
   }
   for (const k of ["inputs", "outputs"] as const) {
     for (const n of flow[k] ?? []) if (!names.has(n)) out.warnings.push(`${name}: "${n}" is in ${k} but not in vars. Add it to vars so Masq shows it.`);
@@ -104,6 +114,8 @@ function checkFlow(flow: Flow, allFlowIds: Set<string>, out: Report, cat: Catalo
   for (const m of emptySecrets(flow)) out.warnings.push(`${name}: ${m.message}`);
   checkSteps(name, flow.steps, allFlowIds, out, cat);
 }
+
+const settingsIn = (flow: JSONValue): JSONObject => (isJSONObject(flow) && isJSONObject(flow.settings) ? flow.settings : {});
 
 /** Checks flow text: a Masq flow file ({"masq": "flows", …}), one flow, or a list of steps. */
 export function checkText(text: string, cat: Catalog = Catalog.shared): Report {
@@ -125,14 +137,14 @@ export function checkText(text: string, cat: Catalog = Catalog.shared): Report {
         if (e instanceof NotAFlowFile) out.problems.push('Masq\'s Import… refuses it: a flow file is {"masq": "flows", "version": 1, "flows": [ … ]}.');
         else throw e;
       }
-      const flows = (raw.flows as unknown[]).map(decodeFlow);
+      const flows = raw.flows.map(decodeFlow);
       const ids = new Set(flows.map((f) => f.id).filter((id) => id !== ""));
-      for (const f of flows) checkFlow(f, ids, out, cat);
+      flows.forEach((f, i) => checkFlow(f, settingsIn((raw.flows as JSONValue[])[i]), ids, out, cat));
     } else if (isJSONObject(raw) && Array.isArray(raw.steps)) {
       out.shape = "flow";
       out.warnings.push('This is one flow without the file around it. For Import…, wrap it: {"masq": "flows", "version": 1, "flows": [ …this flow… ]}.');
       const f = decodeFlow(raw);
-      checkFlow(f, new Set([f.id]), out, cat);
+      checkFlow(f, settingsIn(raw), new Set([f.id]), out, cat);
     } else if (Array.isArray(raw) || (isJSONObject(raw) && typeof raw.type === "string")) {
       out.shape = "steps";
       const list = Array.isArray(raw) ? raw : [raw];

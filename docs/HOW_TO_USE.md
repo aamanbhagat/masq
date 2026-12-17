@@ -85,8 +85,9 @@ next start instead. The notice after an update says how much space was freed.
 1. **All profiles.** The list of every profile. Below it: **Running** (browsers open now), **Warming up**
    (profiles with a warm-up plan) and **Ungrouped**. The number on the right is how many each holds.
 2. **Groups.** Your own folders of profiles, such as *Shops* or *Clients*. The **+** makes a new group; hover a
-   group and click its pencil to rename it, change its colour or delete it.
-3. **Automations.** **Flows** (automations) and **Scrapers** (data collection).
+   group and click its **⋯** to rename it, change its colour or delete it.
+3. **Automations.** **Flows** (automations), **Scrapers** (data collection), **Accounts** (sign-ups,
+   [SIGNUPS.md](SIGNUPS.md)), **Run Plans** (flows on many profiles in rounds, 7.17) and **Schedules** (7.10).
 4. **Search.** Finds profiles by name, proxy, tag or note as you type (shortcut ⌘F / Ctrl+F).
 5. **Stop All.** Closes every open browser. The number is how many are open.
 6. **New Profile.** Makes a profile with the default settings and opens it on its Identity tab (⌘N / Ctrl+N).
@@ -101,7 +102,7 @@ next start instead. The notice after an update says how much space was freed.
 12. **Appearance.** Click to switch between light, dark, and following your system.
 
 Below **Network** (Proxies) the sidebar has **Cloud**: **Cloud Browsers** (hosted browsers, Part 14) and
-**Phones** (Android cloud phones, 2.7).
+**Phones** (Android cloud phones, 2.7). Under **Storage** is **Clean Up** (Part 15).
 
 Click a column title (**Name**, **Last launched**, **Last run**) to sort by it; click again to reverse.
 **Last run** is when a flow or a warm-up last started in the profile, with its name underneath. Sort by it, or by
@@ -3815,7 +3816,7 @@ Anything inside `{{ }}` is worked out when the step runs. You can use it in almo
 | Checks and conversion | `is_empty(x)`, `default(x, d)`, `type_of(x)`, `text(x)`, `bool(x)`, `json_parse(x)`, `json_text(x, pretty)` |
 | Dates | `now()`, `now("%H:%M")`, `today()`, `timestamp()`, `format_date(d, fmt)`, `parse_date(x, fmt)`, `add_time(d, days, hours, minutes, seconds)`, `days_between(a, b)` |
 | Random | `random_int(a, b)`, `random_float(a, b)`, `random_choice(list)`, `shuffle(list)`, `uuid()` |
-| Web | `url_encode(x)`, `url_decode(x)`, `url_part(url, "host")` (scheme, host, port, path, query, hash, origin) |
+| Web | `url_encode(x)`, `url_decode(x)`, `url_part(url, "host")` (scheme, host, port, path, query, hash, origin), `base64_encode(x)`, `base64_decode(x)` |
 
 Examples: `{{ round(number(price_text) * 1.18, 2) }}`, `{{ format_date(add_time(now(), days=7), "%d %b") }}`,
 `{{ regex_extract("Order ([0-9]+)", page_text) }}`, `{{ default(item.qty, 1) }}`.

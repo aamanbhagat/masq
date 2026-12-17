@@ -9,12 +9,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createApp } from "../../desktop/src/app/AppModel";
 import type { AppModel } from "../../desktop/src/app/AppModel";
 import type { Backend, CoreEvent } from "../../desktop/src/backend";
 
-const HERE = process.env.MASQ_EVAL_HERE ?? path.dirname(new URL(import.meta.url).pathname);
+const HERE = process.env.MASQ_EVAL_HERE ?? path.dirname(fileURLToPath(import.meta.url));
 const { values: opt } = parseArgs({
   options: {
     models: { type: "string", default: "claude-opus-5-5:medium" },

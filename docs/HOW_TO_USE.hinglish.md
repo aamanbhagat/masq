@@ -90,8 +90,10 @@ hai kitni jagah khali hui.
 1. **All profiles.** Saare profiles ki list. Iske neeche: **Running** (abhi khule browsers), **Warming up**
    (jin profiles ka warm-up plan chal raha hai) aur **Ungrouped**. Right side ka number batata hai kitne hain.
 2. **Groups.** Profiles ke apne folders, jaise *Shops* ya *Clients*. **+** se naya group banta hai; group par
-   hover karke pencil dabao: naam badlo, colour badlo ya delete karo.
-3. **Automations.** **Flows** (automations) aur **Scrapers** (data collect karna).
+   hover karke **⋯** dabao: naam badlo, colour badlo ya delete karo.
+3. **Automations.** **Flows** (automations), **Scrapers** (data collect karna), **Accounts** (sign-ups,
+   [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md)), **Run Plans** (kai profiles mein rounds mein flows, 7.17) aur
+   **Schedules** (7.10).
 4. **Search.** Naam, proxy, tag ya note se profiles dhoondhta hai, type karte hi (shortcut ⌘F / Ctrl+F).
 5. **Stop All.** Har khula browser band karta hai. Number batata hai kitne khule hain.
 6. **New Profile.** Default settings ke saath profile banata hai aur uska Identity tab khol deta hai (⌘N /
@@ -107,7 +109,7 @@ hai kitni jagah khali hui.
 12. **Appearance.** Click karke light, dark, ya system ke hisaab se badlo.
 
 **Network** (Proxies) ke neeche sidebar mein **Cloud** hai: **Cloud Browsers** (hosted browsers, Part 14) aur
-**Phones** (Android cloud phones, 2.7).
+**Phones** (Android cloud phones, 2.7). **Storage** ke neeche **Clean Up** hai (Part 15).
 
 Column title (**Name**, **Last launched**, **Last run**) par click karo to us hisaab se sort hota hai; dobara click = ulta.
 **Last run** batata hai profile mein aakhri baar flow ya warm-up kab shuru hua, neeche uska naam. Iss par (ya **Last
@@ -3876,7 +3878,7 @@ Is action mein koi setting nahi hai.
 | Checks aur conversion | `is_empty(x)`, `default(x, d)`, `type_of(x)`, `text(x)`, `bool(x)`, `json_parse(x)`, `json_text(x, pretty)` |
 | Dates | `now()`, `now("%H:%M")`, `today()`, `timestamp()`, `format_date(d, fmt)`, `parse_date(x, fmt)`, `add_time(d, days, hours, minutes, seconds)`, `days_between(a, b)` |
 | Random | `random_int(a, b)`, `random_float(a, b)`, `random_choice(list)`, `shuffle(list)`, `uuid()` |
-| Web | `url_encode(x)`, `url_decode(x)`, `url_part(url, "host")` (scheme, host, port, path, query, hash, origin) |
+| Web | `url_encode(x)`, `url_decode(x)`, `url_part(url, "host")` (scheme, host, port, path, query, hash, origin), `base64_encode(x)`, `base64_decode(x)` |
 
 Examples: `{{ round(number(price_text) * 1.18, 2) }}`, `{{ format_date(add_time(now(), days=7), "%d %b") }}`,
 `{{ regex_extract("Order ([0-9]+)", page_text) }}`, `{{ default(item.qty, 1) }}`.

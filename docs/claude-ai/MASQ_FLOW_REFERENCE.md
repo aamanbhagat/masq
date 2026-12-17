@@ -1,6 +1,6 @@
 # Masq flow reference
 
-Everything needed to write a Masq flow as JSON: the flow format, all 113 actions with every field, and checked examples. Made from Masq 0.4.37's own action list on 2026-12-17.
+Everything needed to write a Masq flow as JSON: the flow format, all 113 actions with every field, and checked examples. Made from Masq 0.4.38's own action list on 2026-12-17.
 
 ## Contents
 

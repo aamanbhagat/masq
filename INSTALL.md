@@ -2,7 +2,7 @@
 
 Masq runs on **macOS (Apple silicon or Intel)**, **Windows 10/11 (64-bit)** and **Linux (64-bit, x86_64)**.
 It is the same app on all three: one window (Tauri), the Rust core and the Python runner that drives the browsers.
-The ready-made Mac download is built for Apple silicon; on an Intel Mac, build it yourself (part 2).
+There is a ready-made Mac download for each kind of Mac: `aarch64` for Apple silicon, `x64` for Intel.
 
 ## Which browsers work where
 
@@ -23,7 +23,7 @@ Linux PC. Arm Windows and Arm Linux have no AliasMode builds.
 ## 1. Install a ready-made build
 
 ### macOS
-1. Open `Masq_<version>_aarch64.dmg` and drag **Masq** to **Applications**.
+1. Open `Masq_<version>_aarch64.dmg` (Apple silicon) or `Masq_<version>_x64.dmg` (Intel) and drag **Masq** to **Applications**.
 2. The first time, macOS blocks it because the app isn't signed with an Apple developer ID. Open it once, then go
    to **System Settings → Privacy & Security** and click **Open Anyway**. Or run this in Terminal:
    `xattr -dr com.apple.quarantine /Applications/Masq.app`
@@ -84,8 +84,8 @@ sudo apparmor_parser -r /etc/apparmor.d/masq-aliasmode-chromium
 ## 2. Build it yourself
 
 Each system builds only its own installer, so build the Windows installer on Windows and the Linux one on Linux.
-You can also let GitHub build all three: push this folder to a GitHub repository and run the **release**
-workflow (`.github/workflows/release.yml`) from the Actions tab. Pushing a tag such as `v0.4.0` also attaches
+You can also let GitHub build them all: push this folder to a GitHub repository and run the **release**
+workflow (`.github/workflows/release.yml`) from the Actions tab. Pushing a tag such as `v1.2.3` also attaches
 the installers to a draft release.
 
 ### What you need
