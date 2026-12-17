@@ -214,7 +214,7 @@ export function StepSettings({ step }: { step: Step }) {
           {conditions.map(({ i, b }) => (
             <div key={`b${i}`} className="fi-field">
               <div className="fi-text2">{i === 0 && step.type === "if" ? "If" : branchLabels[b.k] ?? b.k}</div>
-              {b.match !== undefined ? (
+              {spec.branches?.find((x) => x.k === b.k)?.match === true ? (
                 <VarText
                   text={findStep(flows.steps, step.id)?.branches?.[i]?.match ?? ""}
                   onChange={(m) => flows.change(setBranch(flows.steps, step.id, i, (x) => void (x.match = m)), `${step.id}.b${i}`)}
@@ -1009,7 +1009,33 @@ export function CondEditor({ value, onChange }: { value: JSONValue | undefined; 
   return (
     <div className="fi-cond">
       {cond.rows.map((raw, i) => {
-        if (member(raw, "rows") !== undefined) return null;
+        const remove = cond.rows.length > 1 && (
+          <Button
+            kind="icon"
+            icon="minus.circle"
+            aria-label="Remove this condition"
+            title="Remove this condition"
+            onClick={() => {
+              rowKeys.remove(i);
+              const c = new Cond(value);
+              const rows = c.rows;
+              rows.splice(i, 1);
+              c.rows = rows;
+              onChange(c.json);
+            }}
+          />
+        );
+        // A group, which the AI or an import can write: read here, so what decides the step isn't hidden.
+        if (member(raw, "rows") !== undefined) {
+          return (
+            <div key={keys[i]} className="fi-cond-row">
+              <div className="fi-hstack fi-gap4">
+                <div className="fi-grow fi-callout">{`${new CondRow(raw).not ? "not " : ""}(${flows.catalog.condText(raw)})`}</div>
+                {remove}
+              </div>
+            </div>
+          );
+        }
         const row = new CondRow(raw), kind = kindOf(row);
         const edit = (change: (r: CondRow) => void) => {
           const r = new CondRow(raw);
@@ -1035,22 +1061,7 @@ export function CondEditor({ value, onChange }: { value: JSONValue | undefined; 
               <Chip checked={row.not} onChange={(n) => edit((r) => void (r.not = n))} title={row.not ? "Stop reversing this" : "Reverse this (not)"}>
                 not
               </Chip>
-              {cond.rows.length > 1 && (
-                <Button
-                  kind="icon"
-                  icon="minus.circle"
-                  aria-label="Remove this condition"
-                  title="Remove this condition"
-                  onClick={() => {
-                    rowKeys.remove(i);
-                    const c = new Cond(value);
-                    const rows = c.rows;
-                    rows.splice(i, 1);
-                    c.rows = rows;
-                    onChange(c.json);
-                  }}
-                />
-              )}
+              {remove}
             </div>
             {kind === "element" && <TargetEditor value={row.target} onChange={(t) => edit((r) => void (r.target = t))} />}
             {(kind === "value" || kind === "expr") && (

@@ -4,7 +4,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Action, Catalog, Field } from "./catalog.ts";
 import { deepEqual, errorText } from "./format.ts";
-import { findStep, insert, locate, move, newStepID, remove, roots, walk, type Branch, type ErrorPolicy, type Flow, type FlowVar, type Loc, type Step } from "./flowTree.ts";
+import { findStep, insert, locate, matchText, move, newStepID, remove, roots, walk, type Branch, type ErrorPolicy, type Flow, type FlowVar, type Loc, type Step } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, textOf, type JSONObject, type JSONValue } from "./json.ts";
 
 // MARK: The reference Claude is given
@@ -300,7 +300,7 @@ function normBranch(spec: Action, raw: unknown, cat: Catalog, taken: Taken, wher
   if (!bspec) throw new EditError(`${where}: ${spec.type} has no branch "${raw.k}". Its branches are ${(spec.branches ?? []).map((b) => b.k).join(", ")}.`);
   const b = cat.newBranch(bspec);
   if (bspec.cond === true && raw.cond !== undefined && raw.cond !== null) b.cond = normCond(raw.cond, cat, `${where} (${raw.k}), cond`);
-  if (bspec.match === true && raw.match !== undefined && raw.match !== null) b.match = textOf(raw.match);
+  if (bspec.match === true && raw.match !== undefined && raw.match !== null) b.match = matchText(raw.match);
   const steps = raw.steps === undefined ? [] : raw.steps;
   if (!Array.isArray(steps)) throw new EditError(`${where} (${raw.k}): "steps" is a list.`);
   b.steps = steps.map((s, i) => normStep(s, cat, taken, `${where} (${raw.k}) step ${i + 1}`, warnings));
@@ -680,7 +680,7 @@ export function applyEdits(flow: Flow, rawOps: unknown, cat: Catalog, stash?: St
             }
             if (op.match !== undefined) {
               if (bspec?.match !== true) throw new EditError(`${where}: the "${b.k}" branch has no value to match.`);
-              b.match = textOf(op.match);
+              b.match = matchText(op.match) ?? "";
             }
             list[bi] = b;
           }

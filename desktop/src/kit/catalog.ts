@@ -201,21 +201,23 @@ export class Catalog {
   condText(value: JSONValue | undefined): string {
     const cond = new Cond(value);
     if (cond.rows.length === 0) return "always";
-    const ops = this.operators;
-    const parts = cond.rows.map((raw) => {
-      if (asArray(member(raw, "rows")) !== undefined) return `(${this.condText(raw)})`;
-      const row = new CondRow(raw);
-      if (row.op === "expr") {
-        const t = cut(row.left, 40);
-        return t === "" ? "…" : t;
-      }
-      const element = ops.isElement(row.op);
-      if (!element && row.left.trim() === "" && row.right.trim() === "") return "…";
-      const subject = element ? targetName(row.target ?? member(raw, "left")) : ops.isPage(row.op) ? "" : cut(row.left, 28);
-      const right = ops.unary.includes(row.op) ? "" : " " + cut(row.right, 24);
-      return `${subject} ${ops.label(row.op)}${right}`.trim();
-    });
+    const parts = cond.rows.map((raw) => (asBool(member(raw, "not")) === true ? "not " : "") + this.rowText(raw));
     return parts.join(cond.any ? " or " : " and ");
+  }
+
+  private rowText(raw: JSONValue): string {
+    const ops = this.operators;
+    if (asArray(member(raw, "rows")) !== undefined) return `(${this.condText(raw)})`;
+    const row = new CondRow(raw);
+    if (row.op === "expr") {
+      const t = cut(row.left, 40);
+      return t === "" ? "…" : t;
+    }
+    const element = ops.isElement(row.op);
+    if (!element && row.left.trim() === "" && row.right.trim() === "") return "…";
+    const subject = element ? targetName(row.target ?? member(raw, "left")) : ops.isPage(row.op) ? "" : cut(row.left, 28);
+    const right = ops.unary.includes(row.op) ? "" : " " + cut(row.right, 24);
+    return `${subject} ${ops.label(row.op)}${right}`.trim();
   }
 
   /** A step in one line: the catalogue's summary with the step's own values filled in. */
