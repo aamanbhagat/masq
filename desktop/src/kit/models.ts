@@ -680,7 +680,8 @@ export interface AccountItem extends Account {
 /** What `account_password` answers (from the saved login). */
 export interface AccountSecret {
   username: string;
-  password: string;
+  /** null when no login is saved for the account's site. */
+  password: string | null;
   code?: string | null;
 }
 

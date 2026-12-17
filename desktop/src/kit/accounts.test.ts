@@ -1,7 +1,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { accountCounts, ageOn, filterAccounts, parseRescue, siteBlocked, siteHost, siteUrl, exportFileName } from "./accounts.ts";
-import type { AccountItem } from "./models.ts";
+import { accountCounts, ageOn, detailsMissing, filterAccounts, localDay, parseRescue, siteBlocked, siteHost, siteUrl, exportFileName } from "./accounts.ts";
+import { emptySignupDetails, type AccountItem } from "./models.ts";
 
 function acct(id: string, o: Partial<AccountItem>): AccountItem {
   return {
@@ -73,6 +73,22 @@ describe("accounts", () => {
     assert.equal(ageOn("1991-04-17", today), 35);
     assert.equal(ageOn("", today), undefined);
     assert.equal(ageOn("17/04/1991", today), undefined);
+  });
+
+  test("what a sign-up misses: the mailbox before the name, whoever asks for it", () => {
+    const d = emptySignupDetails();
+    assert.match(detailsMissing(undefined, "imap") ?? "", /IMAP/);
+    assert.match(detailsMissing(d, "imap") ?? "", /IMAP/, "said before the missing name: nothing can be read without it");
+    assert.match(detailsMissing({ ...d, mail: "imap" }, "profile") ?? "", /IMAP/, "the profile's own choice");
+    assert.match(detailsMissing(d, "profile") ?? "", /no name/);
+    const full = { ...d, first_name: "Ana", birthday: "1991-04-17" };
+    assert.equal(detailsMissing(full, "profile"), undefined);
+    assert.equal(detailsMissing({ ...full, mail: "imap", imap_host: "imap.example.com", imap_user: "ana@example.com" }, "profile"), undefined);
+  });
+
+  test("the day here, not the day in London", () => {
+    assert.equal(localDay(new Date(2026, 11, 18, 0, 30)), "2026-12-18");
+    assert.equal(localDay(new Date(2026, 11, 18, 23, 30)), "2026-12-18");
   });
 
   test("export file name", () => {

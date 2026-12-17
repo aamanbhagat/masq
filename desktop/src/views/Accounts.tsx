@@ -7,7 +7,7 @@ import { useApp } from "./context";
 import { useDismiss } from "./Sheets";
 import { errorText, plural, timeAgo } from "../kit/format";
 import {
-  accountCounts, accountHealthLabel, accountHealthTone, accountStatusLabel, accountStatusTone, defaultSignupOptions, exportFileName, screenLabel, siteBlocked, siteHost,
+  accountCounts, accountHealthLabel, accountHealthTone, accountStatusLabel, accountStatusTone, defaultSignupOptions, detailsMissing, exportFileName, screenLabel, siteBlocked, siteHost,
   siteUrl, statusFilters, type Tone,
 } from "../kit/accounts";
 import { countryFlag, engineShort, type AccountItem, type AccountSecret, type Profile, type SignupOptions } from "../kit/models";
@@ -380,15 +380,6 @@ const existsChoices: { value: SignupOptions["exists"]; label: string }[] = [
   { value: "skip", label: "Do nothing" },
 ];
 
-/** What is missing from a profile's sign-up details for a sign-up with this mail choice, in plain words. */
-function detailsMissing(p: Profile | undefined, mail: SignupOptions["mail"]): string | undefined {
-  const d = p?.signup;
-  if (!d || (d.first_name.trim() === "" && d.last_name.trim() === "")) return "has no name in its Sign-up details yet. Masq may read it from the Google account; if it can't, the sign-up stops at the details screen.";
-  if (d.birthday === "") return "has no birthday in its Sign-up details. A site that asks for one stops the sign-up for you.";
-  if (mail === "imap" && (d.imap_host.trim() === "" || d.imap_user.trim() === "")) return "has no IMAP mailbox set up in its Sign-up details.";
-  return undefined;
-}
-
 export function SignupSheet({ profileId, url: givenUrl }: { profileId?: string; url?: string }) {
   useStore();
   const app = useApp();
@@ -418,7 +409,7 @@ export function SignupSheet({ profileId, url: givenUrl }: { profileId?: string; 
   const host = many ? undefined : hosts[0];
   const blocked = blockedHosts.length > 0;
   const profile = app.profile(ids[0] ?? "");
-  const missing = detailsMissing(profile, opts.mail);
+  const missing = profile && detailsMissing(profile.signup, opts.mail);
   // one site: a profile with an account there can't be chosen; several: those sites are skipped (or as the options say)
   const hasOne = (p: Profile) =>
     host !== undefined && app.accounts.accounts.some((a) => a.profile_id === p.id && a.site === host && a.status !== "failed") ? `Has an account on ${host}` : null;
@@ -587,11 +578,11 @@ export function AccountLoginSheet({ id }: { id: string }) {
               {secret.username !== "" && <Button kind="icon" icon="doc.on.doc" title="Copy username" aria-label="Copy the username" onClick={() => copy("Username", secret.username)} />}
             </Row>
             <Row label="Password">
-              <span className={show ? "ac-secret mono selectable" : "ac-secret ac-dots"}>{secret.password === "" ? "—" : show ? secret.password : "••••••••••"}</span>
-              {secret.password !== "" && (
+              <span className={show ? "ac-secret mono selectable" : "ac-secret ac-dots"}>{!secret.password ? "—" : show ? secret.password : "••••••••••"}</span>
+              {secret.password && (
                 <>
                   <Button kind="icon" icon={show ? "eye.slash" : "eye"} title={show ? "Hide password" : "Show password"} aria-label={show ? "Hide the password" : "Show the password"} onClick={() => setShow(!show)} />
-                  <Button kind="icon" icon="doc.on.doc" title="Copy password" aria-label="Copy the password" onClick={() => copy("Password", secret.password)} />
+                  <Button kind="icon" icon="doc.on.doc" title="Copy password" aria-label="Copy the password" onClick={() => copy("Password", secret.password ?? "")} />
                 </>
               )}
             </Row>

@@ -62,16 +62,18 @@ export class AccountsModel {
       if (mine !== this.loadSeq) return;
       this.accounts = list;
       this.error = undefined;
+      this.loaded = true; // not after a failure: the page says what went wrong instead of "No accounts yet"
     } catch (e) {
       if (mine !== this.loadSeq) return;
       this.error = errorText(e);
     }
-    this.loaded = true;
     if (this.filter.profile !== "" && !this.app?.profiles.some((p) => p.id === this.filter.profile)) this.filter = { ...this.filter, profile: "" };
   }
 
+  private waitsSeq = 0;
   /** Looks through the runs going on for parts waiting on an answer. Quietly: a failure leaves what was shown. */
   async loadWaits(): Promise<void> {
+    const mine = ++this.waitsSeq;
     let runs;
     try {
       runs = await this.api.listRuns(undefined);
@@ -79,6 +81,7 @@ export class AccountsModel {
       return;
     }
     const out: RescueWait[] = [];
+    if (mine !== this.waitsSeq) return; // a newer look is out, or a wait was answered meanwhile
     for (const run of runs) {
       if (run.status !== "running") continue;
       for (const item of run.items) {
@@ -94,8 +97,15 @@ export class AccountsModel {
   handle(name: string, payload: unknown): boolean {
     switch (name) {
       case "accounts-changed":
-        if (this.loaded) void this.load();
+        if (this.loaded || this.error !== undefined) void this.load();
         return true;
+      case "signup-error": {
+        // The sign-up went on, but its password or the account itself couldn't be kept: the person has to know.
+        const p = (payload ?? {}) as { profile?: string; site?: string; error?: string };
+        const who = this.app?.profiles.find((x) => x.id === p.profile)?.name ?? "A profile";
+        this.notify(`${who}'s sign-up${p.site ? ` on ${p.site}` : ""}: ${p.error ?? "something couldn't be saved."}`, true);
+        return true;
+      }
       case "signup-needs-you": {
         const p = (payload ?? {}) as { profile?: string; run?: string; site?: string; screen?: string; reason?: string; suggestion?: string };
         const who = this.app?.profiles.find((x) => x.id === p.profile)?.name ?? "A profile";
@@ -136,6 +146,7 @@ export class AccountsModel {
     void (async () => {
       try {
         await this.api.runAnswer(w.run, w.profile, value);
+        this.waitsSeq++; // a look that went out before the answer still has this wait in it
         this.waits = this.waits.filter((x) => !(x.run === w.run && x.profile === w.profile));
         this.notify(value === "do" ? "Carrying out the AI's idea" : value === "self" ? "Finish the screen in the browser, then press Resume on the run" : "Sign-up stopped");
       } catch (e) {
@@ -203,7 +214,7 @@ export class AccountsModel {
 
   /** Deletes the account from the list, and its saved login too when asked. */
   async remove(a: AccountItem, alsoLogin: boolean): Promise<void> {
-    await this.api.deleteAccount(a.id);
+    // The login first: should it fail, the account is still on the list to try again from.
     let loginGone = false;
     if (alsoLogin) {
       const logins = await this.api.listLogins(a.profile_id);
@@ -213,6 +224,7 @@ export class AccountsModel {
         loginGone = true;
       }
     }
+    await this.api.deleteAccount(a.id);
     this.accounts = this.accounts.filter((x) => x.id !== a.id);
     this.notify(loginGone ? `Account and saved login for ${a.site} deleted` : `Account for ${a.site} taken off the list`);
     await this.load();

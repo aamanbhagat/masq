@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { emptySignupDetails, type ProfileFields, type SignupDetails } from "../kit/models";
-import { ageOn } from "../kit/accounts";
+import { ageOn, localDay } from "../kit/accounts";
 import { Button, Disabled, Explained, InlineNotice, Input, Panel, Row, Segmented, Switch } from "../ui";
 
 export function SignupDetailsPanel({ profileId, fields }: { profileId: string; fields: ProfileFields }) {
@@ -15,7 +15,8 @@ export function SignupDetailsPanel({ profileId, fields }: { profileId: string; f
   const [showPw, setShowPw] = useState(false);
   const googleEmail = app.google[profileId]?.live?.email ?? "";
   const age = ageOn(d.birthday);
-  const [port, setPort] = useState(String(d.imap_port));
+  /** The port as it is typed; what is kept shows otherwise (Revert, too, puts that back). */
+  const [port, setPort] = useState<string | undefined>(undefined);
   return (
     <>
       <Panel
@@ -29,7 +30,7 @@ export function SignupDetailsPanel({ profileId, fields }: { profileId: string; f
           <Input value={d.last_name} onChange={(v) => set("last_name", v)} aria-label="Last name" width={240} prompt="From the Google account" />
         </Row>
         <Row label={<Explained title="Birthday" hint="Sites that ask get this one, always the same." />}>
-          <Input type="date" value={d.birthday} onChange={(v) => set("birthday", v)} aria-label="Birthday" width={160} max={new Date().toISOString().slice(0, 10)} />
+          <Input type="date" value={d.birthday} onChange={(v) => set("birthday", v)} aria-label="Birthday" width={160} max={localDay()} />
           {d.birthday !== "" && (
             <Button kind="icon" icon="xmark.circle" title="Clear the birthday" aria-label="Clear the birthday" onClick={() => set("birthday", "")} />
           )}
@@ -67,20 +68,20 @@ export function SignupDetailsPanel({ profileId, fields }: { profileId: string; f
             <Row label="Server">
               <Input value={d.imap_host} onChange={(v) => set("imap_host", v.trim())} aria-label="IMAP server" width={200} mono prompt="imap.example.com" />
               <Input
-                value={port}
+                value={port ?? String(d.imap_port)}
                 onChange={(t) => {
                   setPort(t);
                   const n = /^\s*\d+\s*$/.test(t) ? Number(t.trim()) : NaN;
                   if (n >= 1 && n <= 65535) set("imap_port", n);
                 }}
-                onBlur={() => setPort(String(d.imap_port))}
+                onBlur={() => setPort(undefined)}
                 aria-label="IMAP port"
                 width={64}
                 mono
               />
             </Row>
             <Row label="User">
-              <Input value={d.imap_user} onChange={(v) => set("imap_user", v.trim())} aria-label="IMAP user" width={260} prompt={d.address || "name@example.com"} />
+              <Input value={d.imap_user} onChange={(v) => set("imap_user", v.trim())} aria-label="IMAP user" width={260} prompt="name@example.com" />
             </Row>
             <Row label={<Explained title="App password" hint="Make one in the mail account's security settings; the normal password usually won't work." />}>
               <Input
