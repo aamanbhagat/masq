@@ -329,14 +329,14 @@ function WaitCard({ wait: w }: { wait: RescueWait }) {
         </div>
       )}
       <div className="ac-wait-actions">
-        <Button kind="primary" small disabled={sending || w.rescue.suggestion === ""} onClick={() => m.answer(w, "do")} title="Masq carries out the AI's idea and goes on">
+        <Button kind="primary" small disabled={sending || w.rescue.suggestion === ""} onClick={() => void m.answer(w, "do")} title="Masq carries out the AI's idea and goes on">
           Do It
         </Button>
-        <Button small disabled={sending} onClick={() => m.answer(w, "self")} title="Finish this screen yourself in the profile's browser, then press Resume on the run">
+        <Button small disabled={sending} onClick={() => void m.answer(w, "self")} title="Finish this screen yourself in the profile's browser, then press Resume on the run">
           I'll Do It
         </Button>
         <Spacer />
-        <Button small destructive disabled={sending} onClick={() => m.answer(w, "stop")} title="Stops this sign-up; the account is left as needing you">
+        <Button small destructive disabled={sending} onClick={() => void m.answer(w, "stop")} title="Stops this sign-up; the account is left as needing you">
           Stop
         </Button>
       </div>

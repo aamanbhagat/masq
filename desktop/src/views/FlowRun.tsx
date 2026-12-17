@@ -595,20 +595,17 @@ function RescueBar({ run, profile, name, rescue }: { run: string; profile: strin
           </Button>
         ) : (
           <>
-            <Button kind="primary" disabled={sending || rescue.suggestion === ""} onClick={() => app.accounts.answer({ run, profile }, "do")} title="Masq carries out the AI's idea and goes on">
+            <Button kind="primary" disabled={sending || rescue.suggestion === ""} onClick={() => void app.accounts.answer({ run, profile }, "do")} title="Masq carries out the AI's idea and goes on">
               Do It
             </Button>
             <Button
               disabled={sending}
-              onClick={() => {
-                setMine(key);
-                app.accounts.answer({ run, profile }, "self");
-              }}
+              onClick={() => void app.accounts.answer({ run, profile }, "self").then((took) => took && setMine(key))}
               title="Finish this screen yourself in the profile's browser, then press Resume"
             >
               I'll Do It
             </Button>
-            <Button destructive disabled={sending} onClick={() => app.accounts.answer({ run, profile }, "stop")} title="Stops the sign-up; the account is left as needing you">
+            <Button destructive disabled={sending} onClick={() => void app.accounts.answer({ run, profile }, "stop")} title="Stops the sign-up; the account is left as needing you">
               Stop Sign-up
             </Button>
           </>

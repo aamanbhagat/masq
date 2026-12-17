@@ -138,25 +138,25 @@ export class AccountsModel {
     this.busy = next;
   }
 
-  /** Answers a run waiting on the AI's idea. */
-  answer(w: Pick<RescueWait, "run" | "profile">, value: "do" | "self" | "stop"): void {
+  /** Answers a run waiting on the AI's idea. Resolves to whether the run took the answer. */
+  async answer(w: Pick<RescueWait, "run" | "profile">, value: "do" | "self" | "stop"): Promise<boolean> {
     const key = `${w.run}/${w.profile}`;
-    if (this.answering.has(key)) return;
+    if (this.answering.has(key)) return false;
     this.answering = new Set([...this.answering, key]);
-    void (async () => {
-      try {
-        await this.api.runAnswer(w.run, w.profile, value);
-        this.waitsSeq++; // a look that went out before the answer still has this wait in it
-        this.waits = this.waits.filter((x) => !(x.run === w.run && x.profile === w.profile));
-        this.notify(value === "do" ? "Carrying out the AI's idea" : value === "self" ? "Finish the screen in the browser, then press Resume on the run" : "Sign-up stopped");
-      } catch (e) {
-        this.notify(errorText(e), true);
-      } finally {
-        const next = new Set(this.answering);
-        next.delete(key);
-        this.answering = next;
-      }
-    })();
+    try {
+      await this.api.runAnswer(w.run, w.profile, value);
+      this.waitsSeq++; // a look that went out before the answer still has this wait in it
+      this.waits = this.waits.filter((x) => !(x.run === w.run && x.profile === w.profile));
+      this.notify(value === "do" ? "Carrying out the AI's idea" : value === "self" ? "Finish the screen in the browser, then press Resume on the run" : "Sign-up stopped");
+      return true;
+    } catch (e) {
+      this.notify(errorText(e), true);
+      return false;
+    } finally {
+      const next = new Set(this.answering);
+      next.delete(key);
+      this.answering = next;
+    }
   }
 
   /** Starts a sign-up: one Sign up step in one profile. Resolves to whether it started. */
