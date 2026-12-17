@@ -803,7 +803,7 @@ impl Core {
             let p = self.get(id)?;
             // Nothing may open it until its files are in the backup. Taken before it is asked whether it is open: a
             // launch holds the same place until its browser is up, so one can't slip in between.
-            held.push(self.begin_launch(id, "A profile being backed up is starting. Back it up once it is closed.")?);
+            held.push(self.hold_blocking(id, "A profile being backed up is starting. Back it up once it is closed.")?);
             if self.sup.is_active(id) {
                 bail!("Close {} first: its files change while it is open.", p.fields.name);
             }
@@ -887,7 +887,7 @@ impl Core {
         let mut locked_cookies = Vec::new();
         for p in &all {
             // Held first, then asked whether it is open (as in `backup`).
-            held.push(self.begin_launch(&p.id, "A profile is starting. Back up once every profile is closed.")?);
+            held.push(self.hold_blocking(&p.id, "A profile is starting. Back up once every profile is closed.")?);
             if self.sup.is_active(&p.id) {
                 bail!("Close every profile first ({} is open): a browser changes its files while it is open.", p.fields.name);
             }
@@ -1069,6 +1069,11 @@ impl Core {
             Ok(v) => {
                 Journal::remove(&self.paths.root)?;
                 (self.notify)("profiles-changed", Value::Null);
+                // Their warm-ups and sign-up accounts came with them.
+                (self.notify)("accounts-changed", Value::Null);
+                for id in &journal.profiles {
+                    self.warmup_changed(id);
+                }
                 Ok(v)
             }
             Err(e) if died(&e) => Err(e),
@@ -1110,7 +1115,8 @@ impl Core {
                 Journal::remove(&self.paths.root)?;
                 let _ = self.with_db(|c| Ok(c.execute("DELETE FROM settings WHERE key = ?1", [DONE_KEY])?));
                 let _ = remove_tree(&staging); // what wasn't moved (an extension this Masq has too)
-                for event in ["profiles-changed", "flows-changed", "plans-changed", "schedules-changed", "runs-changed", "proxies-changed", "extensions-changed", "warmup-changed"] {
+                for event in ["profiles-changed", "flows-changed", "plans-changed", "schedules-changed", "runs-changed", "proxies-changed", "extensions-changed", "warmup-changed",
+                              "phone-warmup-changed", "accounts-changed"] {
                     (self.notify)(event, Value::Null);
                 }
                 Ok(v)
@@ -1272,6 +1278,20 @@ impl Core {
                 profiles::store(&tx, &p.id, &ProfileFields { extension_paths: paths, ..p.fields })?;
             }
         }
+        // The pictures of failed runs came over with the state folders: the history points at them here.
+        let root = parts(&app.root);
+        for mut run in automation::list_runs(&tx, None, usize::MAX >> 1)? {
+            let mut moved = false;
+            for shot in run.items.iter_mut().filter_map(|i| i.screenshot.as_mut()) {
+                if let Some(rest) = parts(shot).strip_prefix(root.as_slice()).filter(|rest| rest.iter().all(|s| *s != ".." && *s != ".")) {
+                    *shot = rest.iter().fold(self.paths.root.clone(), |at, s| at.join(s)).to_string_lossy().into_owned();
+                    moved = true;
+                }
+            }
+            if moved {
+                automation::save_run(&tx, &run)?;
+            }
+        }
 
         let mut paused_warmups = 0;
         for mut w in warmup::list(&tx)? {
@@ -1279,6 +1299,14 @@ impl Core {
                 w.state = warmup::State::Paused;
                 w.reason = Some("Restored from a backup. Resume it once the profile's proxy works on this computer.".into());
                 warmup::save(&tx, &w)?;
+                paused_warmups += 1;
+            }
+        }
+        for mut w in crate::phone_warmup::list(&tx)? {
+            if w.state == crate::phone_warmup::State::Active {
+                (w.state, w.next_at, w.forced) = (crate::phone_warmup::State::Paused, None, false);
+                w.note = Some("Restored from a backup. Resume it once the old computer no longer runs it.".into());
+                crate::phone_warmup::save(&tx, &w)?;
                 paused_warmups += 1;
             }
         }
@@ -1291,6 +1319,7 @@ impl Core {
         if let Some(key) = key {
             crate::logins::import(&tx, key, app.logins.clone(), None)?;
         }
+        crate::accounts::cut_off(&tx, None, "Masq closed during the sign-up.")?; // after the logins: it asks which have a password
         let profiles: i64 = tx.query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))?;
         let flows: i64 = tx.query_row("SELECT COUNT(*) FROM flows", [], |r| r.get(0))?;
         tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", [DONE_KEY, token])?;
@@ -1405,7 +1434,10 @@ mod tests {
         let raw = std::fs::read(&file).unwrap();
         assert!(!raw.windows(8).any(|w| w == b"pa55word") && !raw.windows(11).any(|w| w == b"cookie rows"));
 
-        let there = open(b.path());
+        let told: Arc<Mutex<Vec<String>>> = Default::default();
+        let (t1, t2) = (told.clone(), told.clone());
+        let there = Core::open(Paths::new(b.path().join("data"), b.path().join("cache")), Arc::new(|_: &StatusInfo| {}),
+            Arc::new(move |id: &str| t1.lock().unwrap().push(format!("warmup {id}"))), Arc::new(|_| {}), Arc::new(move |name: &str, _: Value| t2.lock().unwrap().push(name.into()))).unwrap();
         assert!(there.restore(file.to_str().unwrap(), "wrong horse").unwrap_err().to_string().contains("password is wrong"));
         assert!(there.list().unwrap().is_empty());
         let got = there.restore(file.to_str().unwrap(), "correct horse").unwrap();
@@ -1413,6 +1445,9 @@ mod tests {
         assert_eq!(got["paused_warmups"], 1);
         let q = there.get(got["ids"][0].as_str().unwrap()).unwrap();
         assert_ne!(q.id, p.id);
+        for said in ["profiles-changed".to_string(), "accounts-changed".into(), format!("warmup {}", q.id)] {
+            assert!(told.lock().unwrap().contains(&said), "the app is told: {said}");
+        }
         assert_eq!((q.fields.name.as_str(), q.fields.notes.as_str(), q.fields.proxy.as_str(), q.fields.fingerprint_seed), ("Shop A", "main store", "socks5://u:p@gr.example:1080", p.fields.fingerprint_seed));
         assert!(q.fields.extension_paths.is_empty());
         assert_eq!(there.groups().unwrap()[0].name, "Shops");
@@ -1504,6 +1539,19 @@ mod tests {
         here.proxies_add(&["socks5://u:p@gr.example:1080".into()]).unwrap();
         here.with_db(|c| Ok(c.execute("INSERT INTO runs (id, flow_id, started_at, data) VALUES ('r1', ?1, '2026-12-01T00:00:00Z', '{}')", [flow["id"].as_str().unwrap()])?)).unwrap();
 
+        // A phone's Gmail warm-up going on, a sign-up cut off by the backup, and a failed run with its picture.
+        here.with_db(|c| {
+            crate::phone_warmup::save(c, &crate::phone_warmup::PhoneWarmup { phone_id: "ph1".into(), next_at: Some(chrono::Utc::now()), ..Default::default() })?;
+            crate::accounts::upsert(c, &p.id, &json!({ "site": "half.org", "status": "working" }))
+        }).unwrap();
+        let shot = here.paths.state_dir(&p.id).join("runs/fail.png");
+        std::fs::create_dir_all(shot.parent().unwrap()).unwrap();
+        std::fs::write(&shot, b"png").unwrap();
+        let mut item = automation::RunItem::new(&p.id, "Shop A");
+        (item.status, item.screenshot) = (automation::ItemStatus::Failed, Some(shot.to_string_lossy().into_owned()));
+        here.with_db(|c| automation::save_run(c, &serde_json::from_value(json!({ "id": "r2", "flow_id": "f", "flow_name": "F", "trigger": "manual", "started_at": chrono::Utc::now(),
+            "ended_at": chrono::Utc::now(), "concurrency": 1, "status": "done", "items": [item], "flow": {} })).unwrap())).unwrap();
+
         // Cookies carried by an earlier restore, still waiting: the ones read out of the browser now must win.
         std::fs::create_dir_all(here.paths.state_dir(&p.id)).unwrap();
         std::fs::write(here.paths.state_dir(&p.id).join(CARRIED_COOKIES), "stale").unwrap();
@@ -1526,7 +1574,7 @@ mod tests {
         let got = there.restore(file.to_str().unwrap(), "correct horse").unwrap();
         assert_eq!(got["app"], true);
         assert_eq!((got["profiles"].as_i64(), got["flows"].as_i64()), (Some(1), Some(1)));
-        assert_eq!((got["paused_warmups"].as_i64(), got["paused_schedules"].as_i64()), (Some(1), Some(1)));
+        assert_eq!((got["paused_warmups"].as_i64(), got["paused_schedules"].as_i64()), (Some(2), Some(1)));
         assert_eq!(got["missing_extensions"], json!(["unpacked"]));
 
         let q = there.get(&p.id).unwrap(); // the same id: flows, schedules and warm-ups still point at it
@@ -1539,6 +1587,11 @@ mod tests {
         assert_eq!(there.extensions().unwrap()[0].name, "Helper");
         assert_eq!(there.login_reveal(&there.logins(&p.id).unwrap()[0].id).unwrap()["password"], "pa55word");
         assert_eq!(there.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap().state, warmup::State::Paused);
+        let phone = there.phone_warmups().unwrap().remove(0);
+        assert_eq!((phone.state, phone.next_at), (crate::phone_warmup::State::Paused, None), "two computers don't read one phone's Gmail");
+        assert!(phone.note.unwrap().contains("Restored"));
+        let shot = there.run("r2").unwrap().items[0].screenshot.clone().unwrap();
+        assert!(Path::new(&shot).starts_with(&there.paths.root) && Path::new(&shot).is_file(), "a run's picture is found here: {shot}");
         let sched = there.with_db(automation::list_schedules).unwrap();
         assert!(!sched[0].enabled && sched[0].note.as_deref().unwrap_or("").contains("Restored"));
         assert_eq!(there.proxy_pool().unwrap().len(), 1);
@@ -1546,7 +1599,8 @@ mod tests {
         assert_eq!(s.license_keys, vec!["cloak-old".to_string(), "cloak-new".to_string()]);
         let keys: Vec<(&str, &str)> = s.ai_connections.iter().map(|c| (c.id.as_str(), c.key.as_str())).collect();
         assert_eq!(keys, vec![("c_00000001", "sk-ours"), ("c_00000002", "sk-theirs"), ("c_00000003", "sk-only-here")]);
-        assert_eq!(there.accounts(Some(&p.id), None).unwrap()[0]["status"], "verified");
+        let at = |site: &str| there.accounts(Some(&p.id), Some(site)).unwrap()[0]["status"].clone();
+        assert_eq!((at("example.com"), at("half.org")), (json!("verified"), json!("failed")));
         assert_eq!(there.signup_routes().unwrap().len(), 1);
         assert_eq!((s.python_path.as_str(), s.global_vars.get("shop").map(String::as_str)), ("/new/python", Some("contoso")));
         assert!(!there.paths.root.join(".restoring").exists());

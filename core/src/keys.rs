@@ -99,12 +99,8 @@ impl KeyPool {
         let room = |st: &State, k: &String| st.in_use.get(k).map_or(0, Vec::len) < st.capacity.get(k).copied().unwrap_or(1);
         let Some(key) = usable.into_iter().find(|k| room(&st, k)).cloned() else {
             let n = keys.len() - st.invalid.iter().filter(|k| keys.contains(k)).count();
-            return Err(AllInUse(format!(
-                "All {n} {}{} in use. Stop a profile to launch another, or add a key in Settings.",
-                self.label,
-                if n == 1 { " is" } else { "s are" }
-            ))
-            .into());
+            let which = if n == 1 { format!("Your {} is", self.label) } else { format!("All {n} {}s are", self.label) };
+            return Err(AllInUse(format!("{which} in use. Stop a profile to launch another, or add a key in Settings.")).into());
         };
         st.in_use.entry(key.clone()).or_default().push(holder.to_string());
         Ok(Some(Lease { pool: self.clone(), key, holder: holder.to_string() }))
@@ -190,7 +186,7 @@ mod tests {
         let a = pool.lease(&k, "p1").unwrap().unwrap();
         let _b = pool.lease(&k, "p2").unwrap().unwrap();
         let err = pool.lease(&k, "p3").err().unwrap().to_string();
-        assert!(err.contains("All 1 Clearcote key is in use"), "{err}");
+        assert!(err.contains("Your Clearcote key is in use."), "{err}");
         assert_eq!(pool.holders(&k[0]), vec!["p1".to_string(), "p2".to_string()]);
         drop(a);
         assert_eq!(pool.holders(&k[0]), vec!["p2".to_string()]);

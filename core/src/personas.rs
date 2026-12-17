@@ -70,7 +70,7 @@ fn tidy(words: &[String], most: usize, longest: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in words {
         let w = w.split_whitespace().collect::<Vec<_>>().join(" ");
-        if w.is_empty() || w.chars().count() > longest || out.iter().any(|x| x.eq_ignore_ascii_case(&w)) {
+        if w.is_empty() || w.chars().count() > longest || out.iter().any(|x| x.to_lowercase() == w.to_lowercase()) {
             continue;
         }
         out.push(w);
@@ -184,7 +184,7 @@ pub fn save(conn: &Connection, p: Persona) -> Result<Persona> {
         return Err(anyhow!("That persona was deleted"));
     }
     p.updated_at = Some(now);
-    if list(conn)?.iter().any(|o| o.id != p.id && o.name.eq_ignore_ascii_case(&p.name)) {
+    if list(conn)?.iter().any(|o| o.id != p.id && o.name.to_lowercase() == p.name.to_lowercase()) {
         bail!("There is already a persona called {:?}", p.name);
     }
     conn.execute(
@@ -212,7 +212,7 @@ mod tests {
             name: "  Bass   fishing fan ".into(),
             focus: 3.0,
             interests: vec![
-                Interest { name: "Bass fishing".into(), weight: 9, searches: words(&["best lures", " Best  lures", "", "lake report"]),
+                Interest { name: "Bass fishing".into(), weight: 9, searches: words(&["best lures", " Best  lures", "", "Рыбалка", "рыбалка", "lake report"]),
                            videos: vec![], sites: words(&["https://www.Bassmaster.com/news", "bassmaster.com", "ftp://x.com", "not a site", "localhost", "a.com:8080"]) },
                 Interest { name: "Empty".into(), ..Default::default() },
             ],
@@ -226,7 +226,7 @@ mod tests {
         assert_eq!((p.name.as_str(), p.focus, p.interests.len()), ("Bass fishing fan", 0.9, 1));
         let it = &p.interests[0];
         assert_eq!(it.weight, 3);
-        assert_eq!(it.searches, ["best lures", "lake report"]);
+        assert_eq!(it.searches, ["best lures", "Рыбалка", "lake report"]);
         assert_eq!(it.sites, ["bassmaster.com", "a.com:8080"]);
         assert_eq!(Persona { focus: f64::NAN, ..pack() }.tidied().unwrap().focus, DEFAULT_FOCUS);
         assert!(Persona { name: " ".into(), ..pack() }.tidied().unwrap_err().to_string().contains("name"));

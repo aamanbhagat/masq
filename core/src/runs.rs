@@ -364,7 +364,15 @@ impl Core {
             }
         }
         automation::check_rule(&s.rule)?;
-        s.next = if s.enabled { automation::next_for(&s, Local::now(), automation::chance()) } else { None };
+        // Saved again with the same times (other profiles, say), it keeps the start it has: a new one is counted from
+        // now, which loses today's run when the rule's time is past and its spread isn't. When it last ran is Masq's
+        // to say, not the app's copy's.
+        let old = self.schedules()?.into_iter().find(|o| o.id == s.id);
+        if let Some(o) = &old {
+            s.last_run = o.last_run;
+        }
+        let same = old.filter(|o| o.enabled && o.rule == s.rule && o.spread_minutes == s.spread_minutes).and_then(|o| o.next).filter(|n| *n > Utc::now());
+        s.next = if s.enabled { same.or_else(|| automation::next_for(&s, Local::now(), automation::chance())) } else { None };
         if s.enabled && s.next.is_none() {
             bail!("That time has already passed.");
         }
@@ -392,7 +400,7 @@ impl Core {
             let missed = s.missed == automation::Missed::Skip && s.next.map(|n| now - n > automation::MISSED_AFTER).unwrap_or(false);
             let (started, note) = if missed {
                 let due = s.next.map(|n| n.with_timezone(&Local).format("%-d %b %H:%M").to_string()).unwrap_or_default();
-                (false, Some(format!("Skipped the run due {due}: Masq wasn't open then.")))
+                (false, Some(format!("Skipped the run due {due}: Masq wasn't open, or the computer was asleep.")))
             } else if still_going {
                 (false, Some("Skipped a run: the one before it was still going.".to_string()))
             } else if let Some(plan) = s.plan_id.as_deref() {
@@ -410,6 +418,9 @@ impl Core {
                     Err(e) => (false, Some(format!("Didn't run: {e:#}"))),
                 }
             };
+            if !started && self.quitting() {
+                return; // Masq began to close meanwhile: the schedule stays due, as above
+            }
             // Starting a run takes a moment (the flow is checked first), so this changes only what the tick decided,
             // on the schedule as it is now: one deleted or saved again meanwhile keeps what the person did.
             let _ = self.with_db(|c| {
@@ -544,6 +555,9 @@ impl Core {
             let more = if list.len() > 1 { format!(" (and {} more)", list.len() - 1) } else { String::new() };
             bail!("This flow can't run yet. {}{more}", list[0]["message"].as_str().unwrap_or("It has a problem."));
         }
+        if self.quitting() {
+            bail!("Masq is closing."); // asked again: the checks above take a moment
+        }
         let run = Run {
             id: uuid::Uuid::new_v4().to_string(),
             flow_id: flow_id.clone(),
@@ -654,7 +668,8 @@ impl Core {
             return;
         }
         let until = Utc::now() + chrono::Duration::seconds(secs as i64);
-        let note = format!("{what} at {}", until.with_timezone(&Local).format("%H:%M:%S"));
+        let at = until.with_timezone(&Local);
+        let note = format!("{what} at {}", at.format(if at.date_naive() == Local::now().date_naive() { "%H:%M:%S" } else { "%H:%M on %-d %b" }));
         for pid in waiting {
             self.item(run_id, pid, |i| i.note = Some(note.clone()));
         }
@@ -699,7 +714,11 @@ impl Core {
             i.started_at = Some(Utc::now());
         });
         // A browser on its way up or down is waited for, so it is never driven half open.
-        let was_open = self.open_now(pid).await;
+        // A stop ends that wait: it can be as long as a backup takes.
+        let was_open = tokio::select! {
+            open = self.open_now(pid) => open,
+            _ = async { while !self.stop_asked(run_id) { tokio::time::sleep(Duration::from_millis(250)).await } } => return self.item(run_id, pid, stopped),
+        };
         let keep = sh.req.keep_open || sh.flow["settings"]["keep_open"] == true;
         if !was_open {
             let mut rounds = 0;
@@ -773,6 +792,10 @@ impl Core {
             }
             Err(_) if self.stop_asked(run_id) => self.item(run_id, pid, stopped),
             Err(e) => self.item(run_id, pid, |i| i.fail(&format!("The browser closed before the flow finished ({e:#})."))),
+        }
+        // A sign-up whose browser was closed under it never said how it ended.
+        if sh.signup && self.with_db(|c| crate::accounts::cut_off(c, Some(pid), "Stopped before it finished.")).is_ok_and(|n| n > 0) {
+            (self.notify)("accounts-changed", json!({ "profile": pid }));
         }
         if closes_after(asked_to_close, was_open, keep) {
             let _ = self.sup.stop(pid).await;
@@ -1016,7 +1039,9 @@ impl Core {
             if settings.signup.block_list.iter().any(|b| *b == site || site.ends_with(&format!(".{b}"))) {
                 bail!("{site} is on your block list (Settings → Sign up).");
             }
-            if made.get(&site).and_then(Value::as_i64).unwrap_or(0) >= SIGNUPS_PER_SITE_A_DAY {
+            // Finishing the account the profile has there makes no new one (the runner counts the same way).
+            let has = self.with_db(|c| crate::accounts::by_site(c, profile_id, &site))?.is_some_and(|a| a.status != "failed");
+            if !has && made.get(&site).and_then(Value::as_i64).unwrap_or(0) >= SIGNUPS_PER_SITE_A_DAY {
                 bail!("Masq has made {SIGNUPS_PER_SITE_A_DAY} accounts on {site} in the last 24 hours. Try again tomorrow.");
             }
             if sites.contains(&site) {
@@ -1400,6 +1425,48 @@ mod tests {
         assert!(connection_for(&s, &json!("claude")).is_err());
     }
 
+    /// Daily at 09:00 with a spread, due at 10:30 and edited at 09:30: today's run still comes.
+    #[tokio::test]
+    async fn a_schedule_saved_again_with_the_same_times_keeps_its_next_start() {
+        let t = tempfile::tempdir().unwrap();
+        let core = core(t.path());
+        let a = core.create(ProfileFields { name: "A".into(), ..Default::default() }).unwrap();
+        let flow = core.save_flow(json!({ "name": "F", "steps": [] })).unwrap();
+        let sent = core.save_schedule(Schedule { flow_id: flow["id"].as_str().unwrap().into(), profile_ids: vec![a.id.clone()], rule: Rule::Every { minutes: 60 },
+                                                 enabled: true, spread_minutes: 30, ..Default::default() }).unwrap();
+        // Since the app read it, it ran, and is due again in 5 minutes.
+        let (ran, due) = (Utc::now() - chrono::Duration::minutes(70), Utc::now() + chrono::Duration::minutes(5));
+        core.with_db(|c| automation::save_schedule(c, Schedule { last_run: Some(ran), next: Some(due), ..sent.clone() })).unwrap();
+        let saved = core.save_schedule(Schedule { concurrency: 2, ..sent.clone() }).unwrap();
+        assert_eq!((saved.next, saved.last_run, saved.concurrency), (Some(due), Some(ran), 2));
+        let moved = core.save_schedule(Schedule { rule: Rule::Every { minutes: 120 }, ..sent.clone() }).unwrap();
+        assert!(moved.next.unwrap() > Utc::now() + chrono::Duration::minutes(119), "other times start from now");
+        let off = core.save_schedule(Schedule { enabled: false, ..moved.clone() }).unwrap();
+        assert_eq!(off.next, None);
+        assert!(core.save_schedule(Schedule { enabled: true, ..off }).unwrap().next.unwrap() > Utc::now() + chrono::Duration::minutes(119));
+    }
+
+    /// A profile whose folder is in use (a backup of many GB, say) keeps its turn waiting; Stop ends that wait too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_ends_a_turn_that_waits_for_its_profile() {
+        let t = tempfile::tempdir().unwrap();
+        let core = core(t.path());
+        let p = core.create(ProfileFields { name: "A".into(), ..Default::default() }).unwrap();
+        let run = serde_json::from_value(json!({ "id": "r", "flow_id": "f", "flow_name": "F", "trigger": "manual", "started_at": Utc::now(), "concurrency": 1,
+                                                 "status": "running", "items": [RunItem::new(&p.id, "A")], "flow": {} })).unwrap();
+        core.active.lock().unwrap().insert("r".into(), run);
+        let shared = Shared { flow: json!({}), flows: json!({}), req: RunRequest::default(), data: HashMap::new(), globals: json!({}), ai: Value::Null,
+                              captcha: Value::Null, signup: false, settings: core.settings().unwrap() };
+        let _held = core.begin_launch(&p.id, "x").unwrap();
+        let (c2, pid) = (core.clone(), p.id.clone());
+        let turn = tokio::spawn(async move { c2.run_item("r", &pid, (0, 1), &shared).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!turn.is_finished());
+        core.run_stop("r").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), turn).await.expect("it stops at once").unwrap();
+        assert_eq!(core.run("r").unwrap().items[0].status, ItemStatus::Stopped);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_sign_up_runs_on_one_profile_at_a_time_and_within_the_site_limit() {
         let t = tempfile::tempdir().unwrap();
@@ -1439,6 +1506,16 @@ mod tests {
             Ok(())
         }).unwrap();
         assert!(core.signup_start(&a.id, "https://busy.com/join", Value::Null, "manual").await.unwrap_err().to_string().contains("3 accounts on busy.com"));
+        // One of the three is this profile's own, left half made: finishing it makes no new account. (No Python, so it goes no further.)
+        s.python_path = t.path().join("no-python").display().to_string();
+        core.with_db(|c| crate::profiles::save_settings(c, &s)).unwrap();
+        let finish = |status: &'static str| {
+            core.with_db(|c| crate::accounts::upsert(c, &a.id, &json!({ "site": "busy.com", "status": status }))).unwrap();
+            core.signup_start(&a.id, "busy.com", Value::Null, "manual")
+        };
+        let said = finish("needs_you").await.unwrap_err().to_string();
+        assert!(!said.contains("3 accounts"), "{said}");
+        assert!(finish("failed").await.unwrap_err().to_string().contains("3 accounts on busy.com"), "one that failed starts again as a new one");
         assert!(core.account_check_start("gone", "manual").await.unwrap_err().downcast_ref::<crate::db::Missing>().is_some());
     }
 

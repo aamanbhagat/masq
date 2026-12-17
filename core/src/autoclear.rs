@@ -3,7 +3,8 @@
 //! sign-ins, history and everything else stay.
 //!
 //! A cache that couldn't be deleted when its browser closed (Masq quit with it open, or crashed) is deleted when
-//! Masq next starts. A launch that comes while a cache is being deleted waits for it, rather than failing.
+//! Masq next starts. A launch that comes while a cache is being deleted waits for it, rather than failing, and so does
+//! whatever else needs the profile's folder to itself (deleting it, clearing its data, a backup, a cookie read).
 use crate::clear::{self, Category, ProfileDirs};
 use crate::core::{Core, Launching};
 use crate::profiles;
@@ -45,8 +46,11 @@ impl Core {
 
     /// Deletes a closed profile's cache now, if nothing is using its folder.
     pub(crate) fn clear_cache_now(&self, id: &str) -> Result<Outcome> {
-        // Marked before the hold is taken: a launch that finds the hold taken waits while this mark is there.
-        self.clearing.lock().unwrap().insert(id.to_string());
+        // Marked before the hold is taken: a launch that finds the hold taken waits while this mark is there. Marked
+        // already, another delete is at it, and the mark is that one's to take away.
+        if !self.clearing.lock().unwrap().insert(id.to_string()) {
+            return Ok(Outcome::Busy);
+        }
         let _mark = Clearing(self, id);
         let Ok(_idle) = self.begin_launch(id, "") else { return Ok(Outcome::Busy) };
         if self.sup.is_active(id) {
@@ -101,17 +105,37 @@ impl Core {
         }
     }
 
-    /// `begin_launch` for a browser about to open: while the profile's cache is being deleted, it waits for that.
+    /// `begin_launch` for a browser about to open (or a delete, a cookie read): while the profile's cache is being
+    /// deleted, it waits for that.
     pub(crate) async fn hold_for_launch<'a>(&'a self, id: &'a str, taken: &str) -> Result<Launching<'a>> {
         let deadline = Instant::now() + LAUNCH_WAIT;
         loop {
-            match self.begin_launch(id, taken) {
-                Ok(hold) => return Ok(hold),
-                Err(_) if self.clearing.lock().unwrap().contains(id) && Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                Err(e) => return Err(e),
+            if let Some(held) = self.try_hold(id, taken, deadline) {
+                return held;
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The same on a thread that may block (a backup).
+    pub(crate) fn hold_blocking<'a>(&'a self, id: &'a str, taken: &str) -> Result<Launching<'a>> {
+        let deadline = Instant::now() + LAUNCH_WAIT;
+        loop {
+            if let Some(held) = self.try_hold(id, taken, deadline) {
+                return held;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// One try for `hold_for_launch`: None when it should wait and try again.
+    fn try_hold<'a>(&'a self, id: &'a str, taken: &str, deadline: Instant) -> Option<Result<Launching<'a>>> {
+        // Looked at before the hold is tried as well: the delete may end, mark and all, right after the try.
+        let clearing = || self.clearing.lock().unwrap().contains(id);
+        let before = clearing();
+        match self.begin_launch(id, taken) {
+            Err(_) if (before || clearing()) && Instant::now() < deadline => None,
+            held => Some(held),
         }
     }
 }
@@ -192,6 +216,44 @@ mod tests {
         let _starting = core.begin_launch(&p.id, "x").unwrap();
         let e = core.hold_for_launch(&p.id, "already starting").await.err().unwrap();
         assert_eq!(e.to_string(), "already starting");
+    }
+
+    /// A second try at a profile's cache while the first is still deleting it leaves the first one's mark alone.
+    #[tokio::test]
+    async fn a_second_clear_of_one_profile_leaves_the_first_one_s_mark() {
+        let (_t, core) = open_core();
+        let p = core.create(ProfileFields { name: "A".into(), ..Default::default() }).unwrap();
+        core.clearing.lock().unwrap().insert(p.id.clone());
+        let _held = core.begin_launch(&p.id, "x").unwrap();
+        assert_eq!(core.clear_cache_now(&p.id).unwrap(), Outcome::Busy);
+        assert!(core.clearing.lock().unwrap().contains(&p.id), "a launch still has to wait for the first");
+    }
+
+    /// Profiles closed and then deleted, cleared or backed up in one go: each waits for its cache to be deleted,
+    /// and isn't refused as one that is starting.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deleting_clearing_and_backing_up_wait_for_a_clear() {
+        let (t, core) = open_core();
+        let p = core.create(ProfileFields { name: "A".into(), ..Default::default() }).unwrap();
+        let file = t.path().join("a.masqbackup").display().to_string();
+        let ids = serde_json::json!([p.id]);
+        for (what, args) in [
+            ("clear_data", serde_json::json!({ "ids": ids, "categories": ["history"] })),
+            ("backup_profiles", serde_json::json!({ "ids": ids, "path": file, "password": "correct horse" })),
+            ("backup_app", serde_json::json!({ "path": file, "password": "correct horse" })),
+            ("delete_profiles", serde_json::json!({ "ids": ids })),
+        ] {
+            core.clearing.lock().unwrap().insert(p.id.clone());
+            let held = core.begin_launch(&p.id, "x").unwrap();
+            let c2 = core.clone();
+            let going = tokio::spawn(async move { crate::rpc::dispatch(&c2, what, args).await });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!going.is_finished(), "{what}: {:?}", going.await.unwrap());
+            drop(held);
+            core.clearing.lock().unwrap().clear();
+            going.await.unwrap().unwrap_or_else(|e| panic!("{what}: {e:#}"));
+        }
+        assert!(core.list().unwrap().is_empty());
     }
 
     /// The whole way: a browser closes through the supervisor (a stand-in runner that says it is ready, then closed

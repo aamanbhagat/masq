@@ -167,8 +167,8 @@ pub fn save_store(conn: &Connection, flow_id: &str, profile_id: &str, store: Map
     put_data(conn, flow_id, profile_id, |d| d.store = store)
 }
 
-/// A deleted profile leaves every flow's data and every schedule. A schedule left with no profile is turned off,
-/// since it can't run, and says why.
+/// A deleted profile leaves every flow's data, every run plan and every schedule. A schedule left with no profile is
+/// turned off, since it can't run, and says why.
 pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
     conn.execute("DELETE FROM flow_data WHERE profile_id = ?1", [profile_id])?;
     for mut s in list_schedules(conn)?.into_iter().filter(|s| s.profile_ids.iter().any(|p| p == profile_id)) {
@@ -180,7 +180,7 @@ pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
         }
         conn.execute("UPDATE schedules SET data = ?2 WHERE id = ?1", params![s.id, serde_json::to_string(&s)?])?;
     }
-    Ok(())
+    crate::plans::forget_profile(conn, profile_id)
 }
 
 /// A phone deleted from Masq leaves every schedule; one left with nothing to run on is turned off, like one whose
@@ -310,7 +310,7 @@ pub fn next_due<Tz: TimeZone>(rule: &Rule, after: DateTime<Tz>) -> Option<DateTi
                 if !days.is_empty() && !days.contains(&(date.weekday().num_days_from_monday() as u8)) {
                     return None;
                 }
-                // A time the clocks skip in spring doesn't exist that day: use the first moment after the gap.
+                // A time the clocks skip in spring doesn't exist that day: use the same time an hour later.
                 let local = tz.from_local_datetime(&date.and_time(time)).earliest()
                     .or_else(|| tz.from_local_datetime(&(date.and_time(time) + Duration::hours(1))).earliest())?;
                 (local > after).then(|| local.with_timezone(&Utc))

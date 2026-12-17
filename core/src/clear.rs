@@ -243,7 +243,6 @@ mod tests {
     }
 
     #[cfg(unix)] // makes a symlink
-    #[cfg(unix)]
     #[test]
     fn does_not_follow_symlinks() {
         let f = fixture();
