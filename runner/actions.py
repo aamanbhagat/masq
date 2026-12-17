@@ -527,8 +527,8 @@ class World:
             done = await captcha.on_bot_check(run, self)   # solved here, or left for the flow's own Solve captcha step
             if done == "left":
                 return
-            if done == "solved":
-                check = await captcha.still_checking(self.page, d)
+            if done:        # solved, or a solve that didn't pass: either way the page may be on its way somewhere
+                check = await self.check_left(run, d)
         if check and mode == "solve_go":
             run.log(f"A bot check is still showing ({check}); this flow never pauses for one, so it carries on.", "warn")
             return
@@ -536,6 +536,25 @@ class World:
             run.log(f"A bot check is showing ({check}): deal with it in the browser, then resume.", "warn")
             await run.pause_for("challenge", f"Bot check: {check}")
             check = await captcha.still_checking(self.page, d)   # a reCAPTCHA ticked by hand no longer counts
+
+    async def check_left(self, run: Run, d: Any, seconds: float = 6.0) -> str | None:
+        """After a solve, passed or not: the bot check still showing once the page has had a few seconds to move on
+        and load. Google's /sorry/ page sends itself the moment its box passes, so a check judged from the page as it
+        was can already be gone (a run paused for one while the results were loading, seen live 2026-12-17)."""
+        import captcha
+
+        end = time.monotonic() + seconds
+        while True:
+            try:
+                await run.until(self.page.wait_for_load_state("load", timeout=20_000), limit=False)
+            except Stopped:
+                raise
+            except Exception:
+                pass
+            check = await captcha.still_checking(self.page, d)
+            if not check or time.monotonic() >= end:
+                return check
+            await run.sleep(0.5)
 
     # ---- conditions and loops over elements (called by flow.Run) ----
     async def test(self, run: Run, op: str, row: dict) -> bool:

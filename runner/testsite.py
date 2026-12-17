@@ -436,7 +436,9 @@ REVEAL = STYLE + """<title>Reveal - Test Site</title><h1>Reveal</h1>
 # reCAPTCHA's paths, an audio challenge that speaks fixtures/captcha/phrase.wav; mode=misclick closes the challenge
 # once, as a click outside it does; mode=redraw answers the first Verify as Google's /sorry/ page did live: the
 # widget is drawn again (new box frame, old challenge frame left hidden) and the new challenge opens by itself;
-# window.expire() unticks a solved box, as reCAPTCHA does after two minutes) and a Turnstile-shaped one (its frame
+# mode=leave (an answer) and mode=leavebox (the box itself) pass as Google's /sorry/ page does: the page sends itself
+# at once, without the tick showing, and goes to /terms; mode=leavelate shows nothing after a press and goes to /terms
+# 11 s later, after the solve has given up; window.expire() unticks a solved box, as reCAPTCHA does after two minutes) and a Turnstile-shaped one (its frame
 # under /fake-turnstile/, which the test makes captcha.py take for challenges.cloudflare.com). Both take only
 # trusted input and call the page's callback like the real ones.
 CAPTCHA_FORM = STYLE + """<title>Sign up - Test Shop</title><h1>Sign up</h1>
@@ -455,13 +457,14 @@ window.redraw = () => { const old = document.getElementById('bframe'); old.id = 
   const a = document.getElementById('anchor'); const na = a.cloneNode(); na.src = a.src; a.replaceWith(na);
   const nb = old.cloneNode(); nb.id = 'bframe'; nb.removeAttribute('src'); document.body.appendChild(nb);
   window.redraws = (window.redraws || 0) + 1; setTimeout(() => window.openChallenge(), 1500); };
+window.leave = () => { document.getElementById('bframe').style.display = 'none'; setTimeout(() => { location.href = '/terms'; }, 300); };
 window.expire = () => { document.getElementById('g-recaptcha-response').value = ''; document.getElementById('result').textContent = '';
   const a = document.getElementById('anchor').contentDocument.getElementById('recaptcha-anchor'); a.setAttribute('aria-checked', 'false'); a.textContent = ''; };
 window.passed = () => { document.getElementById('bframe').style.display = 'none'; document.getElementById('g-recaptcha-response').value = 'LOCAL-TOKEN';
   const a = document.getElementById('anchor').contentDocument.getElementById('recaptcha-anchor'); a.setAttribute('aria-checked', 'true'); a.textContent = '✔'; window.onCaptcha('LOCAL-TOKEN'); };</script>"""
 RC_ANCHOR = """<div id="recaptcha-anchor" role="checkbox" aria-checked="false" tabindex="0" style="width:28px;height:28px;border:2px solid #555;margin:20px 12px;display:inline-block;vertical-align:middle"></div> I'm not a robot
 <script>const mode = new URLSearchParams(location.search).get('mode');
-document.getElementById('recaptcha-anchor').addEventListener('click', (e) => { if (!e.isTrusted) return; if (mode === 'pass') parent.passed(); else if (mode !== 'dead') parent.openChallenge(); });</script>"""
+document.getElementById('recaptcha-anchor').addEventListener('click', (e) => { if (!e.isTrusted) return; if (mode === 'pass') parent.passed(); else if (mode === 'leavebox') parent.leave(); else if (mode === 'leavelate') setTimeout(() => { parent.location.href = '/terms'; }, 11000); else if (mode !== 'dead') parent.openChallenge(); });</script>"""
 RC_BFRAME = """<style>button,input{font:15px Arial;padding:6px 10px;margin:6px}</style>
 <div id="rc-imageselect"><p>Select all images with buses</p><button id="recaptcha-audio-button">Get an audio challenge</button></div>
 <div class="rc-audiochallenge" style="display:none"><audio id="audio-source"></audio><p>Type what you hear</p><input id="audio-response" autocomplete="off">
@@ -469,7 +472,7 @@ RC_BFRAME = """<style>button,input{font:15px Arial;padding:6px 10px;margin:6px}<
 <script>const $ = (id) => document.getElementById(id); let n = 0; const clip = () => { $('audio-source').src = '/captcha/clip.wav?n=' + (++n); };
 $('recaptcha-audio-button').onclick = (e) => { if (!e.isTrusted) return; if (location.search.includes('mode=misclick') && !parent.misclicked) { parent.misclicked = true; parent.shut(); return; } $('rc-imageselect').style.display = 'none'; document.querySelector('.rc-audiochallenge').style.display = 'block'; clip(); };
 $('recaptcha-verify-button').onclick = (e) => { if (!e.isTrusted) return; if (location.search.includes('mode=shut')) { parent.shut(); return; } if (location.search.includes('mode=redraw') && !parent.redraws) { parent.redraw(); return; } const got = $('audio-response').value.toLowerCase().replace(/[^a-z]/g, '');
-  if (got === 'greenapplesonthetable') parent.passed(); else { document.querySelector('.rc-audiochallenge-error-message').textContent = 'Multiple correct solutions required'; $('audio-response').value = ''; clip(); } };
+  if (got === 'greenapplesonthetable') { if (location.search.includes('mode=leave')) parent.leave(); else parent.passed(); } else { document.querySelector('.rc-audiochallenge-error-message').textContent = 'Multiple correct solutions required'; $('audio-response').value = ''; clip(); } };
 $('recaptcha-reload-button').onclick = () => clip();</script>"""
 BADGE_FORM = STYLE + """<title>Newsletter - Test Shop</title><h1>Newsletter</h1>
 <iframe title="reCAPTCHA" src="/recaptcha/api2/anchor?k=6LeTESTKEY&size=invisible" width="256" height="60" style="border:0;position:fixed;right:0;bottom:14px"></iframe>"""

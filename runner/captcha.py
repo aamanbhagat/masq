@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from flow import FlowError, Run, to_text
+from flow import FlowError, Run, Stopped, to_text
 
 ANCHOR = re.compile(r"/recaptcha/(api2|enterprise)/anchor")
 BFRAME = re.compile(r"/recaptcha/(api2|enterprise)/bframe")
@@ -405,17 +405,42 @@ async def _reopened(run: Run, found: Found, seconds: float = 4.0) -> bool:
     return False
 
 
+def _address(url: str) -> str:
+    return (url or "").split("#", 1)[0]
+
+
+async def _moved_on(run: Run, w: Any, found: Found, start_url: str) -> bool:
+    """Did the page itself move on (a new page, or the box's frame gone with the old one), with no captcha asking any
+    more once it has loaded? Google's /sorry/ page sends itself the moment the box passes: the box's frame goes with
+    the old page, so the tick can't be read and the box can't be pressed again, and that is a pass, not a refusal
+    (seen live 2026-12-17 on a cloud browser: the results were loading while the solve was called failed)."""
+    page = found.frame.page
+    if not found.frame.is_detached() and _address(page.url) == _address(start_url):
+        return False
+    try:
+        await run.until(page.wait_for_load_state("load", timeout=20_000), limit=False)
+    except Stopped:
+        raise
+    except Exception:
+        pass
+    _page, _hands, d = await w.tools()
+    return await still_checking(page, d) is None
+
+
 async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
     import speech
 
     if found.invisible and not found.challenge_open:
         return False, "this is an invisible reCAPTCHA and its challenge isn't open (it opens when the form is sent)"
     starts = 0
+    start_url = found.frame.page.url
 
     async def press_box() -> tuple[bool, str] | None:
         """Presses the box: (True, why) passed, (False, why) failed, None: a challenge is showing."""
         # The box as it is now: Google may have drawn it again in a new frame (and it may still be loading).
         if not await _anchor(found, 6.0) or not await _press(w, run, found.frame, "#recaptcha-anchor"):
+            if await _moved_on(run, w, found, start_url):
+                return True, "the page moved on"
             return False, "the reCAPTCHA box couldn't be pressed"
         state = await _settle_recaptcha(run, found, 10)
         if state == "passed":
@@ -423,6 +448,8 @@ async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
         if state == "blocked":
             return False, "Google refused this browser a challenge (\"try again later\"): the IP is likely flagged"
         if state == "nothing":
+            if await _moved_on(run, w, found, start_url):
+                return True, "the box passed and the page moved on"
             return False, "reCAPTCHA didn't answer the press"
         return None
 
@@ -447,6 +474,8 @@ async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
         if not bf or await _shown(bf) is None:
             if found.box and await _anchor(found) and await _attr(found.frame, "#recaptcha-anchor", "aria-checked") == "true":
                 return True, "the box passed"
+            if await _moved_on(run, w, found, start_url):
+                return True, "the page moved on"
             if await _reopened(run, found, 2.0):     # Google is opening a new one by itself
                 continue
             # A click outside the challenge closes it (a mis-click, or the page's own doing): the box is pressed
@@ -495,6 +524,8 @@ async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
         await w.breathe(hands)
         await _press(w, run, bf, "#recaptcha-verify-button")
         state = await _after_verify(run, w, found, bf, src)
+        if state in ("closed", "nothing") and await _moved_on(run, w, found, start_url):
+            state = "passed"        # Google took the answer and the page sent itself (its /sorry/ page does)
         if state == "passed":
             return True, f"audio challenge, {clips} clip{'s' if clips > 1 else ''}"
         if state == "blocked":
@@ -829,7 +860,8 @@ async def do_bot_checks(run: Run, _step: dict, p: dict) -> None:
 
 
 async def on_bot_check(run: Run, w: Any) -> str | None:
-    """Called where a flow meets a bot check (World.landed): 'solved', 'left' (for the flow's own step) or None.
+    """Called where a flow meets a bot check (World.landed): 'solved', 'failed' (a solve was tried and didn't
+    pass), 'left' (for the flow's own step) or None (nothing was tried).
     - The flow's setting "When a bot check shows" is a "Try to solve it": solve it, local first.
     - Otherwise, when the flow has a Solve captcha step, a captcha widget inside a page is left for that step.
     (Ignore it never gets here: World.landed returns first.)"""
@@ -844,7 +876,7 @@ async def on_bot_check(run: Run, w: Any) -> str | None:
             await solve(run, found=found)
         except FlowError as e:
             run.log(e.message, "warn")
-            return None
+            return "failed"
         await run.sleep(1.0)
         return "solved"
     if not found.interstitial and has_step(run.flow.get("steps")):

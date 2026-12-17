@@ -302,6 +302,42 @@ def test_a_widget_google_draws_again_after_an_answer_is_followed_to_its_new_fram
 
 
 @pytestmark_browser
+@pytest.mark.skipif(bool(SPEECH_MISSING) or _whisper() is None, reason="the Whisper model isn't on this computer")
+def test_an_answer_that_sends_the_page_on_is_a_pass_not_a_refusal(b, monkeypatch):
+    # Google's /sorry/ page sends itself once the answer passes: the box goes with the old page before its tick shows.
+    # Seen live 2026-12-17: the solve was called refused, the box "couldn't be pressed", and the run paused while the
+    # results were loading.
+    monkeypatch.setattr(speech, "ensure", lambda *a, **k: _whisper())
+    monkeypatch.setattr(speech, "ready", lambda *a, **k: True)
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=leave"), st("read_text", target="h1", into="h1")],
+                                   flow={"settings": {"pace": "quick", "step_timeout": 90, "bot_checks": "solve"}}, control=_never_paused(b))
+    ok(result)
+    said = _said(events)
+    assert values["h1"] == "Terms" and not any(e["t"] == "paused" for e in events), said
+    assert "Heard: " in said and "Solved reCAPTCHA in the browser" in said
+    assert "pressing the box again" not in said and "Couldn't solve" not in said
+
+
+@pytestmark_browser
+def test_a_box_that_sends_the_page_on_is_a_pass(b):
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=leavebox"), st("read_text", target="h1", into="h1")],
+                                   flow={"settings": {"pace": "quick", "step_timeout": 60, "bot_checks": "solve"}}, control=_never_paused(b))
+    ok(result)
+    said = _said(events)
+    assert values["h1"] == "Terms" and "the page moved on" in said and "Couldn't solve" not in said, said
+
+
+@pytestmark_browser
+def test_the_run_doesnt_pause_for_a_check_gone_by_the_time_the_solve_gave_up(b):
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=leavelate"), st("read_text", target="h1", into="h1")],
+                                   flow={"settings": {"pace": "quick", "step_timeout": 60, "bot_checks": "solve"}}, control=_never_paused(b))
+    ok(result)
+    said = _said(events)
+    assert "reCAPTCHA didn't answer the press" in said, said
+    assert values["h1"] == "Terms" and not any(e["t"] == "paused" for e in events) and "deal with it in the browser" not in said
+
+
+@pytestmark_browser
 def test_a_service_takes_over_when_the_browser_cant_and_the_key_stays_hidden(b, service):
     cfg = {"provider": "2captcha", "key": "good-key", "max_paid": 1}
     result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=dead"), st("captcha", into="how"),
