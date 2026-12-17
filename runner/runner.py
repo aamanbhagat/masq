@@ -17,8 +17,13 @@ import re
 import shutil
 import sys
 import time
+import warnings
 from pathlib import Path
 from typing import Any
+
+# Apple's Python 3.9 (which also builds the Mac's bundled runner) has LibreSSL, and urllib3 said so in the log at
+# every start. Only that line is silenced, before anything below can import urllib3.
+warnings.filterwarnings("ignore", message="urllib3 v2 only supports OpenSSL")
 
 # Development runs read the Camoufox packages that scripts/build-sidecar.sh puts in build/pydeps
 # (the bundled runner has them built in).
@@ -80,13 +85,31 @@ def _finite(v: Any) -> Any:
     return v
 
 
-def emit(obj: dict) -> None:
+def emit(obj: dict) -> bool:
+    """Sends one line to the core. False once the core is gone (Masq quit or crashed while this ran): nothing reads the
+    pipe any more, so lines are dropped and the runner ends as it always does, when its stdin closes."""
+    global _PROTO
+    if _PROTO is None:
+        return False
     try:
         line = json.dumps(obj, allow_nan=False)
     except ValueError:  # a NaN or Infinity somewhere in it
         line = json.dumps(_finite(obj), allow_nan=False)
-    _PROTO.write(line + "\n")
-    _PROTO.flush()
+    try:
+        _PROTO.write(line + "\n")
+        _PROTO.flush()
+    except OSError:  # a closed pipe (Windows reports it as "Invalid argument")
+        gone, _PROTO = _PROTO, None
+        # What it still holds is written again when Python ends, which would fail (and say so) once more.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), gone.fileno())
+        return False
+    return True
+
+
+def opening(message: str) -> None:
+    """How far a launch is. With the core gone there is nobody to open the browser for, so the launch ends here."""
+    if not emit({"event": "progress", "message": message}):
+        raise ConnectionError("Masq closed while the browser was starting")
 
 
 # The password runs to the last @ before the host: one may have an @ in it, and its tail must not be left showing.
@@ -421,7 +444,7 @@ class Session:
             front = focus.front_app()
             try:
                 ctx = await open_context(profile, self.launch.get("settings") or {}, cfg, self.state_dir, cdp=self.launch.get("cdp", False),
-                                         progress=lambda m: emit({"event": "progress", "message": m}))
+                                         progress=opening)
             except Exception:
                 self.broken = True
                 raise
@@ -1023,7 +1046,7 @@ async def run_launch(cfg: dict) -> None:
         import focus
         front = focus.front_app()
     ctx = await open_context(profile, settings, cfg, state_dir, cdp=cdp,
-                             progress=lambda m: emit({"event": "progress", "message": m}))
+                             progress=opening)
     if front:
         focus.hand_back(front)
     await put_carried_cookies(ctx, state_dir)  # before any page opens
@@ -1331,8 +1354,12 @@ def oneshot_setup(payload: dict) -> dict:
             missing = e
         except Exception as e:  # its check failed (offline, say): it downloads at its first launch instead
             print(f"setup: {find.__name__} failed: {e}", file=sys.stderr)
-    got = engines.fetch_all(items, lambda done, total, estimated, labels: emit(
-        {"event": "setup", "done": done, "total": total, "estimated": estimated, "labels": labels}))
+
+    def report(done: int, total: int, estimated: bool, labels: list[str]) -> None:
+        if not emit({"event": "setup", "done": done, "total": total, "estimated": estimated, "labels": labels}):
+            os._exit(0)  # Masq quit: the downloads stop with it, as they do when it ends this runner itself
+
+    got = engines.fetch_all(items, report)
     if missing:
         raise missing
     return got

@@ -311,6 +311,46 @@ def test_replies_hide_proxy_logins_and_never_carry_nan(capsys):
     assert json.loads(out.getvalue()) == {"event": "reply", "data": {"n": None, "list": [1.5, None]}}
 
 
+def _runner_with_nobody_reading(code: str, stdin: str = "") -> tuple:
+    """Runs `code` in a Python of its own whose stdout nobody reads any more, as after Masq quit: (exit code, stderr)."""
+    import os
+    import subprocess
+    read, write = os.pipe()
+    os.close(read)
+    try:
+        done = subprocess.run([runner.sys.executable, "-c", f"import sys; sys.path.insert(0, {os.path.dirname(runner.__file__)!r})\n{code}"],
+                              input=stdin, stdout=write, stderr=subprocess.PIPE, text=True, timeout=60)
+    finally:
+        os.close(write)
+    return done.returncode, done.stderr
+
+
+def test_a_runner_whose_core_is_gone_ends_quietly(tmp_path):
+    """Masq quit while a reply was on its way: emit raised BrokenPipeError, then again from the handler that reports
+    errors, and Python once more as it ended."""
+    assert _runner_with_nobody_reading("import runner\nsys.argv = ['runner', 'oneshot', 'extension_check']\nsys.exit(runner.main())", "{}\n") == (0, "")
+    assert _runner_with_nobody_reading("import runner\nprint(runner.emit({'event': 'ready'}), runner.emit({'event': 'closed'}))") == (0, "False False\n")
+    # A launch that hasn't opened its browser yet stops there, and a first start's downloads stop too.
+    code, said = _runner_with_nobody_reading("import runner\ntry:\n    runner.opening('Downloading')\nexcept ConnectionError as e:\n    print(e)")
+    assert (code, said) == (0, "Masq closed while the browser was starting\n")
+    slow = """
+import time, engines, runner
+engines.downloads = lambda folder, skip: [engines.Download("A browser", 10, lambda: 0, lambda: time.sleep(30))]
+runner.oneshot_setup({"engines_dir": ""})
+"""
+    began = runner.time.monotonic()
+    assert _runner_with_nobody_reading(slow) == (0, "")
+    assert runner.time.monotonic() - began < 20
+
+
+def test_urllib3s_note_about_libressl_stays_out_of_the_log():
+    import os
+    import subprocess
+    code = f"import sys; sys.path.insert(0, {os.path.dirname(runner.__file__)!r})\nimport runner, urllib3, warnings\nwarnings.warn('something else')"
+    said = subprocess.run([runner.sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60).stderr
+    assert "LibreSSL" not in said and "something else" in said, said
+
+
 def _cloak(monkeypatch, installed=False, valid=("good",)):
     import tempfile
 
