@@ -1649,7 +1649,7 @@ mod e2e {
 
         let err = core.start(&b.id).await.expect_err("B must be refused while A holds the only valid key").to_string();
         println!("B refused: {err}");
-        assert!(err.contains("All 1 license key is in use"), "{err}");
+        assert!(err.contains("Your license key is in use"), "{err}");
 
         core.sup.stop(&a.id).await.unwrap();
         let ib = core.start(&b.id).await.expect("B launches once A released its key");
