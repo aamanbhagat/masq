@@ -33,10 +33,12 @@ PAGE_TEXT_JS = "() => Math.min(3000, ((document.body && document.body.innerText)
 
 
 def look_pause(chars: int, think: float, rng: random.Random) -> float:
-    """Seconds a person looks at a page that has just loaded before using it: 0.8-4 s, longer the more text it shows
-   . The flow's pace scales it."""
+    """Seconds a person looks at a page that has just loaded before using it: 0.8-4 s, longer the more text it
+    shows. The flow's pace scales it."""
     base = 0.8 + 3.0 * min(1.0, max(0, chars) / 3000) ** 0.7
     return min(4.5, max(0.6, base * math.exp(rng.gauss(0, 0.3)) * think))
+
+
 MAX_ELEMENTS = 5000   # elements one For each element loop goes through
 FIELDS = "input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]):not([type=file]), textarea, [contenteditable=''], [contenteditable=true]"
 
@@ -1379,7 +1381,14 @@ async def do_wait_response(run: Run, _s: dict, p: dict) -> None:
         try:
             run.set_var(p["body"], json.loads(text))
         except ValueError:
-            run.set_var(p["body"], text[:MAX_ITEMS])
+            run.set_var(p["body"], _kept(run, text))
+
+
+def _kept(run: Run, text: str) -> str:
+    """As much of a response's text as a variable holds, and a word about the rest: a cut page looks like a whole one."""
+    if len(text) > MAX_ITEMS:
+        run.log(f"The response is {len(text):,} characters long. Only its first {MAX_ITEMS:,} were kept.", "warn")
+    return text[:MAX_ITEMS]
 
 
 # ---------------------------------------------------------------------------
@@ -1652,7 +1661,7 @@ async def do_http(run: Run, _s: dict, p: dict) -> None:
         raise FlowError("value", "A web request can't go through a SOCKS4 proxy. Change this profile's proxy to SOCKS5 or HTTP, "
                                  "or send the request through your own connection.")
     headers = {to_text(k): to_text(v) for k, v in (p.get("headers") or {}).items() if to_text(k).strip()}
-    body = p.get("body")
+    body = _readable(p.get("body"))
     kwargs: dict[str, Any] = {}
     if body not in (None, ""):
         if isinstance(body, (dict, list)):
@@ -1672,7 +1681,7 @@ async def do_http(run: Run, _s: dict, p: dict) -> None:
         try:
             run.set_var(p["body_into"], r.json())
         except ValueError:
-            run.set_var(p["body_into"], r.text[:MAX_ITEMS])
+            run.set_var(p["body_into"], _kept(run, r.text))
 
 
 def _hide_proxy(text: str, proxy: str | None) -> str:

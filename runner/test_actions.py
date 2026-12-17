@@ -312,6 +312,7 @@ def test_web_requests_files_cookies_and_scripts(b, tmp_path):
     steps = [st("goto", url=b.base + "/shop"),
              st("http", method="GET", url=b.base + "/api/echo?a=1", headers={"X-Test": "{{ token }}"}, via="direct", status="code", body_into="echo"),
              st("http", method="POST", url=b.base + "/api/echo", body="{{ {'n': 2, 'who': profile.name} }}", via="direct", status="code2", body_into="posted"),
+             st("http", method="POST", url=b.base + "/api/echo", body="{{ {'said': cut} }}", via="direct", body_into="half"),
              st("click", target="#api"), st("wait_response", url="/api/stock", status="stock_status", body="stock"),
              st("file_write", path=str(out), format="csv", value="{{ {'item': stock.item, 'count': stock.count} }}", mode="append"),
              st("file_write", path=str(out), format="csv", value="{{ {'item': 'desk', 'count': 2} }}", mode="append"),
@@ -320,10 +321,11 @@ def test_web_requests_files_cookies_and_scripts(b, tmp_path):
              st("storage_set", key="k", value="v1"), st("storage_get", key="k", into="stored"),
              st("js", code="return { doubled: args.n * 2, title: document.title, own: typeof window.pageOnly }", args={"n": "{{ 21 }}"}, into="js"),
              st("store", key="last", value="{{ stock.count }}"), st("recall", key="last", into="recalled"), st("recall", key="never", into="fallback", default="none")]
-    result, values, _ = b.run(steps, {"token": "t-1"}, store={"old": 1})
+    result, values, _ = b.run(steps, {"token": "t-1", "cut": "cut \ud83d"}, store={"old": 1})
     ok(result)
     assert values["code"] == 200 and values["echo"]["x"] == "t-1" and values["echo"]["q"] == {"a": ["1"]}
     assert values["code2"] == 201 and values["posted"]["got"] == {"n": 2, "who": "Test profile"}
+    assert values["half"]["got"] == {"said": "cut �"}, "half an emoji, as a page can leave, goes out as a replacement character"
     assert values["stock_status"] == 200 and values["stock"] == {"item": "lamp", "count": 7, "tags": ["new", "sale"]}
     assert values["rows"] == [{"item": "lamp", "count": "7"}, {"item": "desk", "count": "2"}] and values["exists"] is True
     assert values["cookie"] == "yes" and values["gone"] is None and values["stored"] == "v1"
@@ -622,6 +624,13 @@ def test_stop_ends_a_run_promptly(b):
         run.control("stop")
     result, _values, _events = b.run([st("goto", url=b.base + "/shop"), st("loop", [br("body", [st("hover", target="#more"), st("hover", target="#ask")])], mode="times", count="500")], control=control)
     assert result["status"] == "stopped" and result["ms"] < 15000
+
+
+def test_a_long_response_that_is_cut_says_so():
+    said = []
+    run = actions.Run({"id": "main", "name": "Main", "steps": []}, handlers={}, emit=said.append, values={}, flows={})
+    assert actions._kept(run, "x" * 200_000) == "x" * 200_000 and not said
+    assert len(actions._kept(run, "x" * 200_001)) == 200_000 and "200,001 characters" in said[0]["message"]
 
 
 def test_reading_files_from_other_programs(tmp_path):
