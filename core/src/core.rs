@@ -1571,6 +1571,7 @@ mod e2e {
         use std::os::unix::fs::PermissionsExt;
         let core = Core::open(Paths::new(dir.join("data"), dir.join("cache")),
                               Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        std::fs::create_dir_all(dir).unwrap();
         let fake = dir.join("fake-runner.sh");
         std::fs::write(&fake, format!("#!/bin/sh\nread config\n{body}\n")).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1597,6 +1598,36 @@ mod e2e {
         assert!(said.contains("Shop A is open"), "{said}");
         assert!(core.get(&p.id).is_ok());
         core.sup.stop(&p.id).await.unwrap();
+    }
+
+    /// Whoever waits for a browser to end may open it again at once: the app has been told of the end by then, and
+    /// nothing of the old one is left in the way (a late "stopped" would hide the new one).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_app_hears_that_a_browser_ended_before_whoever_waits_for_it_goes_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let told: Arc<Mutex<Vec<runner::Status>>> = Default::default();
+        for (body, last) in [(OPENS, runner::Status::Stopped), ("exit 1", runner::Status::Error)] {
+            let seen = told.clone();
+            let sup = Supervisor::new(Arc::new(move |i: &StatusInfo| {
+                std::thread::sleep(std::time::Duration::from_millis(50)); // a busy app
+                seen.lock().unwrap().push(i.status);
+            }), Arc::new(|_| {}), tmp.path().join("engines"), tokio::sync::mpsc::unbounded_channel().0);
+            let core = with_runner(&tmp.path().join(if body == OPENS { "opens" } else { "fails" }), body).await;
+            let p = core.create(ProfileFields { name: "Shop".into(), engine: profiles::ENGINE_CHROMIUM.into(), ..Default::default() }).unwrap();
+            let s = core.settings().unwrap();
+            for _ in 0..2 {
+                let up = sup.start(&p, &s, None, tmp.path().join("state"), false, Purpose::User).await;
+                if last == runner::Status::Stopped {
+                    up.unwrap();
+                    sup.stop(&p.id).await.unwrap();
+                } else {
+                    let said = up.unwrap_err().to_string();
+                    assert!(said.contains("exited before it was ready"), "{said}");
+                }
+                assert_eq!(told.lock().unwrap().last(), Some(&last));
+            }
+        }
     }
 
     /// Quitting isn't a session failing: one that was running is called interrupted, one whose browser was still
