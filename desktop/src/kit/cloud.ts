@@ -34,6 +34,8 @@ export interface NewCloudBrowser {
   save_login: boolean;
   block_ads: boolean;
   solvers: boolean;
+  /** Clearcote clicks "verify you are human" boxes itself. Off: Masq's Solve captcha presses them in flows. */
+  box_clicks: boolean;
   record: boolean;
   keep_running: boolean;
   minutes: number | null;
@@ -45,7 +47,7 @@ export interface NewCloudBrowser {
 export function newCloudBrowser(): NewCloudBrowser {
   return {
     name: "", url: "", country: "", state: "", city: "", sticky: "", proxy_id: null, device: "", brand: "", timezone: "", locale: "",
-    login: "", save_login: false, block_ads: false, solvers: true, record: false, keep_running: false, minutes: null, idle_minutes: null,
+    login: "", save_login: false, block_ads: false, solvers: true, box_clicks: false, record: false, keep_running: false, minutes: null, idle_minutes: null,
     max_gb: null, count: 1,
   };
 }
