@@ -21,7 +21,7 @@ export type SettingsTab = "licenses" | "browsers" | "ai" | "signup" | "captcha" 
 /** Where CloakBrowser's own tools keep a license key, as this system writes the path. */
 const keyFile = platform === "windows" ? "%USERPROFILE%\\.cloakbrowser\\license.key" : "~/.cloakbrowser/license.key";
 
-/** The part Settings opens on. Only the screens drawn for review (mock.ts) choose another. */
+/** The part Settings opens on next: an Open Settings button chooses its own, once. */
 let firstTab: SettingsTab = "licenses";
 export function openSettingsAt(tab: SettingsTab): void {
   firstTab = tab;
@@ -37,6 +37,7 @@ export function SettingsView() {
   const model = useApp();
   const [tab, setTab] = useState<SettingsTab>(firstTab);
   useEffect(() => {
+    firstTab = "licenses";
     void model.loadSettings();
   }, [model]);
   const s = model.settingsDraft;

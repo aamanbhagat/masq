@@ -466,8 +466,6 @@ function names(v: JSONValue, what: string): string[] {
   return v as string[];
 }
 
-/** The batch of edits Claude asked for, applied to a copy of the flow. Any edit that can't be made throws an EditError
- *  saying which and why, and then none of them is made. */
 const EDIT_OPS = ["add", "update", "replace", "delete", "move", "add_branch", "set_branch", "remove_branch", "flow", "replace_all"];
 /** Where an add or a move puts steps: kept on the edit when a step is turned into one. */
 const PLACE_KEYS = ["after", "before", "inside", "branch", "index", "at_start"];
@@ -554,6 +552,8 @@ export function looseOps(ops: unknown, cat: Catalog): unknown {
   });
 }
 
+/** The batch of edits Claude asked for, applied to a copy of the flow. Any edit that can't be made throws an EditError
+ *  saying which and why, and then none of them is made. */
 export function applyEdits(flow: Flow, rawOps: unknown, cat: Catalog, stash?: Stash): EditResult {
   const ops = looseOps(rawOps, cat);
   if (typeof ops === "string") throw new EditError('"ops" is a JSON list of edits, not text: this text isn\'t valid JSON (check that every { and [ is closed once, in the right place). Send [{"op": "add", "steps": […]}] as the list itself, not inside quotes.');

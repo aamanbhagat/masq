@@ -55,7 +55,6 @@ export interface Live {
   vars: { name: string; value: string }[];
 }
 
-/** Swift `Live()`. */
 /** Data rows as they are kept: a cell left empty holds nothing, and a row with nothing in it isn't stored. */
 export function filledRows(rows: Record<string, Record<string, string>>): Record<string, Record<string, string>> {
   const out: Record<string, Record<string, string>> = {};
