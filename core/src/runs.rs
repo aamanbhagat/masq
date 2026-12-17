@@ -789,6 +789,10 @@ impl Core {
             Err(_) if self.stop_asked(run_id) => self.item(run_id, pid, stopped),
             Err(e) => self.item(run_id, pid, |i| i.fail(&format!("The browser closed before the flow finished ({e:#})."))),
         }
+        // A sign-up whose browser was closed under it never said how it ended.
+        if sh.signup && self.with_db(|c| crate::accounts::cut_off(c, Some(pid), "Stopped before it finished.")).is_ok_and(|n| n > 0) {
+            (self.notify)("accounts-changed", json!({ "profile": pid }));
+        }
         if closes_after(asked_to_close, was_open, keep) {
             let _ = self.sup.stop(pid).await;
         }
