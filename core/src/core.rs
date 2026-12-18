@@ -659,7 +659,10 @@ impl Core {
         if auto.iter().filter(|p| p.fields.engine == profiles::ENGINE_CLEARCOTE).count() > 1 {
             let _ = self.info().await;
         }
-        self.start_many(auto.into_iter().map(|p| p.id).collect()).await;
+        // Nobody asked, so nobody is answered: one that couldn't open (no license key free, say) goes to the log.
+        for (id, e) in self.start_many(auto.into_iter().map(|p| p.id).collect()).await {
+            eprintln!("Couldn't open profile {id} at start: {e}");
+        }
     }
 
     // ----- data -----------------------------------------------------------

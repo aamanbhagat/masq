@@ -39,9 +39,10 @@ pub fn api_base() -> &'static str {
 #[cfg(test)]
 pub static TEST_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// A held browser closes after this long without a CDP command (Clearcote's default idle limit is 5 minutes).
 /// The longest the quit waits for Clearcote to stop the cloud browsers Masq started.
 pub(crate) const QUIT_WAIT: Duration = Duration::from_secs(5);
+/// How often a held browser is sent a CDP command: without one it closes at Clearcote's idle limit (5 minutes by
+/// default).
 const KEEP_AWAKE: Duration = Duration::from_secs(60);
 /// How long the hold waits for the browser to answer its connection: a browser with a country can take over 30 s.
 const CONNECT_PATIENCE: Duration = Duration::from_secs(120);
@@ -215,7 +216,9 @@ pub fn browser_body(new: &NewBrowser, proxy: Option<Value>, nth: u32) -> Result<
 /// An address a person typed, as the browser goes to it: https:// is added to a bare host.
 pub fn web_address(s: &str) -> Result<String> {
     let s = s.trim();
-    let full = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
+    // A "://" further in (example.com/?next=https://…) is no scheme of its own.
+    let schemed = s.split_once("://").is_some_and(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric()));
+    let full = if schemed { s.to_string() } else { format!("https://{s}") };
     let scheme = full.split("://").next().unwrap_or("").to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
         bail!("Cloud browsers only open web addresses (http:// or https://)");
@@ -451,7 +454,8 @@ pub fn live_message(msg: &Value) -> Result<Value> {
 /// Cookies as Clearcote's import takes them, from what Masq or a file has: Playwright, CDP or EditThisCookie JSON
 /// (a list, or `{cookies: [...]}` as a storage state has), or a Netscape cookies.txt.
 pub fn cookies_from(text: &str) -> Result<Vec<Value>> {
-    let text = text.trim();
+    // Without the mark some Windows editors put at the start of a file: with it, JSON isn't seen as JSON.
+    let text = text.trim_start_matches('\u{feff}').trim();
     let raw: Vec<Value> = if text.starts_with('[') || text.starts_with('{') {
         match serde_json::from_str::<Value>(text).context("The cookie file isn't valid JSON")? {
             Value::Array(a) => a,
@@ -1794,6 +1798,16 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_address_gets_https_unless_it_has_its_own_scheme() {
+        assert_eq!(web_address(" example.com/a ").unwrap(), "https://example.com/a");
+        assert_eq!(web_address("http://example.com").unwrap(), "http://example.com");
+        assert_eq!(web_address("example.com/go?next=https://shop.example/").unwrap(), "https://example.com/go?next=https://shop.example/");
+        for bad in ["file:///etc/passwd", "chrome://settings", "javascript:alert(1)", "two words.com", ""] {
+            assert!(web_address(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn cookies_come_from_any_file_masq_reads_and_narrow_to_sites() {
         let json_list = r#"[{"name":"sid","value":"1","domain":".shop.example","path":"/","expires":1999999999.5,"httpOnly":true,"secure":true,"sameSite":"no_restriction"},
                             {"name":"x","value":"2","domain":"other.example"},{"value":"no name"}]"#;
@@ -1802,6 +1816,7 @@ mod tests {
         assert_eq!(c[0], json!({ "name": "sid", "value": "1", "domain": ".shop.example", "path": "/", "secure": true, "httpOnly": true, "expires": 1999999999, "sameSite": "None" }));
         let state = r#"{"cookies":[{"name":"a","value":"b","domain":"x.example","path":"/","expires":-1}],"origins":[]}"#;
         assert!(cookies_from(state).unwrap()[0].get("expires").is_none(), "a session cookie has no expiry");
+        assert_eq!(cookies_from(&format!("\u{feff}{state}")).unwrap().len(), 1, "a file saved with a byte-order mark");
         let txt = "# Netscape HTTP Cookie File\n#HttpOnly_.shop.example\tTRUE\t/\tTRUE\t0\tsid\tv\n";
         assert_eq!(cookies_from(txt).unwrap()[0]["httpOnly"], true);
         let sites = vec!["www.shop.example".to_string()];

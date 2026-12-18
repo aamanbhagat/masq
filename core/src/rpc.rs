@@ -166,7 +166,13 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
             Value::Null
         }
         "import_cookies" => {
-            let data = std::fs::read_to_string(arg::<String>(&p, "path")?)?;
+            let path = arg::<String>(&p, "path")?;
+            let data = std::fs::read_to_string(&path).map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidData => anyhow!("{path} isn't a cookie file Masq can read. Export the cookies as JSON or as cookies.txt."),
+                _ => anyhow!("Couldn't read {path}: {e}"),
+            })?;
+            // Without the mark some Windows editors put at the start of a file: with it, JSON isn't seen as JSON.
+            let data = data.trim_start_matches('\u{feff}');
             core.cookies(&arg::<String>(&p, "id")?, "cookies_import", json!({ "data": data })).await?
         }
         "test_proxy" => core.test_proxy(&arg::<String>(&p, "proxy")?).await?,
@@ -362,6 +368,19 @@ mod tests {
     use crate::paths::Paths;
     use crate::runner::StatusInfo;
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn a_cookie_file_that_is_not_text_is_refused_in_plain_words() {
+        let t = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(t.path().join("a"), t.path().join("ac")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}),
+                              Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let file = t.path().join("cookies.json");
+        std::fs::write(&file, [0xff, 0xfe, b'[', 0, b']', 0]).unwrap(); // as PowerShell's > writes it
+        let said = dispatch(&core, "import_cookies", json!({ "id": "p", "path": file })).await.unwrap_err().to_string();
+        assert!(said.contains("isn't a cookie file Masq can read") && !said.contains("stream"), "{said}");
+        let said = dispatch(&core, "import_cookies", json!({ "id": "p", "path": t.path().join("gone.json") })).await.unwrap_err().to_string();
+        assert!(said.starts_with("Couldn't read "), "{said}");
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_whole_app_restore_puts_the_telegram_bot_in_step_with_the_restored_settings() {
