@@ -840,9 +840,10 @@ impl Bot {
         if arg.is_empty() {
             return self.show(here, self.flows(0)?).await;
         }
+        // A flow's own name may have " on " in it (Check on stock): all of it is tried as the flow first.
         let (flow_q, profiles_q) = match arg.rfind(" on ") {
-            Some(i) => (&arg[..i], &arg[i + 4..]),
-            None => (arg, ""),
+            Some(i) if !matches!(self.find_flow(arg.trim())?, Found::One(_)) => (&arg[..i], &arg[i + 4..]),
+            _ => (arg, ""),
         };
         let flow = match self.find_flow(flow_q.trim())? {
             Found::One(id) => id,
@@ -864,7 +865,7 @@ impl Bot {
     /// go with commas and no spaces: `/signup a.com,b.org Shop 1`.
     async fn signup(&self, chat: i64, arg: &str) -> Result<()> {
         let Some((site, name)) = arg.split_once(char::is_whitespace).map(|(s, n)| (s.trim(), n.trim())).filter(|(_, n)| !n.is_empty()) else {
-            bail!("Send the site and the profile, like <code>/signup example.com Shop 1</code>.");
+            bail!("Send the site and the profile, like /signup example.com Shop 1.");
         };
         let sites: Vec<String> = site.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
         let id = match self.find_profile(name)? {
@@ -1619,7 +1620,12 @@ impl Bot {
             row.push(b("Failure pictures", format!("ri:{id}")));
         }
         kb.push(row);
-        kb.push(vec![b("« Runs", "rl:0"), b("Flow", format!("f:{}", run.flow_id))]);
+        let mut row = vec![b("« Runs", "rl:0")];
+        // A sign-up has no flow, and a flow may have been deleted since.
+        if self.flow_of(&run.flow_id).is_ok() {
+            row.push(b("Flow", format!("f:{}", run.flow_id)));
+        }
+        kb.push(row);
         Ok(view(t, kb))
     }
 
@@ -1635,7 +1641,18 @@ impl Bot {
         let mut t = String::from("<b>Schedules</b>");
         let mut kb: Kb = Vec::new();
         for (n, s) in all.iter().enumerate().take(15) {
-            let who = if s.plan_id.is_some() { "the plan's profiles".to_string() } else { plural(s.profile_ids.len() + s.phone_ids.len(), "profile") };
+            let who = if s.plan_id.is_some() {
+                "the plan's profiles".to_string()
+            } else {
+                let mut who = Vec::new();
+                if !s.profile_ids.is_empty() || s.phone_ids.is_empty() {
+                    who.push(plural(s.profile_ids.len(), "profile"));
+                }
+                if !s.phone_ids.is_empty() {
+                    who.push(plural(s.phone_ids.len(), "phone"));
+                }
+                who.join(" and ")
+            };
             t += &format!("\n\n{}. <b>{}</b>, {}\n{} in {who}. {}", n + 1, esc(&self.schedule_name(s)), esc(&rule_text(&s.rule)),
                           if s.enabled { "On" } else { "Off" }, match (s.enabled, s.next) { (true, Some(at)) => format!("Next: {}", when(at)), _ => String::new() });
             if let Some(note) = &s.note {
@@ -2005,7 +2022,7 @@ fn field_prompt(p: &Profile, field: &str) -> String {
     let now = |v: String| if v.is_empty() { "nothing".to_string() } else { esc(&clip(&v, 300)) };
     match field {
         "name" => format!("Send a new name for <b>{name}</b>."),
-        "proxy" => format!("Send the proxy for <b>{name}</b>, like <code>socks5://user:pass@host:1080</code>, <code>http://host:8080</code> or <code>host:port:user:pass</code>. Send <code>none</code> for no proxy.\nNow: {}",
+        "proxy" => format!("Send the proxy for <b>{name}</b>, like <code>socks5://user:pass@host:1080</code>, <code>http://user:pass@host:8080</code> or <code>host:8080</code>. Send <code>none</code> for no proxy.\nNow: {}",
                            if f.proxy.trim().is_empty() { "none".into() } else { esc(&proxy_label(&f.proxy)) }),
         "notes" => format!("Send the notes for <b>{name}</b>, or - for none.\nNow: {}", now(f.notes.clone())),
         "tags" => format!("Send the tags for <b>{name}</b>, with commas between them, or - for none.\nNow: {}", now(f.tags.iter().map(|t| t.tag.clone()).collect::<Vec<_>>().join(", "))),

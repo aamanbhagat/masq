@@ -464,7 +464,12 @@ impl RunItem {
             }
             Some("step_end") => match ev["status"].as_str() {
                 Some("failed") => self.line("error", ev["error"].as_str().unwrap_or("The step failed."), step),
-                Some("retry") => self.line("warn", &format!("{} Trying again.", ev["error"].as_str().unwrap_or("The step failed.")), step),
+                Some("retry") => {
+                    // A Fail step's own message may end without a full stop.
+                    let why = ev["error"].as_str().unwrap_or("The step failed.").trim_end();
+                    let stop = if why.ends_with(['.', '!', '?', '…', ':']) { "" } else { "." };
+                    self.line("warn", &format!("{why}{stop} Trying again."), step)
+                }
                 _ => {}
             },
             Some("log") => self.line(ev["level"].as_str().unwrap_or("info"), ev["message"].as_str().unwrap_or(""), step),
@@ -854,13 +859,16 @@ mod tests {
         assert_eq!((item.status, item.step.as_deref(), item.steps_run), (ItemStatus::Running, Some("s1"), 1));
         item.apply(&json!({ "t": "log", "level": "warn", "message": "Found it by a fallback", "step": "s1" }));
         item.apply(&json!({ "t": "step_end", "step": "s1", "status": "retry", "error": "Not yet." }));
+        item.apply(&json!({ "t": "step_end", "step": "s1", "status": "retry", "error": "not yet" }));
+        let said: Vec<&str> = item.log.iter().rev().take(2).filter_map(|l| l["message"].as_str()).collect();
+        assert_eq!(said, ["not yet. Trying again.", "Not yet. Trying again."]);
         item.apply(&json!({ "t": "paused", "reason": "challenge", "message": "Cloudflare" }));
         assert_eq!((item.status, item.note.as_deref()), (ItemStatus::Paused, Some("A bot check needs you: Cloudflare")));
         item.apply(&json!({ "t": "step_start", "step": "s2" }));
         assert_eq!(item.status, ItemStatus::Paused, "a step starting doesn't end a pause; resuming does");
         item.apply(&json!({ "t": "resumed" }));
         assert_eq!((item.status, item.note.clone()), (ItemStatus::Running, None));
-        assert_eq!(item.log.iter().map(|l| l["message"].as_str().unwrap()).collect::<Vec<_>>(), ["Found it by a fallback", "Not yet. Trying again."]);
+        assert_eq!(item.log.iter().map(|l| l["message"].as_str().unwrap()).collect::<Vec<_>>(), ["Found it by a fallback", "Not yet. Trying again.", "not yet. Trying again."]);
         for n in 0..LOG_CAP + 40 {
             item.apply(&json!({ "t": "log", "message": format!("line {n}") }));
         }

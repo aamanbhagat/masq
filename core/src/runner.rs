@@ -288,13 +288,11 @@ impl Supervisor {
     }
 
     fn set_status(&self, id: &str, f: impl FnOnce(&mut StatusInfo)) {
-        let info = {
-            let mut procs = self.procs.lock().unwrap();
-            let Some(p) = procs.get_mut(id) else { return };
-            f(&mut p.info);
-            p.info.clone()
-        };
-        (self.emit)(&info);
+        let mut procs = self.procs.lock().unwrap();
+        let Some(p) = procs.get_mut(id) else { return };
+        f(&mut p.info);
+        // Told while it is still held here: a browser that ends by itself right now is told of after this, not before.
+        (self.emit)(&p.info);
     }
 
     /// The profile's browser if it is open; an error while it is starting or closing; None when there is none.
@@ -477,8 +475,6 @@ impl Supervisor {
                 });
             }
             let msg = last_error.clone().unwrap_or_else(|| if ready_tx.is_some() { "Stopped while starting" } else { "Browser closed" }.into());
-            if let Some(tx) = ready_tx.take() { let _ = tx.send(Err(LaunchFailure { message: msg.clone(), code: last_code })); }
-            for (_, tx) in pending.lock().unwrap().drain() { let _ = tx.send(Err(msg.clone())); }
             procs.lock().unwrap().remove(&mid);
             let (changed, ended) = {
                 let mut g = sync.lock().unwrap();
@@ -500,8 +496,12 @@ impl Supervisor {
             if changed {
                 on_sync(sync.lock().unwrap().as_ref());
             }
-            let _ = alive_tx.send(false);
             emit(&StatusInfo::stopped(&mid, last_error));
+            // Whoever waits for the end is told last: they may start it again at once (the next license key, a flow
+            // opening it afresh), and must find nothing of this one, nor have its "stopped" arrive over their own.
+            if let Some(tx) = ready_tx.take() { let _ = tx.send(Err(LaunchFailure { message: msg.clone(), code: last_code })); }
+            for (_, tx) in pending.lock().unwrap().drain() { let _ = tx.send(Err(msg.clone())); }
+            let _ = alive_tx.send(false);
         });
 
         let ready = async {

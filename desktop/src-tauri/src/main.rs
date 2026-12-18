@@ -157,7 +157,9 @@ fn read_limited(path: &str) -> Result<Vec<u8>, String> {
 
 #[tauri::command]
 fn read_text_file(path: String) -> Result<String, String> {
-    String::from_utf8(read_limited(&path)?).map_err(|_| format!("{path} isn't a text file."))
+    let text = String::from_utf8(read_limited(&path)?).map_err(|_| format!("{path} isn't a text file."))?;
+    // Without the mark some Windows editors put at the start of a file: a flow file with it isn't read as JSON.
+    Ok(text.strip_prefix('\u{feff}').map(String::from).unwrap_or(text))
 }
 
 #[tauri::command]
