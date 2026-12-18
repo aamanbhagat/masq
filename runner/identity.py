@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flow import FlowError, Run, to_text
+from flow import FlowError, Run, first_line, to_text
 
 # A new Mobilerun proxy is waited for this long by default, at most MOST (seconds; the core caps it too).
 MOBILERUN_WAIT, MOBILERUN_MOST = 120, 300
@@ -32,7 +32,8 @@ def _yes(v: Any, default: bool = True) -> bool:
     return bool(v)
 
 
-async def _change(run: Run, change: dict, reopen: bool, done: str) -> dict:
+async def _change(run: Run, change: dict, reopen: bool | None, done: str) -> dict:
+    """`reopen` None: nothing on the profile changed (a proxy only added to the list), so there is nothing to open again."""
     w = _world(run)
     try:
         answer = await w.ask("profile_change", {"change": change})
@@ -45,8 +46,10 @@ async def _change(run: Run, change: dict, reopen: bool, done: str) -> dict:
         try:
             await w.reopen(answer["profile"])
         except Exception as e:
-            raise FlowError("failed", f"{done} But the browser couldn't open again with it: {e}") from None
+            raise FlowError("failed", f"{done} But the browser couldn't open again with it: {first_line(e)}") from None
         run.log("The browser is open again; the flow carries on.")
+    elif reopen is None:
+        run.log(done)
     else:
         run.log(f"{done} It takes effect the next time the browser opens.")
     return answer
@@ -83,7 +86,7 @@ async def do_mobilerun_proxy(run: Run, _step: dict, p: dict) -> None:
     wait = int(min(MOBILERUN_MOST, max(10, run.seconds(p.get("wait") or str(MOBILERUN_WAIT)))))
     use = _yes(p.get("use"))
     run.log(f"Asking Mobilerun for a new residential proxy in {country.upper()}…")
-    answer = await _change(run, {"kind": "mobilerun", "country": country, "wait": wait, "use": use}, use and _yes(p.get("reopen")),
+    answer = await _change(run, {"kind": "mobilerun", "country": country, "wait": wait, "use": use}, _yes(p.get("reopen")) if use else None,
                            "The new Mobilerun proxy is in your list" + (" and on this profile." if use else "."))
     run.log(f"Proxy: {answer.get('proxy')}")
     if p.get("into"):

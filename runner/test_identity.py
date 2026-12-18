@@ -124,6 +124,9 @@ def test_proxy_changes_ask_for_what_the_step_says_and_can_wait_for_the_next_laun
         {"kind": "mobilerun", "country": "us", "wait": 30, "use": False},
     ]
     assert values["which"] == "host.io:1080"
+    logs = [e.get("message", "") for e in events if e.get("t") == "log"]
+    assert "The proxy has a new IP. It takes effect the next time the browser opens." in logs
+    assert "The new Mobilerun proxy is in your list." in logs, "one only added to the list changes nothing on the profile"
     assert not any("u:p@h" in str(e) for e in events), "a typed address's login isn't logged"
 
 
@@ -134,6 +137,12 @@ def test_what_the_core_refuses_fails_the_step_in_its_words(rig):
     rig.refuse = None
     result, _values, _events, _world = rig.run([st("mobilerun_proxy", country="")])
     assert result["status"] == "failed" and "country" in result["error"]["message"]
+
+    async def broken(_profile):
+        raise RuntimeError("The proxy didn't answer.\nCall log:\n  - navigating to about:blank")
+    rig.reopen = broken
+    result, _values, _events, _world = rig.run([st("new_seed")])
+    assert result["error"]["message"] == "The profile has a new fingerprint. But the browser couldn't open again with it: The proxy didn't answer."
 
 
 def test_a_phone_run_cant_change_a_profile(rig):

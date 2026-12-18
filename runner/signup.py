@@ -315,6 +315,7 @@ class Engine:
         self.want_reset = False            # taking over an address that already has an account: reset by mail
         self.went_home = False
         self.had = False                   # the profile's account here was begun before this step
+        self.saved = False                 # this step has saved the account (so "working" is its own doing)
         self.resent: set[str] = set()
         self.code_tries = 0
         self.shots: list[str] = []
@@ -342,6 +343,7 @@ class Engine:
         self.account.update({"site": self.site, "url": self.url, "email": self.email, "username": self.account.get("username", ""),
                              "status": status, "note": note, "screen": screen, "suggestion": suggestion, "country": self.country,
                              "trail": self.trail[-40:], "has_totp": bool(self.totp), "shots": self.shots[-30:]})
+        self.saved = True
         if status == "verified":
             self.account["verified_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         self.out({"kind": "account", "account": dict(self.account), "password": self.password, "totp": self.totp,
@@ -1849,8 +1851,8 @@ async def _run_engine(run: Run, eng: Engine, p: dict, default_var: str | None) -
             run.set_var(into, value)
         return value
 
-    def working() -> bool:                      # a log-in that stops leaves an account that was fine as it was
-        return eng.account.get("status") == "working"
+    def working() -> bool:                      # only an account this step began: a log-in that stops leaves one that was fine as it was
+        return eng.saved and eng.account.get("status") == "working"
     try:
         result = await eng.go()
     except _Skip as s:

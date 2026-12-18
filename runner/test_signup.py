@@ -145,7 +145,7 @@ def test_an_error_nobody_expected_still_ends_the_account_and_only_one_being_made
     for status, goal, error, want in (("working", "signup", ValueError("odd\nmore"), "failed"), ("working", "signup", asyncio.CancelledError(), "failed"),
                                       ("verified", "login", signup.Stopped(False, "Stopped", by_user=True), "verified")):
         e = E(goal)
-        e.account = {"site": "acme.com", "status": status}
+        e.account, e.saved = {"site": "acme.com", "status": status}, status == "working"
 
         async def go(error=error):
             raise error

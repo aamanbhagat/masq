@@ -162,6 +162,16 @@ async def email_of(d: Any, tries: int = 4, sleep: Any = asyncio.sleep) -> str:
     return ""
 
 
+async def _open(page: Any, url: str) -> None:
+    """Opens one of Google's pages. One that doesn't load fails the check in a plain line, without Playwright's call log."""
+    try:
+        await page.goto(url, wait_until="commit", timeout=60_000)
+    except Exception as e:
+        said = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+        why = re.sub(r"^\w+\.goto: | at https?://\S+$", "", said)
+        raise RuntimeError(f"Google's page didn't open, so the account couldn't be checked ({why}). Check the profile's proxy, then check again.") from None
+
+
 async def inspect(ctx: Any, engine: str, *, home: str = GMAIL, site: dict | None = None, account: str = ACCOUNT,
                   account_site: dict | None = None, wait: float = LOAD_WAIT) -> dict:
     """Opens Gmail in `ctx` (signed in already, as the cookies say) and reports `{state, detail, email}`. When Gmail
@@ -172,10 +182,10 @@ async def inspect(ctx: Any, engine: str, *, home: str = GMAIL, site: dict | None
     page = ctx.pages[0] if ctx.pages else await ctx.new_page()
     d = dom.Dom(ctx, page, engine)
     await d.start()
-    await page.goto(home, wait_until="commit", timeout=60_000)
+    await _open(page, home)
     state, why = await settle(page, d, site, wait=wait)
     if state in ("signed_out", "no_gmail"):
-        await page.goto(account, wait_until="commit", timeout=60_000)
+        await _open(page, account)
         there, why_there = await settle(page, d, account_site or ACCOUNT_SITE, probe=PAGE_JS, wait=wait)
         if there == "blocked_ip":
             state = there
