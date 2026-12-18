@@ -659,9 +659,11 @@ class Follower:
         code = str(a.get("code") or "") or key  # by code: Shift let go first turns the "A" that went down into an "a"
         if a.get("d") == "down":
             self.released.discard(code)
+            self.keys[code] = (key, page)       # before it is sent: a sync that ends with the key on its way down lets go of it too
             try:
                 await _keys(page, "down")(key)
             except Exception:
+                self.keys.pop(code, None)
                 # A letter the US layout lacks (é, ü, й): typed as text, unless it is part of a shortcut.
                 if len(key) == 1 and not self.holding("Control", "Meta", "Alt"):
                     try:
@@ -673,7 +675,6 @@ class Follower:
                 self.under_meta.update(c for c, (k, _p) in self.keys.items() if k not in MODIFIERS)
             elif key not in MODIFIERS and self.holding("Meta"):
                 self.under_meta.add(code)
-            self.keys[code] = (key, page)
             return
         held = self.keys.pop(code, None)
         self.under_meta.discard(code)

@@ -259,6 +259,27 @@ def test_close_lets_go_and_detaches_every_session_and_listener():
     assert (0, "up", "Meta") in ctx.log
 
 
+def test_a_key_on_its_way_down_when_the_sync_ends_still_comes_up():
+    """The key was noted as held only once the browser had answered: a sync that ended in between left it down in the
+    follower (a Cmd left down turns every later letter into a shortcut)."""
+    async def go():
+        ctx = FakeCtx()
+        sent = asyncio.Event()
+
+        async def slow_down(k):
+            ctx.log.append((0, "down", k))      # the browser has it
+            sent.set()
+            await asyncio.sleep(30)             # its answer is still on the way
+        ctx.pages[0].keyboard.down = slow_down
+        f = sync.Follower(ctx)
+        f.push(key("down", "Meta", "MetaLeft"))
+        await sent.wait()
+        f.close()
+        await f.ending
+        return ctx
+    assert [(e, k) for _n, e, k in asyncio.run(go()).log] == [("down", "Meta"), ("up", "Meta")]
+
+
 def test_window_size_detaches_its_session_when_asking_fails():
     ctx = FakeCtx(fail=["Browser.getWindowForTarget"])
     assert asyncio.run(sync.window_size(ctx, ctx.pages[0])) is None
