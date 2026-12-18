@@ -163,6 +163,7 @@ def test_where_a_profile_lives_without_an_exit_ip_lookup():
     assert region.country_of("Europe/Athens", "en-US") == "GR"       # the time zone says where; the language is the browser's
     assert region.country_of("Asia/Kolkata", "") == "IN"
     assert region.country_of(None, "pt-BR") == "BR" and region.country_of("Nowhere/Land", "ja") == "US"
+    assert region.country_of(None, "zh-Hant-TW") == "TW" and region.country_of(None, "sr_Latn_RS") == "RS", "a script between the two"
     assert region.lang_of("el-GR") == "el" and region.lang_of(None) == "en"
 
 
