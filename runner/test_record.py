@@ -89,6 +89,20 @@ def test_clicks_that_load_a_page_tabs_and_typed_addresses():
         ("new_tab", {"url": "https://new.example/"}), ("press", {"keys": "Enter"}), ("wait_load", {"state": "load"})]
 
 
+def test_a_page_that_moves_on_twice_after_a_key_gets_one_wait_and_no_go_to():
+    """Enter sends a search, and the results page redirects once more. The second move was recorded as a Go to the
+    address of that one visit, so a run that typed something else was taken to the recorded search's results."""
+    q = el("#q", tag="input", field=True)
+    steps, _ = record_of([(0.0, {"t": "nav", "url": "https://a.example/"}), (1.0, {"t": "input", "el": {**q, "value": "lamp"}}),
+                          (2.0, {"t": "key", "key": "Enter", "el": q}), (2.3, {"t": "nav", "url": "https://a.example/search?q=lamp"}),
+                          (2.9, {"t": "nav", "url": "https://a.example/results/8841?sid=77"}),
+                          # a file that is sent as soon as it is chosen, a card dropped on a link: the page that follows is waited for
+                          (9.0, {"t": "change", "el": el("#file", tag="input", type="file", files=["a.pdf"])}), (9.6, {"t": "nav", "url": "https://a.example/done?id=77"}),
+                          (15.0, {"t": "drag", "el": el("#card"), "dx": 300, "dy": 4, "to": el("#bin")}), (15.5, {"t": "nav", "url": "https://a.example/bin"}),
+                          (30.0, {"t": "nav", "url": "https://b.example/"})])           # an address the person typed, much later
+    assert [k for k, _p in steps] == ["goto", "type", "press", "wait_load", "upload", "wait_load", "drag", "wait_load", "goto"], steps
+
+
 def test_dropdowns_checkboxes_uploads_double_clicks_and_drags():
     box, lab = el("#remember", tag="input", type="checkbox", role="checkbox", checked=True), el("label[for=remember]", tag="label")
     steps, _ = record_of([(0.0, {"t": "click", "el": el("#country", tag="select")}), (1.0, {"t": "change", "el": el("#country", tag="select", option="Portugal")}),
@@ -429,6 +443,45 @@ def test_pick_a_place_by_clicking_or_by_keys(b):
     assert clicked == {"x": 470, "y": 340} and keyed == {"x": 450, "y": 320}
     assert "pad" not in log_after_click, "the picking click never reached the page"
     assert "pad:down1" in log, "the listeners are gone after the pick"
+
+
+def test_keys_of_other_keyboards_are_recorded_as_keys_a_run_can_press(b):
+    """AltGr (held for "@" on a German keyboard, on Windows and Linux) was recorded as a key of its own; ⌘V on a
+    Russian keyboard (its key is "м") as a Press of that letter, where the paste's text is the step; ⌥A on a Mac as
+    "Alt+Å", which no run can press."""
+    ops = []
+
+    async def go():
+        page = b.ctx.pages[-1]
+        await page.goto(b.base + "/rec")
+        rec = record.Recorder(b.ctx, ops.append)
+        await rec.start()
+        cdp = await b.ctx.new_cdp_session(page)
+
+        async def key(key, code, mods=0):
+            for kind in ("rawKeyDown", "keyUp"):
+                await cdp.send("Input.dispatchKeyEvent", {"type": kind, "key": key, "code": code, "modifiers": mods})
+        try:
+            await page.click("#city")
+            await key("AltGraph", "AltRight")
+            await key("NumLock", "NumLock")
+            await key("м", "KeyV", 4)           # ⌘V in a field: what it pastes is the step, never the keys
+            await page.click("h1")
+            await key("å", "KeyA", 1)           # ⌥A
+            await key("Л", "KeyK", 2 | 8)       # Ctrl+Shift+K on a Russian keyboard
+            await key("é", "Digit2", 2)         # no letter's place: as it is
+            await asyncio.sleep(0.5)
+        finally:
+            await rec.stop()
+            await cdp.detach()
+    b.loop.run_until_complete(go())
+    gone = {op["id"] for op in ops if op["op"] == "remove"}
+    steps = [op["step"] for op in ops if op["op"] == "add" and op["step"]["id"] not in gone]
+    for op in ops:
+        if op["op"] == "update":
+            next(s for s in steps if s["id"] == op["id"])["p"] = op["p"]
+    assert [s["type"] for s in steps] == ["goto", "click", "click", "press"], steps
+    assert steps[-1]["p"]["keys"] == "Alt+A, Control+Shift+K, Control+É"
 
 
 def test_a_tab_opened_during_a_pause_is_opened_by_the_flow(b):

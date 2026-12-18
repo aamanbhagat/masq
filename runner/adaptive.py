@@ -58,7 +58,7 @@ def clean_url(url: str) -> str:
     if not mark:
         return url
     host = (urlsplit(url).hostname or "").lower()
-    search = set().union(*(names for h, names in _SEARCH.items() if h in host))
+    search = set().union(*(names for h, names in _SEARCH.items() if warmup.on_host(host, [h])))     # climbing.com isn't bing.com
     keep = []
     for pair in query.split("&"):
         name, _eq, value = pair.partition("=")
@@ -306,7 +306,7 @@ class Steps(record.Steps):
             if last["type"] in ("click", "dblclick"):
                 if not last["p"].get("expects_nav"):
                     self.update(last, expects_nav=True)
-            elif how != "same" and last["type"] in ("press", "type", "select", "check", "hold", "dblhold"):
+            elif how != "same" and last["type"] in ("press", "type", "select", "check", "hold", "dblhold", "upload", "drag"):
                 self.add("wait_load", state="load")
             return
         url = ev.get("url") or ""

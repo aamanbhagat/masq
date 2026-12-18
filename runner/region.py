@@ -60,7 +60,7 @@ def country_of(tz: str | None, locale: str | None) -> str:
     by_zone = data()["zones"].get(tz or "")
     if by_zone:
         return by_zone
-    m = re.match(r"^[a-z]{2,3}[-_]([A-Za-z]{2})\b", (locale or "").strip())
+    m = re.match(r"^[a-z]{2,3}(?:[-_][A-Za-z]{4})?[-_]([A-Za-z]{2})\b", (locale or "").strip())     # zh-TW, and zh-Hant-TW
     return m.group(1).upper() if m else "US"
 
 

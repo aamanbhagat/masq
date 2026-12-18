@@ -520,7 +520,7 @@ async def do_phone_ai(run: Run, step: dict, p: dict) -> None:
                 why = to_text(task.get("message")).strip() or ("It was cancelled." if status == "cancelled" else "It didn't say why.")
                 raise FlowError("failed", f"The phone's AI couldn't do it: {why}")
             if time.monotonic() > deadline:
-                raise FlowError("timeout", f"The phone's AI was still working after {limit // 60} minutes.")
+                raise FlowError("timeout", f"The phone's AI was still working after {limit} seconds.")
     finally:
         if not done:  # stopped, timed out, or the step failed: the task mustn't go on using credits
             try:

@@ -106,6 +106,10 @@ def test_engine_internal_links_are_not_results():
     # Google's newer click-through hides where it leads; it is a result all the same. Naver's ad addresses are not.
     assert not warmup.internal("https://www.google.com/goto?url=CAESYQHEIkXX&gsessionid=Y1")
     assert warmup.internal("https://ader.naver.com/v1/abc") and warmup.internal("https://search.yahoo.co.jp/search?p=x")
+    # A site whose name only ends in an engine's is a result like any other (it was never opened, nor counted as visited).
+    assert not warmup.internal("https://www.climbing.com/gear") and not warmup.internal("https://kenya.ru/safari")
+    assert not warmup.internal("https://notgoogle.example/") and warmup.internal("https://ya.ru/search/?text=x")
+    assert warmup.internal("https://www.google.co.uk/search?q=x") and warmup.internal("https://duckduckgo.com:443/?q=x")
 
 
 def test_a_person_searches_with_an_engine_their_country_uses_and_masq_can_drive():
@@ -159,6 +163,7 @@ def test_where_a_profile_lives_without_an_exit_ip_lookup():
     assert region.country_of("Europe/Athens", "en-US") == "GR"       # the time zone says where; the language is the browser's
     assert region.country_of("Asia/Kolkata", "") == "IN"
     assert region.country_of(None, "pt-BR") == "BR" and region.country_of("Nowhere/Land", "ja") == "US"
+    assert region.country_of(None, "zh-Hant-TW") == "TW" and region.country_of(None, "sr_Latn_RS") == "RS", "a script between the two"
     assert region.lang_of("el-GR") == "el" and region.lang_of(None) == "en"
 
 
@@ -360,6 +365,9 @@ def test_what_a_session_holds_follows_the_hour_and_the_day():
     assert "day off" in off and o["video"] > d["video"] and o["shop"] > d["shop"]
     friday, f = warmup.sitting(monday.replace(day=4, month=12, hour=14), [4, 5], p)       # Friday is a day off in Saudi Arabia
     assert "day off" in friday
+    # An evening session may start up to three hours late: past midnight it is still an evening, not a morning check.
+    night, n = warmup.sitting(monday.replace(hour=1), [5, 6], p)
+    assert "evening" in night and n == e
 
 
 def test_a_missing_page_isnt_a_visit_and_a_refusal_is_counted_once():
@@ -384,6 +392,20 @@ def test_a_missing_page_isnt_a_visit_and_a_refusal_is_counted_once():
     s.page = Page()
     assert not asyncio.run(s.goto("https://news.example/gone", "visit"))
     assert s.log[-1]["kind"] == "error" and "404" in s.log[-1]["detail"] and not s.visited
+    s.remember("https://www.bing.com/search?q=x")
+    s.remember("https://www.climbing.com/gear")
+    assert s.visited == ["https://www.climbing.com/gear"], "a site whose name ends in an engine's is a site"
+    del s.visited[:]
+    # A proxy that drops one connection is tried once more, in Firefox too (its errors are NS_ERROR_…, not ERR_…).
+    async def no_wait(*_):
+        return None
+
+    async def drops_once(url, **_):
+        del s.page.goto
+        raise RuntimeError("Page.goto: NS_ERROR_PROXY_CONNECTION_REFUSED")
+    s.pause, s.page.goto = no_wait, drops_once
+    assert not asyncio.run(s.goto("https://news.example/gone", "visit")) and "404" in s.log[-1]["detail"], "it got through the second time"
+    del s.pause
     # A search engine that turns the proxy away: one refusal in the report, not two.
     s.page.status = 429
     name = s.engines[0]
@@ -414,6 +436,10 @@ def test_cookie_kinds():
     cookies = [{"domain": ".google.com"}, {"domain": "www.youtube.com"}, {"domain": ".doubleclick.net"}, {"domain": ".skroutz.gr"}, {"domain": "www.in.gr"}]
     assert warmup.cookie_families(cookies, ["skroutz.gr"]) == ["search", "video", "advertising", "shopping"]
     assert warmup.cookie_families([{"domain": ".facebook.com"}], []) == ["social"] and warmup.cookie_families([], []) == []
+    # By the site's name, not by letters in it: netflix.com isn't x.com, climbing.com isn't bing.com.
+    assert warmup.cookie_families([{"domain": ".netflix.com"}, {"domain": "www.wix.com"}, {"domain": ".climbing.com"}, {"domain": "kenya.ru"}], ["x.gr"]) == []
+    assert warmup.cookie_families([{"domain": ".x.com"}, {"domain": ".yahoo.com"}, {"domain": "search.yahoo.co.jp"}, {"domain": "mc.yandex.ru"},
+                                   {"domain": ".amazon.co.uk"}], []) == ["search", "advertising", "social", "shopping"]
 
 
 def fake_feeds(monkeypatch):
@@ -551,6 +577,18 @@ WATCH = """() => { const w = window.__w = { jumps: 0, wheel: 0, bare: 0, fake: 0
   addEventListener('scroll', () => { if (performance.now() - w.wheeled > 1500) w.bare++; }, true); }"""
 
 
+class ReadsFirst(random.Random):
+    """What a visit does next is drawn by chance, and about one 16 s visit in fifty drew no reading at all: nothing
+    scrolled, and the test below failed. Here the first draw is reading; chance has the rest."""
+    reads = 1
+
+    def choices(self, population, *a, **k):
+        if self.reads and "read" in population:
+            self.reads -= 1
+            return ["read"]
+        return super().choices(population, *a, **k)
+
+
 @needs_browser
 def test_a_session_reads_presses_and_types_with_the_hands_a_flow_uses(b, monkeypatch):
     """Warm-up used to lean on each engine's own humanizing, jump the pointer and scroll with no wheel. Now the page
@@ -565,6 +603,7 @@ def test_a_session_reads_presses_and_types_with_the_hands_a_flow_uses(b, monkeyp
                                    "persona": {**warmup.persona(43210), "wpm": 180, "read_fraction": 0.8, "depth": 0}})
         s.page = page
         try:
+            (await s.kit())[0].rng = ReadsFirst()
             b.server.hits.clear()
             await page.goto(b.base + "/article")
             await page.evaluate(WATCH)
@@ -771,6 +810,28 @@ def test_a_bot_check_is_left_not_waited_on(b, monkeypatch):
         b.loop.run_until_complete(asyncio.wait_for(go(), 120))
     finally:
         finish(b, s, page)
+
+
+@needs_browser
+def test_a_recaptcha_badge_in_the_corner_is_not_a_bot_check(b):
+    """An invisible reCAPTCHA (v3 too) puts its badge on every page of an ordinary site and asks nothing. Warm-up took
+    the badge for a bot check: it waited 20 s, counted a check and left the site. Its challenge, once open, is one."""
+    async def go():
+        page = await b.ctx.new_page()
+        try:
+            await page.goto(b.base + "/badgeform")
+            assert any("size=invisible" in f.url for f in page.frames) and await warmup.challenged(page) is None
+            await page.evaluate("""() => { const f = document.createElement('iframe'); f.src = '/recaptcha/api2/bframe?k=6LeTESTKEY';
+                f.style.cssText = 'width:400px;height:300px;visibility:hidden'; f.id = 'bf'; document.body.appendChild(f);
+                return new Promise((done) => { f.onload = done; }); }""")
+            assert await warmup.challenged(page) is None, "the challenge's frame is in the page all along, hidden"
+            await page.evaluate("document.getElementById('bf').style.visibility = 'visible'")
+            assert await warmup.challenged(page), "the challenge opened: a check"
+            await page.goto(b.base + "/captchaform")
+            assert await warmup.challenged(page), "a box to tick, in view"
+        finally:
+            await page.close()
+    b.loop.run_until_complete(asyncio.wait_for(go(), 60))
 
 
 @needs_browser

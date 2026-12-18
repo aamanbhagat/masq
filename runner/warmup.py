@@ -269,10 +269,10 @@ def sitting(local: datetime, weekend: list[int], p: dict) -> tuple[str, dict[str
     """What a session is like by the hour and the day: its name, and how much of each thing it holds. A morning is
     the sites one reads every day; an evening or a day off has more video and more looking round shops."""
     mix = {"home": 0.30, "search": 0.28, "video": float(p.get("video_chance") or 0.25), "wiki": 0.07, "shop": 0.08, "revisit": 0.06, "target": 0.12}
-    if local.hour < 11:
+    if 5 <= local.hour < 11:
         name = "a morning check"
         mix.update(home=mix["home"] * 1.7, video=mix["video"] * 0.5, shop=mix["shop"] * 0.6)
-    elif local.hour >= 19:
+    elif local.hour >= 19 or local.hour < 5:      # a session may start up to three hours late: past midnight it is still the evening
         name = "an evening"
         mix.update(video=mix["video"] * 1.7, shop=mix["shop"] * 1.3, home=mix["home"] * 0.8)
     else:
@@ -325,7 +325,8 @@ ACCEPT_WORDS = re.compile(
 BANNER = ("[role=dialog] button, [role=alertdialog] button, [class*=cookie i] button, [id*=cookie i] button, "
           "[class*=consent i] button, [id*=consent i] button, [class*=gdpr i] button, [aria-label*=cookie i] button")
 CHALLENGE_TITLE = re.compile(r"just a moment|attention required|verify you are human|access denied|access to this page has been denied|are you a robot|unusual traffic", re.I)
-CHALLENGE_FRAMES = ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha/api2/anchor", "recaptcha/enterprise/anchor", "/captcha")
+CHALLENGE_FRAMES = ("challenges.cloudflare.com", "hcaptcha.com", "recaptcha/api2/anchor", "recaptcha/enterprise/anchor",
+                    "recaptcha/api2/bframe", "recaptcha/enterprise/bframe", "/captcha")
 # PerimeterX/HUMAN "Press & Hold": its frames are often blank, so the box it draws them in is looked for too.
 CHALLENGE_BOXES = "#px-captcha"
 # Search engines: home page, search box, organic result links, containers that hold ads, and the link to the next
@@ -398,6 +399,10 @@ async def challenged(page: Any) -> str | None:
             # Not the page itself: its own address may hold "/captcha" (a sign-up page), and the main frame has no
             # element, so asking for one threw and hid every check on that page.
             if f is not page.main_frame and any(s in f.url for s in CHALLENGE_FRAMES):
+                # An invisible reCAPTCHA's badge (v3 has one too) sits in the corner of an ordinary page and asks
+                # nothing. Its check is the challenge: a frame of its own, in the page all along, shown once it opens.
+                if "/anchor" in f.url and "size=invisible" in f.url:
+                    continue
                 el = await f.frame_element()
                 if await el.is_visible():
                     return urlparse(f.url).netloc
@@ -439,7 +444,7 @@ ENGINE_HOSTS = ("google.", "bing.com", "duckduckgo.com", "yandex.", "ya.ru", "na
 ENGINE_REDIRECTS = ("/url?", "/ck/a", "/l/?", "/goto?")
 # Whose cookies a profile holds, by kind: what the report counts. Ordinary sites' own cookies are counted as sites.
 COOKIE_FAMILIES = {
-    "search": ("google.", "bing.com", "yandex.", "ya.ru", "naver.com", "seznam.cz", "yahoo.co"),
+    "search": ("google.", "bing.com", "yandex.", "ya.ru", "naver.com", "seznam.cz", "yahoo."),
     "video": ("youtube.com",),
     "advertising": ("doubleclick.net", "googlesyndication.com", "adnxs.com", "criteo.com", "taboola.com", "outbrain.com", "rubiconproject.com",
                     "pubmatic.com", "amazon-adsystem.com", "adsrvr.org", "casalemedia.com", "openx.net", "bidswitch.net", "smartadserver.com",
@@ -448,10 +453,17 @@ COOKIE_FAMILIES = {
 }
 
 
+def on_host(host: str, marks: Any) -> bool:
+    """`host` is one of `marks`, or under one: "bing.com" is www.bing.com, never climbing.com. A mark that ends in a
+    dot is a name under any ending: "google." is google.de and www.google.co.uk."""
+    host = "." + host.lower().rsplit("@", 1)[-1].split(":")[0]
+    return any(("." + m) in host if m.endswith(".") else host.endswith("." + m) for m in marks)
+
+
 def internal(href: str) -> bool:
     """A link to the search engine's own pages (news, videos, related searches), not a result."""
     u = urlparse(href)
-    return any(h in u.netloc for h in ENGINE_HOSTS) and not any(r in href for r in ENGINE_REDIRECTS)
+    return on_host(u.netloc, ENGINE_HOSTS) and not any(r in href for r in ENGINE_REDIRECTS)
 
 
 def site_of(url: str) -> str:
@@ -473,7 +485,7 @@ def cookie_families(cookies: list[dict], shops: list[str]) -> list[str]:
     """Which kinds of cookie a profile holds: search, video, advertising, social, shopping."""
     domains = {str(c.get("domain") or "").lstrip(".").lower() for c in cookies}
     kinds = {**COOKIE_FAMILIES, "shopping": tuple(shops) + ("amazon.", "ebay.", "aliexpress.")}
-    return [kind for kind, marks in kinds.items() if any(m in d for d in domains for m in marks)]
+    return [kind for kind, marks in kinds.items() if any(on_host(d, marks) for d in domains)]
 
 
 class Session:
@@ -832,7 +844,7 @@ class Session:
                 resp = await self.page.goto(url, wait_until="domcontentloaded", timeout=45000)
                 break
             except Exception as e:
-                if attempt == 0 and "ERR_" in str(e):  # transient proxy/tunnel failure: one retry
+                if attempt == 0 and ("ERR_" in str(e) or "NS_ERROR_" in str(e)):  # transient proxy/tunnel failure (NS_ERROR_: Firefox's name for one): one retry
                     await self.pause(3, 6)
                     continue
                 self.note("error", url, detail=first_line(e))
@@ -855,7 +867,7 @@ class Session:
 
     def remember(self, url: str) -> None:
         host = urlparse(url).netloc
-        if urlparse(url).scheme in ("http", "https") and not any(e in host for e in ENGINE_HOSTS):
+        if urlparse(url).scheme in ("http", "https") and not on_host(host, ENGINE_HOSTS):
             self.visited.append(url)
 
     async def step_back(self) -> bool:
@@ -978,7 +990,7 @@ class Session:
         """Waits for a result that was opened to get past the search engine's own address (its click-through
         redirect). False when it never does."""
         for _ in range(30):
-            if page.url not in ("", "about:blank") and not any(h in urlparse(page.url).netloc for h in ENGINE_HOSTS):
+            if page.url not in ("", "about:blank") and not on_host(urlparse(page.url).netloc, ENGINE_HOSTS):
                 return True
             await asyncio.sleep(0.5)
         return False
@@ -1270,8 +1282,8 @@ class Session:
         return q if q and not region.blocked(q) else await self.query()
 
     async def watch(self) -> None:
-        late = self.plan.get("hour") is not None and int(self.plan["hour"]) >= 19
-        seconds = min(max(25.0, _lognormal(self.rng, 150.0 if late else 110.0, 0.55)), 480.0, self.left())
+        late = self.plan.get("hour") is not None and not 5 <= int(self.plan["hour"]) < 19
+        seconds = max(1.0, min(max(25.0, _lognormal(self.rng, 150.0 if late else 110.0, 0.55)), 480.0, self.left()))
         await self.pause(1.5, 3)  # the title updates a moment after YouTube's in-page navigation
         self.note("video", self.page.url, await self.page.title(), f"watching about {int(seconds)} s")
         self.remember(self.page.url)
@@ -1464,7 +1476,7 @@ class Session:
         self.plan["hour"] = local.hour
         name, mix = sitting(local, self.pack["weekend"], self.p)
         if self.socials:
-            mix["social"] = 0.45 * (1.3 if local.hour >= 19 or local.weekday() in self.pack["weekend"] else 1.0)
+            mix["social"] = 0.45 * (1.3 if not 5 <= local.hour < 19 or local.weekday() in self.pack["weekend"] else 1.0)
         if self.gmail:
             mix["gmail"] = 0.8      # most sessions look at the mail; some end before they get to it
         if self.hobby:

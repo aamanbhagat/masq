@@ -27,6 +27,8 @@ from test_actions import pytestmark as needs_browser
     ("https://a.example/s?q=red%20shoes&sort=price+asc#reviews", "https://a.example/s?q=red%20shoes&sort=price+asc#reviews"),
     ("https://www.google.com/search?q=lamps&sca_esv=1a2b&ei=Xy7z&ved=0ahUKEw&oq=lamps&gs_lcrp=EgZj", "https://www.google.com/search?q=lamps"),
     ("https://other.example/search?q=lamps&ei=3", "https://other.example/search?q=lamps&ei=3"),
+    ("https://www.bing.com/search?q=lamps&form=QBLH&sp=-1&cvid=9F", "https://www.bing.com/search?q=lamps"),
+    ("https://www.climbing.com/quote?form=contact&sp=2", "https://www.climbing.com/quote?form=contact&sp=2"),     # no search engine: its name only ends like one
     ("https://a.example/?", "https://a.example/"),
     ("https://a.example/plain", "https://a.example/plain"),
 ])
@@ -130,6 +132,12 @@ def test_only_the_persons_own_navigation_becomes_a_step():
     ], start="https://a.example/?__cf_chl_tk=abc")
     assert steps == [("goto", {"url": "https://a.example/"}), ("click", {"expects_nav": True}), ("back", {}), ("forward", {}), ("reload", {}),
                      ("goto", {"url": "https://b.example/?id=3"})]
+
+
+def test_a_file_or_a_drop_that_loads_a_page_is_waited_for():
+    steps, _ = steps_of([(1.0, {"t": "change", "el": el("#file", tag="input", type="file", files=["a.pdf"])}), (1.6, nav("page", "https://a.example/done?id=77")),
+                         (5.0, {"t": "drag", "el": el("#card"), "dx": 300, "dy": 4, "to": el("#bin")}), (5.5, nav("page", "https://a.example/bin"))])
+    assert [k for k, _p in steps] == ["upload", "wait_load", "drag", "wait_load"]
 
 
 def test_the_start_page_is_replaced_when_the_first_thing_done_is_to_go_elsewhere():
