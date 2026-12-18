@@ -551,6 +551,18 @@ WATCH = """() => { const w = window.__w = { jumps: 0, wheel: 0, bare: 0, fake: 0
   addEventListener('scroll', () => { if (performance.now() - w.wheeled > 1500) w.bare++; }, true); }"""
 
 
+class ReadsFirst(random.Random):
+    """What a visit does next is drawn by chance, and about one 16 s visit in fifty drew no reading at all: nothing
+    scrolled, and the test below failed. Here the first draw is reading; chance has the rest."""
+    reads = 1
+
+    def choices(self, population, *a, **k):
+        if self.reads and "read" in population:
+            self.reads -= 1
+            return ["read"]
+        return super().choices(population, *a, **k)
+
+
 @needs_browser
 def test_a_session_reads_presses_and_types_with_the_hands_a_flow_uses(b, monkeypatch):
     """Warm-up used to lean on each engine's own humanizing, jump the pointer and scroll with no wheel. Now the page
@@ -565,6 +577,7 @@ def test_a_session_reads_presses_and_types_with_the_hands_a_flow_uses(b, monkeyp
                                    "persona": {**warmup.persona(43210), "wpm": 180, "read_fraction": 0.8, "depth": 0}})
         s.page = page
         try:
+            (await s.kit())[0].rng = ReadsFirst()
             b.server.hits.clear()
             await page.goto(b.base + "/article")
             await page.evaluate(WATCH)
