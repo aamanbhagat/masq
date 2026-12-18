@@ -151,6 +151,15 @@ def test_an_inbox_that_never_shows_is_an_error_not_a_hold():
     assert got["state"] == "error" and "inbox" in got["detail"], got
 
 
+def test_a_mail_that_back_never_leaves_ends_the_wait_for_the_inbox():
+    """The time the inbox gets was looked at only on a screen it knew nothing of: on a mail that stayed (a phone that
+    took no input) Back was pressed every two seconds for as long as the session was left alone."""
+    fake = Fake(first=[MAIL] * 400)
+    got = go(fake)
+    assert got["state"] == "error" and "inbox" in got["detail"], got
+    assert len(fake.first) > 300, "it gave up after its 45 seconds, not when the mails ran out"
+
+
 def test_a_tap_that_selects_a_mail_is_let_go_with_back_not_followed_by_more_taps():
     class Selecting(Fake):
         """The first tap on a mail selects it (the selection bar comes up) instead of opening it."""
