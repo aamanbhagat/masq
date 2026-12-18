@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from flow import FlowError, Run, Stopped, to_text
+from flow import FlowError, Run, Stopped, first_line, to_text
 
 ANCHOR = re.compile(r"/recaptcha/(api2|enterprise)/anchor")
 BFRAME = re.compile(r"/recaptcha/(api2|enterprise)/bframe")
@@ -245,8 +245,6 @@ async def _frame_world(w: Any, frame: Any) -> tuple[Any, Any, bool]:
         own = True
     except Exception:
         s, own = d.cdp, False
-    tree = await s.send("Page.getFrameTree")
-
     def walk(n: dict) -> str | None:
         if own or n["frame"].get("url") == frame.url:
             return n["frame"]["id"]
@@ -256,11 +254,22 @@ async def _frame_world(w: Any, frame: Any) -> tuple[Any, Any, bool]:
                 return got
         return None
 
-    fid = walk(tree["frameTree"])
-    if not fid:
-        raise FlowError("failed", "Couldn't reach reCAPTCHA's challenge window.")
-    made = await s.send("Page.createIsolatedWorld", {"frameId": fid, "worldName": "masq-captcha"})
+    try:
+        fid = walk((await s.send("Page.getFrameTree"))["frameTree"])
+        if not fid:
+            raise FlowError("failed", "Couldn't reach reCAPTCHA's challenge window.")
+        made = await s.send("Page.createIsolatedWorld", {"frameId": fid, "worldName": "masq-captcha"})
+    except Exception:
+        if own:                      # the frame went meanwhile: its session isn't left behind
+            try:
+                await s.detach()
+            except Exception:
+                pass
+        raise
     return s, made["executionContextId"], own
+
+
+AUDIO_FETCH = 40.0           # seconds an audio clip may take to come
 
 
 async def fetch_in_frame(w: Any, frame: Any, url: str) -> bytes:
@@ -415,6 +424,8 @@ async def _moved_on(run: Run, w: Any, found: Found, start_url: str) -> bool:
     the old page, so the tick can't be read and the box can't be pressed again, and that is a pass, not a refusal
     (seen live 2026-12-17 on a cloud browser: the results were loading while the solve was called failed)."""
     page = found.frame.page
+    if page.is_closed():
+        return False                # a closed tab went nowhere
     if not found.frame.is_detached() and _address(page.url) == _address(start_url):
         return False
     try:
@@ -465,7 +476,9 @@ async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
     try:
         if not speech.ready():
             run.log("Downloading the speech model once (about 145 MB)…")
-        folder = await loop.run_in_executor(None, speech.ensure)
+        folder = await run.until(loop.run_in_executor(None, speech.ensure), limit=False)      # Stop ends the wait for it
+    except Stopped:
+        raise
     except Exception as e:
         return False, f"the speech model isn't ready ({e})"
     clips = reopened = 0
@@ -503,9 +516,16 @@ async def local_recaptcha(run: Run, w: Any, found: Found) -> tuple[bool, str]:
         if not src:
             return False, "the audio challenge didn't load"
         clips += 1
-        clip = await fetch_in_frame(w, bf, src)
         try:
-            text = await loop.run_in_executor(None, speech.transcribe, clip, folder)
+            clip = await run.until(asyncio.wait_for(fetch_in_frame(w, bf, src), AUDIO_FETCH), limit=False)
+        except Stopped:
+            raise
+        except Exception as e:      # the clip didn't come, or its window went: the service, if any, can still take over
+            return False, f"the audio clip couldn't be fetched ({e.message if isinstance(e, FlowError) else first_line(e)})"
+        try:
+            text = await run.until(loop.run_in_executor(None, speech.transcribe, clip, folder), limit=False)
+        except Stopped:
+            raise
         except Exception as e:      # a damaged model or a library error: the service, if any, can still take over
             return False, f"the audio couldn't be heard ({str(e).splitlines()[0] if str(e) else type(e).__name__})"
         answer = speech.as_answer(text)
@@ -566,9 +586,13 @@ async def local_turnstile(run: Run, w: Any, found: Found, seconds: float = 25.0)
     pressed_at = None
     presses = 0
     next_press = time.monotonic() + TURNSTILE_FIRST_PRESS    # many pass by themselves in a second or two
+    start_url = page.url
     while time.monotonic() < end:
         if await passed():
             return True, "passed on its own" if pressed_at is None else "passed after a press"
+        # A form that sends itself once the widget passes: the token went with the old page (as reCAPTCHA's does).
+        if _address(page.url) != _address(start_url) and await _moved_on(run, w, found, start_url):
+            return True, "it passed and the page moved on"
         # A press while it is still checking (its spinner) does nothing: it is pressed again a few seconds later.
         if presses < 3 and time.monotonic() >= next_press:
             box = await _shown(found.frame)
@@ -662,7 +686,7 @@ def task_for(provider: str, found: Found, page_url: str, *, proxy: str = "", use
         if found.invisible:
             task["isInvisible"] = True
         if found.facts.get("s"):
-            if provider == "capsolver" and found.enterprise:
+            if found.enterprise:          # all three take an Enterprise widget's data-s this way (their API pages, read 2026-12-18)
                 task["enterprisePayload"] = {"s": found.facts["s"]}
             else:
                 task["recaptchaDataSValue"] = found.facts["s"]
@@ -686,7 +710,11 @@ def task_for(provider: str, found: Found, page_url: str, *, proxy: str = "", use
 
 
 class ServiceError(Exception):
-    pass
+    free = False              # True: no task was made, so nothing was paid for
+
+
+class Unreachable(ServiceError):
+    """The service didn't answer (no connection, or a fault on its side): asking again may work."""
 
 
 def _explain(provider: str, reply: dict | None, status: int = 200) -> str:
@@ -706,11 +734,13 @@ async def _post(client: Any, provider: str, path: str, body: dict) -> dict:
     try:
         r = await client.post(PROVIDERS[provider]["base"] + path, json=body)
     except Exception as e:
-        raise ServiceError(f"Couldn't reach {PROVIDERS[provider]['name']}: {type(e).__name__}.") from None
+        raise Unreachable(f"Couldn't reach {PROVIDERS[provider]['name']}: {type(e).__name__}.") from None
     try:
         reply = r.json()
     except ValueError:
         reply = None
+    if r.status_code >= 500 and not isinstance(reply, dict):
+        raise Unreachable(_explain(provider, None, r.status_code))
     if r.status_code >= 400 or not isinstance(reply, dict) or reply.get("errorId"):
         raise ServiceError(_explain(provider, reply if isinstance(reply, dict) else None, r.status_code))
     return reply
@@ -726,15 +756,24 @@ async def service_token(run: Run | None, cfg: dict, task: dict, *, limit: float 
     own = client is None
     client = client or httpx.AsyncClient(timeout=httpx.Timeout(30.0))
     try:
-        made = await _post(client, provider, "/createTask", {"clientKey": key, "task": task})
-        task_id = made.get("taskId")
-        if not task_id:
-            raise ServiceError(_explain(provider, made))
+        try:
+            made = await _post(client, provider, "/createTask", {"clientKey": key, "task": task})
+            task_id = made.get("taskId")
+            if not task_id:
+                raise ServiceError(_explain(provider, made))
+        except ServiceError as e:
+            e.free = True
+            raise
         poll = float(cfg.get("poll") or PROVIDERS[provider]["poll"])
         end = time.monotonic() + limit
         while True:
             await (run.sleep(poll) if run else asyncio.sleep(poll))
-            got = await _post(client, provider, "/getTaskResult", {"clientKey": key, "taskId": task_id})
+            try:
+                got = await _post(client, provider, "/getTaskResult", {"clientKey": key, "taskId": task_id})
+            except Unreachable:           # one lost answer doesn't throw away a solve already paid for
+                if time.monotonic() >= end:
+                    raise
+                continue
             status = got.get("status")
             if status == "ready":
                 sol = got.get("solution") or {}
@@ -818,6 +857,10 @@ async def solve(run: Run, want: str = "auto", method: str = "auto", wait: float 
                 ok, note = await clearcote_box(run, w, found)
             else:
                 ok, note = await (local_recaptcha(run, w, found) if found.kind == "recaptcha" else local_turnstile(run, w, found))
+        except Stopped:
+            raise
+        except Exception as e:           # its frame went, or the tab moved, under the hands: the service, if any, can still take over
+            ok, note = False, e.message if isinstance(e, FlowError) else first_line(e)
         finally:
             hands.p = own
         if ok:
@@ -832,6 +875,9 @@ async def solve(run: Run, want: str = "auto", method: str = "auto", wait: float 
             why.append("Cloudflare's full-page check can only pass in the browser itself, not with a service's token")
         elif not found.sitekey:
             why.append("the captcha's site key couldn't be read, so a service can't be asked")
+        elif getattr(found.frame, "parent_frame", None) not in (None, page.main_frame):
+            # inject() reaches the page's own document only: a token paid for would go nowhere
+            why.append("the captcha sits in a frame inside the page, where a service's token can't be put")
         elif w.paid >= max_paid(cfg):
             why.append("paid solves are off (Settings → Captcha)" if not max_paid(cfg) else
                        f"this run already used its {max_paid(cfg)} paid solve{'s' if max_paid(cfg) > 1 else ''} (Settings → Captcha)")
@@ -849,6 +895,8 @@ async def solve(run: Run, want: str = "auto", method: str = "auto", wait: float 
             try:
                 token = await service_token(run, cfg, task)
             except ServiceError as e:
+                if e.free:
+                    w.paid -= 1           # refused before any work (the key, no money, no connection): not one of the run's paid solves
                 why.append(str(e))
             else:
                 run.keep_secret(token)
@@ -1129,6 +1177,11 @@ class Watcher:
             if st["tries"] >= WATCH_TRIES:
                 self._tell(f"gave up on the captcha on {host} after {WATCH_TRIES} tries. {run.redact(e.message)} "
                            "Solve it in the browser; on a new page Masq tries again.", True)
+            return None
+        except Exception as e:      # the tab closed or moved under the look: a try, with its wait, not a new look every half second
+            st["tries"] += 1
+            st["next"] = time.monotonic() + WATCH_BACKOFF[min(st["tries"], len(WATCH_BACKOFF)) - 1]
+            self._note(f"try {st['tries']} of {WATCH_TRIES} failed: {type(e).__name__}: {run.redact(first_line(e))}")
             return None
         finally:
             self.solving = False
