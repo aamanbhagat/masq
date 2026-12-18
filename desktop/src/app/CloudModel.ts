@@ -171,6 +171,9 @@ export class CloudModel {
     this.runsError = undefined;
     this.openRun = undefined;
     this.runDetail = {};
+    // A read of the old account's logins or runs still out isn't shown when it answers.
+    this.loginsAsked += 1;
+    this.runsAsked += 1;
   }
 
   /** The browser's own read (traffic by site, cost, video). */
@@ -471,6 +474,7 @@ export class CloudModel {
       this.logins = Array.isArray(all) ? all.filter((l) => typeof l?.name === "string") : [];
       this.loginsError = undefined;
     } catch (e) {
+      if (mine !== this.loginsAsked) return; // a later read has answered, or will
       this.loginsError = errorText(e);
       this.logins ??= [];
     }
@@ -512,6 +516,7 @@ export class CloudModel {
       this.runs = Array.isArray(all) ? all.filter((r) => typeof r?.id === "string") : [];
       this.runsError = undefined;
     } catch (e) {
+      if (mine !== this.runsAsked) return; // a later read has answered, or will
       this.runsError = errorText(e);
       this.runs ??= [];
     }
