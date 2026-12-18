@@ -248,6 +248,14 @@ def codes(m: Mail, shape: Shape | None = None) -> list[tuple[str, float, str]]:
     return ranked
 
 
+def subject_of(m: Mail) -> str:
+    """The mail's subject for the log, with any code in it hidden ("482 913 is your code")."""
+    out = m.subject
+    for flat, _score, _why in codes(m):
+        out = re.sub(r"[ -]?".join(re.escape(c) for c in re.sub(r"[ -]", "", flat)), "•••", out, flags=re.I)
+    return out[:60]
+
+
 def best_code(m: Mail, shape: Shape | None = None) -> tuple[str | None, list[tuple[str, float, str]]]:
     """The code to use, or None when no candidate clearly wins (then the AI reads the mail, or the person does)."""
     ranked = [r for r in codes(m, shape) if r[1] >= 3.0]
@@ -857,7 +865,7 @@ async def wait_for_mail(run: Any, w: Any, *, kind: str, cfg: dict, address: str,
                     return m
                 if m.key not in seen_why:
                     seen_why[m.key] = why
-                    log(f"Skipped a mail ({m.subject[:60]!r}): {why[0]}.")
+                    log(f"Skipped a mail ({subject_of(m)!r}): {why[0]}.")
             if time.monotonic() >= end:
                 return None
             await run.sleep(min(end - time.monotonic(), w.rng.uniform(10.0, 15.0) if w is not None else 10.0))
