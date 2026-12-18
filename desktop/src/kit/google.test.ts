@@ -42,7 +42,8 @@ describe("GoogleTests", () => {
   });
 
   test("several checked: counted by outcome", () => {
-    assert.equal(googleSummary(["working", "disabled", "working", "verify"], 1), "Google: 2 working, 1 want verification, 1 disabled, 1 couldn't be checked.");
+    assert.equal(googleSummary(["working", "disabled", "working", "verify"], 1), "Google: 2 working, 1 wants verification, 1 disabled, 1 couldn't be checked.");
+    assert.equal(googleSummary(["verify", "verify"], 0), "Google: 2 want verification.");
   });
 
   test("open profiles are said as open, and nothing checked says so", () => {

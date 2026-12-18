@@ -538,12 +538,12 @@ export function MobilerunProxiesSheet() {
           <div className="px-mr-loading">Your Mobilerun account has no proxies yet. Make one with New Proxy.</div>
         ) : (
           all !== undefined && (
-            <div className="px-mr-list" role="list" aria-label="Mobilerun proxies">
+            <div className="px-mr-list" role="group" aria-label="Mobilerun proxies">
               {all.map((p) => {
                 const inPool = !!p.pool_id;
                 const can = mobilerunProxyUsable(p) && !inPool;
                 return (
-                  <button key={p.id} type="button" role="listitem" className="px-mr-row" disabled={!can || busy} aria-pressed={ticked.has(p.id)} onClick={() => toggle(p.id)}>
+                  <button key={p.id} type="button" role="checkbox" className="px-mr-row" disabled={!can || busy} aria-checked={ticked.has(p.id) || inPool} onClick={() => toggle(p.id)}>
                     <Tick on={ticked.has(p.id) || inPool} />
                     <span className="px-mr-lines">
                       <span>{mobilerunPlace(p)}</span>
@@ -662,7 +662,7 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
             value={country}
             onChange={setCountry}
             disabled={fixed}
-            current={country === "" ? (phones.countries === undefined ? "Loading…" : "Choose a country") : `${countryFlag(country)} ${countryName(country)}`}
+            current={country === "" ? (phones.countries === undefined ? "Loading…" : countries.length === 0 ? "Couldn't read the countries" : "Choose a country") : `${countryFlag(country)} ${countryName(country)}`}
             width={280}
             options={countries.map((c) => ({ value: c.code, label: `${countryFlag(c.code)} ${c.name}` }))}
           />

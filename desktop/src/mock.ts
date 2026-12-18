@@ -56,6 +56,10 @@
 //   details-signup            a profile's Sign-up details (Logins tab); details-signup-imap with an IMAP mailbox
 //   flow-rescue               a run waiting on the AI's idea (Do it / I'll do it / Stop)
 //   flow-accounts-1 … flow-accounts-6   the Accounts steps, each chosen
+//   cleanup, cleanup-empty, cleanup-chosen, cleanup-ask       the Clean Up page
+//   plans, plans-none, plans-new, plans-edit, schedules, schedule-new, schedule-plan   Run Plans and Schedules
+//   flow-identity-proxy, flow-identity-seed, flow-identity-mobilerun, flow-identity-random   the identity steps
+//   flow-ai-local, flow-ai-step, settings-captcha             the flow maker on a local AI, an Ask AI step, Settings → Captchas
 import type { AppModel } from "./app/AppModel";
 import type { Backend, CoreEvent } from "./backend";
 import { Catalog } from "./kit/catalog";
@@ -293,7 +297,7 @@ const runtimeInfo: RuntimeInfo = {
 function settings(): AppSettings {
   return {
     license_keys: ["cb_demo0000000000000000a1b2", "cb_demo0000000000000000c3d4", "cb_demo0000000000000000e5f6"], release_channel: "stable",
-    clearcote_keys: ["cc_lic_demo00000000000009xk2"], python_path: "python3", api_enabled: true, api_port: 18200,
+    clearcote_keys: ["cc_lic_demo00000000000009xk2"], python_path: "python3", api_enabled: true, api_port: 35100,
     api_token: "demo-token-7f3a9c1e5b2d4f6a8c0e", global_vars: { site: "https://shop.example.com", team: "growth" },
     mobilerun_key: "dr_sk_demo000000000000000000m7q2", clearcote_api_key: "cc_live_demo0000000000000000k4v8",
     claude_api_key: "", ai_model: "claude-opus-5-5", ai_effort: "high", ai_budget: 5, ai_ask_first: true,
@@ -2088,7 +2092,7 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     // settings-telegram: nothing set up; -linked: a bot on with an account linked; -code: and a code waiting.
     if (name !== "settings-telegram") {
       Object.assign(backend.settings, { telegram_enabled: true, telegram_token: "7712345678:AAHk3v-demo_token_for_screens_only_x9" });
-      backend.telegramUsers = [{ id: 4242, name: "Aman Bhagat", username: "aman", linked_at: "2026-12-14T10:00:00Z" }];
+      backend.telegramUsers = [{ id: 4242, name: "Sam Rivera", username: "sam", linked_at: "2026-12-14T10:00:00Z" }];
       if (name === "settings-telegram-code") backend.telegramCode = "418 302".replace(" ", "");
     }
     openSettingsAt("telegram");

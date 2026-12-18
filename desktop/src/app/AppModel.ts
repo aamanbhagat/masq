@@ -9,9 +9,9 @@ import { ref, observable } from "../store";
 import { API } from "../kit/api";
 import { cloneJSON, asArray, asBool, asNumber, member, type JSONValue } from "../kit/json";
 import { deepEqual, errorText, hasProxySession, keyUsage, clearcoteUsage, plural, updateNotice, withNewProxySession, type KeyUsage } from "../kit/format";
-import { newQueue, queued } from "../kit/serial";
+import { newQueue, queued, ReadOrder } from "../kit/serial";
 import {
-  browserStateIsActive, engineName, engineScreenFromSeed, profileFields, seedValid, transparentProxyValid, warmupIsOpen,
+  browserStateIsActive, engineName, engineScreenFromSeed, profileFields, seedValid, transparentProxyValid, warmupIsOpen, withProfiles,
   type AppSettings, type TelegramState, type Engine, type EngineInfo, type ExtensionInfo, type Profile, type ProfileFields, type ProfileGroup, type RuntimeInfo,
   type Login, type PoolProxy, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout, type Persona,
 } from "../kit/models";
@@ -296,6 +296,13 @@ export class AppModel {
   saveError: string | undefined = undefined;
   private shownUpdate = false;
   private stopEvents: (() => void) | undefined = undefined;
+  /** Status events that come while the first read of every status is out (`start`). */
+  private statusNews = ref({ told: undefined as StatusInfo[] | undefined });
+  /** The order of the reads of the profile list, the proxy pool and the warm-ups: an answer overtaken by a later one
+   *  is dropped (see `ReadOrder`). Not shown: kept out of the observable tree. */
+  private listOrder = ref(new ReadOrder());
+  private poolOrder = ref(new ReadOrder());
+  private warmupOrder = ref(new ReadOrder());
 
   constructor(api: API) {
     this.api = ref(api);
@@ -358,9 +365,12 @@ export class AppModel {
     void this.loadInfo();
     void this.loadEngines();
     await this.attempt(async () => {
-      const list = await this.api.statuses();
+      const told: StatusInfo[] = [];
+      this.statusNews.told = told;
+      const list = await this.api.statuses().finally(() => (this.statusNews.told = undefined));
       const statuses: Record<string, StatusInfo> = {};
       for (const s of list) statuses[s.id] = s;
+      for (const s of told) statuses[s.id] = s; // told while the read was out: newer than what it brings
       this.statuses = statuses;
       await this.loadWarmups();
       await this.loadPersonas();
@@ -383,6 +393,7 @@ export class AppModel {
         const s = payload as unknown as StatusInfo;
         if (!s || typeof s.id !== "string") return;
         this.statuses = { ...this.statuses, [s.id]: s };
+        this.statusNews.told?.push(s);
         if (s.status === "error" && s.error) this.notify(s.error, true);
         if (s.status === "stopped" || s.status === "error") {
           this.flows.browserClosed(s.id);
@@ -547,7 +558,11 @@ export class AppModel {
   }
 
   async reload(): Promise<void> {
+    const asked = this.listOrder.ask();
     const [ps, gs] = await Promise.all([this.api.listProfiles(), this.api.listGroups()]);
+    // Overtaken by a later read, or by a change made here (which reads again): what this one brings is older, and
+    // would take a profile just made off the list or put a saved one back as it was.
+    if (!this.listOrder.take(asked)) return;
     this.loadError = undefined;
     this.profiles = ps;
     this.groups = gs;
@@ -556,6 +571,13 @@ export class AppModel {
     if (this.open !== undefined && !known.has(this.open)) this.open = undefined;
     this.syncDraft();
     await this.loadProxyPool(); // which profiles use each proxy may have changed
+  }
+
+  /** Puts profiles the core just made, copied or saved into the list. A read of the list still out was asked for
+   *  before them: it is dropped, and the list read again. */
+  keepProfiles(got: Profile[]): void {
+    this.profiles = withProfiles(this.profiles, got);
+    if (this.listOrder.overtake()) void this.attempt(() => this.reload());
   }
 
   /** Reads whether profiles' cookies hold a Google sign-in (all of them, or those given). Quietly: a failure leaves
@@ -650,7 +672,9 @@ export class AppModel {
   }
 
   async loadProxyPool(): Promise<void> {
-    this.proxyPool = await this.api.listProxyPool();
+    const asked = this.poolOrder.ask();
+    const pool = await this.api.listProxyPool();
+    if (this.poolOrder.take(asked)) this.proxyPool = pool; // each checked proxy asks for a read: the last one asked counts
   }
 
   private proxiesWorking(ids: string[], on: boolean): void {
@@ -756,7 +780,9 @@ export class AppModel {
   }
 
   async loadWarmups(): Promise<void> {
+    const asked = this.warmupOrder.ask();
     const list = await this.api.listWarmups();
+    if (!this.warmupOrder.take(asked)) return;
     const out: Record<string, Warmup> = {};
     for (const w of list) out[w.profile_id] = w;
     this.warmups = out;
@@ -815,7 +841,8 @@ export class AppModel {
   }
   /** The profile whose settings "Create Several" can copy: the open one, or the only ticked row. */
   get template(): Profile | undefined {
-    return this.selected ?? (this.selection.size === 1 ? this.profile([...this.selection][0]) : undefined);
+    const ticked = this.ticked;
+    return this.selected ?? (ticked.length === 1 ? this.profile(ticked[0]) : undefined);
   }
   profile(id: string): Profile | undefined {
     return this.profiles.find((p) => p.id === id);
@@ -1062,8 +1089,8 @@ export class AppModel {
       return true;
     } catch (e) {
       this.settingsError = errorText(e);
-      // The core stores the settings before it starts the API on its port: a port it couldn't use doesn't mean
-      // nothing was kept. Show what is stored now (the edits stay on the page), and the keys as they are.
+      // Nothing was kept (a port the API couldn't use puts the stored settings back, core.rs `save_settings`). What
+      // is stored is read again all the same (the edits stay on the page), and the keys as they are.
       try {
         this.settingsSaved = await this.api.getSettings();
       } catch {
@@ -1128,7 +1155,7 @@ export class AppModel {
         this.cloud.openRun = undefined;
         void this.cloud.load();
       }
-      if (item.kind === "plans" || item.kind === "schedules") void this.plans.load();
+      if (item.kind === "plans" || item.kind === "schedules") void this.attempt(() => this.plans.load());
     });
   }
 
@@ -1203,7 +1230,7 @@ export class AppModel {
     try {
       const sent = profileFields(d.fields);
       const p = await this.api.updateProfile(d.id, sent);
-      this.profiles = this.profiles.map((x) => (x.id === p.id ? p : x));
+      this.keepProfiles([p]);
       // A change made while the save was out stays, as an unsaved one; otherwise the draft is what was stored.
       const now = this.draft;
       if (now?.id === p.id) this.draft = new ProfileDraft(p.id, profileFields(p), deepEqual(now.fields, sent) ? profileFields(p) : now.fields);
@@ -1339,11 +1366,11 @@ export class AppModel {
         if (this.sidebar.kind === "group") fields.group_id = this.sidebar.id;
         Object.assign(fields, preset);
         const p = await this.api.createProfile(fields);
-        this.profiles = [...this.profiles, p];
+        this.keepProfiles([p]);
         if (preset?.proxy) void this.attempt(() => this.loadProxyPool()); // which profiles use each proxy changed
         const k = this.sidebar.kind;
         // Pages with no profile list: the new profile is shown in All Profiles.
-        if (k === "running" || k === "warming" || k === "settings" || k === "proxies" || k === "phones" || k === "cloud" || this.inAutomations || this.inPlans) this.sidebar = { kind: "all" };
+        if (k === "running" || k === "warming" || this.awayFromProfiles) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.search = "";
         this.open = p.id;
@@ -1358,7 +1385,7 @@ export class AppModel {
     this.guarded(() => {
       this.run(async () => {
         const p = await this.api.cloneProfile(id);
-        this.profiles = [...this.profiles, p];
+        this.keepProfiles([p]);
         void this.attempt(() => this.loadProxyPool()); // the copy uses its proxy too
         if (this.awayFromProfiles) this.sidebar = { kind: "all" };
         this.flows.leave();

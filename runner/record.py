@@ -128,8 +128,8 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
     return el; };
   // Shift is named with a mouse press, a named key or a letter (Shift+Tab, Control+Shift+K); a character that needs
   // it ("?") already says so.
-  const mods = (e) => (e.metaKey ? 'Meta+' : '') + (e.ctrlKey ? 'Control+' : '') + (e.altKey ? 'Alt+' : '')
-    + (e.shiftKey && (e.key === undefined || e.key.length > 1 || /^[a-z]$/i.test(e.key)) ? 'Shift+' : '');
+  const mods = (e, key = e.key) => (e.metaKey ? 'Meta+' : '') + (e.ctrlKey ? 'Control+' : '') + (e.altKey ? 'Alt+' : '')
+    + (e.shiftKey && (key === undefined || key.length > 1 || /^[a-z]$/i.test(key)) ? 'Shift+' : '');
   const up = (n) => n.parentElement || (n.parentNode && n.parentNode.host) || null;   // out through shadow hosts too
   // Scrolling the person does with the wheel (a trackpad is one too) or a scroll bar: one report once it settles, and
   // always before the press or key that follows. Keys that scroll (Page Down, Space, arrows) are recorded as keys; the
@@ -309,10 +309,17 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
     emptied = null; });
   on('change', (e) => { const el = top(e); if (e.isTrusted) send({ t: 'change', el: describe(el) }); });
   on('keydown', (e) => {
-    if (!e.isTrusted || e.repeat || e.isComposing || ['Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Dead', 'Process'].includes(e.key)) return;
+    // Keys that only change other keys are no step: AltGr (Windows, Linux) is held to type "@" on a German keyboard.
+    if (!e.isTrusted || e.repeat || e.isComposing || ['Shift', 'Meta', 'Control', 'Alt', 'AltGraph', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn', 'FnLock',
+        'Hyper', 'Super', 'OS', 'Symbol', 'SymbolLock', 'Dead', 'Process', 'Unidentified'].includes(e.key)) return;
     settle();
     acted = performance.now();
-    const el = top(e), d = describe(el), combo = mods(e);
+    // A shortcut on a keyboard of other letters is named by the key's place, which is what a run presses: ⌘V is "м"
+    // on a Russian keyboard, and ⌥A is "å" on a Mac. Not a letter typed with AltGr, which some Windows browsers
+    // report as Ctrl+Alt.
+    const key = (e.metaKey || e.ctrlKey || e.altKey) && !e.getModifierState('AltGraph') && e.key.length === 1 && e.key > '~' && /^Key[A-Z]$/.test(e.code)
+      ? e.code.slice(3).toLowerCase() : e.key;
+    const el = top(e), d = describe(el), combo = mods(e, key);
     // Arrows move within the text, except up and down in a one-line field: there they walk a list of suggestions,
     // and the Enter that follows chooses whichever they stopped on.
     const walks = (e.key === 'ArrowUp' || e.key === 'ArrowDown') && d.tag === 'input' && ['', 'text', 'search', 'email', 'url', 'tel'].includes(d.type);
@@ -320,8 +327,8 @@ def capture_js(describe: str = DESCRIBE_JS, finish: str = "", binding: str = BIN
     const typing = d.field && !e.metaKey && !e.ctrlKey && (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete' || (e.key === 'Enter' && lined) || (e.key.startsWith('Arrow') && !walks));
     // Paste, cut, copy, undo and select-all in a field: what they do to its text is recorded as typing. Pressed again
     // on playback, Paste would put that computer's clipboard in the page.
-    const editing = d.field && (e.metaKey || e.ctrlKey) && ['v', 'x', 'c', 'z', 'a', 'y'].includes(e.key.toLowerCase());
-    const name = e.key === ' ' ? 'Space' : e.key === ',' ? 'Comma' : e.key === '+' ? 'Plus' : e.key.length === 1 ? e.key.toUpperCase() : e.key;   // "," and "+" join keys in a step
+    const editing = d.field && (e.metaKey || e.ctrlKey) && ['v', 'x', 'c', 'z', 'a', 'y'].includes(key.toLowerCase());
+    const name = key === ' ' ? 'Space' : key === ',' ? 'Comma' : key === '+' ? 'Plus' : key.length === 1 ? key.toUpperCase() : key;   // "," and "+" join keys in a step
     // Enter in a text of many lines starts a new line, which is part of the text (a run types it as Enter), unless
     // the page took the key for itself (to send a message, say): then it is a key of its own.
     if (typing && e.key === 'Enter') setTimeout(() => { if (e.defaultPrevented) send({ t: 'key', key: combo + name, el: d }); }, 0);
@@ -703,8 +710,10 @@ class Steps:
                     self.add("goto", url=url)
             elif caused and last["type"] in ("click", "dblclick"):
                 self.update(last, expects_nav=True)
-            elif caused and last["type"] in ("press", "type", "select", "check", "hold", "dblhold"):
+            elif caused and last["type"] in ("press", "type", "select", "check", "hold", "dblhold", "upload", "drag"):
                 self.add("wait_load", state="load")
+            elif caused and last["type"] == "wait_load":
+                pass                         # the page went on once more (a redirect): the wait that key got covers it
             elif not (last and last["type"] == "goto" and last["p"].get("url") == url):
                 self.add("goto", url=url)
         elif kind == "tab_open":

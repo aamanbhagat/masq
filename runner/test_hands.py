@@ -557,6 +557,24 @@ def test_a_busy_moment_never_puts_two_pointer_moves_in_one_frame():
     assert least >= period * 0.4, (least, period)          # never two moves in one frame (bunched at most by timer jitter)
 
 
+def test_a_clock_set_back_mid_run_doesnt_turn_a_move_into_a_jump(monkeypatch):
+    import asyncio as aio
+    import time as t
+
+    async def walk():
+        cdp = FakeCdp()
+        h = H.Hands(None, H.persona(7), rng=random.Random(4), cdp=cdp)
+        h.pos = (100.0, 100.0)
+        await h.move_to(500.0, 400.0, 40.0)
+        first = len(cdp.sent)
+        monkeypatch.setattr(H, "time", types.SimpleNamespace(time=lambda: t.time() - 3600, sleep=t.sleep, monotonic=t.monotonic))
+        await h.move_to(900.0, 600.0, 40.0)
+        return [m for _k, m in cdp.sent[first:]], t.time() - 3600
+    moves, now = aio.run(walk())
+    assert len(moves) > 8, "it travelled there frame by frame"
+    assert all(m["timestamp"] <= now + 1 for m in moves), "no reading is stamped ahead of the clock"
+
+
 def test_keys_held_when_a_plan_is_cut_short_are_let_go(monkeypatch):
     # Out of time, Stop pressed or the step cancelled part way: a held Shift would shift what comes next.
     async def scenario(cut):
@@ -615,6 +633,37 @@ def test_a_slip_noticed_late_is_sometimes_fixed_by_deleting_the_word():
     assert words > 5 and plain > 4 * words
     # Never without raw keys (Firefox, or no CDP): Playwright would send a plain Backspace there
     assert all(k != H.WORD_MOD for s in range(40) for _t, _o, k in H.plan_typing(H.persona(s), random.Random(s), text, memory={}))
+
+
+def test_a_word_of_two_scripts_is_never_deleted_at_once():
+    """The browser's word ends where the script changes: ⌥⌫ after "我的iph" took only "iph", and the whole word typed
+    again left "我的我的iphone" in the field."""
+    for text in ("say 我的iphone", "ok 東京tower", "x กขคabc"):
+        assert all(k != H.WORD_MOD for s in range(1500) for _t, _o, k in H.plan_typing(H.persona(s), random.Random(s), text, memory={}, word_fix=True)), text
+    assert any(k == H.WORD_MOD for s in range(1500) for _t, _o, k in H.plan_typing(H.persona(s), random.Random(s), "go caféteria now", memory={}, word_fix=True))
+
+
+def test_a_word_is_never_deleted_at_once_in_a_password_field(monkeypatch):
+    """A password field is one word to the browser: ⌥⌫ there emptied it, and only the last word was typed again."""
+    asked = []
+    real = H.plan_typing
+    monkeypatch.setattr(H, "plan_typing", lambda *a, **k: asked.append(k["word_fix"]) or real(*a, **k))
+
+    async def typed(field, **how):
+        async def probe(js):
+            assert js == H.ONE_WORD_JS
+            if field == "gone":
+                raise RuntimeError("the page is gone")
+            return field
+        h = H.Hands(types.SimpleNamespace(keyboard=object(), mouse=object()), H.persona(3), cdp=FakeCdp(), rng=random.Random(3),
+                    probe=None if field is None else probe)
+        await h.type("ab cd", **how)
+    asyncio.run(typed(False))               # an ordinary field
+    asyncio.run(typed(True))                # a password field, or one inside a frame
+    asyncio.run(typed("gone"))              # can't tell: not risked
+    asyncio.run(typed(None))                # hands with no way to ask (tests): as before
+    asyncio.run(typed(False, exact=True))
+    assert asked == [True, False, False, True, False]
 
 
 def test_a_word_deleted_at_once_is_one_raw_shortcut():

@@ -13,6 +13,7 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -98,7 +99,9 @@ def test_each_service_gets_its_own_task_names_and_fields():
     assert captcha.task_for("anticaptcha", rc, "u")["type"] == "RecaptchaV2TaskProxyless"
     assert captcha.task_for("capsolver", rc, "u")["type"] == "ReCaptchaV2TaskProxyLess"
     ent = _found(enterprise=True, facts={"s": "SV"})
-    assert captcha.task_for("capsolver", ent, "u")["enterprisePayload"] == {"s": "SV"}
+    for provider in captcha.PROVIDERS:      # an Enterprise widget's data-s: the same field on all three
+        task = captcha.task_for(provider, ent, "u")
+        assert task["enterprisePayload"] == {"s": "SV"} and "recaptchaDataSValue" not in task
     assert captcha.task_for("anticaptcha", ent, "u")["type"] == "RecaptchaV2EnterpriseTaskProxyless"
     ts = _found("turnstile", facts={"action": "login", "cdata": "CD"})
     assert captcha.task_for("2captcha", ts, "u") == {"type": "TurnstileTaskProxyless", "websiteURL": "u", "websiteKey": "KEY", "action": "login", "data": "CD"}
@@ -129,6 +132,7 @@ class FakeService:
         self.tasks, self.bodies = [], []
         self.script = [{"errorId": 0, "status": "processing"}, {"errorId": 0, "status": "ready", "solution": {"gRecaptchaResponse": token, "token": token}}]
         self.create_reply = {"errorId": 0, "taskId": 77}
+        self.create_first: list = []          # createTask replies given once each, before create_reply
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -140,13 +144,18 @@ class FakeService:
                 outer.bodies.append((self.path, body))
                 if self.path == "/createTask":
                     outer.tasks.append(body["task"])
-                    reply = outer.create_reply
+                    reply = outer.create_first.pop(0) if outer.create_first else outer.create_reply
                 elif self.path == "/getTaskResult":
                     reply = outer.script.pop(0) if len(outer.script) > 1 else outer.script[0]
                 elif self.path == "/getBalance":
                     reply = {"errorId": 0, "balance": 3.25} if body.get("clientKey") == "good-key" else {"errorId": 1, "errorCode": "ERROR_KEY_DOES_NOT_EXIST"}
                 else:
                     reply = {"errorId": 1, "errorCode": "ERROR_NO_SUCH_METHOD"}
+                if reply is None:             # a fault on the service's side
+                    self.send_response(502)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 data = json.dumps(reply).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -201,6 +210,39 @@ def test_an_unsolvable_or_slow_task_ends(service):
     service.script = [{"errorId": 0, "status": "processing"}]
     with pytest.raises(captcha.ServiceError, match="hadn't solved it after 0.3 seconds"):
         asyncio.run(captcha.service_token(None, CFG, {"type": "x"}, limit=0.3))
+
+
+def test_a_refused_task_costs_nothing_and_a_lost_answer_is_asked_for_again(service, monkeypatch):
+    service.create_first = [{"errorId": 10, "errorCode": "ERROR_ZERO_BALANCE"}]
+    with pytest.raises(captcha.ServiceError) as e:
+        asyncio.run(captcha.service_token(None, CFG, {"type": "x"}))
+    assert e.value.free
+    # No clear answer to the task itself: it may have been made (and charged), so it stays one of the run's paid solves.
+    service.create_first = [None]
+    with pytest.raises(captcha.Unreachable) as e:
+        asyncio.run(captcha.service_token(None, CFG, {"type": "x"}))
+    assert not e.value.free
+    # A service that was never reached was asked nothing.
+    with monkeypatch.context() as m:
+        m.setitem(captcha.PROVIDERS, "2captcha", {**captcha.PROVIDERS["2captcha"], "base": "http://127.0.0.1:9"})
+        with pytest.raises(captcha.Unreachable) as e:
+            asyncio.run(captcha.service_token(None, CFG, {"type": "x"}))
+    assert e.value.free
+    service.script = [None, {"errorId": 0, "status": "ready", "solution": {"token": "LATE"}}]
+    assert asyncio.run(captcha.service_token(None, CFG, {"type": "x"})) == "LATE"
+    service.script = [{"errorId": 12, "errorCode": "ERROR_CAPTCHA_UNSOLVABLE"}]
+    with pytest.raises(captcha.ServiceError) as e:
+        asyncio.run(captcha.service_token(None, CFG, {"type": "x"}))
+    assert not e.value.free
+    service.script = [None]
+    with pytest.raises(captcha.ServiceError, match="HTTP 502"):
+        asyncio.run(captcha.service_token(None, CFG, {"type": "x"}, limit=0.3))
+
+
+def test_a_closed_tab_is_not_a_page_that_moved_on():
+    page = SimpleNamespace(is_closed=lambda: True, url="about:blank")
+    found = captcha.Found("recaptcha", SimpleNamespace(page=page, is_detached=lambda: True), None, "KEY")
+    assert asyncio.run(captcha._moved_on(None, None, found, "https://a.test/form")) is False
 
 
 def test_the_balance_check_used_by_settings(service):
@@ -302,6 +344,42 @@ def test_a_widget_google_draws_again_after_an_answer_is_followed_to_its_new_fram
 
 
 @pytestmark_browser
+@pytest.mark.skipif(bool(SPEECH_MISSING) or _whisper() is None, reason="the Whisper model isn't on this computer")
+def test_an_answer_that_sends_the_page_on_is_a_pass_not_a_refusal(b, monkeypatch):
+    # Google's /sorry/ page sends itself once the answer passes: the box goes with the old page before its tick shows.
+    # Seen live 2026-12-17: the solve was called refused, the box "couldn't be pressed", and the run paused while the
+    # results were loading.
+    monkeypatch.setattr(speech, "ensure", lambda *a, **k: _whisper())
+    monkeypatch.setattr(speech, "ready", lambda *a, **k: True)
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=leave"), st("read_text", target="h1", into="h1")],
+                                   flow={"settings": {"pace": "quick", "step_timeout": 90, "bot_checks": "solve"}}, control=_never_paused(b))
+    ok(result)
+    said = _said(events)
+    assert values["h1"] == "Terms" and not any(e["t"] == "paused" for e in events), said
+    assert "Heard: " in said and "Solved reCAPTCHA in the browser" in said
+    assert "pressing the box again" not in said and "Couldn't solve" not in said
+
+
+@pytestmark_browser
+def test_a_box_that_sends_the_page_on_is_a_pass(b):
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=leavebox"), st("read_text", target="h1", into="h1")],
+                                   flow={"settings": {"pace": "quick", "step_timeout": 60, "bot_checks": "solve"}}, control=_never_paused(b))
+    ok(result)
+    said = _said(events)
+    assert values["h1"] == "Terms" and "the page moved on" in said and "Couldn't solve" not in said, said
+
+
+@pytestmark_browser
+def test_the_run_doesnt_pause_for_a_check_gone_by_the_time_the_solve_gave_up(b):
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=leavelate"), st("read_text", target="h1", into="h1")],
+                                   flow={"settings": {"pace": "quick", "step_timeout": 60, "bot_checks": "solve"}}, control=_never_paused(b))
+    ok(result)
+    said = _said(events)
+    assert "reCAPTCHA didn't answer the press" in said, said
+    assert values["h1"] == "Terms" and not any(e["t"] == "paused" for e in events) and "deal with it in the browser" not in said
+
+
+@pytestmark_browser
 def test_a_service_takes_over_when_the_browser_cant_and_the_key_stays_hidden(b, service):
     cfg = {"provider": "2captcha", "key": "good-key", "max_paid": 1}
     result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=dead"), st("captcha", into="how"),
@@ -329,6 +407,31 @@ def test_the_run_stops_paying_at_its_limit(b, service):
 
 
 @pytestmark_browser
+def test_a_key_the_service_refuses_isnt_one_of_the_runs_paid_solves(b, service):
+    service.create_first = [{"errorId": 1, "errorCode": "ERROR_KEY_DOES_NOT_EXIST"}]
+    steps = [st("goto", url=b.base + "/captchaform?mode=dead"),
+             st("try", [br("try", [st("captcha", method="service")]), br("catch", [st("set", name="why", value="{{ error.message }}")])]),
+             st("captcha", method="service", into="how")]
+    result, values, _events = b.run(steps, captcha={"provider": "2captcha", "key": "good-key", "max_paid": 1})
+    ok(result)
+    assert "didn't accept your key" in values["why"] and values["how"] == "service"
+
+
+@pytestmark_browser
+def test_an_audio_clip_that_wont_load_is_a_local_failure_the_service_can_follow(b, service, monkeypatch):
+    async def gone(*_a):
+        raise captcha.FlowError("failed", "The audio challenge answered HTTP 404.")
+    monkeypatch.setattr(speech, "available", lambda: None)
+    monkeypatch.setattr(speech, "ready", lambda *a, **k: True)
+    monkeypatch.setattr(speech, "ensure", lambda *a, **k: Path("."))
+    monkeypatch.setattr(captcha, "fetch_in_frame", gone)
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=audio"), st("captcha", into="how")],
+                                   captcha={"provider": "capsolver", "key": "good-key"})
+    ok(result)
+    assert values["how"] == "service" and "the audio clip couldn't be fetched (The audio challenge answered HTTP 404.)" in _said(events)
+
+
+@pytestmark_browser
 def test_a_missing_speech_model_is_a_local_failure_the_service_can_follow(b, service, monkeypatch):
     def nowhere(*_a, **_k):
         raise speech.SpeechError("no data folder")
@@ -346,6 +449,82 @@ def test_service_only_without_a_service_says_where_to_add_one(b):
     assert result["status"] != "ok" and "Settings → Captcha" in result["error"]["message"]
 
 
+def _as_cloud(b, monkeypatch, box_clicks):
+    """b's flows run as on a Clearcote cloud browser whose own box clicker is on (True), off (False) or not known (None)."""
+    monkeypatch.setitem(b.profile, "cloud", True)
+    monkeypatch.setitem(b.profile, "box_clicks", box_clicks)
+
+
+def _clearcote(then: str):
+    """A run's `control`: once the form's box has loaded, counts every press on it, then acts as Clearcote's own
+    box clicker would a moment later (`then`, a script in the page: passed() or openChallenge())."""
+    async def control(run, events):
+        page = None
+        for _ in range(100):
+            await asyncio.sleep(0.1)
+            page = run.world.page if getattr(run, "world", None) else None
+            anchor = next((f for f in (page.frames if page else []) if "/recaptcha/api2/anchor" in f.url), None)
+            if anchor is not None:
+                try:
+                    await anchor.wait_for_selector("#recaptcha-anchor", timeout=5000)
+                    await anchor.evaluate("document.addEventListener('mousedown', () => { parent.downs = (parent.downs || 0) + 1; }, true)")
+                    break
+                except Exception:
+                    pass
+        await asyncio.sleep(1.5)
+        await page.evaluate(then)
+        control.page = page
+    return control
+
+
+@pytestmark_browser
+@pytest.mark.parametrize("box_clicks", [None, True])
+def test_on_a_cloud_browser_whose_own_clicker_is_on_masq_keeps_off_the_box(b, monkeypatch, box_clicks):
+    # Seen live 2026-12-17: Masq and Clearcote both pressed the box, each shutting what the other opened, until it expired.
+    _as_cloud(b, monkeypatch, box_clicks)
+    control = _clearcote("passed()")
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=dead"), st("captcha", into="how"),
+                                    st("read_text", target="#result", into="result")], control=control)
+    ok(result)
+    said = _said(events)
+    assert values["how"] == "local" and values["result"] == "callback:LOCAL-TOKEN", said
+    assert "box clicker" in said and "Clearcote's click passed it" in said and "Pressing the reCAPTCHA box" not in said
+    assert not b.loop.run_until_complete(control.page.evaluate("window.downs || 0")), "Masq never pressed the box"
+
+
+@pytestmark_browser
+def test_on_such_a_cloud_browser_a_challenge_clearcotes_click_opens_goes_to_the_service(b, monkeypatch, service):
+    _as_cloud(b, monkeypatch, None)
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=audio"), st("captcha", into="how"),
+                                    st("read_text", target="#result", into="result")],
+                                   control=_clearcote("openChallenge()"), captcha={"provider": "2captcha", "key": "good-key", "max_paid": 1})
+    ok(result)
+    said = _said(events)
+    assert values["how"] == "service" and values["result"] == "callback:SERVICE-TOKEN", said
+    assert "Clearcote's click opened a challenge" in said and "Switching to the audio challenge" not in said
+
+
+@pytestmark_browser
+def test_on_such_a_cloud_browser_without_a_service_it_says_what_to_do(b, monkeypatch):
+    _as_cloud(b, monkeypatch, None)
+    monkeypatch.setattr(captcha, "CLEARCOTE_WAIT", 2.0)
+    result, _values, events = b.run([st("goto", url=b.base + "/captchaform?mode=dead"), st("captcha")])
+    assert result["status"] != "ok"
+    msg = result["error"]["message"]
+    assert "didn't pass in 2 seconds" in msg and "Start a new cloud browser from Masq" in msg
+    assert "Pressing the reCAPTCHA box" not in _said(events)
+
+
+@pytestmark_browser
+def test_a_cloud_browser_started_with_clearcotes_clicker_off_is_solved_as_a_profile_is(b, monkeypatch):
+    _as_cloud(b, monkeypatch, False)
+    result, values, events = b.run([st("goto", url=b.base + "/captchaform?mode=pass"), st("captcha", into="how"),
+                                    st("read_text", target="#result", into="result")])
+    ok(result)
+    assert values["how"] == "local" and values["result"] == "callback:LOCAL-TOKEN"
+    assert "Pressing the reCAPTCHA box" in _said(events) and "box clicker" not in _said(events)
+
+
 @pytestmark_browser
 def test_turnstile_passes_by_itself_or_with_a_press(b, monkeypatch):
     monkeypatch.setattr(captcha, "TURNSTILE_HOST", "/fake-turnstile/")
@@ -355,6 +534,15 @@ def test_turnstile_passes_by_itself_or_with_a_press(b, monkeypatch):
         ok(result)
         assert values["how"] == "local" and values["result"] == f"callback:{token}", (mode, _said(events))
         assert ("Pressing the Turnstile box" in _said(events)) == (mode == "press")
+
+
+@pytestmark_browser
+def test_a_turnstile_that_sends_the_page_on_is_a_pass(b, monkeypatch):
+    monkeypatch.setattr(captcha, "TURNSTILE_HOST", "/fake-turnstile/")
+    result, values, events = b.run([st("goto", url=b.base + "/turnstileform?mode=leave"), st("captcha", kind="turnstile", into="how"),
+                                    st("read_text", target="h1", into="h1")])
+    ok(result)
+    assert values["how"] == "local" and values["h1"] == "Terms" and "the page moved on" in _said(events)
 
 
 @pytestmark_browser
@@ -574,6 +762,22 @@ def test_while_browsing_a_captcha_it_cant_solve_is_given_up_once(b, monkeypatch)
     _page, told = _watch(b, 45, never, page_url=b.base + "/captchaform?mode=dead")
     assert len(told) == 1 and told[0]["error"] and "gave up on the captcha on 127.0.0.1 after 2 tries" in told[0]["text"]
     assert "reCAPTCHA didn't answer the press" in told[0]["text"]
+
+
+@pytestmark_browser
+def test_while_browsing_a_tab_that_breaks_under_the_look_is_a_try_with_its_wait(b, monkeypatch, capsys):
+    looks = []
+
+    async def broken(*_a):
+        looks.append(1)
+        raise RuntimeError("Target page, context or browser has been closed\nCall log: ...")
+
+    async def never(_page):
+        return False
+    monkeypatch.setattr(captcha, "find", broken)
+    monkeypatch.setattr(captcha, "WATCH_BACKOFF", (30.0,))
+    _watch(b, 3, never, page_url=b.base + "/captchaform?mode=dead")
+    assert len(looks) == 1 and "try 1 of" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("by_person", [True, False])

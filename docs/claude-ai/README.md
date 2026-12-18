@@ -9,7 +9,7 @@ Claude on claude.ai can write Masq flows as JSON, which you then bring into Masq
 | File | What it is for |
 |---|---|
 | [PROJECT_INSTRUCTIONS.md](PROJECT_INSTRUCTIONS.md) | How Claude should work. Paste it into the claude.ai project's instructions. |
-| [MASQ_FLOW_REFERENCE.md](MASQ_FLOW_REFERENCE.md) | Every action (112), every field with its choices and default, the flow format, tips, and 3 example flows. Upload it to the project. It's also the reference for you. |
+| [MASQ_FLOW_REFERENCE.md](MASQ_FLOW_REFERENCE.md) | Every action, every field with its choices and default, the flow format, tips, and 3 example flows. Upload it to the project. It's also the reference for you. |
 | [examples/](examples/) | The 3 example flows as files you can import into Masq as they are. All 3 were run in Masq and worked. |
 
 ## Set it up once (5 minutes)

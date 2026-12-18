@@ -100,7 +100,7 @@ pub struct World<'a> {
     /// Not used for this long counts as unused.
     pub days: i64,
     pub profiles: &'a [Profile],
-    /// Profiles open, starting or being driven.
+    /// Profiles open, starting or being driven, or waiting their turn in a run.
     pub busy: &'a HashSet<String>,
     pub warmups: &'a [Warmup],
     pub schedules: &'a [Schedule],
@@ -209,7 +209,7 @@ impl World<'_> {
                 Some(if s.plan_id.is_some() { "Its run plan was deleted" } else { "Its flow was deleted" }.to_string())
             } else if s.plan_id.is_none() && s.phone_ids.is_empty() && !s.profile_ids.iter().any(|id| profiles.contains(id.as_str())) {
                 Some("Its profiles were all deleted".into())
-            } else if s.next.is_none() && matches!(s.rule, crate::automation::Rule::Once { .. }) {
+            } else if s.next.is_none() && matches!(s.rule, crate::automation::Rule::Once { at } if at <= self.now) {
                 Some(match s.last_run {
                     Some(t) => format!("Ran once {}, nothing left to run", ago(self.now, t)),
                     None => "Its one time is past".into(),
@@ -403,9 +403,14 @@ impl Core {
         }
     }
 
+    /// In use now, or still to have its turn in a run going on (a run in groups can wait for days).
+    fn in_use_or_queued(&self, id: &str) -> bool {
+        self.in_use_now(id) || self.active.lock().unwrap().values().any(|r| r.items.iter().any(|i| i.profile_id == id && !i.status.finished()))
+    }
+
     fn scan_store(&self, days: i64) -> Result<Vec<Item>> {
         let profiles = self.list()?;
-        let busy: HashSet<String> = profiles.iter().filter(|p| self.in_use_now(&p.id)).map(|p| p.id.clone()).collect();
+        let busy: HashSet<String> = profiles.iter().filter(|p| self.in_use_or_queued(&p.id)).map(|p| p.id.clone()).collect();
         let warmups = self.with_db(warmup::list)?;
         let schedules = self.schedules()?;
         let plans = self.plans()?;
@@ -578,12 +583,12 @@ impl Core {
                 let (udd, cache, state) = self.dirs(&p)?;
                 let dirs = ProfileDirs { udd: &udd, cache: cache.as_deref(), state: &state, firefox: p.fields.engine == profiles::ENGINE_FIREFOX };
                 let bytes: u64 = clear::targets(&dirs, &[Category::Cache])?.iter().map(|t| size_of(t)).sum();
-                self.clear_data(id, &[Category::Cache]).map_err(|e| anyhow!("{}'s cache: {e:#}", p.fields.name))?;
+                self.clear_data(id, &[Category::Cache]).await.map_err(|e| anyhow!("{}'s cache: {e:#}", p.fields.name))?;
                 Ok((bytes, 0))
             }
             Kind::Profile => {
                 let p = self.get(id)?;
-                if self.in_use_now(id) {
+                if self.in_use_or_queued(id) {
                     bail!("{} is open or busy now, so it was kept.", p.fields.name);
                 }
                 let (udd, cache, state) = self.dirs(&p)?;
@@ -795,9 +800,11 @@ mod tests {
             Schedule { rule: Rule::Once { at: day(3) }, next: None, last_run: Some(day(3)), ..sched("past") },
             Schedule { enabled: false, last_run: Some(day(40)), ..sched("off") },
             Schedule { enabled: false, last_run: Some(day(2)), ..sched("off-recently") },
+            Schedule { rule: Rule::Once { at: day(-5) }, next: None, enabled: false, ..sched("off-before-its-time") },
         ];
         let got = s.world().schedules();
-        assert_eq!(ids(&got), ["no-flow", "no-profiles", "past", "off"]);
+        assert_eq!(ids(&got), ["no-flow", "no-profiles", "past", "off", "off-before-its-time"]);
+        assert_eq!(got[4].why, "Turned off, never ran", "its time is still to come");
         assert_eq!(got[2].why, "Ran once 3 days ago, nothing left to run");
         assert_eq!(got[3].name, "Schedule for Daily check");
     }
@@ -917,6 +924,31 @@ mod tests {
         assert!(done.failed[0].contains("still checking for browser updates"), "{:?}", done.failed);
         assert!(!udd.join("Default/Cache").exists() && !cache.exists() && udd.join("Default/Cookies").exists(), "sign-ins stay");
         assert!(core.with_db(removed_browsers).unwrap().is_empty());
+    }
+
+    /// A run in groups can take days: a profile still to have its turn is in use, though nothing is open in it yet.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_profile_waiting_its_turn_in_a_run_is_kept() {
+        use crate::automation::{ItemStatus, RunItem};
+        use crate::paths::Paths;
+        use crate::runner::StatusInfo;
+        let t = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(t.path().join("data"), t.path().join("cache")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}),
+                              Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let mk = |name: &str| core.create(ProfileFields { name: name.into(), ..Default::default() }).unwrap().id;
+        let (waiting, done) = (mk("Waiting"), mk("Done"));
+        core.with_db(|c| Ok(c.execute("UPDATE profiles SET created_at = '2026-01-01T00:00:00+00:00'", [])?)).unwrap();
+        let mut items = vec![RunItem::new(&waiting, "Waiting"), RunItem::new(&done, "Done")];
+        items[1].status = ItemStatus::Ok;
+        let run = serde_json::from_value(json!({ "id": "r", "flow_id": "f", "flow_name": "F", "trigger": "manual", "started_at": Utc::now(), "concurrency": 1,
+                                                 "status": "running", "items": items, "flow": {} })).unwrap();
+        core.active.lock().unwrap().insert("r".into(), run);
+        let offered = core.scan_store(30).unwrap();
+        let offered: Vec<&str> = offered.iter().filter(|i| i.kind == Kind::Profile).map(|i| i.id.as_str()).collect();
+        assert_eq!(offered, [done.as_str()]);
+        let got = core.cleanup_delete(vec![Pick { kind: Kind::Profile, id: waiting.clone() }]).await.unwrap();
+        assert!(got.deleted == 0 && got.failed[0].contains("so it was kept"), "{:?}", got.failed);
+        assert!(core.get(&waiting).is_ok());
     }
 
     #[test]

@@ -17,8 +17,13 @@ import re
 import shutil
 import sys
 import time
+import warnings
 from pathlib import Path
 from typing import Any
+
+# Apple's Python 3.9 (which also builds the Mac's bundled runner) has LibreSSL, and urllib3 said so in the log at
+# every start. Only that line is silenced, before anything below can import urllib3.
+warnings.filterwarnings("ignore", message="urllib3 v2 only supports OpenSSL")
 
 # Development runs read the Camoufox packages that scripts/build-sidecar.sh puts in build/pydeps
 # (the bundled runner has them built in).
@@ -69,24 +74,48 @@ HOME_URL = "https://www.google.com/"
 SKIP_URL_PREFIXES = ("about:", "chrome://", "chrome-error://", "devtools://", "chrome-extension://", "moz-extension://", "resource://")
 
 
-def _finite(v: Any) -> Any:
-    """JSON has no NaN or Infinity (the core can't read a line holding one): they go as null."""
+def _readable(v: Any) -> Any:
+    """The core skips a whole line holding a NaN or Infinity (JSON has none: they go as null) or half a character (a
+    site's own script can cut an emoji in two: the half goes as �)."""
     if isinstance(v, float) and not math.isfinite(v):
         return None
+    if isinstance(v, str):
+        return v.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     if isinstance(v, dict):
-        return {k: _finite(x) for k, x in v.items()}
+        return {_readable(k): _readable(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
-        return [_finite(x) for x in v]
+        return [_readable(x) for x in v]
     return v
 
 
-def emit(obj: dict) -> None:
+def emit(obj: dict) -> bool:
+    """Sends one line to the core. False once the core is gone (Masq quit or crashed while this ran): nothing reads the
+    pipe any more, so lines are dropped and the runner ends as it always does, when its stdin closes."""
+    global _PROTO
+    if _PROTO is None:
+        return False
     try:
         line = json.dumps(obj, allow_nan=False)
+        fine = "\\ud" not in line  # an emoji is written as two of these; one alone is half of it
     except ValueError:  # a NaN or Infinity somewhere in it
-        line = json.dumps(_finite(obj), allow_nan=False)
-    _PROTO.write(line + "\n")
-    _PROTO.flush()
+        fine = False
+    if not fine:
+        line = json.dumps(_readable(obj), allow_nan=False)
+    try:
+        _PROTO.write(line + "\n")
+        _PROTO.flush()
+    except OSError:  # a closed pipe (Windows reports it as "Invalid argument")
+        gone, _PROTO = _PROTO, None
+        # What it still holds is written again when Python ends, which would fail (and say so) once more.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), gone.fileno())
+        return False
+    return True
+
+
+def opening(message: str) -> None:
+    """How far a launch is. With the core gone there is nobody to open the browser for, so the launch ends here."""
+    if not emit({"event": "progress", "message": message}):
+        raise ConnectionError("Masq closed while the browser was starting")
 
 
 # The password runs to the last @ before the host: one may have an @ in it, and its tail must not be left showing.
@@ -104,6 +133,17 @@ def redact(text: str) -> str:
     """A proxy's login must never reach the app (an error shown to the person, a warm-up's log): browsers and
     Playwright repeat the command line, proxy address and all, in their launch errors."""
     return _LOGIN_SWITCH.sub(r"\1•••", _LOGIN_BARE.sub("•••@", _LOGIN_IN_URL.sub(r"\1•••@", text)))
+
+
+def plain(e: BaseException) -> str:
+    """An error as the person reads it. Run from source, the runner uses whatever `python3` is (or Settings names), and
+    one without the packages only said "No module named 'httpx'". (The bundled runner has them all.)"""
+    text = redact(str(e))
+    gone = re.search(r"No module named '([^'.]+)", text)
+    if gone and not getattr(sys, "frozen", False):
+        return (f"Masq runs from source here, and the Python it uses ({sys.executable}) doesn't have the package {gone.group(1)}. "
+                "Run scripts/build-sidecar.sh --deps with that Python, or set one that has the packages in Settings → Browsers → Python interpreter.")
+    return text
 
 
 def redact_errors(d: dict) -> dict:
@@ -410,7 +450,7 @@ class Session:
             front = focus.front_app()
             try:
                 ctx = await open_context(profile, self.launch.get("settings") or {}, cfg, self.state_dir, cdp=self.launch.get("cdp", False),
-                                         progress=lambda m: emit({"event": "progress", "message": m}))
+                                         progress=opening)
             except Exception:
                 self.broken = True
                 raise
@@ -633,8 +673,10 @@ async def run_cloud(cfg: dict) -> None:
     state_dir = Path(cfg["state_dir"])
     state_dir.mkdir(parents=True, exist_ok=True)
     # What a flow sees as {{ profile }}. Its browser steps go by Chromium, which Clearcote's browser is.
+    # `box_clicks`: Clearcote clicks "verify you are human" boxes there by itself (None: not known, Clearcote's default
+    # is on). Solve captcha keeps its hands off those boxes then (captcha.clearcote_clicks).
     profile = {"id": str(cfg.get("id") or "cloud"), "name": str(cfg.get("name") or "Cloud browser"), "engine": "clearcote",
-               "tags": [], "notes": "", "proxy": ""}
+               "tags": [], "notes": "", "proxy": "", "cloud": True, "box_clicks": cfg.get("box_clicks")}
     session = CloudSession(profile, state_dir)
     await session.connect(endpoint)
     emit({"event": "ready"})
@@ -760,7 +802,7 @@ async def read_stdin_lines(session: Session) -> None:
             async def reopener(profile: dict) -> Any:
                 ctx = await session.reopen(profile)
                 if watcher is not None:
-                    watcher.ctx = ctx
+                    watcher.ctx, watcher.profile = ctx, session.profile     # its new proxy, not the one it had
                 return ctx
             world.ask, world.reopener = session.ask, reopener
         flows[run_id] = run
@@ -1010,7 +1052,7 @@ async def run_launch(cfg: dict) -> None:
         import focus
         front = focus.front_app()
     ctx = await open_context(profile, settings, cfg, state_dir, cdp=cdp,
-                             progress=lambda m: emit({"event": "progress", "message": m}))
+                             progress=opening)
     if front:
         focus.hand_back(front)
     await put_carried_cookies(ctx, state_dir)  # before any page opens
@@ -1266,6 +1308,9 @@ CLOAK_DOWNLOAD_ESTIMATE = 200_000_000
 def cloak_download(settings: dict, engines_dir: str) -> list:
     """CloakBrowser's first download, once a key in Settings is accepted. Only Settings' keys count here, never a
     key file another app left, and a key the server turns down is left out (Settings shows it as not valid)."""
+    keys = [k for k in settings.get("license_keys") or [] if k]
+    if not keys or not engines_dir:
+        return []
     import tempfile
 
     import engines
@@ -1274,8 +1319,8 @@ def cloak_download(settings: dict, engines_dir: str) -> list:
     channel = settings.get("release_channel") or None
     if binary_info(release_channel=channel).get("installed"):
         return []
-    key = _cloak_key([k for k in settings.get("license_keys") or [] if k])
-    if not key or not engines_dir:
+    key = _cloak_key(keys)
+    if not key:
         return []
     # CloakBrowser saves its archive as a temporary file; giving this runner its own temporary folder is how the
     # bytes so far can be counted.
@@ -1305,15 +1350,25 @@ def oneshot_setup(payload: dict) -> dict:
     # Browsers Clean up took away that no profile uses: not downloaded again until one does.
     skip = set(payload.get("skip") or [])
     items = engines.downloads(engines_dir, skip)
+    missing: ImportError | None = None
     for name, find in (("cloak", cloak_download), ("clearcote", clearcote_engine.download_job)):
         if name in skip:
             continue
         try:
             items += find(settings, engines_dir)
+        except ImportError as e:  # a Python without the runner's packages: its first launch would fail too, so it is said
+            missing = e
         except Exception as e:  # its check failed (offline, say): it downloads at its first launch instead
             print(f"setup: {find.__name__} failed: {e}", file=sys.stderr)
-    return engines.fetch_all(items, lambda done, total, estimated, labels: emit(
-        {"event": "setup", "done": done, "total": total, "estimated": estimated, "labels": labels}))
+
+    def report(done: int, total: int, estimated: bool, labels: list[str]) -> None:
+        if not emit({"event": "setup", "done": done, "total": total, "estimated": estimated, "labels": labels}):
+            os._exit(0)  # Masq quit: the downloads stop with it, as they do when it ends this runner itself
+
+    got = engines.fetch_all(items, report)
+    if missing:
+        raise missing
+    return got
 
 
 # Each update in its own runner finishes well inside the core's own limit for the whole check (20 minutes).
@@ -1489,12 +1544,12 @@ def main() -> int:
         raise ValueError(f"unknown mode {mode}")
     except Exception as e:
         if mode in ("phone", "cloud"):
-            emit({"event": "error", "message": redact(str(e))})
+            emit({"event": "error", "message": plain(e)})
         elif mode == "launch":
             import clearcote_engine
-            emit({"event": "error", "message": redact(str(e)), "code": clearcote_engine.error_code(e)})
+            emit({"event": "error", "message": plain(e), "code": clearcote_engine.error_code(e)})
         else:
-            emit({"ok": False, "error": redact(str(e))})
+            emit({"ok": False, "error": plain(e)})
         return 1
 
 

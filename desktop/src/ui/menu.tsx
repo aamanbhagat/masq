@@ -192,7 +192,6 @@ export interface MenuPopupProps {
  *  items between on the way to it. */
 const SUB_GRACE = 250;
 
-/** A menu's list of items, open over the page. */
 /** The part of an item's name that typing matches: without what it starts with that no one types (a country's flag,
  * an emoji, a symbol), lower case. */
 export function typedName(label: string): string {

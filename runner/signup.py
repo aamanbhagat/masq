@@ -28,7 +28,7 @@ import mailbox
 import screen as screenlib
 import signup_words as words
 import tutorials
-from flow import FlowError, Run, Stopped, to_number, to_text, truthy
+from flow import FlowError, Run, Stopped, first_line, to_number, to_text, truthy
 
 MAX_SCREENS = 28          # screens one sign-up goes through at most
 SITE_DAILY = 3            # new accounts on one site in 24 hours, all profiles together
@@ -60,6 +60,8 @@ CAPTCHA_FRAME = re.compile(r"recaptcha|challenges\.cloudflare|turnstile|hcaptcha
 SIGNUP_HREF = re.compile(r"sign[-_]?up|register|registration|join|create[-_]?account|get[-_]?started|onboarding|/start\b|"
                          r"new[-_]?account|enroll|/trial", re.I)
 LOGIN_HREF = re.compile(r"log[-_]?in|sign[-_]?in|signin|auth|account/login|/session", re.I)
+# Asks the site for its own mail ("Send code", "Send again"), and sends nothing of the person's.
+SEND_MAIL = re.compile("|".join(sorted((re.escape(w) for w in words.NEXT + words.RESEND if words.has(w, ["send"])), key=len, reverse=True)))
 MENU_WORDS = ["menu", "open menu", "navigation", "toggle navigation", "open navigation", "☰", "more"]
 
 
@@ -135,12 +137,9 @@ def usernames(details: dict, email: str, rng: Any, *, low: int = 3, high: int = 
 def make_password(rng: Any, *, low: int = 0, high: int = 0, symbols: bool = True) -> str:
     """A strong password that fits the field: 16 characters unless the site says otherwise, with a capital, a small
     letter, a figure and (unless the site refuses them) a symbol, none of them easily confused."""
-    n = 16
+    n = max(16, low)
     if high:
-        n = min(n, high)
-    if low:
-        n = max(n, low)
-    n = max(n, 8)
+        n = max(min(n, high), 4)          # never longer than the field takes: the site would get it cut off
     sym = "!@#$%*-_+?"
     pools = [string.ascii_uppercase.replace("O", "").replace("I", ""), string.ascii_lowercase.replace("l", ""), "23456789"]
     if symbols:
@@ -192,19 +191,60 @@ def date_format(f: dict, lang: str) -> str:
 def password_rules(s: screenlib.Screen, f: dict) -> dict:
     """What the page says a password must be: its length limits and whether symbols are allowed."""
     text = words.norm(" ".join([f.get("error") or "", f.get("near") or "", s.text[:3000]]))
-    low = int(f.get("min") or 0)
+    low, cap = int(f.get("min") or 0), int(f.get("max") or 0)
+    # The page's own words may be about anything ("at least 50 integrations", "max. 5 projects"): only lengths that fit a password.
     m = re.search(r"(?:at least|minimum(?: of)?|min\.?|mindestens|au moins|al menos|pelo menos|almeno)\s*(\d{1,2})", text)
-    if m:
+    if m and int(m.group(1)) <= 32:
         low = max(low, int(m.group(1)))
-    high = int(f.get("max") or 0) if 0 < int(f.get("max") or 0) < 200 else 0
+    high = cap if 0 < cap < 200 else 0
     m = re.search(r"(?:at most|maximum(?: of)?|max\.?|no more than|höchstens)\s*(\d{1,3})", text)
-    if m:
+    if m and int(m.group(1)) >= 8:
         high = int(m.group(1)) if not high else min(high, int(m.group(1)))
     m = re.search(r"(\d{1,2})\s*(?:-|to|–)\s*(\d{1,3})\s*characters", text)
-    if m:
-        low, high = max(low, int(m.group(1))), int(m.group(2))
+    if m and int(m.group(1)) <= 32 and int(m.group(2)) >= 8:
+        low, high = max(low, int(m.group(1))), min(int(m.group(2)), high or 200)
     symbols = not re.search(r"only letters and (numbers|digits)|letters and numbers only|no special characters|alphanumeric only", text)
     return {"low": low, "high": high, "symbols": symbols}
+
+
+def never(label: str) -> bool:
+    """A button Masq doesn't press (words.NEVER), unless all it says is "Send code" or the like (SEND_MAIL)."""
+    return bool(words.has(label, words.NEVER) and re.search(r"\w", SEND_MAIL.sub("", words.norm(label))))
+
+
+_BY_THE_KEY = {"this", "code", "with", "your", "from", "type", "then", "into", "text", "copy", "here", "that", "card"}
+
+
+def totp_secret(text: str) -> str | None:
+    """The authenticator key a page shows, in one piece or in groups of four. Plain words read like one too
+    ("verification code from your"), so a key in groups has a figure in it, and one in one piece a figure or only capitals."""
+    for m in re.finditer(r"(?<![A-Za-z0-9])(?:[A-Za-z2-7]{16,64}|[A-Za-z2-7]{4}(?: [A-Za-z2-7]{4}){3,15})(?![A-Za-z0-9])", text):
+        groups = m.group(0).split(" ")
+        while groups and groups[0].lower() in _BY_THE_KEY:             # "use this code jbsw y3dp …"
+            groups.pop(0)
+        while groups and groups[-1].lower() in _BY_THE_KEY:
+            groups.pop()
+        key = "".join(groups)
+        if len(key) >= 16 and re.search(r"[A-Za-z]", key) and (re.search(r"\d", key) or len(groups) == 1 and key.isupper()):
+            return key.upper()
+    return None
+
+
+def element_of(action: dict) -> int:
+    """The number of the element an AI named, or -1: some models write null or "#3"."""
+    m = re.search(r"-?\d+", str(action.get("element")))
+    return int(m.group()) if m else -1
+
+
+def saved_login(run: Run, url: str) -> Any:
+    """The profile's saved login for a site: the site's own, else the one kept under this host or another of the site's."""
+    logins = run.scope.fixed.get("logins") or {}
+    site = mailbox.site_of(url)
+    for key in (site, urlparse(url).hostname or ""):
+        if key and key in logins:
+            return logins[key]
+    same = [login for key, login in logins.items() if mailbox.site_of(key) == site]
+    return same[0] if len(same) == 1 else None
 
 
 def month_option(options: list, month: int) -> str | None:
@@ -274,11 +314,13 @@ class Engine:
         self.reset_done = False
         self.want_reset = False            # taking over an address that already has an account: reset by mail
         self.went_home = False
+        self.had = False                   # the profile's account here was begun before this step
+        self.saved = False                 # this step has saved the account (so "working" is its own doing)
         self.resent: set[str] = set()
         self.code_tries = 0
         self.shots: list[str] = []
         self.account: dict = {}
-        self.wait_mail = float(to_number(p.get("wait") or self.settings.get("mail_wait") or 300))
+        self.wait_mail = run.seconds(p.get("wait")) if to_text(p.get("wait")).strip() else float(self.settings.get("mail_wait") or 300)
         self.mail_kind = "imap" if (p.get("mail") == "imap" or self.details.get("mail") == "imap") else "gmail"
         import llm
         self.budget = llm.Budget(float(self.settings.get("rescue_budget", 0.20) or 0))
@@ -301,10 +343,27 @@ class Engine:
         self.account.update({"site": self.site, "url": self.url, "email": self.email, "username": self.account.get("username", ""),
                              "status": status, "note": note, "screen": screen, "suggestion": suggestion, "country": self.country,
                              "trail": self.trail[-40:], "has_totp": bool(self.totp), "shots": self.shots[-30:]})
+        self.saved = True
         if status == "verified":
             self.account["verified_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         self.out({"kind": "account", "account": dict(self.account), "password": self.password, "totp": self.totp,
                   "login_name": self.login_name or self.email})
+        self.remember()
+
+    def remember(self) -> None:
+        """The core's accounts and logins came once, when the run began: what this step did is added to them, for the
+        run's later steps (a Log in after a Sign up, a Retry)."""
+        self.cfg["accounts"] = [a for a in self.cfg.get("accounts") or [] if a.get("site") != self.site] + [dict(self.account)]
+        logins = self.run.scope.fixed.get("logins")
+        if self.password and logins is not None:
+            from logins import Login
+            logins[self.site] = Login(self.site, {"username": self.login_name or self.email, "password": self.password, "totp": self.totp}, logins)
+
+    def mail_done(self, m: mailbox.Mail) -> None:
+        """This mail's code or link was used: no later step takes it again, in this run or another."""
+        self.used.add(m.key)
+        self.cfg["used_mails"] = [*(self.cfg.get("used_mails") or []), m.key]
+        self.out({"kind": "mail_used", "site": self.site, "key": m.key})
 
     def save_route(self) -> None:
         fixes = dict(self.fixes)
@@ -339,12 +398,12 @@ class Engine:
         self._sweep_shots()
         accounts = [a for a in self.cfg.get("accounts") or [] if a.get("site") == self.site]
         self.account = dict(accounts[0]) if accounts else {}
-        logins = self.run.scope.fixed.get("logins") or {}
-        saved = logins.get(self.site) if self.site in logins else None
+        saved = saved_login(self.run, self.url)
         if saved:
             self.login_name, self.password = saved["username"], saved["password"] or None
             self.totp = getattr(saved, "_totp", None)
         if self.goal == "signup":
+            self.had = bool(self.account)
             have = self.account.get("status") in ("created", "verified", "existing", "working", "needs_you", "already")
             mode = self.p.get("exists") or "resume"
             if have and mode == "skip":
@@ -548,7 +607,8 @@ class Engine:
             return "phone"
         if self.goal == "login" and words.has(" ".join(s.errors) + " " + text[:2000], words.WRONG_PASSWORD) and "current_password" in roles:
             return "wrong_password"
-        if self.goal == "signup" and words.has(" ".join(s.errors + [f.get("error") or "" for f in s.fields]) + " " + heads, words.ALREADY):
+        if self.goal == "signup" and not self.name_taken(s) and \
+                words.has(" ".join(s.errors + [f.get("error") or "" for f in s.fields]) + " " + heads, words.ALREADY):
             return "already"
         if "code" in roles or s.singles >= 4:
             if words.has(text[:2500], words.TWO_FACTOR) and self.totp:
@@ -567,10 +627,13 @@ class Engine:
             return "form"
         if self.logged_in(s):
             return "done"
-        if words.has(heads + " " + text[:600], words.DONE) and self.goal != "check":
+        if words.has(heads + " " + text[:600], words.DONE) and self.begun():
             return "done"
         if pops:
             return "popup"
+        if self.goal != "check" and not self.begun() and self.find_entry(s, login=self.goal == "login") is not None and \
+                not words.has(" ".join(s.headings[:1] + [s.title]), words.PLAN + words.ONBOARDING):
+            return "landing"                # a home page that also says "Pricing" or "Tell us about your team"
         if words.has(heads + " " + text[:2500], words.PLAN) and self.goal == "signup":
             return "plan"
         if words.has(heads + " " + text[:2500], words.ONBOARDING) or any(f["role"] in ("choice", "gender", "company", "other")
@@ -582,6 +645,19 @@ class Engine:
                 return "locked"
             return "logged_out" if self.find_entry(s, login=True) else "unknown"
         return "landing"
+
+    def name_taken(self, s: screenlib.Screen) -> bool:
+        """The site says the username is taken, and not that the email has an account."""
+        f = next((f for f in s.fields if f["role"] == "username"), None)
+        if f is None:
+            return False
+        own, said = f.get("error") or "", " ".join(s.errors)
+        return any(words.has(t, words.TAKEN) and not words.has(t, ["email", "e-mail"]) and (t is own or words.has(t, words.FIELD_WORDS["username"]))
+                   for t in (own, said))
+
+    def begun(self) -> bool:
+        """Something was sent to the site in this run. Until then "Welcome to Acme" is a home page's greeting, not a new account."""
+        return self.google_used or any(k in self.trail for k in ("form", "code", "check_email", "already", "wrong_password", "totp", "totp_setup"))
 
     def _newsletter_only(self, s: screenlib.Screen, fields: list[dict]) -> bool:
         """A lone email field with a subscribe button, in a footer or a side box: a newsletter, not the sign-up."""
@@ -599,6 +675,7 @@ class Engine:
         """The page shows the account: a log-out link, an account menu, and no sign-in form."""
         if any(f["role"] in ("password", "current_password", "confirm_password") for f in s.fields):
             return False
+        menu = False
         for b in s.buttons:
             label = " ".join(filter(None, (b.get("text"), b.get("aria"), b.get("title"))))
             if words.has(label, ["log out", "logout", "sign out", "abmelden", "se déconnecter", "cerrar sesión", "sair", "esci", "uitloggen",
@@ -606,13 +683,21 @@ class Engine:
                 return True
             if words.has(label, ["account menu", "user menu", "profile menu", "open user menu", "your profile", "my account", "account settings",
                                  "avatar"]) and b.get("area") in ("header", "main"):
-                return True
+                menu = True
             if self.email and self.email in words.norm(label):
                 return True
-        heads = words.norm(" ".join(s.headings))
-        if words.has(heads, ["dashboard", "welcome back", "my account", "your account", "home"]) and not s.fields:
-            return True
         path = urlparse(s.url).path.lower()
+        offers = words.LOGIN + ["sign up", "signup", "register", "create account", "create an account"]
+        if any(words.is_exactly(b.get("text") or b.get("aria"), offers) for b in s.buttons if b.get("area") != "footer") or \
+                re.search(r"/(log[-_]?in|sign[-_]?in|sign[-_]?up|register|join)(/|$)", path):
+            return False                    # it still asks to log in or sign up
+        if menu:
+            return True
+        heads = words.norm(" ".join(s.headings))
+        if words.has(heads, ["dashboard", "welcome back", "my account", "your account"]) and not s.fields and not words.has(heads, words.CREATE + words.LOGIN):
+            return True
+        if words.has(heads, ["home"]) and not s.fields and (self.begun() or any(words.is_exactly(h, ["home"]) for h in s.headings)):
+            return True
         if re.search(r"/(dashboard|app|home|workspace|projects|inbox|account|feed|overview)(/|$)", path) and not any(
                 f["role"] in ("email", "password") for f in s.fields) and mailbox.site_of(s.url) == self.site:
             return True
@@ -682,7 +767,7 @@ class Engine:
             label = " ".join(filter(None, (b.get("text"), b.get("aria"), b.get("title"))))
             if not label and not b.get("href"):
                 continue
-            if words.has(label, words.NEVER) and not words.has(label, ["sign up", "register", "create account"]):
+            if never(label) and not words.has(label, ["sign up", "register", "create account"]):
                 continue
             score = 0.0
             if words.is_exactly(b.get("text"), strong) or words.is_exactly(b.get("aria"), strong):
@@ -776,12 +861,12 @@ class Engine:
             name = self.names[self.name_i] if self.name_i < len(self.names) else None
             if not name:
                 raise NeedsYou("Every username tried was taken. Put a preferred username in the profile's Sign-up details.", "form")
-            typed = await self.type_in(f, name, value if value == name else "")
+            typed = await self.type_in(f, name, value)
             self.account["username"] = name
             if typed:
                 await self.run.sleep(self.rng.uniform(1.0, 1.8))
                 taken = await self.field_error(f)
-                if taken and words.has(taken, words.TAKEN):
+                if words.has(taken, words.TAKEN) and taken != self.error_on(s, f):      # not the last name's message, still there
                     self.log(f"The username {name!r} is taken; trying another.")
                     self.name_i += 1
                     return await self.fill(s, dict(f, value=name))
@@ -790,7 +875,7 @@ class Engine:
             if role == "current_password" or self.goal == "login" and not self.reset_done:
                 if not self.password:
                     raise NeedsYou("There is no saved password for this site.", "form")
-                return await self.type_in(f, self.password, "", secret=True)
+                return await self.type_in(f, self.password, value, secret=True)
             if not self.password:
                 rules = password_rules(s, f)
                 self.password = make_password(self.rng, low=rules["low"], high=rules["high"], symbols=rules["symbols"])
@@ -938,7 +1023,7 @@ class Engine:
             if b.get("disabled") or b["id"] in tried or b.get("area") == "footer":
                 continue
             label = " ".join(filter(None, (b.get("text"), b.get("aria"), b.get("title"))))
-            if words.has(label, words.NEVER) or words.is_exactly(b.get("text"), words.BACK):
+            if never(label) or words.is_exactly(b.get("text"), words.BACK):
                 continue
             if words.has(label, words.OTHER_SOCIAL + words.GOOGLE) and not words.has(label, ["email"]):
                 continue
@@ -968,13 +1053,14 @@ class Engine:
     async def after_submit(self, group: list[dict]) -> None:
         """Right after a press: a username the site now says is taken gets the next one."""
         s = await screenlib.read(self.w, text=1500)
-        for f in s.fields:
-            if f["role"] == "username" and words.has((f.get("error") or "") + " " + " ".join(s.errors), words.TAKEN):
-                self.log(f"The site says the username {self.account.get('username')!r} is taken; trying another.")
-                self.name_i += 1
+        if self.name_taken(s):
+            self.log(f"The site says the username {self.account.get('username')!r} is taken; trying another.")
+            self.name_i += 1
 
     async def field_error(self, f: dict) -> str:
-        s = await screenlib.read(self.w, text=800)
+        return self.error_on(await screenlib.read(self.w, text=800), f)
+
+    def error_on(self, s: screenlib.Screen, f: dict) -> str:
         for g in s.fields:
             if g["role"] == f["role"]:
                 return (g.get("error") or "") + " " + " ".join(s.errors)
@@ -991,6 +1077,8 @@ class Engine:
         if self.code_tries >= 3:
             raise NeedsYou("The site didn't accept the codes from the mails.", "code")
         bad = words.has(" ".join(s.errors + [f.get("error") or "" for f in s.fields]), words.BAD_CODE)
+        if not bad and self.code_tries and await self.moved_on(s, 12):
+            return True                        # the site was still checking the code just typed
         if bad and self.code_tries:
             if not await self.resend(s):
                 raise NeedsYou("The site refused the code and has no way to send a new one.", "code")
@@ -1008,14 +1096,22 @@ class Engine:
             self.verified = True
             return True
         if not code:
-            raise NeedsYou(f"The mail from {self.site} ({m.subject[:60]!r}) has no code Masq could tell apart for sure.", "code",
+            raise NeedsYou(f"The mail from {self.site} ({mailbox.subject_of(m)!r}) has no code Masq could tell apart for sure.", "code",
                            "Read the mail and type the code by hand.")
         self.run.keep_secret(code)
         await self.put_code(s, code)
-        self.used.add(m.key)
-        self.out({"kind": "mail_used", "site": self.site, "key": m.key})
+        self.mail_done(m)
         self.verified = True
         return True
+
+    async def moved_on(self, s: screenlib.Screen, seconds: float) -> bool:
+        """The screen changed (another one, or a message on it) within some seconds."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            await self.run.sleep(1.0)
+            if (await screenlib.read(self.w)).progress_key() != s.progress_key():
+                return True
+        return False
 
     def shape(self, s: screenlib.Screen) -> mailbox.Shape:
         boxes = [f for f in s.fields if f["role"] == "code"]
@@ -1033,20 +1129,22 @@ class Engine:
     async def put_code(self, s: screenlib.Screen, code: str) -> None:
         from actions import do_type
         boxes = [f for f in s.fields if f["role"] == "code"]
-        flat = code if " " in code and words.has(code, ["-"]) else code
-        if len(boxes) >= 4 and all(f.get("max") == 1 for f in boxes):
+        if len(boxes) >= 4 and all(f.get("max") == 1 for f in boxes) and any(f.get("value") for f in boxes):
+            for f, ch in zip(boxes, code.replace(" ", "").replace("-", "")):       # a refused code still in them: a full box takes no more
+                await screenlib.act(self.run, do_type(self.run, {}, {"target": f["target"], "text": ch, "clear": True, "exact": True}))
+        elif len(boxes) >= 4 and all(f.get("max") == 1 for f in boxes):
             await screenlib.act(self.run, self.w.press_at(self.run, boxes[0]["target"], kind="field"))
             _page, hands, _d = await self.w.tools()
-            await hands.type(flat.replace(" ", "").replace("-", ""), exact=True)      # most move on to the next box by themselves
+            await hands.type(code.replace(" ", "").replace("-", ""), exact=True)      # most move on to the next box by themselves
             await self.run.sleep(0.8)
             s2 = await screenlib.read(self.w, text=500)
             empty = [f for f in s2.fields if f["role"] == "code" and not f.get("value")]
             if empty and len(empty) < len(boxes):
-                for f, ch in zip([f for f in s2.fields if f["role"] == "code"], flat.replace(" ", "").replace("-", "")):
+                for f, ch in zip([f for f in s2.fields if f["role"] == "code"], code.replace(" ", "").replace("-", "")):
                     if not f.get("value"):
                         await screenlib.act(self.run, do_type(self.run, {}, {"target": f["target"], "text": ch, "exact": True}))
         elif boxes:
-            await screenlib.act(self.run, do_type(self.run, {}, {"target": boxes[0]["target"], "text": flat, "clear": bool(boxes[0].get("value")), "exact": True}))
+            await screenlib.act(self.run, do_type(self.run, {}, {"target": boxes[0]["target"], "text": code, "clear": bool(boxes[0].get("value")), "exact": True}))
         await self.run.sleep(self.rng.uniform(1.0, 2.0))
         s2 = await screenlib.read(self.w, text=1500)
         if any(f["role"] == "code" for f in s2.fields) and s2.signature() == s.signature():
@@ -1077,12 +1175,12 @@ class Engine:
         if link:
             await self.open_link(link)
         elif code and any(f["role"] == "code" for f in s.fields):
+            self.run.keep_secret(code)
             await self.put_code(s, code)
         else:
-            raise NeedsYou(f"The mail from {self.site} ({m.subject[:60]!r}) has no link Masq could tell apart for sure.", "check_email",
+            raise NeedsYou(f"The mail from {self.site} ({mailbox.subject_of(m)!r}) has no link Masq could tell apart for sure.", "check_email",
                            "Open the mail and press its confirmation link.")
-        self.used.add(m.key)
-        self.out({"kind": "mail_used", "site": self.site, "key": m.key})
+        self.mail_done(m)
         self.verified = True
         return True
 
@@ -1105,10 +1203,10 @@ class Engine:
         code, ranked = mailbox.best_code(m, shape) if want == "code" else (None, [])
         link, lranked = mailbox.best_link(m, self.site)
         if want == "code" and code:
-            self.log(f"Read the code from {m.subject[:60]!r} (sent by {m.sender}).")
+            self.log(f"Read the code from {mailbox.subject_of(m)!r} (sent by {m.sender}).")
             return code, None
         if want == "link" and link:
-            self.log(f"Found the link in {m.subject[:60]!r} (sent by {m.sender}).")
+            self.log(f"Found the link in {mailbox.subject_of(m)!r} (sent by {m.sender}).")
             return None, link
         if want == "code" and not ranked and link:
             return None, link
@@ -1172,8 +1270,11 @@ class Engine:
         self.w.page = new
         try:
             await screenlib.act(self.run, do_goto(self.run, {}, {"url": link, "wait": "load"}), 45)
-        except FlowError:
-            pass
+        except FlowError as e:
+            if not new.url.startswith(("http://", "https://")):
+                await new.close()
+                self.w.page = old
+                raise NeedsYou(f"The link in the mail didn't open: {e.message}", "check_email", "Open the mail and press its confirmation link.")
         host = mailbox.site_of(new.url)
         if host and host != self.site and not re.search(re.escape(mailbox.brand_of(self.site)), new.url, re.I):
             self.log(f"The mail's link went to {host}, not {self.site}.", "warn")
@@ -1206,15 +1307,14 @@ class Engine:
         """A site that makes a new account set up an authenticator app: the key it shows ("can't scan?") is kept in
         the saved login, and the code it makes is typed in."""
         import logins
-        m = re.search(r"(?<![A-Z2-7])([A-Z2-7]{4}(?:[ ]?[A-Z2-7]{4}){3,15})(?![A-Z2-7])", s.text.upper())
-        if not m:
+        secret = totp_secret(s.text)
+        if not secret:
             for b in s.buttons:
                 if words.has(" ".join(filter(None, (b.get("text"), b.get("aria")))), words.TOTP_KEY) and b["id"] not in self.tried.setdefault(s.signature(), set()):
                     self.tried[s.signature()].add(b["id"])
                     await self.press(b)
                     return True
             raise NeedsYou("The site wants an authenticator app set up and shows only a QR code.", "totp_setup")
-        secret = m.group(1).replace(" ", "")
         self.totp = {"secret": secret, "digits": 6, "period": 30, "algorithm": "SHA1"}
         self.run.keep_secret(secret)
         self.save("working", "Saved the 2FA secret", "totp_setup")
@@ -1264,7 +1364,7 @@ class Engine:
     async def on_plan(self, s: screenlib.Screen) -> bool:
         for b in s.buttons:
             label = " ".join(filter(None, (b.get("text"), b.get("aria"))))
-            if b.get("disabled") or words.has(label, words.NEVER):
+            if b.get("disabled") or never(label):
                 continue
             if words.has(label, words.FREE_PLAN) or words.is_exactly(b.get("text"), words.SKIP[0] + words.SKIP[1]):
                 await self.press(b, nav=True)
@@ -1385,7 +1485,7 @@ class Engine:
     async def press(self, b: dict, nav: bool = False) -> None:
         from actions import _click
         label = words.norm(" ".join(filter(None, (b.get("text"), b.get("aria"), b.get("title")))))
-        if words.has(label, words.NEVER) and not (mailbox.site_of(self.w.page.url) == "google.com" and words.is_exactly(label, ["allow", "continue"])):
+        if never(label) and not (mailbox.site_of(self.w.page.url) == "google.com" and words.is_exactly(label, ["allow", "continue"])):
             raise NeedsYou(f"Masq won't press {b.get('text')!r}.", self.trail[-1] if self.trail else "")
         await screenlib.act(self.run, _click(self.run, {"target": b["target"], "expects_nav": False}), 15)
         if nav:
@@ -1488,8 +1588,8 @@ class Engine:
                        (action.get("text") and words.norm(e.get("text")) == words.norm(action["text"]))), None)
             if el is None:
                 return False
-        elif int(action.get("element", -1)) >= 0:
-            el = s.by_id(int(action["element"]))
+        elif element_of(action) >= 0:
+            el = s.by_id(element_of(action))
             if el is None:
                 self.log("The AI named an element that isn't on the screen.", "warn")
                 return False
@@ -1498,7 +1598,7 @@ class Engine:
             self.tried.setdefault(sig, set()).add(el["id"])
         if kind in ("click", "tick", "untick", "choose") and el is not None:
             label = " ".join(filter(None, (el.get("text"), el.get("aria"), el.get("title"))))
-            if words.has(label, words.NEVER) or el.get("role") in ("card", "phone"):
+            if never(label) or el.get("role") in ("card", "phone"):
                 self.log(f"Refused the AI's idea of pressing {label!r}.", "warn")
                 return False
         if kind == "click" and el is not None:
@@ -1526,7 +1626,7 @@ class Engine:
             elif detail == "code":
                 return await self.on_code(s)
             elif detail == "text":
-                value = (action.get("text") or "").strip()[:200]
+                value = to_text(action.get("text")).strip()[:200]
                 if not value or el.get("role") in ("email", "password", "code", "username", "first_name", "last_name", "full_name", "birthday"):
                     return False
             elif detail == "birthday":
@@ -1578,7 +1678,7 @@ class Engine:
                 raise
             except Exception as e:
                 self.log(f"Closing tutorials stopped early: {str(e).splitlines()[0] if str(e) else type(e).__name__}", "warn")
-        status = "verified" if self.verified or self.google_used else "created"
+        status = "verified" if self.verified or self.google_used else "created" if self.begun() or self.had else "existing"
         if self.goal == "login":
             status = self.account.get("status") if self.account.get("status") in ("verified", "created", "existing") else "existing"
             self.account["health"] = "logged_in"
@@ -1633,7 +1733,7 @@ RESCUE_SCHEMA = {
 
 
 def describe_action(s: screenlib.Screen, action: dict) -> str:
-    el = s.by_id(int(action.get("element", -1))) if int(action.get("element", -1) or -1) >= 0 else None
+    el = s.by_id(element_of(action)) if element_of(action) >= 0 else None
     what = repr((el.get("text") or el.get("label") or el.get("ph") or el.get("aria") or f"#{el['id']}")[:50]) if el else ""
     a = action.get("action")
     if a == "click":
@@ -1655,7 +1755,7 @@ def portable(s: screenlib.Screen, action: dict) -> dict:
     out = {k: v for k, v in action.items() if k in ("action", "detail", "option", "key")}
     if action.get("detail") == "text":
         out["text"] = action.get("text")
-    el = s.by_id(int(action.get("element", -1))) if int(action.get("element", -1) or -1) >= 0 else None
+    el = s.by_id(element_of(action)) if element_of(action) >= 0 else None
     if el is not None:
         out["target"] = el["target"]
         out.setdefault("text", el.get("text") or "")
@@ -1750,6 +1850,9 @@ async def _run_engine(run: Run, eng: Engine, p: dict, default_var: str | None) -
         if into:
             run.set_var(into, value)
         return value
+
+    def working() -> bool:                      # only an account this step began: a log-in that stops leaves one that was fine as it was
+        return eng.saved and eng.account.get("status") == "working"
     try:
         result = await eng.go()
     except _Skip as s:
@@ -1766,13 +1869,20 @@ async def _run_engine(run: Run, eng: Engine, p: dict, default_var: str | None) -
               "status": "needs_you", "note": e.reason})
         raise FlowError("failed", f"{eng.site}: {e.reason}")
     except Stopped:
-        if eng.account:
+        if working():
             eng.save("needs_you" if eng.password else "failed", "Stopped before it finished.", eng.trail[-1] if eng.trail else "")
         raise
-    except FlowError as e:
-        if eng.account and eng.goal == "signup" and eng.trail:
-            eng.save("failed", e.message, eng.trail[-1])
+    except asyncio.CancelledError:              # the step's own time limit
+        if working():
+            eng.save("needs_you" if eng.password else "failed", "The step ran out of time.", eng.trail[-1] if eng.trail else "")
         raise
+    except Exception as e:
+        why = e.message if isinstance(e, FlowError) else first_line(e)
+        if working():
+            eng.save("failed", why, eng.trail[-1] if eng.trail else "")
+        if isinstance(e, FlowError):
+            raise
+        raise FlowError("failed", f"{eng.site}: {why}") from e
     return keep(result)
 
 
@@ -1823,8 +1933,8 @@ async def do_email_code(run: Run, step: dict, p: dict) -> None:
     want = "link" if shape.kind == "link" else "code"
     code, link = await eng.read_mail(m, shape, want=want)
     if not code and not link:
-        raise FlowError("not_found", f"The mail from {eng.site} ({m.subject[:60]!r}) has no {'link' if want == 'link' else 'code'} Masq could tell apart for sure.")
-    eng.out({"kind": "mail_used", "site": eng.site, "key": m.key})
+        raise FlowError("not_found", f"The mail from {eng.site} ({mailbox.subject_of(m)!r}) has no {'link' if want == 'link' else 'code'} Masq could tell apart for sure.")
+    eng.mail_done(m)
     into = to_text(p.get("into")).strip() or "code"
     if code:
         run.keep_secret(code)
@@ -1840,9 +1950,10 @@ async def do_email_code(run: Run, step: dict, p: dict) -> None:
 async def do_totp_code(run: Run, step: dict, p: dict) -> None:
     import logins as loginslib
     w = run.world
-    site = mailbox.site_of(to_text(p.get("site")).strip() or (w.page.url if w and w.ctx else ""))
-    saved = run.scope.fixed.get("logins") or {}
-    login = saved.get(site) if site in saved else None
+    where = to_text(p.get("site")).strip() or (w.page.url if w and w.ctx else "")
+    where = where if "://" in where else "https://" + where
+    site = mailbox.site_of(where)
+    login = saved_login(run, where)
     totp = getattr(login, "_totp", None) if login is not None else None
     if not totp:
         raise FlowError("failed", f"There is no 2FA secret saved for {site}. Add it in the profile's Logins tab.")

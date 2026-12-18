@@ -130,7 +130,9 @@ pub fn upsert(conn: &Connection, profile_id: &str, incoming: &Value) -> Result<A
     a.id = old.as_ref().map(|o| o.id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     a.profile_id = profile_id.to_string();
     a.site = site;
-    a.created_at = old.as_ref().map(|o| o.created_at.clone()).unwrap_or_else(|| now.clone());
+    // One that failed and is being tried again is made now, and counts towards today's limit (`site_counts`).
+    let made = old.as_ref().filter(|o| !(o.status == "failed" && a.status == "working"));
+    a.created_at = made.map(|o| o.created_at.clone()).unwrap_or_else(|| now.clone());
     a.updated_at = now;
     if !STATUSES.contains(&a.status.as_str()) {
         a.status = old.as_ref().map(|o| o.status.clone()).filter(|s| STATUSES.contains(&s.as_str())).unwrap_or_else(|| "working".into());
@@ -146,6 +148,17 @@ pub fn upsert(conn: &Connection, profile_id: &str, incoming: &Value) -> Result<A
     }
     put(conn, &a)?;
     Ok(a)
+}
+
+/// Accounts still marked as being made (one profile's, or all) when nothing is making them any more: the browser or
+/// Masq closed before the runner could say how it went. One whose password is saved can be finished by the person.
+pub fn cut_off(conn: &Connection, profile_id: Option<&str>, note: &str) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE accounts SET updated_at = ?3, data = json_set(data, '$.note', ?2, '$.updated_at', ?3, '$.status', CASE WHEN EXISTS
+         (SELECT 1 FROM logins l WHERE l.profile_id = accounts.profile_id AND json_extract(l.data, '$.site') = accounts.site) THEN 'needs_you' ELSE 'failed' END)
+         WHERE json_extract(data, '$.status') = 'working' AND (?1 IS NULL OR profile_id = ?1)",
+        params![profile_id, note, stamp()],
+    )?)
 }
 
 pub fn delete(conn: &Connection, id: &str) -> Result<Account> {
@@ -330,6 +343,33 @@ fn own_shot(state_dir: &Path, shot: &str) -> bool {
     p.starts_with(state_dir.join("runs").join("signup")) && p.components().all(|c| matches!(c, Component::Normal(_) | Component::RootDir | Component::Prefix(_)))
 }
 
+/// Deletes the sign-up pictures of `state_dir` that `gone` picks, by file name and when each was taken.
+fn delete_shots(state_dir: &Path, gone: impl Fn(&str, std::time::SystemTime) -> bool) {
+    let Ok(files) = std::fs::read_dir(state_dir.join("runs").join("signup")) else { return };
+    for f in files.flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        let taken = f.metadata().and_then(|m| m.modified()).unwrap_or_else(|_| std::time::SystemTime::now());
+        if name.ends_with(".jpg") && gone(&name, taken) {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
+/// A sign-up picture of this site: "<site>-20261218-093000-01-form.jpg" (signup.py `shot`).
+fn shot_of(name: &str, site: &str) -> bool {
+    name.strip_prefix(site).and_then(|rest| rest.strip_prefix('-')).is_some_and(|rest| rest.len() > 9 && rest.as_bytes()[..8].iter().all(u8::is_ascii_digit) && rest.as_bytes()[8] == b'-')
+}
+
+/// Deletes every profile's sign-up pictures older than Settings → Sign up keeps them for. A sign-up clears its own
+/// profile's old ones too, but most profiles never sign up again.
+pub(crate) fn sweep_shots(paths: &crate::paths::Paths, days: u32) {
+    let keep = std::time::Duration::from_secs(u64::from(days) * 86400);
+    let Ok(profiles) = std::fs::read_dir(&paths.state) else { return };
+    for dir in profiles.flatten() {
+        delete_shots(&dir.path(), |_, taken| taken.elapsed().is_ok_and(|age| age >= keep));
+    }
+}
+
 impl Core {
     /// Accounts with their profile's name: one profile's, one site's, or all.
     pub fn accounts(&self, profile_id: Option<&str>, site: Option<&str>) -> Result<Vec<Value>> {
@@ -349,6 +389,7 @@ impl Core {
     /// Forgets an account. Its saved login stays (the app asks about that on its own).
     pub fn account_delete(&self, id: &str) -> Result<()> {
         let a = self.with_db(|c| delete(c, id))?;
+        delete_shots(&self.paths.state_dir(&a.profile_id), |name, _| shot_of(name, &a.site));
         (self.notify)("accounts-changed", json!({ "profile": a.profile_id }));
         Ok(())
     }
@@ -583,6 +624,68 @@ mod tests {
         upsert(&conn, "p1", &json!({ "site": "news.org", "status": "verified" })).unwrap();
         let counts = site_counts(&conn, Utc::now() - chrono::Duration::hours(24)).unwrap();
         assert_eq!(Value::Object(counts), json!({ "shop.com": 2, "news.org": 1 }));
+    }
+
+    /// One that failed days ago and is tried again today is today's: it must count towards the day's limit.
+    #[test]
+    fn a_failed_sign_up_tried_again_counts_from_the_new_try() {
+        let conn = crate::db::memory();
+        let failed = upsert(&conn, "p1", &json!({ "site": "shop.com", "status": "failed" })).unwrap();
+        let days_ago = stamp_at(Utc::now() - chrono::Duration::days(3));
+        put(&conn, &Account { created_at: days_ago.clone(), ..failed }).unwrap();
+        let day = || site_counts(&conn, Utc::now() - chrono::Duration::hours(24)).unwrap().get("shop.com").cloned();
+        assert_eq!(upsert(&conn, "p1", &json!({ "site": "shop.com", "health": "logged_out" })).unwrap().created_at, days_ago, "a look at it is no new try");
+        assert_eq!(day(), None);
+        upsert(&conn, "p1", &json!({ "site": "shop.com", "status": "working" })).unwrap();
+        assert_eq!(upsert(&conn, "p1", &json!({ "site": "shop.com", "status": "created" })).unwrap().status, "created");
+        assert_eq!(day(), Some(json!(1)));
+    }
+
+    /// Masq quit, or the browser was closed, in the middle of a sign-up: the runner can't say how it ended any more.
+    #[tokio::test]
+    async fn a_sign_up_cut_off_doesn_t_stay_at_work() {
+        let t = tempfile::tempdir().unwrap();
+        let first = core(t.path(), Default::default());
+        let p = first.create(ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+        for (site, status) in [("a.com", "working"), ("b.com", "working"), ("c.com", "verified")] {
+            first.with_db(|c| upsert(c, &p.id, &json!({ "site": site, "status": status }))).unwrap();
+        }
+        first.login_save(LoginInput { profile_id: p.id.clone(), site: "b.com".into(), username: "ann".into(), password: Some("pa55word".into()), ..Default::default() }).unwrap();
+        assert_eq!(first.with_db(|c| cut_off(c, Some("another"), "x")).unwrap(), 0);
+        drop(first);
+        let core = core(t.path(), Default::default());
+        let at = |site: &str| core.with_db(|c| by_site(c, &p.id, site)).unwrap().unwrap();
+        assert_eq!((at("a.com").status.as_str(), at("a.com").note.as_str()), ("failed", "Masq closed during the sign-up."));
+        assert_eq!(at("b.com").status, "needs_you", "its password is saved, so it can be finished");
+        assert_eq!((at("c.com").status.as_str(), at("c.com").note.as_str()), ("verified", ""));
+    }
+
+    /// Pictures of sign-up screens go after the days Settings keeps them, in every profile, and with their account.
+    #[tokio::test]
+    async fn sign_up_pictures_go_with_their_account_and_after_their_days() {
+        let t = tempfile::tempdir().unwrap();
+        let first = core(t.path(), Default::default());
+        let p = first.create(ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+        let dir = first.paths.state_dir(&p.id).join("runs").join("signup");
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, days: u64| {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86400)).unwrap();
+        };
+        put("a.com-20261210-093000-01-form.jpg", 8);
+        put("a.com-20261216-093000-01-form.jpg", 2);
+        put("a.com-b.net-20261216-093000-01-form.jpg", 2);
+        let left = || {
+            let mut l: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            l.sort();
+            l
+        };
+        drop(first);
+        let core = core(t.path(), Default::default()); // 7 days, the setting's own default
+        assert_eq!(left(), ["a.com-20261216-093000-01-form.jpg", "a.com-b.net-20261216-093000-01-form.jpg"]);
+        let a = core.with_db(|c| upsert(c, &p.id, &json!({ "site": "a.com", "status": "created" }))).unwrap();
+        core.account_delete(&a.id).unwrap();
+        assert_eq!(left(), ["a.com-b.net-20261216-093000-01-form.jpg"], "another site's stay");
     }
 
     #[test]

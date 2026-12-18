@@ -13,7 +13,6 @@ use serde_json::{json, Value};
 
 pub const API_BASE: &str = "https://api.mobilerun.ai/v1";
 
-/// Where Mobilerun is: its API, or in a test a fake one (`TEST_BASE`), which a phone's flow runner is told too.
 /// How often a start looks whether the phone is up, and how long it waits for that.
 const WAKE_LOOK: Duration = Duration::from_secs(3);
 const WAKE_WAIT: Duration = Duration::from_secs(240);
@@ -24,6 +23,7 @@ const WAKE_NOTICE: Duration = Duration::from_secs(60);
 const IDLE_LOOK: Duration = Duration::from_secs(15);
 const IDLE_TRIES: usize = 16;
 
+/// Where Mobilerun is: its API, or in a test a fake one (`TEST_BASE`), which a phone's flow runner is told too.
 pub fn api_base() -> &'static str {
     #[cfg(test)]
     if let Some(base) = TEST_BASE.get() {

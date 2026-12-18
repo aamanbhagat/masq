@@ -525,6 +525,11 @@ WORD_PAUSE = 0.40
 LOOK_BACK = 0.05
 AFTER_SPACE = 1.6          # the first key of a word comes slower than the rest (people: 1.3-4 times the in-word gap)
 WORD_FIX = 0.4             # share of slips noticed late that are fixed by deleting the whole word
+# Whether the field with the keyboard is one where a word can't be deleted at once. A password field is one word to the
+# browser, whatever is in it (⌥⌫ empties it); a field inside a frame can't be seen from the page.
+ONE_WORD_JS = """() => { let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  return !a || a.localName === 'iframe' || a.localName === 'frame' || a.type === 'password'; }"""
 SLIPS = 1.6                # the persona's slip rate, scaled: people pressed Backspace on 5-11 % of their keys, the model on 1-4 %
 
 
@@ -557,8 +562,10 @@ def plan_typing(p: Persona, rng: random.Random, text: str, *, exact: bool = Fals
             while start > 0 and text[start - 1].isalpha():
                 start -= 1
             word = text[start:i]
+            # Latin letters only: the browser's word ends where the script changes ("我的iphone" is two words to it),
+            # so only part of it would go, and all of it be typed again.
             if (word_fix and extra and start > 0 and text[start - 1] == " " and (word + c + extra).isalpha()
-                    and (word + c + extra).islower() and rng.random() < WORD_FIX):
+                    and (word + c + extra).islower() and max(word + c + extra) < "\u0250" and rng.random() < WORD_FIX):
                 strokes += [("char", wrong)] + [("char", e) for e in extra] + [("word", "")] + [("char", e) for e in word + c + extra]
             else:
                 strokes += [("char", wrong)] + [("char", e) for e in extra] + [("back", "")] * (1 + len(extra)) + [("char", c)] + [("char", e) for e in extra]
@@ -918,7 +925,12 @@ class Hands:
 
     # ---- frames ----
     async def sync(self) -> FrameClock:
-        if self.clock and time.time() - self.clock.made < 4.0:
+        now = time.time()
+        if self.last_stamp > now * 1000 + 1000:
+            # The computer's clock was set back (a time sync, the person). Every reading is stamped after the one
+            # before, so each would be stamped ahead of the clock, where a move's time is up at once: a jump.
+            self.last_stamp, self.clock = 0.0, None
+        if self.clock and 0 <= now - self.clock.made < 4.0:
             return self.clock
         first, period = None, 1000 / 60
         if self.probe:
@@ -1218,8 +1230,14 @@ class Hands:
         # Firefox takes a key that comes up after its Shift for a different key from the one that went down, leaves the
         # first one held, and repeats it until the next key (measured: a line ending in "?" grew a tail of them).
         # A word deleted at once goes only by raw keys, whose meaning (⌥⌫ is deleteWordBackward) is given here.
+        word_fix = self.raw_keys and not exact
+        if word_fix and self.probe:
+            try:
+                word_fix = not await asyncio.wait_for(self.probe(ONE_WORD_JS), 2.0)
+            except Exception:
+                word_fix = False          # can't tell: not risked
         await self.keys(plan_typing(self.p, self.rng, text, exact=exact, memory=self.typing_memory, shift_outlasts_key=not self.chromium,
-                                    word_fix=self.raw_keys))
+                                    word_fix=word_fix))
 
     async def shortcut(self, combo: str) -> None:
         await self.keys(plan_keys(self.p, self.rng, combo))

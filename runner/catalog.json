@@ -409,7 +409,7 @@
    "type": "dialog",
    "group": "browser",
    "label": "Handle dialog",
-   "summary": "Handle the next dialog: {action}",
+   "summary": "Handle dialogs from now on: {action}",
    "fields": [
     {
      "key": "action",
@@ -433,7 +433,7 @@
      "kind": "text"
     }
    ],
-   "hint": "Applies to dialogs from now on. Without this step dialogs are dismissed."
+   "hint": "Applies to dialogs from now on. Without this step dialogs are dismissed, except a page's \"Leave site?\", which is always accepted so the flow can go on."
   },
   {
    "type": "download_dir",
@@ -2205,6 +2205,7 @@
      "key": "name",
      "label": "Attribute",
      "kind": "text",
+     "required": true,
      "when": {
       "key": "what",
       "in": [

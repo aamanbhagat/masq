@@ -218,6 +218,44 @@ def test_closing_the_other_tabs_and_accepting_a_cookie_banner(b):
     assert any("No cookie banner showed" in e.get("message", "") for e in events if e.get("t") == "log"), "a page without a banner is not an error"
 
 
+def test_closing_the_only_tab_keeps_the_browser_open(b):
+    """Masq stops a profile whose last tab closes: the step's new tab has to be there before the old one goes."""
+    left = []
+
+    def watch(page):
+        page.on("close", lambda _p: left.append(len([p for p in b.ctx.pages if p is not page])))
+
+    b.ctx.on("page", watch)
+    for page in b.ctx.pages:
+        watch(page)
+    try:
+        result, values, _ = b.run([st("goto", url=b.base + "/shop"), st("close_tab", which="others"), st("close_tab"), st("goto", url=b.base + "/"), st("page_info", what="url", into="at")])
+    finally:
+        b.ctx.remove_listener("page", watch)
+    ok(result)
+    assert values["at"] == b.base + "/" and len(b.ctx.pages) == 1
+    assert left and 0 not in left, "never a browser without a tab"
+
+
+def test_a_page_that_asks_before_it_is_left_doesnt_hold_the_flow(b):
+    """"Leave site? Changes may not be saved": answered No like every other dialog, it cancelled the flow's own Go to."""
+    asks = "addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'x' })"
+    result, values, _ = b.run([st("goto", url=b.base + "/"), st("type", target="#pw", text="a"), st("js", code=asks), st("goto", url=b.base + "/shop"),
+                               st("page_info", what="url", into="at")])
+    ok(result)
+    assert values["at"] == b.base + "/shop"
+
+
+def test_screenshots_are_saved_whatever_the_file_is_called(b, tmp_path):
+    steps = [st("goto", url=b.base + "/")]
+    for i, name in enumerate(("plain", "shot 10.30", "photo.jpg", "cell.PNG")):
+        steps.append(st("screenshot", path=str(tmp_path / name), into=f"s{i}", **({"target": "#pw"} if i % 2 else {})))
+    result, values, _ = b.run(steps)
+    ok(result)
+    assert [Path(values[f"s{i}"]).name for i in range(4)] == ["plain.png", "shot 10.30.png", "photo.jpg", "cell.PNG"]
+    assert [Path(values[f"s{i}"]).read_bytes()[:3] for i in range(4)] == [b"\x89PN", b"\x89PN", b"\xff\xd8\xff", b"\x89PN"]
+
+
 def test_scrolling_stops_at_the_bottom_and_goes_on_only_when_asked(b):
     at_end = "Math.round(innerHeight + scrollY) >= document.documentElement.scrollHeight - 2"
     posts = "document.querySelectorAll('.post').length"
@@ -274,6 +312,7 @@ def test_web_requests_files_cookies_and_scripts(b, tmp_path):
     steps = [st("goto", url=b.base + "/shop"),
              st("http", method="GET", url=b.base + "/api/echo?a=1", headers={"X-Test": "{{ token }}"}, via="direct", status="code", body_into="echo"),
              st("http", method="POST", url=b.base + "/api/echo", body="{{ {'n': 2, 'who': profile.name} }}", via="direct", status="code2", body_into="posted"),
+             st("http", method="POST", url=b.base + "/api/echo", body="{{ {'said': cut} }}", via="direct", body_into="half"),
              st("click", target="#api"), st("wait_response", url="/api/stock", status="stock_status", body="stock"),
              st("file_write", path=str(out), format="csv", value="{{ {'item': stock.item, 'count': stock.count} }}", mode="append"),
              st("file_write", path=str(out), format="csv", value="{{ {'item': 'desk', 'count': 2} }}", mode="append"),
@@ -282,10 +321,11 @@ def test_web_requests_files_cookies_and_scripts(b, tmp_path):
              st("storage_set", key="k", value="v1"), st("storage_get", key="k", into="stored"),
              st("js", code="return { doubled: args.n * 2, title: document.title, own: typeof window.pageOnly }", args={"n": "{{ 21 }}"}, into="js"),
              st("store", key="last", value="{{ stock.count }}"), st("recall", key="last", into="recalled"), st("recall", key="never", into="fallback", default="none")]
-    result, values, _ = b.run(steps, {"token": "t-1"}, store={"old": 1})
+    result, values, _ = b.run(steps, {"token": "t-1", "cut": "cut \ud83d"}, store={"old": 1})
     ok(result)
     assert values["code"] == 200 and values["echo"]["x"] == "t-1" and values["echo"]["q"] == {"a": ["1"]}
     assert values["code2"] == 201 and values["posted"]["got"] == {"n": 2, "who": "Test profile"}
+    assert values["half"]["got"] == {"said": "cut �"}, "half an emoji, as a page can leave, goes out as a replacement character"
     assert values["stock_status"] == 200 and values["stock"] == {"item": "lamp", "count": 7, "tags": ["new", "sale"]}
     assert values["rows"] == [{"item": "lamp", "count": "7"}, {"item": "desk", "count": "2"}] and values["exists"] is True
     assert values["cookie"] == "yes" and values["gone"] is None and values["stored"] == "v1"
@@ -586,6 +626,13 @@ def test_stop_ends_a_run_promptly(b):
     assert result["status"] == "stopped" and result["ms"] < 15000
 
 
+def test_a_long_response_that_is_cut_says_so():
+    said = []
+    run = actions.Run({"id": "main", "name": "Main", "steps": []}, handlers={}, emit=said.append, values={}, flows={})
+    assert actions._kept(run, "x" * 200_000) == "x" * 200_000 and not said
+    assert len(actions._kept(run, "x" * 200_001)) == 200_000 and "200,001 characters" in said[0]["message"]
+
+
 def test_reading_files_from_other_programs(tmp_path):
     from pathlib import Path
     import actions
@@ -614,7 +661,7 @@ def test_an_empty_frame_rule_is_left_out_not_a_dead_end():
             self.name, self.url = name, url
 
     main = Frame("", "https://a.test/")
-    inner = Frame("pay", "https://pay.test/form")
+    inner = Frame("pay", "https://pay.test/form?id=3&step=2")
 
     class Page:
         frames = [main, inner]
@@ -624,6 +671,9 @@ def test_an_empty_frame_rule_is_left_out_not_a_dead_end():
     assert dom.scopes(page, {"frame": [{"url": ""}]}) == [page]
     assert dom.scopes(page, {"frame": [{}, {"name": ""}]}) == [page]
     assert dom.scopes(page, {"frame": [{"url": ""}, {"name": "pay"}]}) == [inner]
+    for part in ("pay.test", "/form?id=3", "https://pay.test/form?id=3&step=2", "https://pay.*", "*step=?"):
+        assert dom.scopes(page, {"frame": [{"url": part}]}) == [inner], part
+    assert dom.scopes(page, {"frame": [{"url": "/form?id=4"}]}) == []
 
 
 FIREFOX = "aliasmode-firefox"

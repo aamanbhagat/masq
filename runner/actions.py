@@ -33,10 +33,12 @@ PAGE_TEXT_JS = "() => Math.min(3000, ((document.body && document.body.innerText)
 
 
 def look_pause(chars: int, think: float, rng: random.Random) -> float:
-    """Seconds a person looks at a page that has just loaded before using it: 0.8-4 s, longer the more text it shows
-   . The flow's pace scales it."""
+    """Seconds a person looks at a page that has just loaded before using it: 0.8-4 s, longer the more text it
+    shows. The flow's pace scales it."""
     base = 0.8 + 3.0 * min(1.0, max(0, chars) / 3000) ** 0.7
     return min(4.5, max(0.6, base * math.exp(rng.gauss(0, 0.3)) * think))
+
+
 MAX_ELEMENTS = 5000   # elements one For each element loop goes through
 FIELDS = "input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]):not([type=file]), textarea, [contenteditable=''], [contenteditable=true]"
 
@@ -246,7 +248,14 @@ class World:
         if self.reopener is None:
             raise FlowError("failed", "This browser can't be opened again from a flow.")
         self.stop()
-        ctx = await self.reopener(profile)
+        try:
+            ctx = await self.reopener(profile)
+        except BaseException:
+            # A proxy that doesn't answer is found before the old browser closes: the run goes on listening to it.
+            if any(not x.is_closed() for x in self.ctx.pages):
+                self.watched = set()
+                await self.start()
+            raise
         self.ctx, self.profile, self._page = ctx, profile, None
         self.watched, self.owned = set(), []
         self.opened.clear()
@@ -272,7 +281,9 @@ class World:
 
     async def _dialog(self, dialog: Any) -> None:
         try:
-            if self.dialog["action"] == "accept":
+            if dialog.type == "beforeunload":   # "Leave site?": the flow is leaving, and a No would cancel its own Go to
+                await dialog.accept()
+            elif self.dialog["action"] == "accept":
                 await dialog.accept(self.dialog.get("text") or "")
             else:
                 await dialog.dismiss()
@@ -527,8 +538,8 @@ class World:
             done = await captcha.on_bot_check(run, self)   # solved here, or left for the flow's own Solve captcha step
             if done == "left":
                 return
-            if done == "solved":
-                check = await captcha.still_checking(self.page, d)
+            if done:        # solved, or a solve that didn't pass: either way the page may be on its way somewhere
+                check = await self.check_left(run, d)
         if check and mode == "solve_go":
             run.log(f"A bot check is still showing ({check}); this flow never pauses for one, so it carries on.", "warn")
             return
@@ -536,6 +547,25 @@ class World:
             run.log(f"A bot check is showing ({check}): deal with it in the browser, then resume.", "warn")
             await run.pause_for("challenge", f"Bot check: {check}")
             check = await captcha.still_checking(self.page, d)   # a reCAPTCHA ticked by hand no longer counts
+
+    async def check_left(self, run: Run, d: Any, seconds: float = 6.0) -> str | None:
+        """After a solve, passed or not: the bot check still showing once the page has had a few seconds to move on
+        and load. Google's /sorry/ page sends itself the moment its box passes, so a check judged from the page as it
+        was can already be gone (a run paused for one while the results were loading, seen live 2026-12-17)."""
+        import captcha
+
+        end = time.monotonic() + seconds
+        while True:
+            try:
+                await run.until(self.page.wait_for_load_state("load", timeout=20_000), limit=False)
+            except Stopped:
+                raise
+            except Exception:
+                pass
+            check = await captcha.still_checking(self.page, d)
+            if not check or time.monotonic() >= end:
+                return check
+            await run.sleep(0.5)
 
     # ---- conditions and loops over elements (called by flow.Run) ----
     async def test(self, run: Run, op: str, row: dict) -> bool:
@@ -681,10 +711,10 @@ async def do_close_tab(run: Run, _s: dict, p: dict) -> None:
             w.kits.pop(other, None)
         return
     old = w.page
+    live = [x for x in w.ctx.pages if x is not old and not x.is_closed()]
+    w.page = live[-1] if live else await w.ctx.new_page()   # before the old one goes: without a tab the profile stops
     await old.close()
     w.kits.pop(old, None)
-    live = [x for x in w.ctx.pages if not x.is_closed()]
-    w.page = live[-1] if live else await w.ctx.new_page()
     await w.page.bring_to_front()           # in front, as Switch tab leaves a tab: a background tab takes no input
 
 
@@ -1358,7 +1388,14 @@ async def do_wait_response(run: Run, _s: dict, p: dict) -> None:
         try:
             run.set_var(p["body"], json.loads(text))
         except ValueError:
-            run.set_var(p["body"], text[:MAX_ITEMS])
+            run.set_var(p["body"], _kept(run, text))
+
+
+def _kept(run: Run, text: str) -> str:
+    """As much of a response's text as a variable holds, and a word about the rest: a cut page looks like a whole one."""
+    if len(text) > MAX_ITEMS:
+        run.log(f"The response is {len(text):,} characters long. Only its first {MAX_ITEMS:,} were kept.", "warn")
+    return text[:MAX_ITEMS]
 
 
 # ---------------------------------------------------------------------------
@@ -1452,6 +1489,8 @@ async def do_screenshot(run: Run, _s: dict, p: dict) -> None:
     w = W(run)
     path = to_text(p.get("path")).strip()
     dest = _anchored(path) if path else w.downloads / f"masq-{time.strftime('%Y%m%d-%H%M%S')}-{w.rng.randint(100, 999)}.png"
+    if dest.suffix.lower() not in (".png", ".jpg", ".jpeg"):   # the name says which kind of picture it is
+        dest = dest.with_name(dest.name + ".png")
     dest.parent.mkdir(parents=True, exist_ok=True)
     target = p.get("target")
     if target not in (None, "", {}) and domlib.normalize(target).get("by"):
@@ -1478,10 +1517,10 @@ async def do_recall(run: Run, _s: dict, p: dict) -> None:
     run.set_var(p.get("into") or "", w.store.get(to_text(p.get("key")), p.get("default")))
 
 
-def _finite(v: Any) -> Any:
-    """A value as JSON can hold it: NaN and infinities become null, as in the run's own events."""
-    from runner import _finite as finite
-    return finite(v)
+def _readable(v: Any) -> Any:
+    """A value as a file can hold it: NaN and infinities become null and half an emoji �, as in the run's own events."""
+    from runner import _readable as readable
+    return readable(v)
 
 
 def _anchored(path: str) -> Path:
@@ -1533,13 +1572,16 @@ async def do_file_read(run: Run, _s: dict, p: dict) -> None:
     if fmt == "lines":
         value: Any = lines_of(text)
     elif fmt == "csv":
-        value = [dict(r) for r in csv.DictReader(io.StringIO(text), delimiter=_delimiter(text))][:MAX_ITEMS]
+        csv.field_size_limit(2**31 - 1)      # as when a scraper's file is read back: a cell may hold a page's whole text
+        value = [dict(r) for r in csv.DictReader(io.StringIO(text, newline=""), delimiter=_delimiter(text))][:MAX_ITEMS]
+        if [r.pop(None) for r in value if None in r]:   # cells past the last column have no name to be read by
+            run.log(f"Some rows of {path.name} have more cells than its first row. The extra cells were left out.", "warn")
     elif fmt == "json":
         try:
             value = json.loads(text)
         except ValueError as e:
             try:          # a file Write to file added to: one value per line (JSON Lines)
-                value = [json.loads(ln) for ln in text.splitlines() if ln.strip()][:MAX_ITEMS]
+                value = [json.loads(ln) for ln in re.split(r"[\r\n]+", text) if ln.strip()][:MAX_ITEMS]
             except ValueError:
                 raise FlowError("value", f"{path.name} isn't valid JSON: {e}")
     else:
@@ -1563,7 +1605,7 @@ def _end_last_line(path: Path) -> None:
 
 
 async def do_file_write(run: Run, _s: dict, p: dict) -> None:
-    path, fmt, value = _file(p), p.get("format") or "text", p.get("value")
+    path, fmt, value = _file(p), p.get("format") or "text", _readable(p.get("value"))
     append = (p.get("mode") or "append") == "append"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1573,16 +1615,18 @@ async def do_file_write(run: Run, _s: dict, p: dict) -> None:
             rows = [] if value == [] else value if isinstance(value, list) and value and isinstance(value[0], (list, dict)) else [value]
             fresh = not (append and path.exists() and path.stat().st_size)
             # Rows of named values go under the file's own header, in its order, whatever order their keys are in.
-            header: list[str] = []
+            header, split = [], ","
             if not fresh:
                 data = path.read_bytes()
                 if data.startswith((b"\xff\xfe", b"\xfe\xff")):
                     # Rows added in UTF-8 would make the rest of it unreadable.
                     raise FlowError("value", f"{path.name} is saved as Unicode Text (UTF-16). Save it as CSV UTF-8 to add rows to it.")
                 # Read as File read reads it: on Windows a spreadsheet's own CSV is in the system's code page.
-                header = next((r for r in csv.reader(io.StringIO(_decoded(data, path), newline="")) if any(c.strip() for c in r)), [])
+                text = _decoded(data, path)
+                split = _delimiter(text)
+                header = next((r for r in csv.reader(io.StringIO(text, newline=""), delimiter=split) if any(c.strip() for c in r)), [])
             with path.open("a" if append else "w", newline="", encoding="utf-8") as f:
-                out = csv.writer(f)
+                out = csv.writer(f, delimiter=split)
                 for row in rows:
                     if isinstance(row, dict):
                         if not header:
@@ -1597,11 +1641,11 @@ async def do_file_write(run: Run, _s: dict, p: dict) -> None:
         elif fmt == "json" and append:
             # Added to, a JSON file is one value per line (JSON Lines), which File read takes back as a list.
             with path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(_finite(value), ensure_ascii=False) + "\n")
+                f.write(json.dumps(value, ensure_ascii=False) + "\n")
         else:
             # JSON on one line: a later Write to file that adds to it makes one value per line, which File read
             # takes back as a list; a value spread over lines would leave the file unreadable.
-            text = json.dumps(_finite(value), ensure_ascii=False) if fmt == "json" else to_text(value)
+            text = json.dumps(value, ensure_ascii=False) if fmt == "json" else to_text(value)
             with path.open("a" if append else "w", encoding="utf-8") as f:
                 f.write(text + ("\n" if not text.endswith("\n") else ""))
     except OSError as e:
@@ -1624,7 +1668,7 @@ async def do_http(run: Run, _s: dict, p: dict) -> None:
         raise FlowError("value", "A web request can't go through a SOCKS4 proxy. Change this profile's proxy to SOCKS5 or HTTP, "
                                  "or send the request through your own connection.")
     headers = {to_text(k): to_text(v) for k, v in (p.get("headers") or {}).items() if to_text(k).strip()}
-    body = p.get("body")
+    body = _readable(p.get("body"))
     kwargs: dict[str, Any] = {}
     if body not in (None, ""):
         if isinstance(body, (dict, list)):
@@ -1644,7 +1688,7 @@ async def do_http(run: Run, _s: dict, p: dict) -> None:
         try:
             run.set_var(p["body_into"], r.json())
         except ValueError:
-            run.set_var(p["body_into"], r.text[:MAX_ITEMS])
+            run.set_var(p["body_into"], _kept(run, r.text))
 
 
 def _hide_proxy(text: str, proxy: str | None) -> str:

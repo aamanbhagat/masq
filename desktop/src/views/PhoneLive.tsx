@@ -10,6 +10,7 @@ import "@mobilerun/react/styles.css";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { errorText } from "../kit/format";
+import { shortcut } from "../native";
 import { phoneCanStop, phoneStateLabel, type Phone } from "../kit/models";
 import { PhoneRecorder, SETTLE_MS, type Point, type Skipped } from "../kit/phoneRecord";
 import { Button, Icon, InlineNotice, Paint, ProgressView, useAppearance } from "../ui";
@@ -277,7 +278,7 @@ export const PHONE_RECORD_ABOUT =
 
 const SKIPPED_TEXT: Record<Skipped, string> = {
   keys: "Some keys you pressed (arrows, Esc, shortcuts) went to the phone but aren't steps: no phone step presses them.",
-  paste: "Text pasted with ⌘V (Ctrl+V) isn't seen: a note step marks the place, for a Type on the phone step.",
+  paste: `Text pasted with ${shortcut("V")} isn't seen: a note step marks the place, for a Type on the phone step.`,
   multitouch: "Only one finger is recorded: pinches and other two-finger moves aren't steps.",
 };
 

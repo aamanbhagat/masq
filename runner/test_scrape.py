@@ -265,6 +265,12 @@ def test_a_file_that_cant_be_read_back_is_never_overwritten(tmp_path):
     assert scrape.read_rows(big, "csv")[0]["text"] == "x" * 200_000, "a cell longer than csv's own limit reads back"
 
 
+def test_json_lines_with_a_line_separator_in_a_text_can_be_added_to(tmp_path):
+    rows = [{"text": "one\u2028two\x85three"}, {"text": "b"}]
+    scrape.write_rows(tmp_path / "r.jsonl", "jsonl", rows)
+    assert scrape.read_rows(tmp_path / "r.jsonl", "jsonl") == rows
+
+
 def test_one_format_that_fails_doesnt_stop_the_others(tmp_path):
     rows = [{"Name": "a", "name": "b", "big": 2**70}]
     files, _t, _a, unsaved = scrape.save_outputs(rows, {"formats": ["sqlite", "csv"], "folder": str(tmp_path), "exists": "replace"}, stem="r", dedupe="", title="t")

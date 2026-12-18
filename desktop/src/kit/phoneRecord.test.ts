@@ -4,7 +4,7 @@ import { applyRecorded, type Loc, type Step } from "./flowTree.ts";
 import type { JSONObject } from "./json.ts";
 import type { RecordedEditBody } from "./models.ts";
 import type { FlowVar } from "./flowTree.ts";
-import { PhoneRecorder, SETTLE_MS, targetAt, type Skipped } from "./phoneRecord.ts";
+import { PhoneRecorder, SETTLE_MS, fitRecording, targetAt, type Skipped } from "./phoneRecord.ts";
 
 const box = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });
 const n = (text: string, b: JSONObject, extra: JSONObject = {}, children: JSONObject[] = []): JSONObject =>
@@ -216,4 +216,20 @@ test("textAllTakenBackWithBackspaceLeavesNoEmptyTypeStep", () => {
   assert.deepEqual(r.steps[3].p, { text: "{{ phone_password_2 }}" });
   assert.equal(r.steps.length, 4);
   assert.deepEqual(r.vars, [{ name: "phone_password_2", type: "secret", default: "hunter2" }]);
+});
+
+test("aRecordedPasswordKeepsItsOwnVariableInAFlowThatHasOneOfThatName", () => {
+  const steps: Step[] = [
+    { id: "a", type: "phone_tap", p: { text: "Password" } },
+    { id: "b", type: "phone_type", p: { text: "{{ phone_password }}" } },
+    { id: "c", type: "phone_type", p: { text: "{{ phone_password_2 }}", enter: true } },
+  ];
+  const vars: FlowVar[] = [{ name: "phone_password", type: "secret", default: "second" }, { name: "phone_password_2", type: "secret", default: "pin" }];
+  // The flow has a phone_password from an earlier recording: this one's goes in under a free name, and its step types it.
+  const fit = fitRecording(steps, vars, ["user", "phone_password"]);
+  assert.deepEqual(fit.vars.map((v) => [v.name, v.default]), [["phone_password_3", "second"], ["phone_password_2", "pin"]]);
+  assert.deepEqual(fit.steps.map((s) => s.p.text), ["Password", "{{ phone_password_3 }}", "{{ phone_password_2 }}"]);
+  assert.equal(fit.steps[2].p.enter, true);
+  // Nothing of that name in the flow: as recorded.
+  assert.deepEqual(fitRecording(steps, vars, ["user"]), { steps, vars });
 });

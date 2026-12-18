@@ -203,6 +203,22 @@ pub fn delete(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// A deleted profile leaves the stages that have others. One it was alone in keeps its name, so the plan still runs
+/// the rest, skips that stage and says why.
+pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
+    for mut p in list(conn)? {
+        let mut left = false;
+        for s in p.stages.iter_mut().filter(|s| s.profile_ids.len() > 1 && s.profile_ids.iter().any(|id| id == profile_id)) {
+            s.profile_ids.retain(|id| id != profile_id);
+            left = true;
+        }
+        if left {
+            conn.execute("UPDATE plans SET data = ?2 WHERE id = ?1", params![p.id, serde_json::to_string(&p)?])?;
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Plan runs
 // ---------------------------------------------------------------------------
@@ -274,9 +290,12 @@ pub fn save_run(conn: &Connection, run: &PlanRun) -> Result<()> {
     Ok(())
 }
 
-/// Newest first; one plan's runs, or all.
+/// Newest first; one plan's runs, or all: the last 50, and any still going however old (a plan can wait for days).
 pub fn list_runs(conn: &Connection, plan_id: Option<&str>) -> Result<Vec<PlanRun>> {
-    let mut st = conn.prepare("SELECT data FROM plan_runs WHERE (?1 IS NULL OR plan_id = ?1) ORDER BY started_at DESC LIMIT 50")?;
+    let mut st = conn.prepare(
+        "SELECT data FROM plan_runs WHERE (?1 IS NULL OR plan_id = ?1) AND (json_extract(data, '$.status') = 'running'
+         OR id IN (SELECT id FROM plan_runs WHERE ?1 IS NULL OR plan_id = ?1 ORDER BY started_at DESC LIMIT 50)) ORDER BY started_at DESC",
+    )?;
     let rows = st.query_map(params![plan_id], |r| r.get::<_, String>(0))?;
     Ok(rows.filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok())).collect())
 }
@@ -303,8 +322,10 @@ pub struct PlanState {
     stopping: Mutex<HashSet<String>>,
 }
 
+/// The time of day, with the day when it isn't today (a wait can be a week).
 fn clock(t: DateTime<Utc>) -> String {
-    t.with_timezone(&Local).format("%H:%M").to_string()
+    let t = t.with_timezone(&Local);
+    t.format(if t.date_naive() == Local::now().date_naive() { "%H:%M" } else { "%-d %b %H:%M" }).to_string()
 }
 
 impl Core {
@@ -370,9 +391,6 @@ impl Core {
         }
         let mut plan = self.with_db(|c| get(c, plan_id))?;
         check(&mut plan)?;
-        if self.plan_state.active.lock().unwrap().values().any(|r| r.plan_id == plan.id) {
-            bail!("This plan is running already.");
-        }
         let mut stages = Vec::new();
         for (i, s) in plan.stages.iter().enumerate() {
             let flow = self.with_db(|c| automation::get_flow(c, &s.flow_id)).map_err(|_| anyhow!("The flow of stage {} was deleted. Choose another.", i + 1))?;
@@ -383,24 +401,35 @@ impl Core {
                 ..Default::default()
             });
         }
-        let run = PlanRun {
-            id: uuid::Uuid::new_v4().to_string(),
-            plan_id: plan.id.clone(),
-            plan_name: plan.name.clone(),
-            trigger: trigger.into(),
-            schedule_id,
-            started_at: Utc::now(),
-            ended_at: None,
-            status: "running".into(),
-            stage: 0,
-            stages,
-            waiting_until: None,
-            note: None,
+        let id = uuid::Uuid::new_v4().to_string();
+        let run = {
+            // Looked for and added under one lock: started twice at the same moment, it runs once.
+            let mut active = self.plan_state.active.lock().unwrap();
+            if active.values().any(|r| r.plan_id == plan.id) {
+                bail!("This plan is running already.");
+            }
+            let run = PlanRun {
+                id: id.clone(),
+                plan_id: plan.id.clone(),
+                plan_name: plan.name.clone(),
+                trigger: trigger.into(),
+                schedule_id,
+                started_at: Utc::now(),
+                ended_at: None,
+                status: "running".into(),
+                stage: 0,
+                stages,
+                waiting_until: None,
+                note: None,
+            };
+            active.insert(id.clone(), run.clone());
+            run
         };
-        let id = run.id.clone();
-        self.with_db(|c| save_run(c, &run))?;
-        self.plan_state.active.lock().unwrap().insert(id.clone(), run);
-        self.plan_changed(&id);
+        if let Err(e) = self.with_db(|c| save_run(c, &run)) {
+            self.plan_state.active.lock().unwrap().remove(&id);
+            return Err(e);
+        }
+        (self.notify)("plans-changed", json!(id));
         let core = self.clone();
         let rid = id.clone();
         tokio::spawn(async move { core.drive_plan(rid, plan).await });
@@ -443,14 +472,20 @@ impl Core {
     async fn drive_plan(self: Arc<Self>, id: String, plan: Plan) {
         let (status, note) = self.plan_stages(&id, &plan).await;
         let stopped = self.plan_state.stopping.lock().unwrap().remove(&id);
-        let status = if stopped { "stopped".to_string() } else { status };
+        // Cut off by a quit, it says what one found cut off at the next start says (`interrupt_stale`).
+        let quit = !stopped && status != "done" && self.quitting();
+        let (status, note) = if quit {
+            ("interrupted".to_string(), Some("Masq closed during the plan.".to_string()))
+        } else {
+            (if stopped { "stopped".to_string() } else { status }, note)
+        };
         self.plan_edit(&id, |r| {
             r.status = status;
             r.ended_at = Some(Utc::now());
             r.waiting_until = None;
             r.note = note;
             for s in r.stages.iter_mut().filter(|s| s.status == "waiting") {
-                s.status = if stopped { "stopped" } else { "skipped" }.into();
+                s.status = if stopped || quit { "stopped" } else { "skipped" }.into();
             }
         });
         self.plan_state.active.lock().unwrap().remove(&id);
@@ -459,12 +494,13 @@ impl Core {
 
     /// Runs the stages in turn: how the plan ended, and why.
     async fn plan_stages(self: &Arc<Self>, id: &str, plan: &Plan) -> (String, Option<String>) {
-        let known: HashSet<String> = self.list().unwrap_or_default().into_iter().map(|p| p.id).collect();
         let mut before: Option<StageRun> = None;
         for (i, stage) in plan.stages.iter().enumerate() {
             if self.plan_stop_asked(id) || self.quitting() {
                 return ("stopped".into(), None);
             }
+            // Asked at each stage: a profile can be deleted while the plan waits, or while a stage before runs.
+            let known: HashSet<String> = self.list().unwrap_or_default().into_iter().map(|p| p.id).collect();
             let mut ids = who_for(stage, before.as_ref());
             let gone = ids.len();
             ids.retain(|p| known.contains(p));
@@ -607,6 +643,15 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_profile_leaves_the_plans_that_have_others() {
+        let conn = crate::db::memory();
+        let p = save(&conn, Plan { name: "Day".into(), stages: vec![stage(Who::Chosen, &["a", "b"]), stage(Who::Chosen, &["a"]), stage(Who::Passed, &[])], ..Default::default() }).unwrap();
+        automation::forget_profile(&conn, "a").unwrap();
+        let left: Vec<Vec<String>> = get(&conn, &p.id).unwrap().stages.into_iter().map(|s| s.profile_ids).collect();
+        assert_eq!(left, [vec!["b".to_string()], vec!["a".into()], vec![]], "a stage with nobody else is still skipped, saying why, and the rest of the plan runs");
+    }
+
+    #[test]
     fn plan_runs_cut_off_by_a_quit_are_marked() {
         let conn = crate::db::memory();
         let run = PlanRun {
@@ -619,5 +664,81 @@ mod tests {
         let r = &list_runs(&conn, Some("p")).unwrap()[0];
         assert_eq!(r.status, "interrupted");
         assert!(r.stages.iter().all(|s| s.status == "stopped"));
+    }
+
+    fn plan_run(id: &str, plan: &str, at: i64, status: &str) -> PlanRun {
+        PlanRun {
+            id: id.into(), plan_id: plan.into(), plan_name: "P".into(), trigger: "manual".into(), schedule_id: None, started_at: DateTime::from_timestamp(at, 0).unwrap(),
+            ended_at: None, status: status.into(), stage: 0, stages: vec![StageRun { status: status.into(), ..Default::default() }], waiting_until: None, note: None,
+        }
+    }
+
+    /// A plan may wait a week between stages: many newer runs don't push it off the list, nor past the mark for a quit.
+    #[test]
+    fn a_plan_still_going_stays_listed_however_many_ran_since() {
+        let conn = crate::db::memory();
+        save_run(&conn, &plan_run("long", "p", 1000, "running")).unwrap();
+        for i in 0..60 {
+            save_run(&conn, &plan_run(&format!("r{i}"), "q", 2000 + i, "done")).unwrap();
+        }
+        let runs = list_runs(&conn, None).unwrap();
+        assert_eq!((runs.len(), runs[0].id.as_str(), runs[50].id.as_str()), (51, "r59", "long"));
+        assert_eq!(list_runs(&conn, Some("q")).unwrap().len(), 50);
+        interrupt_stale(&conn).unwrap();
+        assert_eq!(list_runs(&conn, Some("p")).unwrap()[0].status, "interrupted");
+    }
+
+    #[test]
+    fn a_wait_past_today_says_which_day() {
+        let now = Local::now();
+        assert_eq!(clock(now.with_timezone(&Utc)), now.format("%H:%M").to_string());
+        let later = now + Duration::days(3);
+        assert_eq!(clock(later.with_timezone(&Utc)), later.format("%-d %b %H:%M").to_string());
+    }
+
+    fn core(tmp: &tempfile::TempDir) -> Arc<Core> {
+        Core::open(crate::paths::Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+                   Arc::new(|_| {}), Arc::new(|_| {}), Arc::new(|_| {}), Arc::new(|_, _| {})).unwrap()
+    }
+
+    /// Two clicks on Run, or a click as its schedule comes due: one of them starts the plan.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plan_asked_for_twice_at_once_starts_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = core(&tmp);
+        let flow = core.save_flow(json!({ "name": "F", "steps": [] })).unwrap();
+        let mut s = stage(Who::Chosen, &["gone"]);
+        s.flow_id = flow["id"].as_str().unwrap().into();
+        for _ in 0..20 {
+            let plan = core.save_plan(Plan { name: "P".into(), stages: vec![s.clone(); 8], ..Default::default() }).unwrap();
+            let go = |core: Arc<Core>, id: String| tokio::spawn(async move { core.plan_start(&id, "manual", None).await });
+            let (a, b) = (go(core.clone(), plan.id.clone()), go(core.clone(), plan.id.clone()));
+            let (a, b) = (a.await.unwrap(), b.await.unwrap());
+            // Its profile is gone, so it ends at once: a second start after that is a new run, not one beside it.
+            let mut runs = core.plan_runs(Some(&plan.id)).unwrap();
+            while runs.iter().any(|r| r.status == "running") {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                runs = core.plan_runs(Some(&plan.id)).unwrap();
+            }
+            assert!(a.is_ok() || b.is_ok());
+            if let [x, y] = &runs[..] {
+                assert!(x.started_at >= y.ended_at.unwrap(), "two runs of one plan at the same time");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plan_cut_off_by_closing_masq_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = core(&tmp);
+        let plan = Plan { id: "p".into(), name: "P".into(), stages: vec![stage(Who::Chosen, &["a"])] };
+        let mut run = plan_run("r", "p", 1000, "running");
+        run.stages[0].status = "waiting".into();
+        core.plan_state.active.lock().unwrap().insert("r".into(), run);
+        core.begin_quit();
+        core.clone().drive_plan("r".into(), plan).await;
+        let r = &core.plan_runs(Some("p")).unwrap()[0];
+        assert_eq!((r.status.as_str(), r.note.as_deref()), ("interrupted", Some("Masq closed during the plan.")));
+        assert_eq!(r.stages[0].status, "stopped");
     }
 }

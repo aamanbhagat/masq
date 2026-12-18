@@ -372,8 +372,10 @@ def test_check_lists_problems_with_their_steps():
     looped = {"id": "other", "name": "Other", "steps": [st("call", flow="main")]}
     e = st("call", flow="other")
     f = st("click", target="")
-    problems = flow.check({"id": "main", "vars": [{"name": "rows"}], "steps": [a, b, c, d, ok, e, f]}, {"other": looped})
+    g = st("read_list", target="a", what="attr", into="links")      # no attribute named: a list of nothings came back
+    problems = flow.check({"id": "main", "vars": [{"name": "rows"}], "steps": [a, b, c, d, ok, e, f, g]}, {"other": looped})
     by = {p["step"]: p["message"] for p in problems}
+    assert "Attribute is empty" in by[g["id"]]
     assert "no variable called missing" in by[a["id"]] and "inside a loop" in by[b["id"]] and "Address is empty" in by[c["id"]]
     assert "Can't read the expression" in by[d["id"]] and "leads back to this flow" in by[e["id"]] and "Element is empty" in by[f["id"]]
     assert ok["id"] not in by and all(s["id"] not in by for s in ok["branches"][0]["steps"])
@@ -506,6 +508,43 @@ def test_written_files_read_back_whatever_was_in_them_before(tmp_path):
               st("file_write", path=str(data), format="json", value="{{ {'b': 3} }}", mode="append"),
               st("file_read", path=str(data), format="json", into="back")])
     assert got["back"] == [{"a": [1, 2]}, {"b": 3}]
+    # A text with a line separator of its own (U+2028, as pages have) stays in its value.
+    said = tmp_path / "said.json"
+    got = go([st("file_write", path=str(said), format="json", value="one\u2028two", mode="append"),
+              st("file_write", path=str(said), format="json", value="three", mode="append"), st("file_read", path=str(said), format="json", into="back")])
+    assert got["back"] == ["one\u2028two", "three"]
+    # A sheet split by ; (Excel where the comma is the decimal mark) is added to as it is: its rows came out empty.
+    semi = tmp_path / "semi.csv"
+    semi.write_bytes(b"item;count\r\nlamp;7\r\n")
+    got = go([st("file_write", path=str(semi), format="csv", value="{{ {'count': 2, 'item': 'desk'} }}", mode="append"), st("file_read", path=str(semi), format="csv", into="rows")])
+    assert got["rows"] == [{"item": "lamp", "count": "7"}, {"item": "desk", "count": "2"}]
+
+
+def test_files_with_odd_text_are_written_and_read(tmp_path):
+    import actions
+    said = []
+
+    def go(steps):
+        r = Run({"id": "main", "name": "Main", "steps": steps}, handlers={**flow.CORE, **actions.HANDLERS}, emit=said.append, values={"cut": "cut \ud83d"}, flows={})
+        result = asyncio.run(r.run())
+        assert result["status"] == "ok", result
+        return r.scope.values
+
+    # Half an emoji, as a page's own script can leave: it can't be written, and the file was already emptied.
+    for fmt, want in (("text", "cut �\n"), ("csv", "cut �\r\n"), ("json", '"cut �"\n')):
+        f = tmp_path / f"cut.{fmt}"
+        f.write_text("before", encoding="utf-8")
+        go([st("file_write", path=str(f), format=fmt, value="{{ cut }}", mode="overwrite")])
+        assert f.read_bytes().decode("utf-8") == want
+    # Rows with more cells than the header, saved by an old Mac program (\r alone ends its lines).
+    f = tmp_path / "long.csv"
+    f.write_bytes(b"a,b\r1,2,3\r4,5\r")
+    got = go([st("file_read", path=str(f), format="csv", into="rows"), st("file_write", path=str(tmp_path / "copy.csv"), format="csv", value="{{ rows }}")])
+    assert got["rows"] == [{"a": "1", "b": "2"}, {"a": "4", "b": "5"}]
+    assert any("more cells" in e.get("message", "") for e in said)
+    # One very long cell (a page's whole text).
+    f.write_text("a\n" + "x" * 200_000 + "\n", encoding="utf-8")
+    assert len(go([st("file_read", path=str(f), format="csv", into="rows")])["rows"][0]["a"]) == 200_000
 
 
 def test_a_block_runs_only_when_called_from_anywhere_like_a_function():
@@ -554,9 +593,34 @@ def test_check_knows_blocks_their_inputs_and_wrong_names():
     ("price > 999", {"price": "1,299"}, True), ("half * 2", {"half": ".5"}, 1.0),
     ("round(2.5)", {}, 3), ("round(0.5)", {}, 1), ("round(-2.5)", {}, -3), ("round(1.005, 2)", {}, 1.01), ("round(1250, -2)", {}, 1300),
     ("{**a, 'b': 1}", {"a": {"x": 2}}, {"x": 2, "b": 1}),
+    ("id in seen", {"id": "2", "seen": [1, 2]}, True), ("contains(seen, 2)", {"seen": ["1", "2"]}, True), ("id not in seen", {"id": "x", "seen": [1, 2]}, True),
+    ("title(x)", {"x": "it's the 3RD o’clock-news"}, "It's The 3rd O’clock-News"), ("random_int(4, 4) + random_int(7, 6) > 9", {}, True),
+    ("days_between('2026-01-01T00:00:00Z', parse_date('2026-01-03T00:00:00+00:00'))", {}, 2.0),
 ])
 def test_numbers_and_objects_read_as_people_expect(src, env, want):
     assert val(src, **env) == want
+
+
+def test_a_number_typed_in_a_condition_is_found_in_a_list_of_numbers():
+    """"equals" took "2" and 2 for the same, and "contains" beside it didn't."""
+    for op, left, right, want in (("contains", "{{ ids }}", "2", "yes"), ("not_contains", "{{ ids }}", "2", "no"), ("in", "2", "{{ ids }}", "yes"), ("in", "4", "{{ ids }}", "no")):
+        steps = [st("if", [br("then", [st("set", name="r", value="yes")], cond=rows((left, op, right))), br("else", [st("set", name="r", value="no")])])]
+        assert run(steps, {"ids": [1, 2, 3]})[1]["r"] == want, (op, left)
+
+
+def test_days_between_a_time_with_a_zone_and_one_without():
+    here = flow.datetime.now()
+    assert abs(val("days_between(a, b)", a=here.isoformat(), b=(here.astimezone() + flow.timedelta(days=1)).isoformat()) - 1) < 0.05
+
+
+def test_stop_gets_through_a_loop_that_never_waits():
+    r = Run({"id": "main", "name": "Main", "steps": [st("loop", [br("body", [st("comment", text="nothing yet")])], mode="times", count="100000000")]},
+            handlers=flow.CORE, emit=lambda _e: None, values={}, flows={})
+
+    async def go():
+        asyncio.get_event_loop().call_later(0.1, r.control, "stop")
+        return await asyncio.wait_for(r.run(), 20)
+    assert asyncio.run(go())["status"] == "stopped"
 
 
 def test_words_that_python_would_take_for_numbers_are_not_numbers():

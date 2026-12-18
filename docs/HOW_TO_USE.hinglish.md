@@ -41,7 +41,7 @@ wahi dikhte hain.
 - [Part 7. Flows: bina code ke automation](#part-7-flows-bina-code-ke-automation) (7.16 [AI flow maker](#716-ai-flow-maker), 7.17 [Run Plans](#717-run-plans-bahut-saare-profiles-rounds-mein), 7.18 [Flow ke beech naya fingerprint ya proxy](#718-flow-ke-beech-naya-fingerprint-ya-proxy))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, beginner se advanced tak](#part-9-lessons-beginner-se-advanced-tak)
-- [Part 10. Action reference: saare 112 actions aur har setting](#part-10-action-reference)
+- [Part 10. Action reference: har action aur har setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions aur built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
@@ -90,8 +90,10 @@ hai kitni jagah khali hui.
 1. **All profiles.** Saare profiles ki list. Iske neeche: **Running** (abhi khule browsers), **Warming up**
    (jin profiles ka warm-up plan chal raha hai) aur **Ungrouped**. Right side ka number batata hai kitne hain.
 2. **Groups.** Profiles ke apne folders, jaise *Shops* ya *Clients*. **+** se naya group banta hai; group par
-   hover karke pencil dabao: naam badlo, colour badlo ya delete karo.
-3. **Automations.** **Flows** (automations) aur **Scrapers** (data collect karna).
+   hover karke **⋯** dabao: naam badlo, colour badlo ya delete karo.
+3. **Automations.** **Flows** (automations), **Scrapers** (data collect karna), **Accounts** (sign-ups,
+   [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md)), **Run Plans** (kai profiles mein rounds mein flows, 7.17) aur
+   **Schedules** (7.10).
 4. **Search.** Naam, proxy, tag ya note se profiles dhoondhta hai, type karte hi (shortcut ⌘F / Ctrl+F).
 5. **Stop All.** Har khula browser band karta hai. Number batata hai kitne khule hain.
 6. **New Profile.** Default settings ke saath profile banata hai aur uska Identity tab khol deta hai (⌘N /
@@ -107,7 +109,7 @@ hai kitni jagah khali hui.
 12. **Appearance.** Click karke light, dark, ya system ke hisaab se badlo.
 
 **Network** (Proxies) ke neeche sidebar mein **Cloud** hai: **Cloud Browsers** (hosted browsers, Part 14) aur
-**Phones** (Android cloud phones, 2.7).
+**Phones** (Android cloud phones, 2.7). **Storage** ke neeche **Clean Up** hai (Part 15).
 
 Column title (**Name**, **Last launched**, **Last run**) par click karo to us hisaab se sort hota hai; dobara click = ulta.
 **Last run** batata hai profile mein aakhri baar flow ya warm-up kab shuru hua, neeche uska naam. Iss par (ya **Last
@@ -1054,7 +1056,7 @@ Apne scripts se profiles start/stop karo aur flows chalao, phir browsers ko Play
 
 1. **Turn on the local API.** Sirf `127.0.0.1` (isi computer) par sunta hai. On hone ke dauran start hue profiles
    CDP endpoint dete hain.
-2. **Port.** Default 18200.
+2. **Port.** Default 35100.
 3. **Access token.** Har request ko `Authorization: Bearer <token>` chahiye. Copy button se copy karo; gol arrow
    naya token banata hai (purane scripts phir kaam nahi karenge).
 4. **Example** commands.
@@ -1075,12 +1077,12 @@ Apne scripts se profiles start/stop karo aur flows chalao, phir browsers ko Play
 
 ```sh
 TOKEN=...            # Settings → Automation API se
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles
-curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles/<id>/start
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:35100/v1/profiles
+curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:35100/v1/profiles/<id>/start
 # → {"cdp_ws": "ws://127.0.0.1:…/devtools/browser/…", ...}
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
      -d '{"profile_ids": ["<id>"], "vars": {"limit": 40}}' \
-     http://127.0.0.1:18200/v1/flows/<flow id>/run
+     http://127.0.0.1:35100/v1/flows/<flow id>/run
 ```
 
 ```python
@@ -1366,7 +1368,7 @@ Step select karo; uski settings right side ke **Step** tab mein khulti hain.
 
 1. Kin **Profiles** mein chalana hai. Har ek flow apne browser mein chalata hai, Data tab ki apni row ke saath.
 2. **Select All**.
-3. **Khula** profile apne browser ke naye tab mein chalta hai; band wala launch hota hai.
+3. **Khula** profile saamne wale tab mein chalta hai; band wala launch hota hai.
 4. **Leave the browser open afterwards** (ek profile ke saath), taaki dekh sako kahan khatam hua. Jo browser pehle
    se khula tha woh hamesha khula rehta hai.
 
@@ -2352,7 +2354,7 @@ mode Part 8 aur Lesson 8 mein. Teen *Profile and proxy* actions 7.18 mein hain, 
 
 ## Part 10. Action reference
 
-Saare 112 actions, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
+Har action, palette ke order mein, har us setting ke saath jo app dikhata hai. *Kab dikhta hai* ka matlab
 setting tabhi aati hai jab koi doosri setting woh value rakhe. *Seconds or a range* wali settings `2` ya `2-5`
 leti hain (range mein random time). Har text setting mein `{{ }}` expressions chal sakte hain (Part 11). Har step
 mein **Timing, errors and notes** bhi hota hai (Part 7.4). Field ke naam aur options app jaise English mein hi
@@ -2418,7 +2420,7 @@ Doosre tab ko current tab banata hai. Tab ko dhoondo: sabse naya tab, position s
 
 #### Close tab
 
-Current tab band karta hai, ya current ko chhod kar baaki sab tabs.
+Current tab band karta hai, ya current ko chhod kar baaki sab tabs. Akela tab band karne par ek naya khaali tab khul jaata hai, taaki browser khula rahe.
 
 **Example:** Close tab; Close: All other tabs
 
@@ -2436,7 +2438,7 @@ Is action mein koi setting nahi hai.
 
 #### Handle dialog
 
-Ab se aane wale alert, confirm aur prompt boxes ka kya karna hai: accept (OK) ya dismiss (Cancel). Agar prompt kuch text maange to 'Answer' mein likh do. Ye step na ho to har dialog dismiss hota hai.
+Ab se aane wale alert, confirm aur prompt boxes ka kya karna hai: accept (OK) ya dismiss (Cancel). Agar prompt kuch text maange to 'Answer' mein likh do. Ye step na ho to har dialog dismiss hota hai, sirf page ka "Leave site?" hamesha accept hota hai taaki flow ka apna Go to cancel na ho.
 
 **Example:** Handle dialog; When the page shows an alert or question: Accept it (OK); Answer to type: `yes`
 
@@ -2644,7 +2646,7 @@ Insaan ki tarah mouse wheel se scroll karta hai. Modes: jab tak element dikhne n
 
 **Over** khaali chhodo to poora page scroll hota hai; apne scroll bar wala panel scroll karna ho to woh panel chuno.
 
-### Like a person (insaan jaisa) (4)
+### Like a person (insaan jaisa) (6)
 
 #### Browse like a person
 
@@ -2662,6 +2664,23 @@ Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
 | For | Seconds ya range (2-5) |  | e.g. `45-90` |  |
 | Only do | Kai options |  | Scroll and read, Move the mouse, Hover, Select text, Click, Right-click, Open links, Use number fields, Watch |  |
 | Also press | Text |  | e.g. `Run browser check` |  |
+
+#### Warm up a social account
+
+Site ka home feed kholta hai aur use waise use karta hai jaise naya member karta hai: scroll karke padhta hai, videos dekhta hai, kabhi kabhi koi post kholkar wapas aata hai. Pehle profile mein account mein ek baar khud sign in karo: Masq kabhi sign in nahi karta. Pakke rules (option nahi): kabhi like, follow, comment, share, save, post ya message nahi. Koi signed in na ho to step fail hota hai. Identity check par run pause hota hai taaki aap browser mein account confirm karo, phir resume. Gmail inbox padhta hai (4.4).
+
+Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
+
+**Example:** Warm up a social account; Site: Reddit; For: `180-300`; Only do: Scroll the feed, Open posts
+
+| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
+|---|---|---|---|---|
+| Site | Ek option |  | Facebook, **Instagram**, X (Twitter), TikTok, YouTube, LinkedIn, Reddit, Pinterest, Threads, Gmail (reads the inbox) |  |
+| For | Seconds ya range (2-5) |  | e.g. `180-300` |  |
+| Only do | Kai options |  | Scroll the feed, Watch videos, Open posts, Hover, Move the mouse, Search |  |
+| Search for | Text |  | e.g. `running shoes, or {{ topic }}` |  |
+
+**Only do** mein sab off chhodo to site ke hisaab se jo theek ho woh karta hai.
 
 #### Move the mouse
 
@@ -2722,23 +2741,6 @@ Is step par step ka time limit nahi lagta.
 | Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
 |---|---|---|---|---|
 | When a bot check shows | Ek option |  | **Ignore it**, Try to solve it, never pause, Try to solve it, then pause, Pause for me |  |
-
-#### Warm up a social account
-
-Site ka home feed kholta hai aur use waise use karta hai jaise naya member karta hai: scroll karke padhta hai, videos dekhta hai, kabhi kabhi koi post kholkar wapas aata hai. Pehle profile mein account mein ek baar khud sign in karo: Masq kabhi sign in nahi karta. Pakke rules (option nahi): kabhi like, follow, comment, share, save, post ya message nahi. Koi signed in na ho to step fail hota hai. Identity check par run pause hota hai taaki aap browser mein account confirm karo, phir resume. Gmail inbox padhta hai (4.4).
-
-Is step par step ka time limit nahi lagta (jitna time chahiye utna chalta hai).
-
-**Example:** Warm up a social account; Site: Reddit; For: `180-300`; Only do: Scroll the feed, Open posts
-
-| Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
-|---|---|---|---|---|
-| Site | Ek option |  | Facebook, **Instagram**, X (Twitter), TikTok, YouTube, LinkedIn, Reddit, Pinterest, Threads, Gmail (reads the inbox) |  |
-| For | Seconds ya range (2-5) |  | e.g. `180-300` |  |
-| Only do | Kai options |  | Scroll the feed, Watch videos, Open posts, Hover, Move the mouse, Search |  |
-| Search for | Text |  | e.g. `running shoes, or {{ topic }}` |  |
-
-**Only do** mein sab off chhodo to site ke hisaab se jo theek ho woh karta hai.
 
 ### Keyboard (6)
 
@@ -2910,7 +2912,7 @@ Naye tab ke khulne ka wait karta hai (jaise new tab mein khulne wale link ke cli
 
 | Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
 |---|---|---|---|---|
-| Switch to it | On/off |  | default **True** |  |
+| Switch to it | On/off |  | **On** |  |
 
 #### Wait for network response
 
@@ -2970,7 +2972,7 @@ Jitne elements match karein sab padhta hai, har ek se text, attribute ya HTML le
 |---|---|---|---|---|
 | Elements (all that match) | Element | haan |  |  |
 | From each, take | Ek option |  | **Its text**, An attribute, Its HTML |  |
-| Attribute | Text |  | e.g. `href` | From each, take = An attribute |
+| Attribute | Text | haan | e.g. `href` | From each, take = An attribute |
 | Save into variable | Variable ka naam | haan |  |  |
 
 #### Read table
@@ -3009,7 +3011,7 @@ Page ka address, title ya poora dikh raha text variable mein padhta hai.
 
 #### Screenshot
 
-Page ya ek element ki picture leta hai. Chaho to save karne ki jagah chuno aur file ka path variable mein rakho.
+Page ya ek element ki picture leta hai. Chaho to save karne ki jagah chuno aur file ka path variable mein rakho. Naam ke end mein .png ya .jpg na ho to .png jud jaata hai.
 
 **Example:** Screenshot; Element: (empty for the page); Save as: `~/shots/{{ profile.name }}.png`
 
@@ -3095,9 +3097,9 @@ Phone number, card ya ID check par aapke liye rukta hai.
 | Site | Text | haan | e.g. `https://example.com` |  | The site's home page or its sign-up page. |
 | Email | Ek option |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  | Set the address, name and birthday in the profile's Sign-up details. Gmail is read in this profile's own browser. |
 | If this profile already has an account there | Ek option |  | **Finish it, or log in**, Stop with an error, Do nothing |  |  |
-| Use Continue with Google when offered | On/off |  | **on** |  |  |
-| Look round the site first | On/off |  | **on** |  |  |
-| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Use Continue with Google when offered | On/off |  | **On** |  |  |
+| Look round the site first | On/off |  | **On** |  |  |
+| Close tutorials afterwards | On/off |  | **On** |  |  |
 | Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
 | Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
 | Save the account into | Variable ka naam |  | e.g. `account` |  | {{ account.email }}, {{ account.username }}, {{ account.password }}, {{ account.status }}. |
@@ -3112,11 +3114,11 @@ mana ho, fail ho) woh note hoti hai aur agli shuru ho jaati hai. Run rokne se sa
 | Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
 |---|---|---|---|---|---|
 | Sites | Text | haan | e.g. `example.com, other.org` |  | Commas, spaces or new lines between them, or a list from {{ }}. Up to 20, each once. |
-| Email | Ek option |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  |  |
+| Email | Ek option |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  | Set the address, name and birthday in the profile's Sign-up details. Gmail is read in this profile's own browser. |
 | If this profile already has an account on one | Ek option |  | **Go on to the next site**, Finish it, or log in |  |  |
-| Use Continue with Google when offered | On/off |  | **on** |  |  |
-| Look round the site first | On/off |  | **on** |  |  |
-| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Use Continue with Google when offered | On/off |  | **On** |  |  |
+| Look round the site first | On/off |  | **On** |  |  |
+| Close tutorials afterwards | On/off |  | **On** |  |  |
 | Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
 | Pause between sites | Seconds |  | e.g. `30-90` |  | Empty: a random 30 to 90 seconds. |
 | Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
@@ -3132,7 +3134,7 @@ Profile ke saved login se site par login karta hai, 2FA code save ho to woh bhi 
 |---|---|---|---|---|---|
 | Site | Text | haan | e.g. `https://example.com` |  |  |
 | If the password is refused | Ek option |  | **Reset it by email and save the new one**, Stop with an error |  |  |
-| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Close tutorials afterwards | On/off |  | **On** |  |  |
 | Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
 | Save how it went into | Variable ka naam |  | e.g. `login` |  |  |
 
@@ -3150,7 +3152,7 @@ padhta hai. Tab use karein jab aapke apne steps ne site se mail bhejwaya ho.
 | Mails sent since | Ek option |  | **This step started**, A number of minutes ago |  |  |
 | Minutes | Number |  | e.g. `10` | Mails sent since is A number of minutes ago |  |
 | Wait for it up to | Seconds |  | e.g. `300` |  |  |
-| Put it in the page | On/off |  | **on** |  | Types the code into the page's code box, or opens the link in this tab. |
+| Put it in the page | On/off |  | **On** |  | Types the code into the page's code box, or opens the link in this tab. |
 | Email | Ek option |  | **The profile's own**, The profile's IMAP mailbox |  |  |
 | Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), ya naam se ek AI |  | Flow ki choice (Flow settings), isi computer ka AI, online AI, ya naam se ek. Local choice kabhi internet par nahi jaati. |
 | Save the code into | Variable ka naam |  | e.g. `code` |  |  |
@@ -3164,7 +3166,7 @@ Site ke liye profile ke login mein saved 2FA secret se abhi ka code.
 | Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai | App ka note |
 |---|---|---|---|---|---|
 | Site | Text |  | e.g. The page's own site |  |  |
-| Type it into the page's code box | On/off |  | **on** |  |  |
+| Type it into the page's code box | On/off |  | **On** |  |  |
 | Save the code into | Variable ka naam |  | e.g. `code` |  |  |
 
 #### Check account
@@ -3204,11 +3206,11 @@ pehle, capital/small se fark nahi. Across/Down phone ki units mein: Android par 
 
 | Field | Kis type ka | Zaroori? | Options (default **bold**) | Kab dikhta hai |
 |---|---|---|---|---|
-| Tap on | Ek option |  | **Something showing a text**, A place on the screen |  |
-| Text | Text | haan | jaise `Log in` | Tap on: Something showing a text |
-| Which one, if several | Number |  | jaise `1` | Tap on: Something showing a text |
-| Across | Number | haan |  | Tap on: A place on the screen |
-| Down | Number | haan |  | Tap on: A place on the screen |
+| Tap on | Ek option |  | **Something showing a text**, A place on the screen, A text, or else a place (recorded taps) |  |
+| Text | Text | haan | jaise `Log in` | Tap on: Something showing a text, ya A text, or else a place |
+| Which one, if several | Number |  | jaise `1` | Tap on: Something showing a text, ya A text, or else a place |
+| Across | Number | haan |  | Tap on: A place on the screen, ya A text, or else a place |
+| Down | Number | haan |  | Tap on: A place on the screen, ya A text, or else a place |
 | Long press | On/off |  |  |  |
 | Hold for (seconds) | Number |  | jaise `1` | Long press: on |
 
@@ -3876,7 +3878,7 @@ Is action mein koi setting nahi hai.
 | Checks aur conversion | `is_empty(x)`, `default(x, d)`, `type_of(x)`, `text(x)`, `bool(x)`, `json_parse(x)`, `json_text(x, pretty)` |
 | Dates | `now()`, `now("%H:%M")`, `today()`, `timestamp()`, `format_date(d, fmt)`, `parse_date(x, fmt)`, `add_time(d, days, hours, minutes, seconds)`, `days_between(a, b)` |
 | Random | `random_int(a, b)`, `random_float(a, b)`, `random_choice(list)`, `shuffle(list)`, `uuid()` |
-| Web | `url_encode(x)`, `url_decode(x)`, `url_part(url, "host")` (scheme, host, port, path, query, hash, origin) |
+| Web | `url_encode(x)`, `url_decode(x)`, `url_part(url, "host")` (scheme, host, port, path, query, hash, origin), `base64_encode(x)`, `base64_decode(x)` |
 
 Examples: `{{ round(number(price_text) * 1.18, 2) }}`, `{{ format_date(add_time(now(), days=7), "%d %b") }}`,
 `{{ regex_extract("Order ([0-9]+)", page_text) }}`, `{{ default(item.qty, 1) }}`.
@@ -3927,7 +3929,7 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 | Warm-up ka build khatam ho gaya par profile par *Warmed* tag nahi hai | Tag kamaya jaata hai, din poore hone se nahi milta: Warm-up tab ke *What it has built* mein dikhta hai ki kya kam hai (Part 4.3). Aage chalane ke liye **Upkeep** on karo. |
 | Warm-up kehta hai ki problem proxy ke IP mein hai | Sites us IP ko baar baar mana kar rahi hain ya bot check dikha rahi hain. Warm-up IP ki reputation theek nahi kar sakta: proxy badlo aur naya warm-up shuru karo. |
 | macOS kehta hai app khul nahi sakta | System Settings → Privacy & Security → **Open Anyway** ([INSTALL.md](../INSTALL.md) dekho). |
-| Mera data kahan hai? | macOS `~/Library/Application Support/Masq`, Windows `%APPDATA%\Masq`, Linux `~/.local/share/Masq`. Har profile ka folder uske Data tab par hai. |
+| Mera data kahan hai? | macOS `~/Library/Application Support/Masq`, Windows `%LOCALAPPDATA%\Masq`, Linux `~/.local/share/Masq`. Har profile ka folder uske Data tab par hai. |
 
 **Masq ye kabhi nahi karta**, jaan bujh kar: us flow ke alawa, ya *Solve captchas while I browse* on hone par aapke
 khud khole profile ke alawa, kahin captcha solve karna (6.5.1),
@@ -4046,7 +4048,8 @@ Device hamesha ek Windows computer hota hai.
 
 | Switch | Default | Kya karta hai |
 |---|---|---|
-| **Solve are-you-human checks** | On | Clearcote sliders, tick boxes aur press-and-hold checks solve karta hai, free. |
+| **Solve are-you-human checks** | On | Clearcote sliders aur press-and-hold checks solve karta hai, free. |
+| **Let Clearcote tick are-you-human boxes** | Off | Clearcote "I'm not a robot" aur Turnstile boxes khud click karta hai. Flows captcha solve karte hain to ise off rakho: Masq aur Clearcote ek hi box dabate hain to ek-doosre ka kaam ulta kar dete hain (challenge khula ho tab bhi Clearcote box dobara click karta hai, jisse woh band ho jata hai). Jis cloud browser mein yeh on hai (ya jo is switch se pehle start hua), wahan Solve captcha box ko haath nahi lagata: Clearcote ke click se pass hone ka wait karta hai, phir aapki captcha service ko deta hai, agar hai. |
 | **Block ads** | Off | Kam data, to kam kharch. |
 | **Record a video** | Off | Session ka video, 14 din rakha jaata hai; browser ke page se save ya share karo (14.6). |
 | **Keep running when Masq closes** | Off | Warna Masq band hone par yeh khatam ho jaata hai (14.10). |

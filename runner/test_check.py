@@ -76,3 +76,20 @@ def test_no_proxy_is_a_warning_and_its_own_ip_is_not_a_leak():
 def test_a_browser_that_wouldnt_open_stops_the_list_there():
     got = check.judge({**GOOD, "browser_ip": None, "browser_error": "The profile's browser didn't open: no license key"})
     assert [(c["key"], c["state"]) for c in got] == [("proxy", "ok"), ("ip", "bad")]
+
+
+def test_a_browser_error_without_words_is_named():
+    """A timeout often has no text at all, and the check itself then ended with "list index out of range"."""
+    import asyncio
+
+    class Page:
+        async def goto(self, url, timeout):
+            raise asyncio.TimeoutError()
+
+    class Ctx:
+        async def new_page(self):
+            return Page()
+
+    facts = {}
+    asyncio.run(check._browse(Ctx(), facts))
+    assert facts["browser_error"] == "TimeoutError"

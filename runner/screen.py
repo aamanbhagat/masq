@@ -379,6 +379,8 @@ async def read(w: Any, *, text: int = 5000) -> Screen:
             for coll in ("fields", "buttons"):
                 for e in got.get(coll) or []:
                     e["frame"] = True
+                    if e["form"] >= 0:
+                        e["form"] += 1000 * len(parts)       # its first form is not the page's first form
                     e["box"] = [e["box"][0] + _x, e["box"][1] + _y, e["box"][2], e["box"][3]]
             parts.append((got, frame))
     s = Screen(url=main.get("url") or page.url, title=main.get("title") or "", lang=main.get("lang") or "",
@@ -392,7 +394,7 @@ async def read(w: Any, *, text: int = 5000) -> Screen:
         for coll, dest in (("fields", s.fields), ("buttons", s.buttons)):
             for e in got.get(coll) or []:
                 remap[e["i"]] = n
-                e["id"] = n
+                e["dom_id"], e["id"] = e.get("id") or "", n
                 n += 1
                 dest.append(e)
         for p in got.get("pops") or []:
@@ -426,7 +428,7 @@ AC_ROLES = {
 
 
 def _about(f: dict) -> str:
-    return " ".join(str(f.get(k) or "") for k in ("label", "ph", "name", "id", "title", "near"))
+    return " ".join(str(f.get(k) or "") for k in ("label", "ph", "name", "dom_id", "title", "near"))
 
 
 def field_role(f: dict, everything: list[dict] | None = None) -> str:

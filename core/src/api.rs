@@ -4,7 +4,6 @@ use crate::automation;
 use crate::core::Core;
 use crate::runs::RunRequest;
 use axum::body::Bytes;
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
@@ -168,9 +167,9 @@ async fn flows(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
 
 /// Body: `{"profile_ids": [...], "vars": {...}, "rows": {"<profile id>": {...}}, "concurrency": 3}`.
 /// Answers at once with the run's id; ask `/v1/runs/{id}` how it is going.
-async fn run_flow(State(ctx): State<Ctx>, Path(id): Path<String>, body: Result<Json<RunRequest>, JsonRejection>) -> Result<Json<Value>, ApiError> {
-    // A body that can't be read is answered in the API's own shape, not in the web framework's plain text.
-    let Json(mut req) = body.map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.body_text()))?;
+async fn run_flow(State(ctx): State<Ctx>, Path(id): Path<String>, b: Bytes) -> Result<Json<Value>, ApiError> {
+    // Read as every other body here is: JSON, whatever the request's Content-Type says (curl's own says a form).
+    let mut req: RunRequest = serde_json::from_value(body(&b)?).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("the body isn't a run: {e}")))?;
     req.flow_id = Some(id);
     req.flow = None; // the API runs saved flows only
     req.trigger = Some("api".into());
@@ -274,6 +273,11 @@ mod tests {
         assert!(!said["error"].as_str().unwrap().contains("secret"), "{said}");
         assert_eq!(core.get(&id).unwrap().fields.notes, "from a script");
         assert_eq!(call(&app, "PATCH", "/v1/profiles/nope", token, Some(json!({ "notes": "x" }))).await.0, StatusCode::NOT_FOUND);
+        // A run's body is read the same way: the answer is about the flow that isn't there, not about the header.
+        let req = Request::builder().method("POST").uri("/v1/flows/nope/run").header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/x-www-form-urlencoded").body(Body::from(json!({ "profile_ids": [id] }).to_string())).unwrap();
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert_eq!(call(&app, "POST", "/v1/flows/nope/run", token, Some(json!({ "profile_ids": "x" }))).await.0, StatusCode::BAD_REQUEST);
         // Deleted.
         let (st, _) = call(&app, "DELETE", &format!("/v1/profiles/{id}"), token, None).await;
         assert_eq!(st, StatusCode::OK);

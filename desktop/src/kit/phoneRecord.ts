@@ -15,7 +15,7 @@
 // after the input before it had settled and before the tap itself, so it is what the person saw. Until such a read
 // comes, the tap is a tap on a place; if one comes, the step is updated with the name. A tap that opened an app from
 // the home screen becomes an Open app step once a read shows the app (Android: Mobilerun can't open apps on an iPhone).
-import { newStepID, type Step } from "./flowTree.ts";
+import { newStepID, type FlowVar, type Step } from "./flowTree.ts";
 import type { JSONObject, JSONValue } from "./json.ts";
 import type { RecordedEditBody } from "./models.ts";
 
@@ -488,4 +488,27 @@ function isText(key: string): boolean {
   const it = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(key)[Symbol.iterator]();
   it.next();
   return it.next().done === true;
+}
+
+/** Recorded steps and their secret variables, made to fit a flow that already has variables named `taken`: a recorded
+ *  password whose name the flow has (one from an earlier recording) goes in under a free name, and the steps that
+ *  type it follow. Left as recorded, its steps would type the flow's other password. */
+export function fitRecording(steps: Step[], vars: FlowVar[], taken: string[]): { steps: Step[]; vars: FlowVar[] } {
+  const used = new Set([...taken, ...vars.map((v) => v.name)]);
+  const renamed = new Map<string, string>();
+  for (const v of vars) {
+    if (!taken.includes(v.name)) continue;
+    let name = "phone_password_2";
+    for (let i = 3; used.has(name); i++) name = `phone_password_${i}`;
+    used.add(name);
+    renamed.set(`{{ ${v.name} }}`, name);
+  }
+  if (renamed.size === 0) return { steps, vars };
+  return {
+    steps: steps.map((s) => {
+      const to = typeof s.p.text === "string" ? renamed.get(s.p.text) : undefined;
+      return to === undefined ? s : { ...s, p: { ...s.p, text: `{{ ${to} }}` } };
+    }),
+    vars: vars.map((v) => ({ ...v, name: renamed.get(`{{ ${v.name} }}`) ?? v.name })),
+  };
 }

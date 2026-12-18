@@ -166,6 +166,10 @@ impl Core {
         profiles::rehome(&db, &paths)?;
         automation::interrupt_stale(&db)?;
         crate::plans::interrupt_stale(&db)?;
+        crate::accounts::cut_off(&db, None, "Masq closed during the sign-up.")?;
+        if let Ok(s) = profiles::load_settings(&db) {
+            crate::accounts::sweep_shots(&paths, s.signup.shots_days);
+        }
         let engines = paths.engines();
         let (events, mut incoming) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
         let claims: Arc<Mutex<HashMap<String, Role>>> = Default::default();
@@ -347,11 +351,12 @@ impl Core {
         // was deleted is told to the lists either way.
         let mut failed: Vec<String> = Vec::new();
         for id in ids {
-            if let Err(e) = self.delete_one(id) {
+            if let Err(e) = self.delete_one(id).await {
                 failed.push(format!("{e:#}"));
             }
         }
         (self.notify)("schedules-changed", Value::Null);
+        (self.notify)("plans-changed", Value::Null); // it leaves the stages it was in
         match failed.len() {
             0 => Ok(()),
             n if n == ids.len() => bail!("{}", failed[0]),
@@ -359,12 +364,16 @@ impl Core {
         }
     }
 
-    fn delete_one(&self, id: &str) -> Result<()> {
+    async fn delete_one(&self, id: &str) -> Result<()> {
         let p = self.get(id)?;
         // Not while a browser is starting on its folder, or a backup or a hidden browser (cookies, Google check) is
         // reading it: the folder would go to the Trash under it, and a backup would quietly lack its files.
-        let _idle = self.begin_launch(id, "is starting, or its files are being read (a backup, cookies, a Google check). Delete it once that is done.")
-            .map_err(|e| anyhow!("{} {e}", p.fields.name))?;
+        let _idle = self.hold_for_launch(id, "is starting, or its files are being read (a backup, cookies, a Google check). Delete it once that is done.")
+            .await.map_err(|e| anyhow!("{} {e}", p.fields.name))?;
+        if self.sup.is_active(id) {
+            // Opened again while the profiles before it were deleted, or its browser couldn't be closed.
+            bail!("{} is open. Close it, then delete it.", p.fields.name);
+        }
         let dirs = self.dirs(&p)?;
         let trash: Vec<&Path> = [Some(dirs.0.as_path()), dirs.1.as_deref(), Some(dirs.2.as_path())]
             .into_iter()
@@ -546,7 +555,12 @@ impl Core {
         if let Some(info) = self.sup.open_or_busy(id)? {
             return Ok(info);
         }
-        let _done = self.hold_for_launch(id, "This profile is already starting").await?;
+        let taken = if self.restore.backing_up() {
+            "A backup is reading this profile's files. Open it once the backup is done."
+        } else {
+            "This profile is already starting, or its files are being read (cookies, a Google check). Try again in a moment."
+        };
+        let _done = self.hold_for_launch(id, taken).await?;
         self.launch_held(&p, &s, warmup).await
     }
 
@@ -648,15 +662,18 @@ impl Core {
         if auto.iter().filter(|p| p.fields.engine == profiles::ENGINE_CLEARCOTE).count() > 1 {
             let _ = self.info().await;
         }
-        self.start_many(auto.into_iter().map(|p| p.id).collect()).await;
+        // Nobody asked, so nobody is answered: one that couldn't open (no license key free, say) goes to the log.
+        for (id, e) in self.start_many(auto.into_iter().map(|p| p.id).collect()).await {
+            eprintln!("Couldn't open profile {id} at start: {e}");
+        }
     }
 
     // ----- data -----------------------------------------------------------
 
-    pub fn clear_data(&self, id: &str, cats: &[Category]) -> Result<usize> {
+    pub async fn clear_data(&self, id: &str, cats: &[Category]) -> Result<usize> {
         // Starting, or its cookies are being read by the hidden browser: its files are in use. Taken before it is
         // asked whether it is open: a launch holds the same place until its browser is up.
-        let _idle = self.begin_launch(id, "This profile is starting. Clear its data once it is stopped.")?;
+        let _idle = self.hold_for_launch(id, "This profile is starting. Clear its data once it is stopped.").await?;
         if self.sup.is_active(id) {
             bail!("Stop the profile before clearing its data");
         }
@@ -681,7 +698,7 @@ impl Core {
         self.dirs(&p)?;
         let s = self.settings()?;
         // The hidden browser below opens the profile's own folder: nothing else may start on it meanwhile.
-        let _done = self.begin_launch(id, "This profile is starting. Try again once it is open.")?;
+        let _done = self.hold_for_launch(id, "This profile is starting. Try again once it is open.").await?;
         if self.sup.is_active(id) {
             bail!("This profile has just opened. Try again."); // between the look above and the hold
         }
@@ -1066,7 +1083,7 @@ impl Core {
 
     // ----- warm-up --------------------------------------------------------
 
-    fn warmup_changed(&self, id: &str) {
+    pub(crate) fn warmup_changed(&self, id: &str) {
         (self.on_warmup)(id);
     }
 
@@ -1287,7 +1304,7 @@ impl Core {
                 for s in w.sessions.iter_mut().filter(|s| s.state == SessionState::Running) {
                     // Nothing is running it (Masq quit mid-session): count it as interrupted.
                     s.state = SessionState::Failed;
-                    s.note = Some("interrupted: Masq closed during the session".into());
+                    s.note = Some(warmup::INTERRUPTED.into());
                     changed = true;
                 }
                 changed |= w.mark_missed(now);
@@ -1413,6 +1430,8 @@ impl Core {
                     w.sessions[i].state = SessionState::Pending;
                     w.sessions[i].retry_at = Some(chrono::Utc::now() + chrono::Duration::minutes(3));
                     w.sessions[i].note = Some("waiting for a free license key".into());
+                } else if self.quitting() {
+                    w.sessions[i].state = SessionState::Pending; // Masq closed while it was opening: nothing was browsed yet
                 } else {
                     w.sessions[i].state = SessionState::Failed;
                     w.sessions[i].note = Some(format!("couldn't open the browser: {msg}"));
@@ -1429,6 +1448,10 @@ impl Core {
         set(&|w| match &result {
             Ok(r) if r["aborted"] == "ip_changed" => w.pause_for_ip(i, r),
             Ok(r) => w.record(i, r, chrono::Utc::now()),
+            Err(_) if self.quitting() => {
+                w.sessions[i].state = SessionState::Failed;
+                w.sessions[i].note = Some(warmup::INTERRUPTED.into());
+            }
             Err(e) => {
                 w.sessions[i].state = SessionState::Failed;
                 w.sessions[i].note = Some(format!("{e:#}"));
@@ -1548,6 +1571,121 @@ mod e2e {
         assert!(core.list().unwrap().is_empty());
     }
 
+    /// A core in `dir` whose browsers are a stand-in runner: it reads its config, then does `body` (shell).
+    #[cfg(unix)]
+    async fn with_runner(dir: &Path, body: &str) -> Arc<Core> {
+        use std::os::unix::fs::PermissionsExt;
+        let core = Core::open(Paths::new(dir.join("data"), dir.join("cache")),
+                              Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let fake = dir.join("fake-runner.sh");
+        std::fs::write(&fake, format!("#!/bin/sh\nread config\n{body}\n")).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut s = core.settings().unwrap();
+        s.python_path = fake.display().to_string();
+        core.save_settings(s).await.unwrap();
+        core
+    }
+
+    /// Says it is ready, then that it closed when told to stop.
+    #[cfg(unix)]
+    const OPENS: &str = "echo '{\"event\":\"ready\"}'\n\
+        while read line; do case \"$line\" in *'\"stop\"'*) echo '{\"event\":\"closed\"}'; exit 0;; esac; done";
+
+    /// The person opens a profile while the ones before it are being deleted: its folder stays where it is.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_profile_opened_again_before_its_turn_is_not_deleted_under_its_browser() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = with_runner(tmp.path(), OPENS).await;
+        let p = core.create(ProfileFields { name: "Shop A".into(), engine: profiles::ENGINE_CHROMIUM.into(), ..Default::default() }).unwrap();
+        core.start(&p.id).await.unwrap();
+        let said = core.delete_one(&p.id).await.unwrap_err().to_string();
+        assert!(said.contains("Shop A is open"), "{said}");
+        assert!(core.get(&p.id).is_ok());
+        core.sup.stop(&p.id).await.unwrap();
+    }
+
+    /// Whoever waits for a browser to end may open it again at once: the app has been told of the end by then, and
+    /// nothing of the old one is left in the way (a late "stopped" would hide the new one).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_app_hears_that_a_browser_ended_before_whoever_waits_for_it_goes_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let told: Arc<Mutex<Vec<runner::Status>>> = Default::default();
+        for (body, last) in [(OPENS, runner::Status::Stopped), ("exit 1", runner::Status::Error)] {
+            let seen = told.clone();
+            let sup = Supervisor::new(Arc::new(move |i: &StatusInfo| {
+                std::thread::sleep(std::time::Duration::from_millis(50)); // a busy app
+                seen.lock().unwrap().push(i.status);
+            }), Arc::new(|_| {}), tmp.path().join("engines"), tokio::sync::mpsc::unbounded_channel().0);
+            let core = with_runner(&tmp.path().join(if body == OPENS { "opens" } else { "fails" }), body).await;
+            let p = core.create(ProfileFields { name: "Shop".into(), engine: profiles::ENGINE_CHROMIUM.into(), ..Default::default() }).unwrap();
+            let s = core.settings().unwrap();
+            for _ in 0..2 {
+                let up = sup.start(&p, &s, None, tmp.path().join("state"), false, Purpose::User).await;
+                if last == runner::Status::Stopped {
+                    up.unwrap();
+                    sup.stop(&p.id).await.unwrap();
+                } else {
+                    let said = up.unwrap_err().to_string();
+                    assert!(said.contains("exited before it was ready"), "{said}");
+                }
+                assert_eq!(told.lock().unwrap().last(), Some(&last));
+            }
+        }
+    }
+
+    /// Quitting isn't a session failing: one that was running is called interrupted, one whose browser was still
+    /// starting goes back to waiting, and neither counts towards the failures that pause a warm-up.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_warm_up_session_cut_off_by_quitting_is_not_a_failure() {
+        let plan = json!({"timezone": "Europe/Athens", "locale": "el-GR", "lang": "el", "country": "GR", "persona": {}, "sessions":
+            [{"at": "2026-12-06T10:00:00Z", "minutes": 10}, {"at": "2026-12-07T10:00:00Z", "minutes": 10}, {"at": "2026-12-08T10:00:00Z", "minutes": 10},
+             {"at": "2099-12-09T10:00:00Z", "minutes": 10}]});
+        for (body, up, state, note) in [(OPENS, runner::Status::Running, SessionState::Failed, Some("interrupted: Masq closed during the session")),
+                                        ("sleep 60", runner::Status::Starting, SessionState::Pending, None)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let core = with_runner(tmp.path(), body).await;
+            let p = core.create(ProfileFields { name: "Shop".into(), engine: profiles::ENGINE_CHROMIUM.into(), ..Default::default() }).unwrap();
+            let mut w = Warmup::from_plan(&p.id, 3, false, vec![], &[], &plan).unwrap();
+            for s in &mut w.sessions[..2] {
+                (s.state, s.note) = (SessionState::Failed, Some("proxy refused".into()));
+            }
+            core.with_db(|c| warmup::save(c, &w)).unwrap();
+            let (c2, id) = (core.clone(), p.id.clone());
+            let session = tokio::spawn(async move { c2.warmup_session(&id, 2).await });
+            for _ in 0..200 {
+                if core.sup.status(&p.id).status == up {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await; // the session is asked for
+            core.begin_quit();
+            core.sup.quit().await;
+            session.await.unwrap();
+            let w = core.with_db(|c| warmup::get(c, &p.id)).unwrap().unwrap();
+            assert_eq!((w.sessions[2].state, w.sessions[2].note.as_deref()), (state, note));
+            assert_eq!(w.state, warmup::State::Active, "{:?}", w.reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_a_profile_whose_files_are_being_read_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+                              Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let p = core.create(ProfileFields { name: "Shop".into(), ..Default::default() }).unwrap();
+        let _held = core.begin_launch(&p.id, "x").unwrap();
+        let said = core.start(&p.id).await.unwrap_err().to_string();
+        assert!(said.contains("cookies, a Google check"), "{said}");
+        let _backup = core.restore.backing();
+        let said = core.start(&p.id).await.unwrap_err().to_string();
+        assert!(said.contains("A backup is reading"), "{said}");
+    }
+
     #[tokio::test]
     async fn arranging_needs_the_screen_and_an_open_window() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1648,7 +1786,7 @@ mod e2e {
 
         let err = core.start(&b.id).await.expect_err("B must be refused while A holds the only valid key").to_string();
         println!("B refused: {err}");
-        assert!(err.contains("All 1 license key is in use"), "{err}");
+        assert!(err.contains("Your license key is in use"), "{err}");
 
         core.sup.stop(&a.id).await.unwrap();
         let ib = core.start(&b.id).await.expect("B launches once A released its key");

@@ -4,13 +4,16 @@ signup_testsite.py, each a different shape of sign-up, with their mails read fro
 from __future__ import annotations
 
 import asyncio
+import imaplib
 import json
 import os
 import random
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +21,7 @@ import mailbox
 import screen
 import signup
 import signup_words as words
+from logins import Logins
 
 # ---------------------------------------------------------------------------
 # Pure
@@ -65,6 +69,108 @@ def test_password_rules_are_read_from_the_page():
     s = screen.Screen(text="Your password must be at least 12 characters, letters and numbers only.")
     r = signup.password_rules(s, {"min": 0, "max": 0})
     assert r["low"] == 12
+    # words about something else on the page, and a field shorter than them
+    s = screen.Screen(text="At least 50 integrations. Max. 5 projects. Use 8-128 characters.")
+    r = signup.password_rules(s, {"min": 0, "max": 20})
+    assert (r["low"], r["high"]) == (8, 20)
+    assert len(signup.make_password(random.Random(1), low=30, high=20)) == 20 and len(signup.make_password(random.Random(1), high=6)) == 6
+
+
+def test_the_authenticator_key_and_not_the_words_round_it():
+    key = signup.totp_secret
+    assert key("Enter the verification code from your app") is None and key("VERIFICATION CODE") is None and key("then type this code") is None
+    assert key("Enter the verification code from your app. Can't scan? Use this code jbsw y3dp ehpk 3pxp") == "JBSWY3DPEHPK3PXP"
+    assert key("Setup key: JBSWY3DPEHPK3PXP") == "JBSWY3DPEHPK3PXP" and key("KEY ABCDEFGHIJKLMNOP") == "ABCDEFGHIJKLMNOP"
+    assert key("Card 4242 4242 4242 4242") is None
+
+
+def test_send_code_may_be_pressed_and_send_message_not():
+    assert not signup.never("Send code") and not signup.never("Send again Send again") and not signup.never("Continue")
+    for label in ("Send", "Send message", "Send link to a friend", "Send invite", "Start free trial", "Upgrade"):
+        assert signup.never(label), label
+
+
+def test_an_element_an_ai_names_oddly():
+    s = screen.Screen(buttons=[{"id": 0, "text": "Next", "target": {"by": []}}])
+    assert [signup.element_of({"element": v}) for v in (0, "#3", "2", None, -1, "")] == [0, 3, 2, -1, -1, -1] and signup.element_of({}) == -1
+    assert signup.describe_action(s, {"action": "click", "element": 0}) == "Press 'Next'"
+    assert signup.portable(s, {"action": "click", "element": 0})["target"] == {"by": []}
+
+
+def B(text, **kw):
+    return {"id": kw.pop("id", hash(text)), "text": text, "aria": "", "title": "", "href": "", "kind": "button", "area": "main", "form": -1, "box": [0, 0, 90, 30], **kw}
+
+
+def E(goal="signup", trail=(), **signup_cfg):
+    """An engine outside a browser, for what it makes of a screen."""
+    run = SimpleNamespace(world=SimpleNamespace(ctx=object(), signup={"settings": {}, **signup_cfg}, rng=random.Random(1), profile={"id": "p1"}, out=None),
+                          settings={}, scope=SimpleNamespace(fixed={"logins": Logins({"app.acme.com": {"username": "pat", "password": "x"}})}),
+                          seconds=float, set_var=lambda *a: None, log=lambda *a: None)
+    e = signup.Engine(run, {"url": "https://acme.com"}, goal)
+    e.trail = list(trail)
+    return e
+
+
+def test_a_home_page_is_not_a_finished_sign_up_nor_a_plan_page():
+    entry = [B("Log in", kind="link", href="/login", area="header"), B("Sign up", kind="link", href="/signup", area="header")]
+
+    def kind(head, text="", buttons=entry, url="https://acme.com/", **kw):
+        return E(**kw).classify(screen.Screen(url=url, title="Acme", headings=[head], text=f"{head} {text}", buttons=buttons))
+    assert kind("Welcome to Acme") == kind("Welcome to Acme", goal="login") == "landing"
+    assert kind("Plan better", "Pricing: $12 per month") == kind("Plan better", "Tell us about your team") == "landing"
+    assert kind("Home insurance") == kind("Acme", url="https://acme.com/app/new") == "landing"
+    assert kind("Create your account", buttons=[B("Continue with email")]) == "landing"
+    assert kind("Choose your plan", "Free. Pro: $12 per month") == "plan"
+    # the same words once the form was sent, and an account really showing
+    assert kind("Welcome to Acme", buttons=[B("New project")], trail=["landing", "form"]) == "done"
+    assert kind("Choose", "Pricing: $12 per month", trail=["landing", "form"]) == "plan"
+    assert kind("Dashboard", buttons=[B("New project")]) == kind("Your work", buttons=entry + [B("Log out")]) == "done"
+
+
+def test_a_taken_username_is_not_an_email_with_an_account():
+    def kind(said, own=""):
+        fields = [dict(F(label="Email"), id=1, role="email"), dict(F(label="Username"), id=2, role="username", error=own)]
+        return E(trail=["form"]).classify(screen.Screen(url="https://acme.com/join", headings=["Join"], fields=fields, errors=[said] if said else []))
+    assert kind("That username is already taken.") == kind("", "Already taken") == "form"
+    assert kind("An account with this email already exists.") == kind("Email or username already in use") == "already"
+
+
+def test_a_login_saved_under_another_host_of_the_site_is_found():
+    run = E().run
+    assert signup.saved_login(run, "https://acme.com/login")["username"] == "pat"
+    assert signup.saved_login(run, "https://other.com") is None
+
+
+def test_an_error_nobody_expected_still_ends_the_account_and_only_one_being_made():
+    for status, goal, error, want in (("working", "signup", ValueError("odd\nmore"), "failed"), ("working", "signup", asyncio.CancelledError(), "failed"),
+                                      ("verified", "login", signup.Stopped(False, "Stopped", by_user=True), "verified")):
+        e = E(goal)
+        e.account, e.saved = {"site": "acme.com", "status": status}, status == "working"
+
+        async def go(error=error):
+            raise error
+        e.go = go
+        with pytest.raises(signup.FlowError if isinstance(error, ValueError) else type(error)) as got:
+            asyncio.run(signup._run_engine(e.run, e, {}, None))
+        assert e.account["status"] == want
+        assert not isinstance(error, ValueError) or got.value.message == "acme.com: odd"
+
+
+def test_what_a_step_did_counts_for_the_run_s_later_steps():
+    e = E(accounts=[{"site": "acme.com", "status": "failed"}, {"site": "b.org", "status": "verified"}], used_mails=["gmail:1"])
+    e.password, e.email = "Made-Up-1", "pat@gmail.com"
+    e.save("verified")
+    e.mail_done(M(key="gmail:2"))
+    later = signup.Engine(e.run, {"url": "https://acme.com"}, "login")
+    assert later.used == {"gmail:1", "gmail:2"} and {a["site"]: a["status"] for a in later.cfg["accounts"]} == {"acme.com": "verified", "b.org": "verified"}
+    login = signup.saved_login(e.run, "https://acme.com")
+    assert login["username"] == "pat@gmail.com" and login["password"] == "Made-Up-1"
+
+
+def test_a_code_in_a_mail_s_subject_is_hidden_in_the_log():
+    assert mailbox.subject_of(M(subject="482 913 is your Acme code", text="Your code: 482913")) == "••• is your Acme code"
+    assert mailbox.subject_of(M(subject="Acme code AB12-CD34", strong=["AB12-CD34"])) == "Acme code •••"
+    assert mailbox.subject_of(M(subject="Welcome to Acme")) == "Welcome to Acme"
 
 
 def test_ages_and_date_formats():
@@ -87,7 +193,7 @@ def test_month_and_number_options():
 
 
 def F(**kw):
-    base = {"type": "text", "label": "", "ph": "", "name": "", "id": "", "title": "", "near": "", "ac": "", "form": 0, "max": 0, "tag": "input"}
+    base = {"type": "text", "label": "", "ph": "", "name": "", "dom_id": "", "title": "", "near": "", "ac": "", "form": 0, "max": 0, "tag": "input"}
     base.update(kw)
     return base
 
@@ -102,6 +208,7 @@ def test_what_each_field_is_for():
     assert screen.field_role(F(label="Nachname")) == "last_name"
     assert screen.field_role(F(label="Full name")) == "full_name"
     assert screen.field_role(F(label="Username")) == "username"
+    assert screen.field_role(F(dom_id="email")) == "email"
     assert screen.field_role(F(ac="one-time-code")) == "code"
     assert screen.field_role(F(max=1, label="Digit 1")) == "code"
     assert screen.field_role(F(type="tel", label="Phone number")) == "phone"
@@ -201,6 +308,12 @@ def test_the_confirmation_link_and_not_the_unsubscribe_one():
                  {"href": "https://twitter.com/acme", "text": "Twitter"}])
     link, ranked = mailbox.best_link(m, "acme.com")
     assert link == "https://acme.com/verify?t=abc", ranked
+    for site in ("dropbox.com", "helpscout.com"):        # a name that ends in x, or holds "help", is no link to skip
+        m = M(links=[{"href": f"https://www.{site}/verify?t=1", "text": "Verify email"}, {"href": "https://x.com/acme", "text": "Confirm"}])
+        assert mailbox.best_link(m, site)[0] == f"https://www.{site}/verify?t=1"
+    # Outlook's safe links hold the address encoded once: what the site encoded itself stays as it was
+    assert mailbox.unwrap("https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Facme.com%2Fv%3Ft%3Da%252Bb&data=1") \
+        == "https://acme.com/v?t=a%2Bb"
 
 
 def test_a_mime_mail_is_read_text_links_and_bold_blocks():
@@ -212,6 +325,93 @@ def test_a_mime_mail_is_read_text_links_and_bold_blocks():
     assert m.sender == "no-reply@acme.com" and m.to == ["pat@gmail.com"] and m.subject == "Your code"
     assert "731 004" in m.strong and m.links[0]["href"] == "https://acme.com/v?t=1" and m.key == "imap:<abc@acme.com>"
     assert mailbox.best_code(m)[0] == "731004"
+
+
+def test_mails_written_oddly_are_still_read():
+    head = "From: =?utf-8?q?Acme=2C_Inc?= <no-reply@acme.com>\r\nTo: =?utf-8?q?Doe=2C_Pat?= <pat@gmail.com>\r\nSubject: Hi\r\n"
+    m = mailbox.parse_message((head + "Content-Type: text/plain; charset=x-nobody-knows\r\n\r\nYour code is 482913\r\n").encode())
+    assert m.sender == "no-reply@acme.com" and m.sender_name == "Acme, Inc" and m.to == ["pat@gmail.com"]
+    assert "482913" in m.text
+    m = mailbox.parse_message((head + "\r\nConfirm here: https://acme.com/confirm/abc. Thanks\r\n").encode())
+    assert m.links[0]["href"] == "https://acme.com/confirm/abc"
+    m = mailbox.parse_message((head + "Content-Type: text/html\r\n\r\n<html><head><meta charset=utf-8><body><p>Code <b>482913</b></p></body></html>").encode())
+    assert "482913" in m.text and m.strong == ["482913"]
+    both = ('Content-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nYour code is 482913\r\n'
+            '--b\r\nContent-Type: text/html\r\n\r\n<html><body><img src="https://acme.com/all.png"></body></html>\r\n--b--\r\n')
+    assert "482913" in mailbox.parse_message((head + both).encode()).text
+
+
+class FakeImap:
+    """An IMAP server's answers, with the arrival time after the mail and a connection that drops when told to."""
+    drops: list = []
+
+    def __init__(self, *a):
+        if self.drops and self.drops.pop(0):
+            raise ConnectionResetError("reset")
+
+    def login(self, *a):
+        pass
+
+    logout = login
+
+    def list(self):
+        return "OK", [b'(\\HasNoChildren) "/" "INBOX"']
+
+    def select(self, *a, **kw):
+        return "OK", [b"2"]
+
+    def uid(self, what, *a):
+        if what == "search":
+            return "OK", [b"1 2"]
+        if a[0] == b"1":
+            raise imaplib.IMAP4.abort("socket error: EOF")
+        mail = b"From: a@acme.com\r\nTo: pat@gmail.com\r\nSubject: Your code\r\nMessage-ID: <2@acme.com>\r\n\r\nYour code is 482913\r\n"
+        return "OK", [(b"2 (UID 2 BODY[] {%d}" % len(mail), mail), b' INTERNALDATE "16-Dec-2026 10:00:00 +0000")']
+
+
+def test_an_imap_mailbox_that_drops_the_connection_keeps_what_it_read(monkeypatch):
+    monkeypatch.setattr(mailbox, "_ImapTunnel", FakeImap)
+    cfg = {"imap_host": "imap.example.com", "imap_user": "pat", "imap_password": "x"}
+    since = 1797415200.0                                  # 2026-12-16 10:00 UTC, when the mail arrived
+    got = mailbox._imap_fetch(cfg, since, "acme.com", "pat@gmail.com", set(), None)
+    assert [(m.key, m.at) for m in got] == [("imap:<2@acme.com>", since)]
+    assert mailbox._imap_fetch(cfg, since + 600, "acme.com", "pat@gmail.com", set(), None) == []
+
+    class Run:
+        async def sleep(self, s):
+            pass
+
+    async def wait(drops):
+        FakeImap.drops = drops
+        return await mailbox.wait_for_mail(Run(), None, kind="imap", cfg=cfg, address="pat@gmail.com", site="other.org", since=since, used=set(),
+                                           wait=0.2, proxy=None, log=said.append)
+    said: list = []
+    assert asyncio.run(wait([False, True, False])) is None and any("Trying again" in s for s in said)
+    with pytest.raises(mailbox.MailError):                # never reached at all: said at once
+        asyncio.run(wait([True]))
+
+
+def test_a_socks_proxy_that_answers_in_pieces_still_carries_the_mailbox():
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def answer():
+        for pieces in ((b"\x05", b"\x00"), None):
+            s, _ = srv.accept()
+            with s:
+                s.recv(64)
+                for p in pieces or ():
+                    s.sendall(p)
+                    time.sleep(0.05)
+                if pieces:
+                    s.recv(64)
+                    s.sendall(b"\x05\x00\x00\x01" + bytes(6) + b"* OK")
+    threading.Thread(target=answer, daemon=True).start()
+    proxy = f"socks5://127.0.0.1:{srv.getsockname()[1]}"
+    with mailbox.tunnel("imap.example.com", 993, proxy, 5) as s:
+        assert s.recv(4) == b"* OK"
+    with pytest.raises(mailbox.MailError, match="closed the connection"):
+        mailbox.tunnel("imap.example.com", 993, proxy, 5)
+    srv.close()
 
 
 def test_the_screen_says_what_the_ai_may_name_and_hides_secrets():
@@ -313,6 +513,7 @@ def test_email_first_then_password_then_link_and_the_password_saved_before_it_is
 
 @need_browser
 def test_code_first_then_details_with_a_taken_username_selects_and_terms(b):
+    b.server.su.taken_names.add("patdoe")                # the first one it tries
     result, values, events, out = b.go([S(b, "codefirst")])
     assert result["status"] == "ok", said(events)
     u = b.server.su.users["codefirst"]["pat.doe@gmail.com"]
@@ -329,6 +530,16 @@ def test_everything_on_one_page_then_a_code_then_a_plan_then_a_tour(b):
     u = b.server.su.users["onepage"]["pat.doe@gmail.com"]
     assert u["name"] == "Pat Doe" and u["dob"] == "1990-05-14" and u["password"] == u["confirm"] and u["terms"]
     assert "onepage:code" in b.server.su.events
+
+
+@need_browser
+def test_a_greeting_home_page_a_code_asked_for_again_and_a_slow_check(b):
+    result, values, events, out = b.go([dict(S(b, "slow"), wait=3)])
+    assert result["status"] == "ok", said(events)
+    assert b.server.su.users["slow"]["pat.doe@gmail.com"].get("verified") and values["account"]["status"] == "verified"
+    assert b.server.su.events.count("slow:code") == 1 and b.server.su.events.count("slow:again") == 1, "one code is enough"
+    code = b.server.su.codes[("slow", "pat.doe@gmail.com")]
+    assert code not in said(events) and "••• is your Slow code" in said(events)
 
 
 @need_browser

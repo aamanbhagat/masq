@@ -127,7 +127,7 @@ S = {
  "28-flow-running": ("flow-running", 880, [], [
     (1, "role=button:Shop A >> nth=0", "t", 4, 26), (2, "role=button:Pause", "b", 4, 30), (3, "role=button:Stop", "b", 4, 30), (4, "text=Step 3, Type text: the text is empty.", "r", 4, 40),
     (5, "label=Show the step >> nth=0", "t", 4, 30), (6, "text=2 steps selected", "t", 4, 30), (7, "text=Put them in a", "t", 4, 30), (8, "sub=wasn't found. Trying again.", "r", 4, 40), (9, "text=Variables >> nth=-1", "t", 4, 30)]),
- "29-run-sheet": ("flow-run", 880, [], [(1, "text=Profiles >> nth=-1", "l", 4, 30), (2, "text=Select All", "r", 4, 30), (3, "text=Open: runs in a new tab", "r", 4, 30), (4, "text=Leave the browser open afterwards", "l", 4, 30)]),
+ "29-run-sheet": ("flow-run", 880, [], [(1, "text=Profiles >> nth=-1", "l", 4, 30), (2, "text=Select All", "r", 4, 30), (3, "text=Open: uses the tab in front", "r", 4, 30), (4, "text=Leave the browser open afterwards", "l", 4, 30)]),
  "30-record-sheet": ("flow-record", 880, [], [(1, "text=Firefox can't record", "r", 4, 30), (2, "text=Adaptive", "t", 4, 34), (3, "text=Standard", "r", 4, 34), (4, "role=button:Start Recording", "b", 4, 40)]),
  "31-recording": ("flow-recording", 880, [], [(1, "role=button:Pause Recording", "b"), (2, "role=button:Stop Recording", "b")]),
  "32-variables": ("flow-variables", 1260, [], [

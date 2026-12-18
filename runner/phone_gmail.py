@@ -186,16 +186,16 @@ class Session:
                 return state, screen
             if state in ("disabled", "check", "out"):
                 raise Held(state)
+            if self.clock() > until:        # whatever it shows: a mail that Back never leaves was gone back from for ever
+                if app_of(screen) != APP:
+                    raise PhoneError("The Gmail app didn't open on the phone.")
+                raise PhoneError(f"Gmail didn't show the inbox within {LOAD_WAIT} seconds.")
             if state == "mail":  # the app came back on the mail it was left on
                 await self.phone.system(GLOBAL["back"])
             elif state == "onboard" and taps < 4:
                 taps += 1
                 left, top, right, bottom = _box(what)
                 await self.phone.tap((left + right) / 2, (top + bottom) / 2)
-            elif self.clock() > until:
-                if app_of(screen) != APP:
-                    raise PhoneError("The Gmail app didn't open on the phone.")
-                raise PhoneError(f"Gmail didn't show the inbox within {LOAD_WAIT} seconds.")
             await self.pause(1.2, 2.0)
 
     async def read(self, screen: dict, end: float) -> None:

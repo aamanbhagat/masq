@@ -32,6 +32,8 @@ pub const WARM_RETURNS: u32 = 4;
 /// This many sessions running that couldn't run pauses the warm-up: upkeep has no end, and a proxy that has
 /// expired would otherwise fail unseen for months.
 pub const FAILING: usize = 3;
+/// The note of a session Masq was closed in the middle of.
+pub const INTERRUPTED: &str = "interrupted: Masq closed during the session";
 
 fn yes() -> bool {
     true
@@ -474,6 +476,9 @@ impl Warmup {
         let seen = result["ip"].as_str().unwrap_or("unknown");
         let there = result["country"].as_str().filter(|c| !c.is_empty());
         self.sessions[i].state = SessionState::Pending;
+        if self.state == State::Stopped {
+            return; // the person stopped it while the session was ending
+        }
         self.state = State::Paused;
         self.new_ip = None;
         self.reason = Some(match there {
@@ -773,6 +778,12 @@ mod tests {
             w.ip = Some("1.2.3.9".into());
         }
 
+        // Stopped by the person while the session was ending: it stays stopped.
+        let mut ended = w.clone();
+        ended.state = State::Stopped;
+        ended.pause_for_ip(1, &json!({"aborted": "ip_changed", "ip": "8.8.8.8", "country": "US", "log": []}));
+        assert_eq!((ended.state, ended.sessions[1].state), (State::Stopped, SessionState::Pending));
+
         // A warm-up saved before this setting keeps going on a new IP too.
         let mut old = serde_json::to_value(&w).unwrap();
         old.as_object_mut().unwrap().remove("follow_ip");
@@ -839,11 +850,11 @@ mod tests {
         w.pause_for_ip(0, &json!({"aborted": "ip_changed", "ip": "5.6.7.8", "country": "DE", "log": []}));
         assert!(w.reason.as_deref().unwrap().contains("Gmail"), "{:?}", w.reason);
         assert_eq!(w.new_ip.as_deref(), Some("5.6.7.8"), "Resume takes the new network on");
-        w.resume(Utc::now());
+        w.resume(t("2026-11-27T08:01:00Z"));
         w.pause_for_ip(0, &json!({"aborted": "ip_changed", "ip": "9.9.9.9", "country": "", "log": []}));
         let reason = w.reason.clone().unwrap();
         assert!(reason.contains("so it's paused. If this is now the profile's usual network, resume"), "{reason}");
-        w.resume(Utc::now());
+        w.resume(t("2026-11-27T08:01:00Z"));
 
         let session = |state: &str| json!({ "visited": ["https://news.example/a"], "stats": { "pages": 1, "sites": ["news.example"] },
                                             "social": [{ "site": "gmail", "state": state, "seconds": 150 }] });

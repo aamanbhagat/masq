@@ -4,12 +4,13 @@
 //   node --experimental-strip-types scripts/claude-ai/make-reference.ts
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { FORMAT } from "../../desktop/src/kit/aiPrompt.ts";
 import { Catalog, type Action, type Field } from "../../desktop/src/kit/catalog.ts";
 import { checkText } from "./checkFlow.ts";
 import { EXAMPLES, PASTE_EXAMPLE } from "./examples.ts";
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const OUT = path.join(ROOT, "docs/claude-ai");
 const cat = Catalog.shared;
 const version = (JSON.parse(fs.readFileSync(path.join(ROOT, "desktop/package.json"), "utf8")) as { version: string }).version;

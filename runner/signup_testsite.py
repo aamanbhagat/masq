@@ -2,7 +2,7 @@
 
 Each site has its own shape of sign-up: a magic link only, email first then password, a mail code before the
 details, everything on one page with a code after, a German one, one in a frame, one that wants a phone, one that
-wants a card, one whose email is already taken (reset by mail), one with wording no rule knows (the AI rescue's).
+wants a card, one whose email is already taken (reset by mail), one that greets like a finished sign-up and is slow, one with wording no rule knows (the AI rescue's).
 Mails the sites send go to an outbox the fake Gmail reads, laid out the way Gmail lays out its own pages (the parts
 the engine reads), and titled with the mailbox's address as Gmail's is."""
 from __future__ import annotations
@@ -113,7 +113,13 @@ def _api(site: str, step: str, d: dict, st: State, host: str) -> tuple[int, str,
             st.mail(email, host, "Your Codefirst verification code", f"<p>Use this code to continue. It expires in 10 minutes.</p>"
                     f"<p style='font-size:28px;letter-spacing:4px'><b>{code}</b></p><p>Call us at 0800 123 4567 · 2026</p>")
             return ok(f"/su/codefirst/code?e={quote(email)}")
+        if site == "slow":
+            return ok(f"/su/slow/code?e={quote(email)}")             # its first mail never comes
         return ok(f"/su/{site}/password?e={quote(email)}")
+    if step == "again":
+        code = st.codes[(site, email)] = "%06d" % secrets.randbelow(10 ** 6)
+        st.mail(email, host, f"{code} is your Slow code", f"<p>Your verification code is {code}</p>")
+        return ok("")
     if step == "password":
         pw = d.get("password") or ""
         if len(pw) < 10:
@@ -136,6 +142,8 @@ def _api(site: str, step: str, d: dict, st: State, host: str) -> tuple[int, str,
         want = st.codes.get((site, email))
         if not want or (d.get("code") or "").replace(" ", "") != want:
             return err("That code is incorrect.")
+        if site == "slow":
+            time.sleep(7)
         users.setdefault(email, {})["verified"] = True
         return ok(f"/su/{site}/details?e={quote(email)}" if site == "codefirst" else f"/su/{site}/plan")
     if step == "details":
@@ -385,6 +393,25 @@ def phone(step: str, q: dict, st: State, ck: str) -> Any:
     return None
 
 
+def slow(step: str, q: dict, st: State, ck: str) -> Any:
+    """A home page that greets like a finished sign-up and talks prices; a code that has to be asked for twice and is
+    checked slowly, with nothing on the page saying so."""
+    if step == "":
+        return page("Welcome to Slow", "<h1>Welcome to Slow</h1><p>Tell us about your team and we help. Pricing: $12 per month.</p>",
+                    header="<a href='#'>Pricing</a> <a href='/su/slow/login'>Log in</a> <a href='/su/slow/signup'>Sign up</a>")
+    if step == "signup":
+        body, js = _form("<label>Address</label><input id=email>", "Next", "/su/slow/email", "{email: $('#email').value}")
+        return page("Sign up - Slow", "<h1>Create your account</h1>" + body, script=js)
+    if step == "code":
+        body, js = _form("<label for=c>Code</label><input id=c autocomplete=one-time-code maxlength=6>", "Verify", "/su/slow/code",
+                         "{email: %s, code: $('#c').value}" % json.dumps(q.get("e") or ""))
+        js += "$('#again').addEventListener('click', () => post('/su/slow/again', {email: %s}));" % json.dumps(q.get("e") or "")
+        return page("Verify - Slow", f"<h1>Enter the code</h1><p>We sent it to {_e(q)}.</p>" + body + "<button id=again>Send again</button>", script=js)
+    if step == "plan":
+        return page("Dashboard - Slow", "<h1>Dashboard</h1>", header="<a href='#'>Sign out</a>")
+    return None
+
+
 def card(step: str, q: dict, st: State, ck: str) -> Any:
     if step == "":
         return page("Home - Cardy", "<h1>Cardy</h1>", header="<a href='/su/card/signup'>Start free trial</a> <a href='/su/card/signup'>Create account</a>")
@@ -412,7 +439,7 @@ def weird(step: str, q: dict, st: State, ck: str) -> Any:
 
 
 PAGES = {"magic": magic, "emailfirst": emailfirst, "codefirst": codefirst, "onepage": onepage, "de": de, "iframe": iframe,
-         "phone": phone, "card": card, "taken": taken, "weird": weird}
+         "phone": phone, "card": card, "taken": taken, "weird": weird, "slow": slow}
 
 
 # ---------------------------------------------------------------------------

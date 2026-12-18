@@ -68,7 +68,28 @@ def test_the_mouse_moves_freely_for_the_time_asked(b):
     assert 4 <= took < 10
 
 
-def test_browse_reads_an_article_and_sets_nothing_off(b):
+class FirstDraws(random.Random):
+    """What a visit does next is drawn by chance, and a short one can draw nothing that moves the pointer (or nothing
+    that scrolls): about one run in ten, the test below failed on that. Its first draws are given here; chance has the
+    rest."""
+
+    def __init__(self, *first):
+        super().__init__()
+        self.first = list(first)
+
+    def choices(self, population, *a, **k):
+        if self.first and self.first[0] in population:
+            return [self.first.pop(0)]
+        return super().choices(population, *a, **k)
+
+
+def test_browse_reads_an_article_and_sets_nothing_off(b, monkeypatch):
+    made = browse.Visit.__init__
+
+    def init(self, *a):
+        made(self, *a)
+        self.rng = FirstDraws("read", "mouse")
+    monkeypatch.setattr(browse.Visit, "__init__", init)
     took, log, moves, far, where, hits, events = visit(b, "/article", site="article", seconds="22")
     assert 22 <= took < 34
     assert far > 150 and moves > 10, "it scrolled down the article and the pointer moved"
@@ -158,7 +179,9 @@ def test_a_named_button_that_stays_greyed_out_is_not_reported_as_missing(monkeyp
 
 def test_browse_presses_the_button_it_was_told_to_and_nothing_else(b):
     # Clicking is off (scroll, mouse and hover only), as on a tool site: the named button is still scrolled to and pressed.
-    _took, log, _moves, far, where, hits, events = visit(b, "/probe", site="tool", seconds="16", do=["scroll", "mouse", "hover"], press="Run browser check")
+    # The button is some 1200 px down, which the wheel takes 7 to 12 s over, starting up to 40 % into the visit: 16 s
+    # ran out before the press about one run in eight.
+    _took, log, _moves, far, where, hits, events = visit(b, "/probe", site="tool", seconds="35", do=["scroll", "mouse", "hover"], press="Run browser check")
     assert "run:real" in log, f"the page saw a real press on its button: {log}"
     assert log.count("run:") == 1, "once"
     assert far > 600, "it scrolled down to the button"
@@ -167,7 +190,9 @@ def test_browse_presses_the_button_it_was_told_to_and_nothing_else(b):
 
 
 def test_browse_says_which_named_button_it_could_not_find(b):
-    result, values, events = b.run([st("goto", url=b.base + "/probe"), st("browse", site="tool", seconds="20", do=["mouse"], press="Run browser check, Start the scan"),
+    # Time for the wheel to get to the first button (see above) and for the looks the second gets before it is given up:
+    # in 20 s the visit ended first about every other run, and said so instead.
+    result, values, events = b.run([st("goto", url=b.base + "/probe"), st("browse", site="tool", seconds="40", do=["mouse"], press="Run browser check, Start the scan"),
                                     st("js", code=LOG, into="got")])
     ok(result)
     assert "run:real" in values["got"][0], "the one that is there was pressed"

@@ -20,12 +20,14 @@ ENGINE = "clearcote"
 NO_KEY = "Add your Clearcote license key in Settings to launch Clearcote profiles."
 PROXY_WAIT = 20.0  # seconds a launch waits for a proxy that is refusing connections
 
-# Clearcote's macOS build (r73, 159.0.8154.59) ships Chromium's developer checks switched on and fatal, which a normal
-# Chrome compiles out: a failed DCHECK or a "dangling pointer" report kills the tab ("Aw, Snap!", error code 5 =
-# SIGTRAP; crash reports name blink::CdmSessionAdapter or LayoutResult::CheckSameForSimplifiedLayout). Ad iframes that
-# ask for DRM and are removed mid-request hit it on news sites. Turning both features off makes them log and carry on,
-# as in a release Chrome; the memory protection behind the dangling check (BackupRefPtr) stays. Not page-visible.
-DEV_CHECKS_OFF = ("PartitionAllocDanglingPtr", "DcheckIsFatal")
+# Clearcote's licensed macOS build (r73, 159.0.8154.59) is a non-official build: Chromium's developer checks are in it
+# and kill the tab where a normal Chrome has none ("Aw, Snap!"). The "dangling pointer" report (error code 5, SIGTRAP,
+# blink::CdmSessionAdapter: ad iframes that ask for DRM and are removed mid-request, on news sites) is a feature and
+# can be switched off; the memory protection behind it (BackupRefPtr) stays. Not page-visible.
+# DCHECKs are fatal at compile time in this build (FeatureList::SetInstance never reads DcheckIsFatal), so no switch
+# helps those: e.g. local("LastResort") in FontFace/@font-face aborts the tab (error code 6, FontPlatformDataFromCTFont,
+# CanLoadInProcess). Only an official build from Clearcote fixes that class.
+DEV_CHECKS_OFF = ("PartitionAllocDanglingPtr",)
 
 
 def configure(engines_dir: str) -> None:

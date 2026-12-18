@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flow import FlowError, Run, to_text
+from flow import FlowError, Run, first_line, to_text
 
 # A new Mobilerun proxy is waited for this long by default, at most MOST (seconds; the core caps it too).
 MOBILERUN_WAIT, MOBILERUN_MOST = 120, 300
@@ -32,7 +32,12 @@ def _yes(v: Any, default: bool = True) -> bool:
     return bool(v)
 
 
-async def _change(run: Run, change: dict, reopen: bool, done: str) -> dict:
+LATER = " It takes effect the next time the browser opens."
+
+
+async def _change(run: Run, change: dict, reopen: bool, done: str, later: str = LATER) -> dict:
+    """`later` is said when the browser isn't opened again: empty when nothing on the profile changed (a proxy only
+    added to the list)."""
     w = _world(run)
     try:
         answer = await w.ask("profile_change", {"change": change})
@@ -45,10 +50,10 @@ async def _change(run: Run, change: dict, reopen: bool, done: str) -> dict:
         try:
             await w.reopen(answer["profile"])
         except Exception as e:
-            raise FlowError("failed", f"{done} But the browser couldn't open again with it: {e}") from None
+            raise FlowError("failed", f"{done} But the browser couldn't open again with it: {first_line(e)}") from None
         run.log("The browser is open again; the flow carries on.")
     else:
-        run.log(f"{done} It takes effect the next time the browser opens.")
+        run.log(done + later)
     return answer
 
 
@@ -68,7 +73,9 @@ async def do_set_proxy(run: Run, _step: dict, p: dict) -> None:
     elif use == "address":
         change["address"] = to_text(p.get("address")).strip()
     done = {"none": "The profile now goes online without a proxy.", "ip": "The proxy has a new IP."}.get(use, "The profile has another proxy.")
-    answer = await _change(run, change, _yes(p.get("reopen")), done)
+    # A new IP is the proxy's own, so it is in use at once; what was set from the old one when the browser opened isn't.
+    later = " The browser's time zone and language follow it the next time it opens." if use == "ip" else LATER
+    answer = await _change(run, change, _yes(p.get("reopen")), done, later)
     if answer.get("proxy"):
         ip = ((answer.get("check") or {}).get("ip"))
         run.log(f"Proxy: {answer['proxy']}" + (f", IP {ip}" if ip else ""))
@@ -84,7 +91,7 @@ async def do_mobilerun_proxy(run: Run, _step: dict, p: dict) -> None:
     use = _yes(p.get("use"))
     run.log(f"Asking Mobilerun for a new residential proxy in {country.upper()}…")
     answer = await _change(run, {"kind": "mobilerun", "country": country, "wait": wait, "use": use}, use and _yes(p.get("reopen")),
-                           "The new Mobilerun proxy is in your list" + (" and on this profile." if use else "."))
+                           "The new Mobilerun proxy is in your list" + (" and on this profile." if use else "."), LATER if use else "")
     run.log(f"Proxy: {answer.get('proxy')}")
     if p.get("into"):
         run.set_var(p["into"], answer.get("proxy") or "")

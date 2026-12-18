@@ -236,6 +236,13 @@ async fn flows_are_changed_scheduled_and_deleted_from_a_chat() {
     w.say(ME, "Log in", "<b>Log in</b>").await;
 
     // A run set up, then scheduled instead.
+    // A typed run: the flow, then " on " and the profiles; a flow with " on " in its own name is still found.
+    w.say(ME, "/run log in on shop 2", "In: Shop 2").await;
+    let stock = core.save_flow(json!({ "name": "Check on stock", "steps": [] })).unwrap();
+    w.say(ME, "/run check on stock", "Run <b>Check on stock</b>").await;
+    let both = w.say(ME, "/run check on stock on shop 2", "In: Shop 2").await;
+    assert!(both.contains("Run <b>Check on stock</b>"), "{both}");
+    core.delete_flow(stock["id"].as_str().unwrap()).unwrap();
     w.press(ME, &format!("fr:{fid}"), "no profile chosen").await;
     w.press(ME, "dp:0", "0 chosen").await;
     w.press(ME, &format!("dt:{}", p.id), "1 chosen").await;
@@ -545,6 +552,20 @@ async fn a_flows_runs_page_and_a_phone_in_a_run_has_no_screenshot_button() {
     assert!(datas(&page2).contains(&format!("fR:{fid}:0")));
     let run = bot.run_view("run-0").unwrap();
     assert!(datas(&run).iter().any(|d| d.starts_with("rk:")) && !datas(&run).iter().any(|d| d.starts_with("pv:")), "{:?}", datas(&run));
+    assert!(datas(&run).contains(&format!("f:{fid}")));
+    // A run with no flow to go back to (a sign-up, or its flow was deleted since) has no Flow button.
+    let mut signup = core.run("run-0").unwrap();
+    (signup.id, signup.flow_id) = ("run-s".into(), String::new());
+    core.with_db(|c| automation::save_run(c, &signup)).unwrap();
+    assert!(datas(&bot.run_view("run-s").unwrap()).iter().all(|d| !d.starts_with("f:")));
+
+    // A schedule on phones says phones.
+    let mk = |profile_ids: Vec<String>, phone_ids: Vec<String>| core.save_schedule(Schedule { flow_id: fid.into(), profile_ids, phone_ids, rule: Rule::Every { minutes: 60 },
+                                                                                    enabled: true, concurrency: 1, ..Default::default() }).unwrap();
+    mk(vec![], vec!["abc".into(), "def".into()]);
+    mk(vec!["p1".into()], vec!["abc".into()]);
+    let said = bot.schedules(None).unwrap().text;
+    assert!(said.contains("On in 2 phones.") && said.contains("On in 1 profile and 1 phone."), "{said}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -611,7 +632,8 @@ async fn sign_ups_are_started_listed_and_answered_from_a_chat() {
     assert!(list.contains("example.com") && list.contains("ann@x.com") && list.contains("Shop 1") && list.contains("logged in"), "{list}");
     assert!(!w.texts().iter().any(|t| t.contains("Pw-secret-1")), "never a password");
     w.say(ME, "/accounts shop 1", "of <b>Shop 1</b>").await;
-    w.say(ME, "/signup example.com", "the site and the profile").await;
+    let how = w.say(ME, "/signup example.com", "the site and the profile").await;
+    assert!(!how.contains("code"), "no tags shown as text: {how}");
     w.say(ME, "/signup example.com Nobody", "No profile is called").await;
 
     // A sign-up asking what to do: the question, the AI's idea and the three answers.

@@ -234,7 +234,7 @@ export function ProxySheet({ profiles }: { profiles: Profile[] }) {
     list.length === 0
       ? "One address per line: the first goes to the first profile, and so on. With fewer addresses than profiles they are shared in turn."
       : list.length >= profiles.length
-        ? `Each profile gets its own address, in the order they are listed${list.length > profiles.length ? `; the last ${list.length - profiles.length} aren't used` : ""}.`
+        ? `Each profile gets its own address, in the order they are listed${list.length > profiles.length ? `; the last ${list.length - profiles.length === 1 ? "one isn't" : `${list.length - profiles.length} aren't`} used` : ""}.`
         : list.length === 1
           ? `All ${profiles.length} profiles get this address.`
           : `${list.length} addresses shared in turn by ${profiles.length} profiles.`;
@@ -368,7 +368,7 @@ export function BulkCreateSheet() {
     void (async () => {
       try {
         const made = await app.api.bulkCreate(spec);
-        app.profiles = [...app.profiles, ...made];
+        app.keepProfiles(made);
         void app.attempt(() => app.loadProxyPool()); // which profiles use each proxy
         app.notify(`Created ${plural(made.length, "profile")}`);
         dismiss();
@@ -478,9 +478,9 @@ export function BulkCreateSheet() {
           }
           footer={
             proxyMode === "same"
-              ? oneProxy.trim() === ""
+              ? oneProxy.trim() === "" || total < 2
                 ? "Every profile uses this one proxy."
-                : `All ${plural(total, "profile")} use this proxy.`
+                : `All ${total} profiles use this proxy.`
               : proxyList.length === 0
                 ? `One per line.${browser === "mix" ? "" : " Paste a list and the count follows it."}`
                 : `${proxyList.length} prox${proxyList.length === 1 ? "y" : "ies"}. One per profile, in order, repeating if there are more profiles than proxies.`
@@ -656,7 +656,7 @@ export function SyncSheet({ selected }: { selected: Profile[] }) {
         actions={
           <>
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
             <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || profiles.length < 2}>
@@ -680,13 +680,13 @@ export function SyncSheet({ selected }: { selected: Profile[] }) {
         {cc !== undefined && clearcoteToOpen > cc.free && (
           <InlineNotice
             tone="caution"
-            text={`${plural(clearcoteToOpen, "Clearcote profile")} need to open, but only ${cc.free} Clearcote seat${cc.free === 1 ? " is" : "s are"} free. The ones without one won't join.`}
+            text={`${plural(clearcoteToOpen, "Clearcote profile")} ${clearcoteToOpen === 1 ? "needs" : "need"} to open, but only ${cc.free} Clearcote seat${cc.free === 1 ? " is" : "s are"} free. The ones without one won't join.`}
           />
         )}
         {keys !== undefined && cloakToOpen > keys.free && (
           <InlineNotice
             tone="caution"
-            text={`${plural(cloakToOpen, "CloakBrowser profile")} need to open, but only ${keys.free} license key${keys.free === 1 ? " is" : "s are"} free. The ones without a key won't join.`}
+            text={`${plural(cloakToOpen, "CloakBrowser profile")} ${cloakToOpen === 1 ? "needs" : "need"} to open, but only ${keys.free} license key${keys.free === 1 ? " is" : "s are"} free. The ones without a key won't join.`}
           />
         )}
         <div className="sheets-callout">

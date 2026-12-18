@@ -7,7 +7,7 @@ import { phoneCanStop, type NewPhone, type Phone, type PhoneCountry, type PhoneD
 import type { AppModel } from "./AppModel";
 import { applyRecorded, newFlow, type Flow, type FlowVar, type Loc, type Step } from "../kit/flowTree";
 import type { RecordedEditBody } from "../kit/models";
-import type { Skipped } from "../kit/phoneRecord";
+import { fitRecording, type Skipped } from "../kit/phoneRecord";
 
 const PHONE_RECORDING_NOTICE = "Recording. Use the phone, then press Stop Recording to save the steps into a flow.";
 
@@ -266,8 +266,8 @@ export class PhonesModel {
       if (!was) throw new Error("That flow isn't there any more.");
       // Its unsaved edits in the builder would be lost, or would lose these steps, whichever is saved last.
       if (flows.draft?.id === was.id && flows.dirty) throw new Error(`“${was.name}” has unsaved changes in Automations. Save or revert them first.`);
-      const names = new Set(was.vars.map((v) => v.name));
-      flow = { ...was, steps: [...was.steps, ...rec.steps], vars: [...was.vars, ...rec.vars.filter((v) => !names.has(v.name))] };
+      const fit = fitRecording(rec.steps, rec.vars, was.vars.map((v) => v.name));
+      flow = { ...was, steps: [...was.steps, ...fit.steps], vars: [...was.vars, ...fit.vars] };
     }
     const saved = await this.api.saveFlow(flow);
     await flows.load();

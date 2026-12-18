@@ -146,8 +146,14 @@ export function decodeBranch(raw: unknown): Branch {
   if (!isJSONObject(raw) || typeof raw.k !== "string") throw new Error("A branch needs a k.");
   const b: Branch = { k: raw.k, steps: Array.isArray(raw.steps) ? raw.steps.map(decodeStep) : [] };
   if (raw.cond !== undefined && raw.cond !== null) b.cond = raw.cond;
-  if (typeof raw.match === "string") b.match = raw.match;
+  const match = matchText(raw.match);
+  if (match !== undefined) b.match = match;
   return b;
+}
+
+/** A case's value as the text its box shows. A list, which a run takes too, is written as a formula. */
+export function matchText(v: unknown): string | undefined {
+  return Array.isArray(v) ? `{{ ${JSON.stringify(v)} }}` : looseText(v);
 }
 
 /** A flow from JSON, with Swift's defaults for whatever is missing. */

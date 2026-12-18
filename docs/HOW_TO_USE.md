@@ -38,7 +38,7 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 7. Flows: automations without code](#part-7-flows-automations-without-code) (7.16 [The AI flow maker](#716-the-ai-flow-maker), 7.17 [Run Plans](#717-run-plans-many-profiles-in-rounds), 7.18 [New fingerprint or proxy in a flow](#718-a-new-fingerprint-or-proxy-in-the-middle-of-a-flow))
 - [Part 8. Scrapers](#part-8-scrapers)
 - [Part 9. Lessons, from beginner to advanced](#part-9-lessons-from-beginner-to-advanced)
-- [Part 10. Action reference: all 112 actions and every setting](#part-10-action-reference)
+- [Part 10. Action reference: every action and every setting](#part-10-action-reference)
 - [Part 11. Expressions: `{{ }}`, functions and built-in values](#part-11-expressions)
 - [Part 12. Keyboard shortcuts](#part-12-keyboard-shortcuts)
 - [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
@@ -85,8 +85,9 @@ next start instead. The notice after an update says how much space was freed.
 1. **All profiles.** The list of every profile. Below it: **Running** (browsers open now), **Warming up**
    (profiles with a warm-up plan) and **Ungrouped**. The number on the right is how many each holds.
 2. **Groups.** Your own folders of profiles, such as *Shops* or *Clients*. The **+** makes a new group; hover a
-   group and click its pencil to rename it, change its colour or delete it.
-3. **Automations.** **Flows** (automations) and **Scrapers** (data collection).
+   group and click its **⋯** to rename it, change its colour or delete it.
+3. **Automations.** **Flows** (automations), **Scrapers** (data collection), **Accounts** (sign-ups,
+   [SIGNUPS.md](SIGNUPS.md)), **Run Plans** (flows on many profiles in rounds, 7.17) and **Schedules** (7.10).
 4. **Search.** Finds profiles by name, proxy, tag or note as you type (shortcut ⌘F / Ctrl+F).
 5. **Stop All.** Closes every open browser. The number is how many are open.
 6. **New Profile.** Makes a profile with the default settings and opens it on its Identity tab (⌘N / Ctrl+N).
@@ -101,7 +102,7 @@ next start instead. The notice after an update says how much space was freed.
 12. **Appearance.** Click to switch between light, dark, and following your system.
 
 Below **Network** (Proxies) the sidebar has **Cloud**: **Cloud Browsers** (hosted browsers, Part 14) and
-**Phones** (Android cloud phones, 2.7).
+**Phones** (Android cloud phones, 2.7). Under **Storage** is **Clean Up** (Part 15).
 
 Click a column title (**Name**, **Last launched**, **Last run**) to sort by it; click again to reverse.
 **Last run** is when a flow or a warm-up last started in the profile, with its name underneath. Sort by it, or by
@@ -1014,7 +1015,7 @@ Start and stop profiles and run flows from your own scripts, then drive the brow
 
 1. **Turn on the local API.** It listens on `127.0.0.1` only (this computer). Profiles started while it is on
    expose a CDP endpoint.
-2. **Port.** Default 18200.
+2. **Port.** Default 35100.
 3. **Access token.** Every request needs `Authorization: Bearer <token>`. Copy it with the copy button; the
    circle arrow makes a new one (old scripts then stop working).
 4. **Example** commands.
@@ -1035,12 +1036,12 @@ Start and stop profiles and run flows from your own scripts, then drive the brow
 
 ```sh
 TOKEN=...            # from Settings → Automation API
-curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles
-curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18200/v1/profiles/<id>/start
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:35100/v1/profiles
+curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:35100/v1/profiles/<id>/start
 # → {"cdp_ws": "ws://127.0.0.1:…/devtools/browser/…", ...}
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
      -d '{"profile_ids": ["<id>"], "vars": {"limit": 40}}' \
-     http://127.0.0.1:18200/v1/flows/<flow id>/run
+     http://127.0.0.1:35100/v1/flows/<flow id>/run
 ```
 
 ```python
@@ -1316,7 +1317,7 @@ Select a step; its settings open in the **Step** tab on the right.
 
 1. **Profiles** to run in. Each runs the flow in its own browser, with its own row from the Data tab.
 2. **Select All**.
-3. A profile that is **open** runs in a new tab of its browser; a closed one is launched.
+3. A profile that is **open** runs it in the tab in front; a closed one is launched.
 4. **Leave the browser open afterwards** (with one profile), so you can look at where it ended. A browser that was
    already open always stays open.
 
@@ -2294,7 +2295,7 @@ and Lesson 8. The three *Profile and proxy* actions are in 7.18, and the 12 phon
 
 ## Part 10. Action reference
 
-All 112 actions, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
+Every action, in the palette's order, with every setting the app shows. *Shown when* means the setting appears
 only after another setting has that value. Settings marked *Seconds or a range* take `2` or `2-5` (a random time
 in the range). Every text setting can hold `{{ }}` expressions (Part 11). Every step also has **Timing, errors
 and notes** (Part 7.4).
@@ -2359,7 +2360,7 @@ Makes another tab the current tab. Find it as the newest tab, by position (1 is 
 
 #### Close tab
 
-Closes the current tab, or every tab except the current one.
+Closes the current tab, or every tab except the current one. Closing the only tab leaves a new empty one, so the browser stays open.
 
 **Example:** Close tab; Close: All other tabs
 
@@ -2377,7 +2378,7 @@ This action has no settings.
 
 #### Handle dialog
 
-Decides what happens to alerts, confirm boxes and prompts from now on: accept (OK) or dismiss (Cancel). For a prompt that asks for text, give the answer. Without this step every dialog is dismissed.
+Decides what happens to alerts, confirm boxes and prompts from now on: accept (OK) or dismiss (Cancel). For a prompt that asks for text, give the answer. Without this step every dialog is dismissed, except a page's "Leave site?", which is always accepted so the flow's own Go to isn't cancelled.
 
 **Example:** Handle dialog; When the page shows an alert or question: Accept it (OK); Answer to type: `yes`
 
@@ -2583,7 +2584,7 @@ Scrolls with the mouse wheel the way a person does. Modes: until an element is i
 | Stop after | Seconds or a range (2-5) |  | e.g. `60` | Scroll is To the bottom, and on while more loads | Seconds. A feed may never end, so scrolling stops after this long even if more keeps loading. |
 | Over | Element |  |  | Scroll is By a distance / To the bottom / To the bottom, and on while more loads / For a set time / To the top | Leave empty to scroll the page. To scroll a panel that has its own scroll bar, choose the panel: the mouse goes over it first. |
 
-### Like a person (4)
+### Like a person (6)
 
 #### Browse like a person
 
@@ -2601,6 +2602,25 @@ The step's time limit does not apply (it runs as long as it needs).
 | For | Seconds or a range (2-5) |  | e.g. `45-90` |  | Seconds, or a range such as 45-90. |
 | Only do | Several choices |  | Scroll and read, Move the mouse, Hover, Select text, Click, Right-click, Open links, Use number fields, Watch |  | Leave all off to do what suits the kind of page. Whatever is chosen, it never clicks an ad, submits a form, signs in, buys or posts, and it stays on this site. |
 | Also press | Text |  | e.g. `Run browser check` |  | Buttons or links on this page to press once each, by what they say: one per line, or separated by commas. It scrolls to each and presses it at a natural moment, even when Click is off. Only what you name here; never an ad. |
+
+#### Warm up a social account
+
+Opens the site's home feed and uses it as a new member does: scrolls and reads, watches videos, opens a post now and
+then and comes back. Sign in to the account in the profile once yourself first: Masq never signs in. Fixed rules, not
+options: it never likes, follows, comments, shares, saves, posts or sends a message. If no one is signed in, the step
+fails. At an identity check the run pauses so you can confirm the account in the browser, then resume. Gmail reads
+the inbox (4.4).
+
+The step's time limit does not apply (it runs as long as it needs).
+
+**Example:** Warm up a social account; Site: Reddit; For: `180-300`; Only do: Scroll the feed, Open posts
+
+| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
+|---|---|---|---|---|---|
+| Site | One choice |  | Facebook, **Instagram**, X (Twitter), TikTok, YouTube, LinkedIn, Reddit, Pinterest, Threads, Gmail (reads the inbox) |  | Sign in to the account in this profile once yourself first. Masq never signs in. |
+| For | Seconds or a range (2-5) |  | e.g. `180-300` |  | Seconds, or a range such as 180-300. |
+| Only do | Several choices |  | Scroll the feed, Watch videos, Open posts, Hover, Move the mouse, Search |  | Leave all off to do what suits the site. Whatever is chosen, it never likes, follows, comments, shares, saves, posts or sends a message. |
+| Search for | Text |  | e.g. `running shoes, or {{ topic }}` |  | Optional. Looked up with the site's own search, part way through. |
 
 #### Move the mouse
 
@@ -2660,26 +2680,7 @@ The step's time limit does not apply.
 
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
-| When a bot check shows | One choice |  | **Ignore it**, Try to solve it, never pause, Try to solve it, then pause, Pause for me |  | Ignore it: the run never solves or pauses for a bot check by itself. Try to solve it, never pause: a check left showing doesn't stop the run. |
-
-#### Warm up a social account
-
-Opens the site's home feed and uses it as a new member does: scrolls and reads, watches videos, opens a post now and
-then and comes back. Sign in to the account in the profile once yourself first: Masq never signs in. Fixed rules, not
-options: it never likes, follows, comments, shares, saves, posts or sends a message. If no one is signed in, the step
-fails. At an identity check the run pauses so you can confirm the account in the browser, then resume. Gmail reads
-the inbox (4.4).
-
-The step's time limit does not apply (it runs as long as it needs).
-
-**Example:** Warm up a social account; Site: Reddit; For: `180-300`; Only do: Scroll the feed, Open posts
-
-| Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
-|---|---|---|---|---|---|
-| Site | One choice |  | Facebook, **Instagram**, X (Twitter), TikTok, YouTube, LinkedIn, Reddit, Pinterest, Threads, Gmail (reads the inbox) |  | Sign in to the account in this profile once yourself first. Masq never signs in. |
-| For | Seconds or a range (2-5) |  | e.g. `180-300` |  | Seconds, or a range such as 180-300. |
-| Only do | Several choices |  | Scroll the feed, Watch videos, Open posts, Hover, Move the mouse, Search |  | Leave all off to do what suits the site. Whatever is chosen, it never likes, follows, comments, shares, saves, posts or sends a message. |
-| Search for | Text |  | e.g. `running shoes, or {{ topic }}` |  | Optional. Looked up with the site's own search, part way through. |
+| When a bot check shows | One choice |  | **Ignore it**, Try to solve it, never pause, Try to solve it, then pause, Pause for me |  | Ignore it: the run never solves or pauses for a bot check by itself, so your own steps (an If on the address, a Solve captcha step with Retries) deal with it. Try to solve it, never pause: a reCAPTCHA or Turnstile is solved (in the browser, then your captcha service), and a check left showing doesn't stop the run. |
 
 ### Keyboard (6)
 
@@ -2851,7 +2852,7 @@ Waits for a new tab to open (for example after a click on a link that opens in a
 
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
-| Switch to it | On/off |  | default **True** |  |  |
+| Switch to it | On/off |  | **On** |  |  |
 
 #### Wait for network response
 
@@ -2911,7 +2912,7 @@ Reads every element that matches, taking from each its text, an attribute, or it
 |---|---|---|---|---|---|
 | Elements (all that match) | Element | yes |  |  |  |
 | From each, take | One choice |  | **Its text**, An attribute, Its HTML |  |  |
-| Attribute | Text |  | e.g. `href` | From each, take is An attribute |  |
+| Attribute | Text | yes | e.g. `href` | From each, take is An attribute |  |
 | Save into variable | Variable name | yes |  |  |  |
 
 #### Read table
@@ -2950,7 +2951,7 @@ Reads the page's address, title, or all its visible text into a variable.
 
 #### Screenshot
 
-Takes a picture of the page or of one element. Optionally choose where to save it, and save the file's path into a variable.
+Takes a picture of the page or of one element. Optionally choose where to save it, and save the file's path into a variable. A name that ends in neither .png nor .jpg gets .png added.
 
 **Example:** Screenshot; Element: (empty for the page); Save as: `~/shots/{{ profile.name }}.png`
 
@@ -3014,7 +3015,7 @@ text; Answer as: Yes or no (true/false); Save the answer into: `in_stock`
 | Choices | Text | yes | e.g. `positive, neutral, negative` | Answer as is One of a list | Comma separated. The answer is exactly one of them. |
 | Save the answer into | Variable name | yes | e.g. `answer` |  |  |
 | Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
-| Model | One choice |  | **The one in Settings**, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5 (fastest), Claude Fable 5.2 |  |  |
+| Model | One choice |  | **The one in Settings**, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5 (fastest), Claude Fable 5.2 |  | Used when Claude answers. |
 | Thinking | One choice |  | Quick, **Normal**, Careful |  |  |
 
 ### Accounts (7)
@@ -3035,9 +3036,9 @@ Stops for you on a phone number, card or ID check.
 | Site | Text | yes | e.g. `https://example.com` |  | The site's home page or its sign-up page. |
 | Email | One choice |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  | Set the address, name and birthday in the profile's Sign-up details. Gmail is read in this profile's own browser. |
 | If this profile already has an account there | One choice |  | **Finish it, or log in**, Stop with an error, Do nothing |  |  |
-| Use Continue with Google when offered | On/off |  | **on** |  |  |
-| Look round the site first | On/off |  | **on** |  |  |
-| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Use Continue with Google when offered | On/off |  | **On** |  |  |
+| Look round the site first | On/off |  | **On** |  |  |
+| Close tutorials afterwards | On/off |  | **On** |  |  |
 | Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
 | Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
 | Save the account into | Variable name |  | e.g. `account` |  | {{ account.email }}, {{ account.username }}, {{ account.password }}, {{ account.status }}. |
@@ -3052,11 +3053,11 @@ wants a phone number, it's refused, it fails) is noted and the next one goes on.
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
 | Sites | Text | yes | e.g. `example.com, other.org` |  | Commas, spaces or new lines between them, or a list from {{ }}. Up to 20, each once. |
-| Email | One choice |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  |  |
+| Email | One choice |  | **The profile's own (Sign-up details)**, The profile's IMAP mailbox |  | Set the address, name and birthday in the profile's Sign-up details. Gmail is read in this profile's own browser. |
 | If this profile already has an account on one | One choice |  | **Go on to the next site**, Finish it, or log in |  |  |
-| Use Continue with Google when offered | On/off |  | **on** |  |  |
-| Look round the site first | On/off |  | **on** |  |  |
-| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Use Continue with Google when offered | On/off |  | **On** |  |  |
+| Look round the site first | On/off |  | **On** |  |  |
+| Close tutorials afterwards | On/off |  | **On** |  |  |
 | Wait for each mail up to | Seconds |  | e.g. `300` |  |  |
 | Pause between sites | Seconds |  | e.g. `30-90` |  | Empty: a random 30 to 90 seconds. |
 | Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
@@ -3072,7 +3073,7 @@ Logs in to the site with the profile's saved login, typing the 2FA code when one
 |---|---|---|---|---|---|
 | Site | Text | yes | e.g. `https://example.com` |  |  |
 | If the password is refused | One choice |  | **Reset it by email and save the new one**, Stop with an error |  |  |
-| Close tutorials afterwards | On/off |  | **on** |  |  |
+| Close tutorials afterwards | On/off |  | **On** |  |  |
 | Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
 | Save how it went into | Variable name |  | e.g. `login` |  |  |
 
@@ -3090,7 +3091,7 @@ right mail. Use it after your own steps made the site send one.
 | Mails sent since | One choice |  | **This step started**, A number of minutes ago |  |  |
 | Minutes | Number |  | e.g. `10` | Mails sent since is A number of minutes ago |  |
 | Wait for it up to | Seconds |  | e.g. `300` |  |  |
-| Put it in the page | On/off |  | **on** |  | Types the code into the page's code box, or opens the link in this tab. |
+| Put it in the page | On/off |  | **On** |  | Types the code into the page's code box, or opens the link in this tab. |
 | Email | One choice |  | **The profile's own**, The profile's IMAP mailbox |  |  |
 | Which AI | AI choice |  | **The flow's choice**, On this computer (local), Online (API), or one AI by name |  | The flow's choice (Flow settings), an AI on this computer, an online one, or one by name. A local choice never falls back to the internet. |
 | Save the code into | Variable name |  | e.g. `code` |  |  |
@@ -3104,7 +3105,7 @@ The current code from the 2FA secret saved in the profile's login for the site.
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
 | Site | Text |  | e.g. The page's own site |  |  |
-| Type it into the page's code box | On/off |  | **on** |  |  |
+| Type it into the page's code box | On/off |  | **On** |  |  |
 | Save the code into | Variable name |  | e.g. `code` |  |  |
 
 #### Check account
@@ -3143,11 +3144,11 @@ A finger tap, as a person makes it.
 
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
-| Tap on | One choice |  | **Something showing a text**, A place on the screen |  |  |
-| Text | Text | yes | e.g. `Log in` | Tap on: Something showing a text | A button's or a link's words, its description, or its id. Whole matches come first, case aside. The step waits for it to show, up to its time limit. |
-| Which one, if several | Number |  | e.g. `1` | Tap on: Something showing a text |  |
-| Across | Number | yes |  | Tap on: A place on the screen | In the phone's own screen units: pixels on Android, points on an iPhone. |
-| Down | Number | yes |  | Tap on: A place on the screen |  |
+| Tap on | One choice |  | **Something showing a text**, A place on the screen, A text, or else a place (recorded taps) |  |  |
+| Text | Text | yes | e.g. `Log in` | Tap on: Something showing a text, or A text, or else a place | A button's or a link's words, its description, or its id. Whole matches come first, case aside. The step waits for it to show, up to its time limit. |
+| Which one, if several | Number |  | e.g. `1` | Tap on: Something showing a text, or A text, or else a place |  |
+| Across | Number | yes |  | Tap on: A place on the screen, or A text, or else a place | In the phone's own screen units: pixels on Android, points on an iPhone. |
+| Down | Number | yes |  | Tap on: A place on the screen, or A text, or else a place |  |
 | Long press | On/off |  |  |  |  |
 | Hold for (seconds) | Number |  | e.g. `1` | Long press: on |  |
 
@@ -3519,7 +3520,7 @@ Block with branches: Then, Else.
 
 | Field | Kind | Required | Options (default in bold) | Shown when | Note from the app |
 |---|---|---|---|---|---|
-| Picture | Picture | yes |  |  | Looked for once, in what the window shows when the step is reached. |
+| Picture | Picture | yes |  |  | Looked for once, in what the window shows when the step is reached; it doesn't scroll. If it may be further down the page, put a Wait for picture that scrolls to look before it. |
 | Run Then when it | One choice |  | **Shows**, Isn't showing |  |  |
 
 #### If the phone shows
@@ -3815,7 +3816,7 @@ Anything inside `{{ }}` is worked out when the step runs. You can use it in almo
 | Checks and conversion | `is_empty(x)`, `default(x, d)`, `type_of(x)`, `text(x)`, `bool(x)`, `json_parse(x)`, `json_text(x, pretty)` |
 | Dates | `now()`, `now("%H:%M")`, `today()`, `timestamp()`, `format_date(d, fmt)`, `parse_date(x, fmt)`, `add_time(d, days, hours, minutes, seconds)`, `days_between(a, b)` |
 | Random | `random_int(a, b)`, `random_float(a, b)`, `random_choice(list)`, `shuffle(list)`, `uuid()` |
-| Web | `url_encode(x)`, `url_decode(x)`, `url_part(url, "host")` (scheme, host, port, path, query, hash, origin) |
+| Web | `url_encode(x)`, `url_decode(x)`, `url_part(url, "host")` (scheme, host, port, path, query, hash, origin), `base64_encode(x)`, `base64_decode(x)` |
 
 Examples: `{{ round(number(price_text) * 1.18, 2) }}`, `{{ format_date(add_time(now(), days=7), "%d %b") }}`,
 `{{ regex_extract("Order ([0-9]+)", page_text) }}`, `{{ default(item.qty, 1) }}`.
@@ -3872,7 +3873,7 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | A cloud browser ended when Masq closed | Start it with **Keep running when Masq closes** (14.10). |
 | Your own Android phone isn't seen, or adb says `unauthorized` | See [ANDROID_ADB.md](ANDROID_ADB.md), Part 11. |
 | macOS says the app can't be opened | System Settings → Privacy & Security → **Open Anyway** (see [INSTALL.md](../INSTALL.md)). |
-| Where is my data? | macOS `~/Library/Application Support/Masq`, Windows `%APPDATA%\Masq`, Linux `~/.local/share/Masq`. Each profile's folder is on its Data tab. |
+| Where is my data? | macOS `~/Library/Application Support/Masq`, Windows `%LOCALAPPDATA%\Masq`, Linux `~/.local/share/Masq`. Each profile's folder is on its Data tab. |
 
 **What Masq never does**, by design: solve a captcha anywhere but in a flow that asks for it or, with *Solve captchas
 while I browse* on, a profile you opened yourself (6.5.1), solve
@@ -3987,7 +3988,8 @@ The device is always a Windows computer.
 
 | Switch | Default | What it does |
 |---|---|---|
-| **Solve are-you-human checks** | On | Clearcote solves sliders, tick boxes and press-and-hold checks, free. |
+| **Solve are-you-human checks** | On | Clearcote solves sliders and press-and-hold checks, free. |
+| **Let Clearcote tick are-you-human boxes** | Off | Clearcote clicks "I'm not a robot" and Turnstile boxes itself. Leave it off when flows solve captchas: Masq and Clearcote pressing the same box undo each other (Clearcote clicks the box again while a challenge is open, which shuts it). On a cloud browser where it is on (or one started before this switch existed), Solve captcha keeps its hands off the box: it waits for Clearcote's click to pass it, then hands over to your captcha service, if you have one. |
 | **Block ads** | Off | Less data, so it costs less. |
 | **Record a video** | Off | A video of the session, kept 14 days; save or share it from the browser's page (14.6). |
 | **Keep running when Masq closes** | Off | Otherwise it ends when Masq closes (14.10). |

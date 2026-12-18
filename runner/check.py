@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from flow import first_line
+
 try:
     from zoneinfo import ZoneInfo
 except ImportError:  # pragma: no cover
@@ -207,7 +209,7 @@ async def _browse(ctx: Any, facts: dict) -> None:
         r = await page.goto(IP_ECHO, timeout=30000)
         facts["browser_ip"] = json.loads(await r.text()).get("ip") if r else None
     except Exception as e:
-        facts["browser_error"] = str(e).splitlines()[0][:200]
+        facts["browser_error"] = first_line(e)[:200]
         return
     try:
         facts["browser_tz"], facts["browser_langs"] = await page.evaluate("[Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.languages]")
@@ -217,12 +219,12 @@ async def _browse(ctx: Any, facts: dict) -> None:
         got = await page.evaluate(WEBRTC, STUN)
         facts["webrtc"], facts["webrtc_error"] = got.get("ips"), got.get("error")
     except Exception as e:
-        facts["webrtc"], facts["webrtc_error"] = None, str(e).splitlines()[0][:200]
+        facts["webrtc"], facts["webrtc_error"] = None, first_line(e)[:200]
     try:
         r = await page.goto(DNS_ECHO, timeout=25000)
         facts["dns_ip"] = (json.loads(await r.text()).get("dns") or {}).get("ip") if r else None
     except Exception as e:
-        facts["dns_error"] = f"The DNS test page didn't answer ({str(e).splitlines()[0][:120]})."
+        facts["dns_error"] = f"The DNS test page didn't answer ({first_line(e)[:120]})."
 
 
 async def run(payload: dict) -> dict:
@@ -255,7 +257,7 @@ async def run(payload: dict) -> dict:
         try:
             ctx = await runner.open_context(copy, settings, payload, tmp / "state", headless=True)
         except Exception as e:
-            facts["browser_error"] = f"The profile's browser didn't open: {runner.redact(str(e).splitlines()[0])}"
+            facts["browser_error"] = f"The profile's browser didn't open: {runner.redact(first_line(e))}"
         else:
             try:
                 await _browse(ctx, facts)

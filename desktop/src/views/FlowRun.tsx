@@ -72,7 +72,7 @@ export function clock(date: Date): string {
 
 /** A whole-number field (`TextField(value:, format: .number)`): what is typed counts once it reads as a number,
  *  kept between `min` and `max`; leaving the field shows the number it took. */
-function NumberField({ value, onChange, min, max, width, label, prompt }: { value: number; onChange: (n: number) => void; min?: number; max?: number; width?: number; label: string; prompt?: string }) {
+export function NumberField({ value, onChange, min, max, width, label, prompt }: { value: number; onChange: (n: number) => void; min?: number; max?: number; width?: number; label: string; prompt?: string }) {
   const [text, setText] = useState<string | undefined>(undefined);
   const clamp = (n: number) => Math.min(max ?? Infinity, Math.max(min ?? -Infinity, n));
   return (
@@ -595,20 +595,17 @@ function RescueBar({ run, profile, name, rescue }: { run: string; profile: strin
           </Button>
         ) : (
           <>
-            <Button kind="primary" disabled={sending || rescue.suggestion === ""} onClick={() => app.accounts.answer({ run, profile }, "do")} title="Masq carries out the AI's idea and goes on">
+            <Button kind="primary" disabled={sending || rescue.suggestion === ""} onClick={() => void app.accounts.answer({ run, profile }, "do")} title="Masq carries out the AI's idea and goes on">
               Do It
             </Button>
             <Button
               disabled={sending}
-              onClick={() => {
-                setMine(key);
-                app.accounts.answer({ run, profile }, "self");
-              }}
+              onClick={() => void app.accounts.answer({ run, profile }, "self").then((took) => took && setMine(key))}
               title="Finish this screen yourself in the profile's browser, then press Resume"
             >
               I'll Do It
             </Button>
-            <Button destructive disabled={sending} onClick={() => app.accounts.answer({ run, profile }, "stop")} title="Stops the sign-up; the account is left as needing you">
+            <Button destructive disabled={sending} onClick={() => void app.accounts.answer({ run, profile }, "stop")} title="Stops the sign-up; the account is left as needing you">
               Stop Sign-up
             </Button>
           </>
@@ -1247,7 +1244,7 @@ export function ScheduleTab({ flow }: { flow: Flow }) {
               <HStack key={s.id} gap={10}>
                 <Knob
                   checked={s.enabled}
-                  aria-label={s.enabled ? "On" : "Off"}
+                  aria-label={scheduleWhen(s, ruleText)}
                   onChange={(on) => {
                     const next: Schedule = { ...s, enabled: on };
                     app.run(async () => {
@@ -1258,7 +1255,7 @@ export function ScheduleTab({ flow }: { flow: Flow }) {
                 />
                 <div className="fr-vstack" style={{ gap: 1 }}>
                   <span>
-                    {scheduleWhen(s, ruleText)} <span style={{ color: Paint.text2 }}>{`in ${scheduleTargets(s)}`}</span>
+                    {scheduleWhen(s, ruleText)} <span style={{ color: Paint.text2 }}>{`in ${scheduleTargets(s)}${s.missed === "skip" ? " · skipped if Masq was closed" : ""}`}</span>
                   </span>
                   <span className="fr-callout" style={{ color: Paint.text2 }}>
                     {`${s.enabled && s.next != null ? `Next: ${whenText(s.next) ?? ""}` : "Off"}${last !== undefined ? `. Last ran ${last}` : ""}${s.note != null ? `. ${s.note}` : ""}`}

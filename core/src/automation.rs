@@ -167,8 +167,8 @@ pub fn save_store(conn: &Connection, flow_id: &str, profile_id: &str, store: Map
     put_data(conn, flow_id, profile_id, |d| d.store = store)
 }
 
-/// A deleted profile leaves every flow's data and every schedule. A schedule left with no profile is turned off,
-/// since it can't run, and says why.
+/// A deleted profile leaves every flow's data, every run plan and every schedule. A schedule left with no profile is
+/// turned off, since it can't run, and says why.
 pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
     conn.execute("DELETE FROM flow_data WHERE profile_id = ?1", [profile_id])?;
     for mut s in list_schedules(conn)?.into_iter().filter(|s| s.profile_ids.iter().any(|p| p == profile_id)) {
@@ -180,7 +180,7 @@ pub fn forget_profile(conn: &Connection, profile_id: &str) -> Result<()> {
         }
         conn.execute("UPDATE schedules SET data = ?2 WHERE id = ?1", params![s.id, serde_json::to_string(&s)?])?;
     }
-    Ok(())
+    crate::plans::forget_profile(conn, profile_id)
 }
 
 /// A phone deleted from Masq leaves every schedule; one left with nothing to run on is turned off, like one whose
@@ -310,7 +310,7 @@ pub fn next_due<Tz: TimeZone>(rule: &Rule, after: DateTime<Tz>) -> Option<DateTi
                 if !days.is_empty() && !days.contains(&(date.weekday().num_days_from_monday() as u8)) {
                     return None;
                 }
-                // A time the clocks skip in spring doesn't exist that day: use the first moment after the gap.
+                // A time the clocks skip in spring doesn't exist that day: use the same time an hour later.
                 let local = tz.from_local_datetime(&date.and_time(time)).earliest()
                     .or_else(|| tz.from_local_datetime(&(date.and_time(time) + Duration::hours(1))).earliest())?;
                 (local > after).then(|| local.with_timezone(&Utc))
@@ -323,7 +323,8 @@ pub fn list_schedules(conn: &Connection) -> Result<Vec<Schedule>> {
     let mut st = conn.prepare("SELECT data FROM schedules")?;
     let mut out: Vec<Schedule> = st.query_map([], |r| r.get::<_, String>(0))?
         .filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok())).collect();
-    out.sort_by(|a, b| a.next.cmp(&b.next).then(a.id.cmp(&b.id)));
+    // What runs next first; one that is off (no next run) comes after them, not before.
+    out.sort_by(|a, b| a.next.is_none().cmp(&b.next.is_none()).then(a.next.cmp(&b.next)).then(a.id.cmp(&b.id)));
     Ok(out)
 }
 
@@ -464,7 +465,12 @@ impl RunItem {
             }
             Some("step_end") => match ev["status"].as_str() {
                 Some("failed") => self.line("error", ev["error"].as_str().unwrap_or("The step failed."), step),
-                Some("retry") => self.line("warn", &format!("{} Trying again.", ev["error"].as_str().unwrap_or("The step failed.")), step),
+                Some("retry") => {
+                    // A Fail step's own message may end without a full stop.
+                    let why = ev["error"].as_str().unwrap_or("The step failed.").trim_end();
+                    let stop = if why.ends_with(['.', '!', '?', '…', ':']) { "" } else { "." };
+                    self.line("warn", &format!("{why}{stop} Trying again."), step)
+                }
                 _ => {}
             },
             Some("log") => self.line(ev["level"].as_str().unwrap_or("info"), ev["message"].as_str().unwrap_or(""), step),
@@ -834,6 +840,11 @@ mod tests {
         let sooner = save_schedule(&conn, mk(5, Some("2026-12-01T00:00:00Z"))).unwrap();
         assert_eq!(later.concurrency, 20);
         assert_eq!(list_schedules(&conn).unwrap().iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [sooner.id.clone(), later.id.clone()]);
+        // One that is off has no next run: it is listed after those that have.
+        let off = save_schedule(&conn, Schedule { enabled: false, ..mk(5, None) }).unwrap();
+        assert_eq!(off.next, None);
+        assert_eq!(list_schedules(&conn).unwrap().iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [sooner.id.clone(), later.id.clone(), off.id.clone()]);
+        delete_schedule(&conn, &off.id).unwrap();
         // Every 0 minutes would run at every tick: refused, as a 409, not a "not found".
         let said = save_schedule(&conn, mk(0, None)).unwrap_err();
         assert!(said.to_string().contains("1 minute or more") && said.downcast_ref::<crate::db::Missing>().is_none(), "{said}");
@@ -854,13 +865,16 @@ mod tests {
         assert_eq!((item.status, item.step.as_deref(), item.steps_run), (ItemStatus::Running, Some("s1"), 1));
         item.apply(&json!({ "t": "log", "level": "warn", "message": "Found it by a fallback", "step": "s1" }));
         item.apply(&json!({ "t": "step_end", "step": "s1", "status": "retry", "error": "Not yet." }));
+        item.apply(&json!({ "t": "step_end", "step": "s1", "status": "retry", "error": "not yet" }));
+        let said: Vec<&str> = item.log.iter().rev().take(2).filter_map(|l| l["message"].as_str()).collect();
+        assert_eq!(said, ["not yet. Trying again.", "Not yet. Trying again."]);
         item.apply(&json!({ "t": "paused", "reason": "challenge", "message": "Cloudflare" }));
         assert_eq!((item.status, item.note.as_deref()), (ItemStatus::Paused, Some("A bot check needs you: Cloudflare")));
         item.apply(&json!({ "t": "step_start", "step": "s2" }));
         assert_eq!(item.status, ItemStatus::Paused, "a step starting doesn't end a pause; resuming does");
         item.apply(&json!({ "t": "resumed" }));
         assert_eq!((item.status, item.note.clone()), (ItemStatus::Running, None));
-        assert_eq!(item.log.iter().map(|l| l["message"].as_str().unwrap()).collect::<Vec<_>>(), ["Found it by a fallback", "Not yet. Trying again."]);
+        assert_eq!(item.log.iter().map(|l| l["message"].as_str().unwrap()).collect::<Vec<_>>(), ["Found it by a fallback", "Not yet. Trying again.", "not yet. Trying again."]);
         for n in 0..LOG_CAP + 40 {
             item.apply(&json!({ "t": "log", "message": format!("line {n}") }));
         }

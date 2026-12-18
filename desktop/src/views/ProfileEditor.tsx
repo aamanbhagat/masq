@@ -432,7 +432,7 @@ export function IdentityTab({ profile, fields }: { profile: Profile; fields: Pro
             onClick={() =>
               app.run(async () => {
                 const seed = await app.api.newSeed();
-                app.setField("fingerprint_seed", seed);
+                if (app.open === profile.id) app.setField("fingerprint_seed", seed); // not into a profile opened meanwhile
               })
             }
           >
@@ -521,6 +521,11 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
   useEffect(() => setResult(undefined), [fields.proxy]);
   // A pool proxy with a change-IP link or a phone: its IP can be changed from here.
   const pooled = app.proxyPool.find((p) => canChangeIp(p) && sameProxyAddress(p.address, fields.proxy));
+  // Change IP gives the proxy another exit IP: what Test found before it is about the old one.
+  const changingIp = pooled !== undefined && app.proxiesBusy.has(pooled.id);
+  useEffect(() => {
+    if (changingIp) setResult(undefined);
+  }, [changingIp]);
 
   const test = () => {
     setTesting(true);
@@ -1084,8 +1089,6 @@ function LaunchArgsPanel({ fields, firefox }: { fields: ProfileFields; firefox: 
     </Panel>
   );
 }
-
-/** Where deleted files go on this computer. */
 
 export function DataTab({ profile, fields, active }: { profile: Profile; fields: ProfileFields; active: boolean }) {
   useStore();

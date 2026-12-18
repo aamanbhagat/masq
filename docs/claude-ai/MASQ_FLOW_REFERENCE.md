@@ -1,6 +1,6 @@
 # Masq flow reference
 
-Everything needed to write a Masq flow as JSON: the flow format, all 113 actions with every field, and checked examples. Made from Masq 0.4.37's own action list on 2026-12-17.
+Everything needed to write a Masq flow as JSON: the flow format, all 113 actions with every field, and checked examples. Made from Masq 0.4.38's own action list on 2026-12-18.
 
 ## Contents
 
@@ -209,7 +209,7 @@ No fields: `{"type": "close_browser"}`.
 
 #### `dialog`: Handle dialog
 
-Applies to dialogs from now on. Without this step dialogs are dismissed.
+Applies to dialogs from now on. Without this step dialogs are dismissed, except a page's "Leave site?", which is always accepted so the flow can go on.
 
 | Field | Kind | Required | Choices | Default | Only when | What it is |
 |---|---|---|---|---|---|---|
@@ -577,7 +577,7 @@ Put this right after the step that makes the request (a click, opening a page). 
 |---|---|---|---|---|---|---|
 | `target` | target | yes |  |  |  | Elements (all that match) |
 | `what` | choice |  | `text` (Its text), `attr` (An attribute), `html` (Its HTML) | `"text"` |  | From each, take |
-| `name` | text |  |  |  | `what` is `attr` | Attribute |
+| `name` | text | yes |  |  | `what` is `attr` | Attribute |
 | `into` | var | yes |  |  |  | Save into variable |
 
 #### `read_table`: Read table

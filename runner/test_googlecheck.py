@@ -119,3 +119,11 @@ def test_an_ip_google_blocks_fails_the_check_instead_of_reporting_the_account(mo
 
     with pytest.raises(RuntimeError, match="blocking this proxy's IP"):
         asyncio.run(googlecheck.inspect(Ctx(), "cloak", wait=5))
+
+    async def dead(self, url, **_):
+        raise RuntimeError(f"Page.goto: net::ERR_PROXY_CONNECTION_FAILED at {url}\nCall log:\n  - navigating to \"{url}\"")
+    monkeypatch.setattr(Page, "goto", dead)
+    with pytest.raises(RuntimeError) as e:          # a page that doesn't load: one plain line, no call log
+        asyncio.run(googlecheck.inspect(Ctx(), "cloak", wait=5))
+    assert str(e.value) == ("Google's page didn't open, so the account couldn't be checked (net::ERR_PROXY_CONNECTION_FAILED). "
+                            "Check the profile's proxy, then check again.")
