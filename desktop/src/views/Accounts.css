@@ -111,6 +111,18 @@
   padding-right: 8px;
   gap: 2px;
 }
+/* A narrow window: the fixed columns give what they can spare to the site and its email. */
+@media (max-width: 1250px) {
+  .ac-col-status {
+    width: 138px;
+  }
+  .ac-col-health {
+    width: 112px;
+  }
+  .ac-col-where {
+    width: 58px;
+  }
+}
 .ac-mark {
   flex: none;
   display: inline-flex;
