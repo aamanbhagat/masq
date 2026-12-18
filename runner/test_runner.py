@@ -342,6 +342,21 @@ import time, engines, runner
 engines.downloads = lambda folder, skip: [engines.Download("A browser", 10, lambda: 0, lambda: time.sleep(30))]
 runner.oneshot_setup({"engines_dir": ""})
 """
+    # A command answered into the closed pipe ended the reading of commands, so the browser and its runner stayed for good.
+    left = """
+import asyncio, sys, runner
+class Session:
+    ctx = None
+    async def stop(self):
+        print("browser closed")
+        self.done.set()
+async def main():
+    session = Session()
+    session.done = asyncio.Event()
+    await asyncio.wait_for(runner.read_stdin_lines(session), 20)
+asyncio.run(main())
+"""
+    assert _runner_with_nobody_reading(left, '{"id": 1, "cmd": "no_such_command"}\n') == (0, "browser closed\n")
     began = runner.time.monotonic()
     assert _runner_with_nobody_reading(slow) == (0, "")
     assert runner.time.monotonic() - began < 20
