@@ -802,7 +802,7 @@ async def read_stdin_lines(session: Session) -> None:
             async def reopener(profile: dict) -> Any:
                 ctx = await session.reopen(profile)
                 if watcher is not None:
-                    watcher.ctx = ctx
+                    watcher.ctx, watcher.profile = ctx, session.profile     # its new proxy, not the one it had
                 return ctx
             world.ask, world.reopener = session.ask, reopener
         flows[run_id] = run

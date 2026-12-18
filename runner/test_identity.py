@@ -10,7 +10,7 @@ import pytest
 import actions
 import engines
 import testsite
-from test_actions import ENGINE, ENGINES, QUICK, pytestmark, st  # noqa: F401  (the same skip when the engine isn't there)
+from test_actions import ENGINE, ENGINES, QUICK, br, pytestmark, st  # noqa: F401  (the same skip when the engine isn't there)
 
 
 class Rig:
@@ -146,6 +146,14 @@ def test_what_the_core_refuses_fails_the_step_in_its_words(rig):
     rig.reopen = broken
     result, _values, _events, _world = rig.run([st("new_seed")])
     assert result["error"]["message"] == "The profile has a new fingerprint. But the browser couldn't open again with it: The proxy didn't answer."
+
+    # The browser it couldn't replace is still open, and the run still answers its dialogs.
+    steps = [st("goto", url=rig.base + "/"), st("dialog", action="accept"),
+             st("try", [br("try", [st("new_seed")]), br("catch", [])]),
+             st("js", code="return confirm('Go on?')", into="said")]
+    result, values, _events, _world = rig.run(steps)
+    assert result["status"] == "ok", result["error"]
+    assert values["said"] is True
 
 
 def test_a_phone_run_cant_change_a_profile(rig):

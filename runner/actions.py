@@ -248,7 +248,14 @@ class World:
         if self.reopener is None:
             raise FlowError("failed", "This browser can't be opened again from a flow.")
         self.stop()
-        ctx = await self.reopener(profile)
+        try:
+            ctx = await self.reopener(profile)
+        except BaseException:
+            # A proxy that doesn't answer is found before the old browser closes: the run goes on listening to it.
+            if any(not x.is_closed() for x in self.ctx.pages):
+                self.watched = set()
+                await self.start()
+            raise
         self.ctx, self.profile, self._page = ctx, profile, None
         self.watched, self.owned = set(), []
         self.opened.clear()
