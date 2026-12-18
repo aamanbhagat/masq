@@ -715,6 +715,7 @@ class ServiceError(Exception):
 
 class Unreachable(ServiceError):
     """The service didn't answer (no connection, or a fault on its side): asking again may work."""
+    sent = True               # False: the connection was never made, so the service was asked nothing
 
 
 def _explain(provider: str, reply: dict | None, status: int = 200) -> str:
@@ -734,7 +735,9 @@ async def _post(client: Any, provider: str, path: str, body: dict) -> dict:
     try:
         r = await client.post(PROVIDERS[provider]["base"] + path, json=body)
     except Exception as e:
-        raise Unreachable(f"Couldn't reach {PROVIDERS[provider]['name']}: {type(e).__name__}.") from None
+        lost = Unreachable(f"Couldn't reach {PROVIDERS[provider]['name']}: {type(e).__name__}.")
+        lost.sent = type(e).__name__ not in ("ConnectError", "ConnectTimeout")
+        raise lost from None
     try:
         reply = r.json()
     except ValueError:
@@ -762,7 +765,9 @@ async def service_token(run: Run | None, cfg: dict, task: dict, *, limit: float 
             if not task_id:
                 raise ServiceError(_explain(provider, made))
         except ServiceError as e:
-            e.free = True
+            # Free when the service refused the task or was never reached. An answer lost on the way may have left a
+            # task made, and charged: that one stays one of the run's paid solves.
+            e.free = not getattr(e, "sent", False)
             raise
         poll = float(cfg.get("poll") or PROVIDERS[provider]["poll"])
         end = time.monotonic() + limit

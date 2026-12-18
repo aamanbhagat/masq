@@ -212,10 +212,21 @@ def test_an_unsolvable_or_slow_task_ends(service):
         asyncio.run(captcha.service_token(None, CFG, {"type": "x"}, limit=0.3))
 
 
-def test_a_refused_task_costs_nothing_and_a_lost_answer_is_asked_for_again(service):
+def test_a_refused_task_costs_nothing_and_a_lost_answer_is_asked_for_again(service, monkeypatch):
     service.create_first = [{"errorId": 10, "errorCode": "ERROR_ZERO_BALANCE"}]
     with pytest.raises(captcha.ServiceError) as e:
         asyncio.run(captcha.service_token(None, CFG, {"type": "x"}))
+    assert e.value.free
+    # No clear answer to the task itself: it may have been made (and charged), so it stays one of the run's paid solves.
+    service.create_first = [None]
+    with pytest.raises(captcha.Unreachable) as e:
+        asyncio.run(captcha.service_token(None, CFG, {"type": "x"}))
+    assert not e.value.free
+    # A service that was never reached was asked nothing.
+    with monkeypatch.context() as m:
+        m.setitem(captcha.PROVIDERS, "2captcha", {**captcha.PROVIDERS["2captcha"], "base": "http://127.0.0.1:9"})
+        with pytest.raises(captcha.Unreachable) as e:
+            asyncio.run(captcha.service_token(None, CFG, {"type": "x"}))
     assert e.value.free
     service.script = [None, {"errorId": 0, "status": "ready", "solution": {"token": "LATE"}}]
     assert asyncio.run(captcha.service_token(None, CFG, {"type": "x"})) == "LATE"
