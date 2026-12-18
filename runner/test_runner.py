@@ -306,9 +306,68 @@ def test_replies_hide_proxy_logins_and_never_carry_nan(capsys):
     runner._PROTO = out
     try:
         runner.emit({"event": "reply", "data": {"n": float("nan"), "list": [1.5, float("-inf")]}})
+        # Half an emoji (a title the site cut short): the core can't read "\\ud83d" on its own and skipped the line.
+        runner.emit({"event": "reply", "data": {"title \ud83d": ["cut \ud83d", "\ude00 tail", "whole 😀", "\\ud83d"]}})
     finally:
         runner._PROTO = monkey
-    assert json.loads(out.getvalue()) == {"event": "reply", "data": {"n": None, "list": [1.5, None]}}
+    first, second = out.getvalue().splitlines()
+    assert json.loads(first) == {"event": "reply", "data": {"n": None, "list": [1.5, None]}}
+    assert json.loads(second) == {"event": "reply", "data": {"title �": ["cut �", "� tail", "whole 😀", "\\ud83d"]}}
+
+
+def _runner_with_nobody_reading(code: str, stdin: str = "") -> tuple:
+    """Runs `code` in a Python of its own whose stdout nobody reads any more, as after Masq quit: (exit code, stderr)."""
+    import os
+    import subprocess
+    read, write = os.pipe()
+    os.close(read)
+    try:
+        done = subprocess.run([runner.sys.executable, "-c", f"import sys; sys.path.insert(0, {os.path.dirname(runner.__file__)!r})\n{code}"],
+                              input=stdin, stdout=write, stderr=subprocess.PIPE, text=True, timeout=60)
+    finally:
+        os.close(write)
+    return done.returncode, done.stderr
+
+
+def test_a_runner_whose_core_is_gone_ends_quietly(tmp_path):
+    """Masq quit while a reply was on its way: emit raised BrokenPipeError, then again from the handler that reports
+    errors, and Python once more as it ended."""
+    assert _runner_with_nobody_reading("import runner\nsys.argv = ['runner', 'oneshot', 'extension_check']\nsys.exit(runner.main())", "{}\n") == (0, "")
+    assert _runner_with_nobody_reading("import runner\nprint(runner.emit({'event': 'ready'}), runner.emit({'event': 'closed'}))") == (0, "False False\n")
+    # A launch that hasn't opened its browser yet stops there, and a first start's downloads stop too.
+    code, said = _runner_with_nobody_reading("import runner\ntry:\n    runner.opening('Downloading')\nexcept ConnectionError as e:\n    print(e)")
+    assert (code, said) == (0, "Masq closed while the browser was starting\n")
+    slow = """
+import time, engines, runner
+engines.downloads = lambda folder, skip: [engines.Download("A browser", 10, lambda: 0, lambda: time.sleep(30))]
+runner.oneshot_setup({"engines_dir": ""})
+"""
+    # A command answered into the closed pipe ended the reading of commands, so the browser and its runner stayed for good.
+    left = """
+import asyncio, sys, runner
+class Session:
+    ctx = None
+    async def stop(self):
+        print("browser closed")
+        self.done.set()
+async def main():
+    session = Session()
+    session.done = asyncio.Event()
+    await asyncio.wait_for(runner.read_stdin_lines(session), 20)
+asyncio.run(main())
+"""
+    assert _runner_with_nobody_reading(left, '{"id": 1, "cmd": "no_such_command"}\n') == (0, "browser closed\n")
+    began = runner.time.monotonic()
+    assert _runner_with_nobody_reading(slow) == (0, "")
+    assert runner.time.monotonic() - began < 20
+
+
+def test_urllib3s_note_about_libressl_stays_out_of_the_log():
+    import os
+    import subprocess
+    code = f"import sys; sys.path.insert(0, {os.path.dirname(runner.__file__)!r})\nimport runner, urllib3, warnings\nwarnings.warn('something else')"
+    said = subprocess.run([runner.sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60).stderr
+    assert "LibreSSL" not in said and "something else" in said, said
 
 
 def _cloak(monkeypatch, installed=False, valid=("good",)):
@@ -332,6 +391,23 @@ def test_cloakbrowser_downloads_at_setup_only_with_an_accepted_key_from_settings
     assert (job.label, job.estimated) == ("CloakBrowser", True)
     job.run()
     assert got["key"] == "good"
+
+
+def test_setup_says_when_the_runners_python_lacks_a_package(tmp_path, monkeypatch):
+    """Run from source, `python3` may be one without the packages, while an updated CloakBrowser wrapper in the engines
+    folder still imports: setup logged "No module named 'httpx'" and answered that nothing was left to download."""
+    import cloakbrowser.download  # noqa: F401  (known before it is hidden below)
+
+    skip = ["aliasmode-chromium", "aliasmode-firefox"]
+    monkeypatch.setitem(runner.sys.modules, "cloakbrowser.download", None)   # importing it now fails
+    nothing = {"engines_dir": str(tmp_path), "skip": skip, "settings": {}}
+    assert runner.oneshot_setup(nothing) == {"downloaded": []}, "no key: CloakBrowser isn't asked for at all"
+    with pytest.raises(ImportError):
+        runner.oneshot_setup({**nothing, "settings": {"license_keys": ["good"]}})
+    said = runner.plain(ModuleNotFoundError("No module named 'httpx'"))
+    assert "package httpx" in said and "--deps" in said and runner.sys.executable in said
+    monkeypatch.setattr(runner.sys, "frozen", True, raising=False)
+    assert runner.plain(ModuleNotFoundError("No module named 'httpx'")) == "No module named 'httpx'"
 
 
 def test_cloakbrowser_already_downloaded_is_left_to_its_update(tmp_path, monkeypatch):

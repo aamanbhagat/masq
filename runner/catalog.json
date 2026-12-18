@@ -409,7 +409,7 @@
    "type": "dialog",
    "group": "browser",
    "label": "Handle dialog",
-   "summary": "Handle the next dialog: {action}",
+   "summary": "Handle dialogs from now on: {action}",
    "fields": [
     {
      "key": "action",
@@ -2205,6 +2205,7 @@
      "key": "name",
      "label": "Attribute",
      "kind": "text",
+     "required": true,
      "when": {
       "key": "what",
       "in": [

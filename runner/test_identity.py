@@ -125,6 +125,9 @@ def test_proxy_changes_ask_for_what_the_step_says_and_can_wait_for_the_next_laun
     ]
     assert values["which"] == "host.io:1080"
     assert not any("u:p@h" in str(e) for e in events), "a typed address's login isn't logged"
+    logs = [e["message"] for e in events if e.get("t") == "log"]
+    assert sum("takes effect the next time" in m for m in logs) == 4, "a proxy only put in the list, and a new IP in use at once, wait for nothing"
+    assert "The new Mobilerun proxy is in your list." in logs
 
 
 def test_what_the_core_refuses_fails_the_step_in_its_words(rig):
