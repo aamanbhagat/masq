@@ -1368,7 +1368,7 @@ Step select karo; uski settings right side ke **Step** tab mein khulti hain.
 
 1. Kin **Profiles** mein chalana hai. Har ek flow apne browser mein chalata hai, Data tab ki apni row ke saath.
 2. **Select All**.
-3. **Khula** profile apne browser ke naye tab mein chalta hai; band wala launch hota hai.
+3. **Khula** profile saamne wale tab mein chalta hai; band wala launch hota hai.
 4. **Leave the browser open afterwards** (ek profile ke saath), taaki dekh sako kahan khatam hua. Jo browser pehle
    se khula tha woh hamesha khula rehta hai.
 

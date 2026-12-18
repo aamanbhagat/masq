@@ -470,7 +470,7 @@ function ScraperForm({ spec }: { spec: ScraperSpec }) {
           <Row className="se-selrow" label={<Explained title="Each item" hint="Something that repeats: a product card, a search result, a table row. Each one becomes a row. Leave empty for one row per page." />}>
             <SelectorBox text={spec.items} onChange={(v) => set("items", (s) => void (s.items = v))} placeholder="Every item, e.g. .product-card" mode="items" />
           </Row>
-          <FieldsEditor fields={spec.fields} path="fields" within={spec.items} mergeKey="fields" />
+          <FieldsEditor fields={spec.fields} others={spec.follow.fields} path="fields" within={spec.items} mergeKey="fields" />
         </>
       ) : (
         <div className="se-vstack" style={{ gap: 8 }}>
@@ -540,7 +540,7 @@ function ScraperForm({ spec }: { spec: ScraperSpec }) {
         </Row>
         {spec.follow.field !== "" && (
           <>
-            <FieldsEditor fields={spec.follow.fields} path="follow.fields" within="" mergeKey="follow.fields" detail />
+            <FieldsEditor fields={spec.follow.fields} others={spec.fields} path="follow.fields" within="" mergeKey="follow.fields" detail />
             <Row label={<Explained title="Open at most" hint="Item pages, from the first row. Empty for all of them." />}>
               <Input width={80} aria-label="Most" prompt="All" value={intText(spec.follow.max)} onChange={(v) => set("follow.max", (s) => void (s.follow.max = readInt(v)))} />
             </Row>
@@ -823,15 +823,16 @@ const setFieldsAt = (s: ScraperSpec, path: FieldsPath, v: ScrapeField[]) => {
 };
 
 /** A list of fields: a row each, with its clean-up behind a disclosure. `path` says where these fields are in the
- *  setup, so an edit can be made to them as they are now. */
-function FieldsEditor({ fields, path, within, mergeKey, detail = false }: { fields: ScrapeField[]; path: FieldsPath; within: string; mergeKey: string; detail?: boolean }) {
+ *  setup, so an edit can be made to them as they are now. `others` are the other list's: both make columns of one
+ *  row, so a name is used once in the two. */
+function FieldsEditor({ fields, others, path, within, mergeKey, detail = false }: { fields: ScrapeField[]; others: ScrapeField[]; path: FieldsPath; within: string; mergeKey: string; detail?: boolean }) {
   const flows = useApp().flows;
   const [open, setOpen] = useState<Set<string>>(new Set());
   const setFields = (v: ScrapeField[]) => flows.editScraper((s) => setFieldsAt(s, path, v), mergeKey);
 
   const nextName = () => {
     let n = fields.length + 1;
-    while (fields.some((f) => f.name === `field_${n}`)) n += 1;
+    while ([...fields, ...others].some((f) => f.name === `field_${n}`)) n += 1;
     return `field_${n}`;
   };
 
@@ -875,7 +876,7 @@ function FieldsEditor({ fields, path, within, mergeKey, detail = false }: { fiel
               setOpen(next);
             }}
             within={detail ? "" : within}
-            taken={fields.map((x) => x.name).filter((n) => n !== f.name)}
+            taken={[...fields, ...others].map((x) => x.name).filter((n) => n !== f.name)}
             detail={detail}
             remove={() => setFields(fields.filter((x) => x.id !== id))}
           />
@@ -1213,7 +1214,7 @@ export function ScrapeFiles({ summary, title }: { summary: ScrapeSummary; title:
       </span>
       <FlowLayout>
         {summary.files.map((path, i) => (
-          <Button key={path} small icon="doc" title={path} disabled={!there[i]} onClick={() => void openFile(path).catch(() => {})}>
+          <Button key={path} small icon="doc" title={path} disabled={!there[i]} onClick={() => void openFile(path).catch((e) => tell(`Couldn't open the file: ${errorText(e)}`, true))}>
             {path.split(/[\\/]/).pop() ?? path}
           </Button>
         ))}

@@ -4,9 +4,9 @@
 // backups) instead: the pack needs nothing of Claude's own (no tools), only an answer in the schema.
 import Anthropic from "@anthropic-ai/sdk";
 import { claudeError, claudeErrorInSettings, costOfReply } from "../kit/aiFlow";
-import type { AppSettings, Persona } from "../kit/models";
+import { aiModels, type AppSettings, type Persona } from "../kit/models";
 import type { API } from "../kit/api";
-import { jobChoice } from "../kit/aiConnections";
+import { aiChoices, jobChoice } from "../kit/aiConnections";
 import { errorText } from "../kit/format";
 import type { JSONObject } from "../kit/json";
 import { answerText } from "../kit/aiPrompt";
@@ -23,11 +23,18 @@ export class PersonaAIError extends Error {
   }
 }
 
-/** A pack (not saved) for the person described in `brief`, and what the request cost in US dollars. `baseURL`: a
- *  test server's address, from the stand-in core only. */
-export async function makePersona(s: AppSettings, brief: string, focus: number, signal?: AbortSignal, baseURL?: string, api?: API): Promise<{ persona: Persona; cost: number }> {
+/** The AI the Persona packs job goes to, and whether that is Claude. */
+export function personaMaker(s: AppSettings): { name: string; claude: boolean } {
   const job = jobChoice(s, s.ai_jobs?.persona ?? "");
-  if (job !== "claude" && api) return makePersonaElsewhere(api, s, job, brief, focus, signal);
+  if (job === "claude") return { name: aiModels.find((m) => m.id === s.ai_model)?.name ?? "Claude", claude: true };
+  return { name: aiChoices(s).find((c) => c.id === job)?.label ?? "The AI", claude: false };
+}
+
+/** A pack (not saved) for the person described in `brief`, and what the request cost in US dollars (left out when
+ *  the AI doesn't say). `baseURL`: a test server's address, from the stand-in core only. */
+export async function makePersona(s: AppSettings, brief: string, focus: number, signal?: AbortSignal, baseURL?: string, api?: API): Promise<{ persona: Persona; cost?: number }> {
+  const job = jobChoice(s, s.ai_jobs?.persona ?? "");
+  if (job !== "claude" && api) return makePersonaElsewhere(api, s, brief, focus, signal);
   const key = s.claude_api_key.trim();
   if (key === "") throw new PersonaAIError("Add your Claude API key in Settings → AI first, or fill in the persona yourself.", true);
   if (brief.trim().length < 8) throw new PersonaAIError("Describe the person in a few words first.");
@@ -75,16 +82,22 @@ export async function makePersona(s: AppSettings, brief: string, focus: number, 
 }
 
 /** The same pack, made by the AI chosen for the job (and its backups, in the core's order). */
-async function makePersonaElsewhere(api: API, s: AppSettings, job: string, brief: string, focus: number, signal?: AbortSignal): Promise<{ persona: Persona; cost: number }> {
+async function makePersonaElsewhere(api: API, s: AppSettings, brief: string, focus: number, signal?: AbortSignal): Promise<{ persona: Persona; cost?: number }> {
   if (brief.trim().length < 8) throw new PersonaAIError("Describe the person in a few words first.");
-  const name = s.ai_connections.find((c) => c.id === job)?.name || "The AI";
+  const name = personaMaker(s).name;
+  // The core can't take a question back: Stop leaves its answer unread.
+  const stopped = new Promise<never>((_, no) => {
+    const stop = () => no(new DOMException("Stopped", "AbortError"));
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
+  });
   let got;
   try {
-    got = await api.aiAsk({ job: "persona", system: PERSONA_SYSTEM, prompt: personaRequest(brief), schema: PERSONA_SCHEMA as unknown as JSONObject, max_tokens: personaMaxTokens(s.ai_effort) });
+    got = await Promise.race([stopped, api.aiAsk({ job: "persona", system: PERSONA_SYSTEM, prompt: personaRequest(brief), schema: PERSONA_SCHEMA as unknown as JSONObject, max_tokens: personaMaxTokens(s.ai_effort) })]);
   } catch (e) {
+    if (signal?.aborted) throw e;
     throw new PersonaAIError(`${name} couldn't make the persona: ${errorText(e)}`, true);
   }
-  if (signal?.aborted) throw new DOMException("Stopped", "AbortError");
   let answer: unknown = got.value;
   if (answer === undefined || answer === null) {
     try {
@@ -93,5 +106,5 @@ async function makePersonaElsewhere(api: API, s: AppSettings, job: string, brief
       throw new PersonaAIError(`${name}'s answer wasn't a persona. Try again, or choose another AI for Persona packs in Settings → AI.`, true);
     }
   }
-  return { persona: personaFromClaude(answer, brief, focus), cost: got.cost ?? 0 };
+  return { persona: personaFromClaude(answer, brief, focus), cost: got.cost ?? undefined };
 }

@@ -1,7 +1,7 @@
 // The Accounts page's plain logic: what each status and health is called, the filters, the Sign up sheet's checks,
 // and reading a run that waits on the person to answer the AI's idea (docs/dev/signup-engine.md §4.3). No screens
 // and no requests in here.
-import type { AccountHealth, AccountItem, AccountStatus, SignupOptions } from "./models.ts";
+import type { AccountHealth, AccountItem, AccountStatus, SignupDetails, SignupOptions } from "./models.ts";
 
 export type Tone = "good" | "warn" | "bad" | "info" | "plain";
 
@@ -147,6 +147,15 @@ export function defaultSignupOptions(): SignupOptions {
   return { mail: "profile", exists: "resume", google: true, browse: true, tutorials: true, wait: "" };
 }
 
+/** What is missing from a profile's sign-up details for a sign-up with this mail choice, in plain words: what stops
+ *  the sign-up first. An IMAP mailbox is read when the step or the profile asks for one (runner/signup.py). */
+export function detailsMissing(d: SignupDetails | null | undefined, mail: SignupOptions["mail"]): string | undefined {
+  if ((mail === "imap" || d?.mail === "imap") && (!d || d.imap_host.trim() === "" || d.imap_user.trim() === "")) return "has no IMAP mailbox set up in its Sign-up details.";
+  if (!d || (d.first_name.trim() === "" && d.last_name.trim() === "")) return "has no name in its Sign-up details yet. Masq may read it from the Google account; if it can't, the sign-up stops at the details screen.";
+  if (d.birthday === "") return "has no birthday in its Sign-up details. A site that asks for one stops the sign-up for you.";
+  return undefined;
+}
+
 /** A run waiting on the person to answer the AI (paused with reason "rescue"): what it is stuck on, why, and the idea. */
 export interface Rescue {
   screen: string;
@@ -177,10 +186,14 @@ export function parseRescue(src: unknown): Rescue | undefined {
   return { screen: str(o.screen), why: str(o.why), suggestion: str(o.suggestion), action: str(o.action) };
 }
 
+/** A day as "YYYY-MM-DD" where this computer is (`toISOString` gives the day in London). */
+export function localDay(now: Date = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
 /** The file name Export CSV offers. */
 export function exportFileName(now: Date = new Date()): string {
-  const d = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  return `Masq accounts ${d}.csv`;
+  return `Masq accounts ${localDay(now)}.csv`;
 }
 
 /** Whole years from a "YYYY-MM-DD" birthday to today, or undefined when it isn't one. */

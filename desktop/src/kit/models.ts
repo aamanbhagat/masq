@@ -680,7 +680,8 @@ export interface AccountItem extends Account {
 /** What `account_password` answers (from the saved login). */
 export interface AccountSecret {
   username: string;
-  password: string;
+  /** null when no login is saved for the account's site. */
+  password: string | null;
   code?: string | null;
 }
 
@@ -1444,6 +1445,25 @@ export function newStage(first: boolean): Stage {
   return { flow_id: "", who: first ? "chosen" : "passed", profile_ids: [], groups: { mode: "waves", size: 3, gap_min: 0, gap_max: 0 }, after_min: 0, after_max: 0, on_fail: "go_on" };
 }
 
+/** The first stage has no stage before it, so it runs on profiles of its own: those of the stage that was first. */
+function withFirstChosen(stages: Stage[], wasFirst: Stage): Stage[] {
+  if (stages.length === 0 || stages[0].who === "chosen") return stages;
+  return [{ ...stages[0], who: "chosen", profile_ids: wasFirst.profile_ids }, ...stages.slice(1)];
+}
+
+/** A plan's stages with stage `i` moved up (-1) or down (1). */
+export function moveStage(stages: Stage[], i: number, by: number): Stage[] {
+  const out = [...stages];
+  const [s] = out.splice(i, 1);
+  out.splice(i + by, 0, s);
+  return withFirstChosen(out, stages[0]);
+}
+
+/** A plan's stages without stage `i`. */
+export function removeStage(stages: Stage[], i: number): Stage[] {
+  return withFirstChosen(stages.filter((_, k) => k !== i), stages[0]);
+}
+
 export function newPlan(): Plan {
   return { id: "", name: "", stages: [newStage(true)] };
 }
@@ -1469,8 +1489,8 @@ export function decodePlanRun(raw: unknown): PlanRun {
 export function waitText(secs: number): string {
   const s = Math.max(0, Math.round(secs));
   if (s < 60) return `${s} s`;
-  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
-  if (h === 0) return `${m} min`;
+  if (s < 3600) return s % 60 === 0 ? `${s / 60} min` : `${Math.floor(s / 60)} min ${s % 60} s`;
+  const all = Math.round(s / 60), h = Math.floor(all / 60), m = all % 60;
   return m === 0 ? `${h} h` : `${h} h ${m} min`;
 }
 
@@ -1478,6 +1498,7 @@ export function waitText(secs: number): string {
 export function rangeText(min: number, max: number): string {
   if (max <= 0) return "no wait";
   if (min === max) return waitText(min);
+  if (Math.min(min, max) <= 0) return `up to ${waitText(Math.max(min, max))}`;
   return `${waitText(Math.min(min, max))} to ${waitText(Math.max(min, max))}`;
 }
 
@@ -1529,7 +1550,8 @@ export function scheduleWhen(s: Schedule, ruleText: (r: Rule) => string): string
     const [h, m] = r.time.split(":").map((x) => parseInt(x, 10));
     const end = (Number.isNaN(h) ? 9 : h) * 60 + (Number.isNaN(m) ? 0 : m) + spread;
     const p = (n: number) => String(n).padStart(2, "0");
-    const until = end >= 24 * 60 ? `${p(Math.floor(end / 60) % 24)}:${p(end % 60)} the next day` : `${p(Math.floor(end / 60))}:${p(end % 60)}`;
+    const later = Math.floor(end / (24 * 60));
+    const until = `${p(Math.floor(end / 60) % 24)}:${p(end % 60)}${later === 0 ? "" : later === 1 ? " the next day" : ` ${later} days later`}`;
     return ruleText(r).replace(/ at (\S+)$/, ` between $1 and ${until}`);
   }
   return `${ruleText(r)}, or up to ${spread} minutes later`;

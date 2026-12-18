@@ -55,7 +55,6 @@ export interface Live {
   vars: { name: string; value: string }[];
 }
 
-/** Swift `Live()`. */
 /** Data rows as they are kept: a cell left empty holds nothing, and a row with nothing in it isn't stored. */
 export function filledRows(rows: Record<string, Record<string, string>>): Record<string, Record<string, string>> {
   const out: Record<string, Record<string, string>> = {};
@@ -343,7 +342,7 @@ export class FlowModel {
     if (!id || (this.dataFor === id && this.dataDirty)) return;
     try {
       const got = await this.api.flowInputs(id);
-      if (this.selectedID !== id) return;
+      if (this.selectedID !== id || (this.dataFor === id && this.dataDirty)) return; // typed in meanwhile: kept
       this.dataStored = got;
       this.dataRows = this.rowsOf(got);
       this.dataFor = id;
@@ -379,6 +378,7 @@ export class FlowModel {
     } catch {
       return;
     }
+    if (this.globalsDirty) return; // typed in meanwhile: kept
     this.globalsSaved = s.global_vars;
     this.globalRows = this.globalRowsOf(s.global_vars);
   }
@@ -542,11 +542,14 @@ export class FlowModel {
       const saved = await this.api.saveFlow(d);
       this.flowsAsked += 1; // a look at the list sent before the save would put the flow back as it was
       this.flows = this.flows.map((f) => (f.id === saved.id ? saved : f)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "accent" }));
-      this.base = saved;
-      // An edit made while the save was out (a recorded step) stays, as an unsaved change.
-      if (this.draft === d) this.draft = saved;
-      this.saveError = undefined;
-      this.aiMarks = new Set();
+      // Unless the flow was left while the save was out (its edits discarded, another opened): those have their own.
+      if (this.selectedID === saved.id) {
+        this.base = saved;
+        // An edit made while the save was out (a recorded step) stays, as an unsaved change.
+        if (this.draft === d) this.draft = saved;
+        this.saveError = undefined;
+        this.aiMarks = new Set();
+      }
       this.notify(flowIsScraper(saved) ? "Scraper saved" : "Flow saved");
       // A renamed per-profile variable took its Data values along in the core: the rows here are read again.
       if (d.vars.some((v) => v.was !== undefined) && this.dataFor === saved.id) await this.loadData();

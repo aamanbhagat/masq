@@ -102,6 +102,22 @@ export function connectionProblem(c: AiConnection): string | undefined {
   return undefined;
 }
 
+/** What a Test's findings (reads pictures, how it answers in JSON) are about: another model, address or style is
+ *  another AI, and they don't hold for it. */
+export function testedAs(c: Pick<AiConnection, "base_url" | "style" | "model">): string {
+  return [c.base_url.trim(), c.style, c.model.trim()].join("\n");
+}
+
+/** Changes a connection; what a Test found goes with a change of the AI it was about. */
+export function changeConnection(c: AiConnection, change: (c: AiConnection) => void): void {
+  const was = testedAs(c);
+  change(c);
+  if (testedAs(c) === was) return;
+  c.json_mode = "";
+  c.vision = false;
+  c.tested_at = "";
+}
+
 /** The first connection that can't be saved, as "Name: why", or undefined when all can. */
 export function connectionsProblem(list: AiConnection[]): string | undefined {
   for (const c of list) {

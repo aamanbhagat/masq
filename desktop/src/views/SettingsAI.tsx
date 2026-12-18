@@ -1,13 +1,13 @@
 // Settings → AI's other AIs (ChatGPT, Gemini, Grok, … or one on this computer), which AI does each job and the
 // backup order; and Settings → Sign up. Like the rest of Settings, every change here waits for Save; only Test and
 // the model list ask anything at once (with the connection as it is on the page). See docs/dev/signup-engine.md §1.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { errorText, isoString } from "../kit/format";
 import {
-  aiChoices, aiProviders, connectionProblem, flowMakerChoice, flowMakerChoices, headersFromText, headersText, jobChoice, moveBackup, newConnection, ollamaSummary, providerInfo, removeConnection,
-  testSummary, type AiChoice,
+  aiChoices, aiProviders, changeConnection, connectionProblem, flowMakerChoice, flowMakerChoices, headersFromText, headersText, jobChoice, moveBackup, newConnection, ollamaSummary, providerInfo, removeConnection,
+  testedAs, testSummary, type AiChoice,
 } from "../kit/aiConnections";
 import type { AiConnection, AiJobs, AiTestResult, AppSettings, OllamaState, SignupSettings, SignupWords } from "../kit/models";
 import {
@@ -110,11 +110,22 @@ function ConnectionPanel({ settings, connection: c }: { settings: AppSettings; c
       (e: unknown) => app.notify(`Couldn't get the list of models: ${errorText(e)}`, true),
     ).finally(() => setListing(false));
   };
+  // The connection as the page has it now: Save and Revert put a fresh copy of the settings under this panel.
+  const latest = useRef(c);
+  latest.current = c;
+  /** A change to what Test asks: what it said last is about something else. */
+  const change = (f: (c: AiConnection) => void) => {
+    changeConnection(c, f);
+    setResult(undefined);
+  };
   const test = () => {
     setTesting(true);
     setResult(undefined);
+    const asked = testedAs(c), key = c.key;
     app.api.aiTest(c).then(
       (r) => {
+        const c = latest.current;
+        if (testedAs(c) !== asked || c.key !== key) return; // changed meanwhile: it isn't about this one
         setResult(r);
         if (r.models && r.models.length > 0) setModels(r.models);
         if (r.ok) {
@@ -149,7 +160,7 @@ function ConnectionPanel({ settings, connection: c }: { settings: AppSettings; c
       </Row>
       {editableAddress ? (
         <StackedField title="Address" hint={custom ? "The API's base address, as its maker gives it (ending in /v1 for most)." : "Where it answers on this computer. Change it only if you moved its port."}>
-          <Input value={c.base_url} onChange={(v) => (c.base_url = v.trim())} mono prompt="https://api.example.com/v1" aria-label="Address" />
+          <Input value={c.base_url} onChange={(v) => change((c) => void (c.base_url = v.trim()))} mono prompt="https://api.example.com/v1" aria-label="Address" />
         </StackedField>
       ) : (
         <Row label="Address">
@@ -163,7 +174,7 @@ function ConnectionPanel({ settings, connection: c }: { settings: AppSettings; c
           <Segmented<AiConnection["style"]>
             aria-label="Speaks like"
             value={c.style}
-            onChange={(v) => (c.style = v)}
+            onChange={(v) => change((c) => void (c.style = v))}
             width={300}
             options={[
               { value: "openai", label: "OpenAI-compatible" },
@@ -176,7 +187,7 @@ function ConnectionPanel({ settings, connection: c }: { settings: AppSettings; c
         <span className="sa-keylabel">API key</span>
         <Input
           value={c.key}
-          onChange={(v) => (c.key = v.trim())}
+          onChange={(v) => change((c) => void (c.key = v.trim()))}
           mono
           plain
           type={showKey || c.key === "" ? "text" : "password"}
@@ -191,7 +202,7 @@ function ConnectionPanel({ settings, connection: c }: { settings: AppSettings; c
         )}
       </PanelRow>
       <Row label={<Explained title="Model" hint={models ? `${models.length} listed by ${p?.name.replace(/\s*\(.*\)$/, "") ?? "it"}. Or type one.` : "Type its name, or get the list."} />}>
-        <Input value={c.model} onChange={(v) => (c.model = v.trim())} mono prompt="Model name" aria-label={`Model for ${c.name || "this AI"}`} width={220} />
+        <Input value={c.model} onChange={(v) => change((c) => void (c.model = v.trim()))} mono prompt="Model name" aria-label={`Model for ${c.name || "this AI"}`} width={220} />
         <Menu
           kind="secondary"
           small
@@ -201,7 +212,7 @@ function ConnectionPanel({ settings, connection: c }: { settings: AppSettings; c
           aria-label="Choose a model from the list"
           items={() =>
             models && models.length > 0
-              ? [...models.map((m) => ({ label: m, checked: m === c.model, action: () => (c.model = m) })), { divider: true as const }, { label: "Get the List Again", action: listModels }]
+              ? [...models.map((m) => ({ label: m, checked: m === c.model, action: () => change((c) => void (c.model = m)) })), { divider: true as const }, { label: "Get the List Again", action: listModels }]
               : [{ label: "Get the List", action: listModels }]
           }
         >
@@ -309,11 +320,12 @@ const jobRows: { job: keyof AiJobs; title: string; hint: string }[] = [
 function JobsPanel({ settings, choices }: { settings: AppSettings; choices: AiChoice[] }) {
   useStore();
   const noClaude = settings.claude_api_key.trim() === "";
-  const claudeJobs = jobRows.filter((r) => jobChoice(settings, settings.ai_jobs[r.job]) === "claude");
+  const chosen = (job: keyof AiJobs) => (job === "flow" ? flowMakerChoice(settings) : jobChoice(settings, settings.ai_jobs[job]));
+  const claudeJobs = jobRows.filter((r) => chosen(r.job) === "claude");
   return (
     <Panel title="Which AI does what" footer="The AI flow maker can use Claude or an AI that speaks like OpenAI (Ollama, LM Studio and the others above). It keeps to the one chosen and doesn't move to the backups below.">
       {jobRows.map((r) => {
-        const id = r.job === "flow" ? flowMakerChoice(settings) : jobChoice(settings, settings.ai_jobs[r.job]);
+        const id = chosen(r.job);
         const rowChoices = r.job === "flow" ? flowMakerChoices(settings) : choices;
         return (
           <Row key={r.job} label={<Explained title={r.title} hint={r.hint} />}>
@@ -420,7 +432,7 @@ export function SignupSettingsTab({ settings }: { settings: AppSettings }) {
         </Row>
         <Disabled when={s.rescue === "off"}>
           <Row label={<Explained title="Times per sign-up" hint="The most times the AI is asked in one run." />}>
-            <NumberField label="Times per sign-up" value={s.max_rescues} onChange={(n) => (s.max_rescues = n)} width={70} min={0} max={50} />
+            <NumberField label="Times per sign-up" value={s.max_rescues} onChange={(n) => (s.max_rescues = n)} width={70} min={1} max={50} />
           </Row>
         </Disabled>
         <Disabled when={s.rescue === "off"}>

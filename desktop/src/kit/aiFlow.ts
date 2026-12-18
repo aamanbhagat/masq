@@ -4,7 +4,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Action, Catalog, Field } from "./catalog.ts";
 import { deepEqual, errorText } from "./format.ts";
-import { findStep, insert, locate, move, newStepID, remove, roots, walk, type Branch, type ErrorPolicy, type Flow, type FlowVar, type Loc, type Step } from "./flowTree.ts";
+import { findStep, insert, locate, matchText, move, newStepID, remove, roots, walk, type Branch, type ErrorPolicy, type Flow, type FlowVar, type Loc, type Step } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, textOf, type JSONObject, type JSONValue } from "./json.ts";
 
 // MARK: The reference Claude is given
@@ -86,6 +86,13 @@ export class Stash {
   /** A secret's value, as a marker. */
   secret(value: JSONValue): string {
     return this.marker("secret", value);
+  }
+
+  /** Is a secret's marker anywhere in `v`? */
+  holdsSecret(v: JSONValue | undefined): boolean {
+    if (typeof v === "string") return v.startsWith("[secret ") && this.byMarker.has(v);
+    if (Array.isArray(v)) return v.some((x) => this.holdsSecret(x));
+    return isJSONObject(v) && Object.values(v).some((x) => this.holdsSecret(x));
   }
 
   /** A copy with every marker turned back into what it stood for. */
@@ -293,7 +300,7 @@ function normBranch(spec: Action, raw: unknown, cat: Catalog, taken: Taken, wher
   if (!bspec) throw new EditError(`${where}: ${spec.type} has no branch "${raw.k}". Its branches are ${(spec.branches ?? []).map((b) => b.k).join(", ")}.`);
   const b = cat.newBranch(bspec);
   if (bspec.cond === true && raw.cond !== undefined && raw.cond !== null) b.cond = normCond(raw.cond, cat, `${where} (${raw.k}), cond`);
-  if (bspec.match === true && raw.match !== undefined && raw.match !== null) b.match = textOf(raw.match);
+  if (bspec.match === true && raw.match !== undefined && raw.match !== null) b.match = matchText(raw.match);
   const steps = raw.steps === undefined ? [] : raw.steps;
   if (!Array.isArray(steps)) throw new EditError(`${where} (${raw.k}): "steps" is a list.`);
   b.steps = steps.map((s, i) => normStep(s, cat, taken, `${where} (${raw.k}) step ${i + 1}`, warnings));
@@ -442,6 +449,8 @@ function normVars(v: JSONValue, stash: Stash | undefined, before: FlowVar[]): Fl
     names.add(raw.name);
     const type = typeof raw.type === "string" ? raw.type : "text";
     if (!VAR_TYPES.includes(type)) throw new EditError(`flow: variable ${raw.name}'s type is one of ${VAR_TYPES.join(", ")}.`);
+    // As another type its value would be in the next thing Claude is sent.
+    if (type !== "secret" && stash?.holdsSecret(raw.default)) throw new EditError(`flow: ${raw.name} holds a secret value, so its type stays "secret".`);
     const out: FlowVar = { name: raw.name, type };
     if (raw.default !== undefined && raw.default !== null) out.default = stash ? stash.restore(raw.default) : raw.default;
     if (raw.per_profile === true) out.per_profile = true;
@@ -457,8 +466,6 @@ function names(v: JSONValue, what: string): string[] {
   return v as string[];
 }
 
-/** The batch of edits Claude asked for, applied to a copy of the flow. Any edit that can't be made throws an EditError
- *  saying which and why, and then none of them is made. */
 const EDIT_OPS = ["add", "update", "replace", "delete", "move", "add_branch", "set_branch", "remove_branch", "flow", "replace_all"];
 /** Where an add or a move puts steps: kept on the edit when a step is turned into one. */
 const PLACE_KEYS = ["after", "before", "inside", "branch", "index", "at_start"];
@@ -545,6 +552,8 @@ export function looseOps(ops: unknown, cat: Catalog): unknown {
   });
 }
 
+/** The batch of edits Claude asked for, applied to a copy of the flow. Any edit that can't be made throws an EditError
+ *  saying which and why, and then none of them is made. */
 export function applyEdits(flow: Flow, rawOps: unknown, cat: Catalog, stash?: Stash): EditResult {
   const ops = looseOps(rawOps, cat);
   if (typeof ops === "string") throw new EditError('"ops" is a JSON list of edits, not text: this text isn\'t valid JSON (check that every { and [ is closed once, in the right place). Send [{"op": "add", "steps": […]}] as the list itself, not inside quotes.');
@@ -553,11 +562,12 @@ export function applyEdits(flow: Flow, rawOps: unknown, cat: Catalog, stash?: St
   let next: Flow = cloneJSON(flow);
   let steps = next.steps;
   const taken: Taken = new Set(walk(steps).map((s) => s.id));
-  const fix = (v: unknown): unknown => (stash ? stash.restore(v as JSONValue) : v);
   ops.forEach((rawOp, i) => {
     if (!isJSONObject(rawOp) || typeof rawOp.op !== "string") throw new EditError(`Edit ${i + 1}: each edit is {"op": …}.`);
-    const op = fix(rawOp) as JSONObject;
-    const where = `Edit ${i + 1} (${op.op})`;
+    const where = `Edit ${i + 1} (${rawOp.op})`;
+    // A variable's value is put back in normVars. In a step the real one would be shown with the flow from then on.
+    if (rawOp.op !== "flow" && stash?.holdsSecret(rawOp)) throw new EditError(`${where}: [secret #n] stands for a value you aren't shown, so it can't go into a step. Use its variable there: {{ name }}.`);
+    const op = (rawOp.op !== "flow" && stash ? stash.restore(rawOp) : rawOp) as JSONObject;
     switch (op.op) {
       case "add": {
         const added = stepList(op.steps, where).map((s, j) => normStep(s, cat, taken, `${where}, step ${j + 1}`, warnings));
@@ -670,7 +680,7 @@ export function applyEdits(flow: Flow, rawOps: unknown, cat: Catalog, stash?: St
             }
             if (op.match !== undefined) {
               if (bspec?.match !== true) throw new EditError(`${where}: the "${b.k}" branch has no value to match.`);
-              b.match = textOf(op.match);
+              b.match = matchText(op.match) ?? "";
             }
             list[bi] = b;
           }

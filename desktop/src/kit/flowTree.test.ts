@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { Catalog, Cond } from "./catalog.ts";
 import {
-  addBranch, applyRecorded, decodeFlow, decodeStep, dropLoc, duplicate, findStep, flowFile, flowsInFile, inner, insert, locate, makeStep, move,
+  addBranch, applyRecorded, decodeBranch, decodeFlow, decodeStep, dropLoc, duplicate, findStep, flowFile, flowsInFile, inner, insert, locate, makeStep, move,
   newFlow, NotAFlowFile, nudge, remove, removeBranch, rows, setBranch, setParam, uniqueIDs, unwrap, walk, wrap, writtenVars,
   type Branch, type Loc, type Row, type Step,
 } from "./flowTree.ts";
@@ -291,6 +291,11 @@ describe("ReviewFixTests (tree)", () => {
     const file = JSON.stringify({ masq: "flows", version: 1, flows: [newFlow("A"), newFlow("B")] });
     const got = flowsInFile(file, []);
     assert.ok(got.length === 2 && got[0].id !== got[1].id && got[0].id !== "");
+  });
+
+  test("aCaseKeepsAValueThatIsNotText", () => {
+    const match = (v: unknown) => decodeBranch({ k: "case", steps: [], match: v }).match;
+    assert.deepEqual([match("a"), match(200), match(true), match(["a", "b"]), match(null)], ["a", "200", "true", `{{ ["a","b"] }}`, undefined]);
   });
 
   test("recordingIntoABlockThatWasDeletedGoesOnAtTheEnd", () => {

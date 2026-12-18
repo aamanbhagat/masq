@@ -1,7 +1,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
-  aiChoices, aiProviders, connectionProblem, connectionsProblem, flowAiChoices, flowAiLabel, headersFromText, headersText, isLocalConnection, jobChoice, moveBackup,
+  aiChoices, aiProviders, changeConnection, connectionProblem, connectionsProblem, flowAiChoices, flowAiLabel, headersFromText, headersText, isLocalConnection, jobChoice, moveBackup,
   newConnection, newConnectionId, ollamaSummary, removeConnection, testSummary,
 } from "./aiConnections.ts";
 import { withSettingsDefaults, type AppSettings } from "./models.ts";
@@ -139,5 +139,22 @@ describe("Ollama's on/off line", () => {
     assert.match(ollamaSummary({ installed: true, how: "cli", on: false }), /^Off\. .*until you turn it on/);
     assert.match(ollamaSummary({ installed: false, on: false }), /isn't installed/);
     assert.match(ollamaSummary({ remote: true, installed: false, on: false }), /another computer/);
+  });
+});
+
+describe("What a Test found", () => {
+  const tested = () => ({ ...newConnection("openai", []), key: "sk", model: "gpt-a", json_mode: "schema" as const, vision: true, tested_at: "2026-12-18T10:00:00Z" });
+  test("goes when the model, address or style changes: it was about another AI", () => {
+    for (const change of [(c: ReturnType<typeof tested>) => void (c.model = "gpt-b"), (c: ReturnType<typeof tested>) => void (c.base_url = "https://other.example/v1"), (c: ReturnType<typeof tested>) => void (c.style = "anthropic")]) {
+      const c = tested();
+      changeConnection(c, change as Parameters<typeof changeConnection>[1]);
+      assert.deepEqual([c.json_mode, c.vision, c.tested_at], ["", false, ""]);
+    }
+  });
+  test("stays when only its key or name does, or the same model is chosen again", () => {
+    const c = tested();
+    changeConnection(c, (x) => void (x.key = "sk-new"));
+    changeConnection(c, (x) => void (x.model = "gpt-a"));
+    assert.deepEqual([c.json_mode, c.vision, c.tested_at], ["schema", true, "2026-12-18T10:00:00Z"]);
   });
 });

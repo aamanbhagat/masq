@@ -84,6 +84,8 @@ describe("CatalogTests", () => {
     const cond = c.newStep("if");
     cond.branches![0].cond = { rows: [{ left: "{{ n }}", op: "gt", right: "3" }, { target: { by: [{ css: "#buy" }] }, op: "visible" }], any: true };
     assert.equal(line(cond), "If {{ n }} is greater than 3 or #buy is visible");
+    cond.branches![0].cond = { rows: [{ left: "{{ n }}", op: "gt", right: "3", not: true }, { rows: [{ target: { by: [{ css: "#buy" }] }, op: "visible" }], not: true }] };
+    assert.equal(line(cond), "If not {{ n }} is greater than 3 and not (#buy is visible)", "a reversed condition doesn't read as its opposite");
     assert.equal(line(c.newStep("retry")), "Retry up to 3 times", "an empty number shows what it does when left empty");
   });
 

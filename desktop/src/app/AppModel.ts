@@ -1128,7 +1128,7 @@ export class AppModel {
         this.cloud.openRun = undefined;
         void this.cloud.load();
       }
-      if (item.kind === "plans" || item.kind === "schedules") void this.plans.load();
+      if (item.kind === "plans" || item.kind === "schedules") void this.attempt(() => this.plans.load());
     });
   }
 
