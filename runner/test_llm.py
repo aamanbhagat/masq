@@ -179,6 +179,43 @@ def test_a_text_only_server_answers_in_words_around_the_json(fake):
     assert "response_format" not in f.posts()[-1]["body"]
 
 
+def test_the_answer_is_found_after_a_repeated_schema_in_a_list_and_after_thinking(fake):
+    said = ['The schema is {"type": "object"}, so: {"answer": "blue"}', '[{"answer": "blue"}]', 'It is blue.\n</think>\n{"answer": "blue"}']
+    f = fake(lambda req: (200, oai(said.pop(0))))
+    for _ in range(3):
+        assert ask([oconn(f.url, json_mode="text")], schema=SCHEMA).value == {"answer": "blue"}
+    assert llm._strip_think("<think>it may be") == "" and llm._strip_think("<think>a</think>blue<think>b") == "blue"
+
+
+def test_thinking_cut_off_inside_its_tags_is_asked_again_without_it(fake):
+    def reply(req):
+        if req["body"].get("reasoning_effort") == "none":
+            return 200, oai("blue")
+        return 200, oai("<think>Let me think about this for a long", finish="length")
+    f = fake(reply)
+    assert ask([oconn(f.url)], effort="medium").text == "blue" and len(f.posts()) == 2
+
+
+def test_an_error_under_a_200_is_said_as_that_error(fake):
+    f = fake(lambda req: (200, {"error": {"code": 429, "message": "Rate limit exceeded: free-models-per-day"}}))
+    with pytest.raises(llm.AiError) as e:
+        ask([oconn(f.url)])
+    assert e.value.kind == "rate" and "too many requests" in str(e.value)
+    f = fake(lambda req: (200, {"choices": [{"error": {"code": "server_error", "message": "upstream failed"}, "finish_reason": "error",
+                                             "message": {"role": "assistant", "content": ""}}]}))
+    with pytest.raises(llm.AiError) as e:
+        ask([oconn(f.url)])
+    assert e.value.kind == "network"
+
+
+def test_a_key_that_cant_be_sent_fails_in_plain_words():
+    conn = oconn("http://127.0.0.1:9/v1", key="sk-\u2026pasted")
+    with pytest.raises(llm.AiError) as e:
+        asyncio.run(llm.models(conn))
+    assert "its models failed" in str(e.value) and "pasted" not in str(e.value)
+    assert asyncio.run(llm.test(conn))["ok"] is False
+
+
 def test_reasoning_effort_is_dropped_once_refused_and_then_left_out(fake):
     def reply(r):
         if "reasoning_effort" in r["body"]:

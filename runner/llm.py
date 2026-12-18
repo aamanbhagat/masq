@@ -326,22 +326,30 @@ def _anthropic_url(conn: dict, path: str) -> str:
     return (base if base.endswith("/v1") else base + "/v1") + path
 
 
-def first_json(text: str) -> Any:
-    """The first JSON object in a reply (also inside ```json fences or after some words); ValueError when none."""
+def first_json(text: str, schema: dict | None = None) -> Any:
+    """The JSON object in a reply (also inside ```json fences, in a list, or after some words): the first one with the
+    schema's parts when a schema is given, else the first of all; ValueError when none."""
     t = text.strip()
     try:
-        return json.loads(t)
+        v = json.loads(t)
+        if isinstance(v, dict):
+            return v
     except ValueError:
         pass
     dec = json.JSONDecoder()
-    for m in re.finditer(r"[\{\[]", t):
+    first: Any = None
+    for m in re.finditer(r"\{", t):
         try:
             v, _end = dec.raw_decode(t, m.start())
-            if isinstance(v, dict):
-                return v
         except ValueError:
             continue
-    raise ValueError("no JSON object")
+        if isinstance(v, dict):
+            if schema is None or fits(v, schema):
+                return v
+            first = v if first is None else first      # a model may repeat the schema before its answer
+    if first is None:
+        raise ValueError("no JSON object")
+    return first
 
 
 def fits(value: Any, schema: dict) -> bool:
@@ -359,7 +367,12 @@ _THINK = re.compile(r"<think>.*?</think>", re.S)
 
 
 def _strip_think(text: str) -> str:
-    return _THINK.sub("", text).strip()
+    """The answer without the model's thinking: also when only the closing tag came (the opening one was in the
+    prompt), or the answer was cut off before the thinking ended."""
+    text = _THINK.sub("", text)
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[1]
+    return text.split("<think>", 1)[0].strip()
 
 
 def _server_message(resp: httpx.Response) -> str:
@@ -476,7 +489,7 @@ async def _ask_anthropic(client: httpx.AsyncClient, conn: dict, system: str, par
     value: Any = text
     if schema is not None:
         try:
-            value = first_json(text)
+            value = first_json(text, schema)
         except ValueError:
             raise AiError("format", f"{label(conn)}'s answer wasn't in the form asked for.", conn=conn, cost=cost) from None
         if not fits(value, schema):
@@ -577,6 +590,10 @@ async def _ask_openai(client: httpx.AsyncClient, conn: dict, system: str, parts:
         msg = choice.get("message") or {}
     except (ValueError, AttributeError, IndexError, TypeError):
         raise AiError("format", f"{label(conn)} sent back something that isn't an answer.", conn=conn) from None
+    failed = data.get("error") or choice.get("error")
+    if failed and not msg.get("content"):     # an error under a 200 (OpenRouter, when the model behind it fails): said as that error
+        code = failed.get("code") if isinstance(failed, dict) else None
+        raise _status_error(conn, httpx.Response(code if isinstance(code, int) and 400 <= code < 600 else 502, json={"error": failed}))
     usage = data.get("usage") or {}
     tin, tout = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
     used = to_text(data.get("model")) or model
@@ -589,7 +606,7 @@ async def _ask_openai(client: httpx.AsyncClient, conn: dict, system: str, parts:
     if isinstance(raw, list):     # a few servers send content as parts
         raw = "".join(to_text(x.get("text")) for x in raw if isinstance(x, dict))
     text = _strip_think(to_text(raw))
-    thought = msg.get("reasoning") or msg.get("reasoning_content")
+    thought = msg.get("reasoning") or msg.get("reasoning_content") or "<think>" in to_text(raw)
     if (choice.get("finish_reason") == "length" and not text and thought and send_effort and not think_off
             and not conn.get("_think_off")):
         conn["_think_off"] = True      # it spent the whole answer thinking: once more without, and so for the rest of the run
@@ -599,7 +616,7 @@ async def _ask_openai(client: httpx.AsyncClient, conn: dict, system: str, parts:
     value: Any = text
     if schema is not None:
         try:
-            value = first_json(text)
+            value = first_json(text, schema)
         except ValueError:
             raise AiError("format", f"{label(conn)}'s answer wasn't in the form asked for.", conn=conn, cost=cost) from None
         if not fits(value, schema):
@@ -722,6 +739,8 @@ async def models(conn: dict) -> list[str]:
     except AiError as e:
         e.args = (scrub(str(e), conn),)
         raise
+    except Exception as e:   # a key or address that can't be sent at all, without its text (as ask_one)
+        raise AiError("network", f"Asking {label(conn)} for its models failed ({type(e).__name__}).", conn=conn) from None
     return sorted(out)
 
 

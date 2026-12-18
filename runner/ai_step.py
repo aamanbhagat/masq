@@ -205,15 +205,34 @@ def parts_of(prompt: str, page: dict | None) -> list[dict]:
     return parts
 
 
-def value_of(obj: Any, text: str, kind: str, who: str) -> Any:
-    """The value to save from another AI's answer (as `read_answer` does for Claude's)."""
+def value_of(obj: Any, text: str, kind: str, who: str, fields: list[str] | None = None, options: list[str] | None = None) -> Any:
+    """The value to save from another AI's answer (as `read_answer` does for Claude's). Claude's API holds an answer
+    to its schema; many others only read it in the prompt, so the answer's own shape is checked here: a "No" saved
+    as text would count as yes in an If."""
     if kind == "text":
         return text.strip()
+    bad = FlowError("failed", f"{who}'s answer wasn't in the form asked for.")
     if not isinstance(obj, dict) or "answer" not in obj:
-        raise FlowError("failed", f"{who}'s answer wasn't in the form asked for.")
+        raise bad
     value = obj["answer"]
     if kind == "number":
         return to_number(value)
+    if kind == "yesno":
+        said = to_text(value).strip().lower() if isinstance(value, (str, bool, int)) else ""
+        if said not in ("true", "yes", "1", "false", "no", "0"):
+            raise bad
+        return said in ("true", "yes", "1")
+    if kind == "pick":
+        same = [o for o in options or [] if o.lower() == to_text(value).strip().lower()]
+        if not same:
+            raise bad
+        return same[0]
+    if kind == "list":
+        if not isinstance(value, list):
+            raise bad
+        return [to_text(v) for v in value]
+    if kind == "fields" and (not isinstance(value, dict) or any(f not in value for f in fields or [])):
+        raise bad
     return value
 
 
@@ -231,7 +250,8 @@ async def ask_other(run: Run, step: dict, p: dict, conns: list[dict], prompt: st
                                          log=lambda line: run.log(line, level="warn", step=step.get("id"))), limit=False)
     except llm.AiError as e:
         raise FlowError("failed", str(e)) from None
-    return value_of(answer.value, answer.text, kind, llm.label({"name": answer.name, "model": answer.model}))
+    return value_of(answer.value, answer.text, kind, llm.label({"name": answer.name, "model": answer.model}),
+                    split_list(p.get("fields")), split_list(p.get("options")))
 
 
 async def ask_claude(run: Run, step: dict, p: dict, config: dict, prompt: str, kind: str, page: dict | None) -> Any:
