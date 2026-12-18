@@ -147,9 +147,15 @@ impl Core {
         // One Masq per data folder: a second one would start the same schedules and warm-ups again, hand out the
         // same license keys twice, and mark the first one's runs as cut off.
         let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.root.join("masq.lock"))?;
-        if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
-            bail!("Masq is already open. Use the window that is open, or quit it first.");
-        } // any other answer is a disk that can't lock files, which is no reason not to start
+        // A closing instance (or a child process between fork and exec in parallel tests) may still be letting go of
+        // the file lock for a few milliseconds.
+        for attempt in 0..15 {
+            match lock.try_lock() {
+                Err(std::fs::TryLockError::WouldBlock) if attempt < 14 => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(std::fs::TryLockError::WouldBlock) => bail!("Masq is already open. Use the window that is open, or quit it first."),
+                _ => break, // Ok, or a disk that can't lock files, which is no reason not to start
+            }
+        }
         let db = crate::db::open(&paths.db())?;
         // A restore that an earlier Masq began and didn't finish (force quit, crash, power cut) is undone before
         // anything else reads the profiles. If it can't be, Masq still starts: the next restore or start tries again.
@@ -167,9 +173,12 @@ impl Core {
         automation::interrupt_stale(&db)?;
         crate::plans::interrupt_stale(&db)?;
         crate::accounts::cut_off(&db, None, "Masq closed during the sign-up.")?;
-        if let Ok(s) = profiles::load_settings(&db) {
+        let clear_left = if let Ok(s) = profiles::load_settings(&db) {
             crate::accounts::sweep_shots(&paths, s.signup.shots_days);
-        }
+            s.clear_cache_on_close
+        } else {
+            false
+        };
         let engines = paths.engines();
         let (events, mut incoming) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
         let claims: Arc<Mutex<HashMap<String, Role>>> = Default::default();
@@ -231,13 +240,15 @@ impl Core {
                 tokio::spawn(core.closed(id));
             }
         });
-        // Held weakly until it runs: a core dropped before then (its data folder opened again) isn't kept alive.
-        let sweeper = Arc::downgrade(&core);
-        tokio::spawn(async move {
-            if let Some(core) = sweeper.upgrade() {
-                core.clear_left_caches().await;
-            }
-        });
+        if clear_left {
+            // Held weakly until it runs: a core dropped before then (its data folder opened again) isn't kept alive.
+            let sweeper = Arc::downgrade(&core);
+            tokio::spawn(async move {
+                if let Some(core) = sweeper.upgrade() {
+                    core.clear_left_caches().await;
+                }
+            });
+        }
         let listener = Arc::downgrade(&core);
         tokio::spawn(async move {
             while let Some((profile_id, ev)) = incoming.recv().await {

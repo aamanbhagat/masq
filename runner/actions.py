@@ -1640,13 +1640,13 @@ async def do_file_write(run: Run, _s: dict, p: dict) -> None:
                         out.writerow([to_text(v) for v in (row if isinstance(row, list) else [row])])
         elif fmt == "json" and append:
             # Added to, a JSON file is one value per line (JSON Lines), which File read takes back as a list.
-            with path.open("a", encoding="utf-8") as f:
+            with path.open("a", newline="\n", encoding="utf-8") as f:
                 f.write(json.dumps(value, ensure_ascii=False) + "\n")
         else:
             # JSON on one line: a later Write to file that adds to it makes one value per line, which File read
             # takes back as a list; a value spread over lines would leave the file unreadable.
             text = json.dumps(value, ensure_ascii=False) if fmt == "json" else to_text(value)
-            with path.open("a" if append else "w", encoding="utf-8") as f:
+            with path.open("a" if append else "w", newline="\n", encoding="utf-8") as f:
                 f.write(text + ("\n" if not text.endswith("\n") else ""))
     except OSError as e:
         raise FlowError("value", f"Couldn't write {path}: {e.strerror or e}")

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -402,16 +403,25 @@ def test_setup_does_nothing_on_an_intel_mac(tmp_path, monkeypatch):
 
 def test_a_guessed_size_grows_when_more_arrives_and_never_runs_backwards():
     got = {"n": 0}
+    reports = []
+    seen = {300: threading.Event(), 900: threading.Event(), 1500: threading.Event()}
+
+    def on_report(done, total, estimated, labels):
+        reports.append((done, total, estimated, labels))
+        if done == 300:
+            seen[300].set()
+        if done == 900:
+            seen[900].set()
+        if total == 1500:
+            seen[1500].set()
 
     def run():
         for n in (300, 900, 1500):
             got["n"] = n
-            time.sleep(0.6)
+            assert seen[n].wait(timeout=5), f"fetch_all didn't poll {n} in time"
         got["n"] = 0  # its temporary file is gone once it is unpacked
 
-    reports = []
-    engines.fetch_all([engines.Download("Guess", 1000, lambda: got["n"], run, estimated=True)],
-                      lambda done, total, estimated, labels: reports.append((done, total, estimated, labels)))
+    engines.fetch_all([engines.Download("Guess", 1000, lambda: got["n"], run, estimated=True)], on_report)
     assert all(r[2] is True and r[3] == ["Guess"] for r in reports)
     assert (900, 1000, True, ["Guess"]) in reports
     assert any(t == 1500 for _, t, _, _ in reports), "a guess too small grows to what really arrived"

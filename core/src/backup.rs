@@ -1362,6 +1362,15 @@ mod tests {
             Arc::new(|_: &str, _: Value| {})).unwrap()
     }
 
+    /// Drops `core` and waits until every background task holding a strong reference (and `masq.lock`) has let go.
+    async fn close(core: Arc<Core>) {
+        let weak = Arc::downgrade(&core);
+        drop(core);
+        while weak.strong_count() > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
     #[test]
     fn the_locked_stream_gives_back_what_went_in_and_refuses_anything_else() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1679,6 +1688,7 @@ mod tests {
             std::fs::create_dir_all(there.paths.state_dir(&mine.id)).unwrap();
             std::fs::write(there.paths.state_dir(&mine.id).join("tabs.json"), b"[1]").unwrap();
             there.login_save(LoginInput { profile_id: mine.id.clone(), site: "mine.example".into(), username: "me".into(), password: Some("m1ne-pass".into()), ..Default::default() }).unwrap();
+            close(there).await;
         }
         for at in ["journal", "profile", "files", "unpacked"] {
             let there = open(b.path());
@@ -1691,7 +1701,7 @@ mod tests {
             if at != "journal" {
                 assert_ne!(looks(&there), before, "{at}: the restore had changed something before it died");
             }
-            drop(there);
+            close(there).await;
 
             let there = open(b.path());
             assert_eq!(looks(&there), before, "{at}: back where it was");
@@ -1701,9 +1711,11 @@ mod tests {
             assert_eq!(std::fs::read(PathBuf::from(&mine.user_data_dir).join("Default/History")).unwrap(), b"mine");
             assert_eq!(std::fs::read(there.paths.state_dir(&mine.id).join("tabs.json")).unwrap(), b"[1]");
             assert_eq!(there.login_reveal(&there.logins(&mine.id).unwrap()[0].id).unwrap()["password"], "m1ne-pass");
-            drop(there);
+            close(there).await;
             // Told once: the start after that has nothing to say.
-            assert!(open(b.path()).restore.undone.lock().unwrap().is_none());
+            let there = open(b.path());
+            assert!(there.restore.undone.lock().unwrap().is_none());
+            close(there).await;
         }
         // And it can be run again, whole.
         let there = open(b.path());
@@ -1728,7 +1740,9 @@ mod tests {
             there.with_db(|c| Ok(c.execute("INSERT INTO runs (id, flow_id, started_at, data) VALUES ('mine', 'f', '2026-12-01T00:00:00Z', '{}')", [])?)).unwrap();
             std::fs::create_dir_all(there.paths.extensions().join(&ext_id)).unwrap();
             std::fs::write(there.paths.extensions().join(&ext_id).join("manifest.json"), b"{\"mine\": true}").unwrap();
-            (there.settings().unwrap().license_keys, names(&there.paths.extensions()))
+            let saved = (there.settings().unwrap().license_keys, names(&there.paths.extensions()));
+            close(there).await;
+            saved
         };
         for at in ["journal", "files", "planned", "moving", "moved", "adopting", "committed"] {
             let there = open(b.path());
@@ -1740,7 +1754,7 @@ mod tests {
             if matches!(at, "moving" | "moved") {
                 assert!(!names(&there.paths.profiles).is_empty(), "{at}: folders had moved in before it died");
             }
-            drop(there);
+            close(there).await;
 
             let there = open(b.path());
             assert!(!there.paths.root.join(".restoring").exists() && !there.paths.root.join(JOURNAL).exists(), "{at}");
@@ -1750,6 +1764,7 @@ mod tests {
                 assert_eq!(there.list().unwrap().len(), 2, "{at}");
                 assert!(there.restore.undone.lock().unwrap().is_none());
                 assert_eq!(names(&there.paths.profiles).len(), 2);
+                close(there).await;
                 break;
             }
             assert_eq!(looks(&there), before, "{at}: back where it was");
@@ -1759,7 +1774,7 @@ mod tests {
             assert_eq!(std::fs::read(there.paths.extensions().join(&ext_id).join("manifest.json")).unwrap(), b"{\"mine\": true}");
             let runs: i64 = there.with_db(|c| Ok(c.query_row("SELECT COUNT(*) FROM runs WHERE id = 'mine'", [], |r| r.get(0))?)).unwrap();
             assert_eq!(runs, 1, "{at}");
-            drop(there);
+            close(there).await;
         }
     }
 
@@ -1831,7 +1846,7 @@ mod tests {
         assert!(names(&here.paths.root).iter().all(|n| !n.starts_with(".backup-")));
 
         // A copy an earlier Masq left (it ended in the middle of a backup) is removed at the next start; nothing else.
-        drop(here);
+        close(here).await;
         let root = a.path().join("data").join("Masq");
         for n in [".backup-1f2e.db", ".backup-1f2e.db-wal", ".backup-notes.txt"] {
             std::fs::write(root.join(n), b"x").unwrap();
