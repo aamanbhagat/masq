@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runTargets, waitText, withProfiles, type Profile } from "./models.ts";
+import { RunWatch, runTargets, waitText, withProfiles, type Profile, type RunSummary } from "./models.ts";
 
 test("aRunSaysWhatItRanInProfilesPhonesAndCloudBrowsers", () => {
   const items = (...ids: string[]) => ids.map((profile_id) => ({ profile_id }));
@@ -27,4 +27,20 @@ test("aProfileTheCoreAnsweredWithIsListedOnce", () => {
   assert.deepEqual(withProfiles(list, [p("b", "B2"), p("c", "C")]).map((x) => x.name), ["A", "B2", "C"]);
   assert.deepEqual(withProfiles([...list, p("c", "C")], [p("c", "C"), p("d", "D")]).map((x) => x.id), ["a", "b", "c", "d"]);
   assert.deepEqual(withProfiles(list, []), list);
+});
+
+test("aFinishedRunIsToldByWhatItRanInAndHowManyWereDone", () => {
+  const run = (status: string, items: [string, string][]): RunSummary[] => [{
+    id: "r1", flow_name: "Restock", trigger: "manual", started_at: "2026-12-17T10:00:00Z", status,
+    items: items.map(([profile_id, s]) => ({ profile_id, profile_name: profile_id, status: s, note: null, error: null })),
+  } as unknown as RunSummary];
+  const ended = (items: [string, string][]) => {
+    const watch = new RunWatch();
+    watch.news(run("running", items.map(([id]) => [id, "running"])));
+    return watch.news(run("done", items))[0]?.body;
+  };
+  assert.equal(ended([["a", "ok"], ["b", "ok"]]), "All 2 profiles done.");
+  assert.equal(ended([["phone:x", "ok"], ["phone:y", "ok"]]), "All 2 phones done."); // was "All 2 profiles done."
+  assert.equal(ended([["a", "ok"], ["cloud:z", "ok"]]), "All done: 1 profile and 1 cloud browser.");
+  assert.equal(ended([["a", "ok"], ["b", "stopped"], ["c", "ok"]]), "2 of 3 done."); // one was stopped: not "All 3"
 });

@@ -662,7 +662,7 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
             value={country}
             onChange={setCountry}
             disabled={fixed}
-            current={country === "" ? (phones.countries === undefined ? "Loading…" : "Choose a country") : `${countryFlag(country)} ${countryName(country)}`}
+            current={country === "" ? (phones.countries === undefined ? "Loading…" : countries.length === 0 ? "Couldn't read the countries" : "Choose a country") : `${countryFlag(country)} ${countryName(country)}`}
             width={280}
             options={countries.map((c) => ({ value: c.code, label: `${countryFlag(c.code)} ${c.name}` }))}
           />

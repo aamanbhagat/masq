@@ -878,6 +878,9 @@ function SameIpSheet({ id }: { id: string }) {
             options={[{ value: "", label: "Choose…" }, ...countries.map((c) => ({ value: c.code, label: `${countryFlag(c.code)} ${c.name}` }))]}
           />
         </Row>
+        {phones.countries !== undefined && countries.length === 0 && (
+          <InlineNotice tone="caution" text="Masq couldn't read Mobilerun's list of countries just now. Close this and open it again to try once more." />
+        )}
         <div className="sheets-callout">
           Each time makes a new Mobilerun proxy just for this phone, billed by the data the phone and the profile use. If Mobilerun moves it to
           a new IP, the phone and the profile move together. Setting it up can take a minute.

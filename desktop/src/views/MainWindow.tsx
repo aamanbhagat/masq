@@ -1,7 +1,7 @@
 // Port of MasqUI/MainWindow.swift: the app's one window, where to go on the left and the page for it on the right,
 // with the first-setup screen, the bottom notice, the sheets and the questions over it. TopBar, BackButton, MaskShape
 // and BrandMark from the same Swift file are in ui/parts.tsx. Settings, a window of its own in Swift, is a page here.
-import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { useEffect, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { sameSidebarItem, sheetId, type SidebarItem } from "../app/AppModel";
 import { plural } from "../kit/format";
@@ -33,6 +33,12 @@ export function MainWindow() {
   useStore();
   const model = useApp();
   useCommands(model);
+  // "2 minutes ago" goes on counting while nothing else changes: the window is drawn again each minute.
+  const [, setMinute] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setMinute((n) => n + 1), 60_000);
+    return () => clearInterval(t);
+  }, []);
 
   const deleting = model.deleting, reseeding = model.reseeding;
   const deleteTitle = !deleting ? "" : deleting.length === 1 ? `Delete “${model.name(deleting[0])}”?` : `Delete ${deleting.length} profiles?`;

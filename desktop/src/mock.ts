@@ -56,6 +56,10 @@
 //   details-signup            a profile's Sign-up details (Logins tab); details-signup-imap with an IMAP mailbox
 //   flow-rescue               a run waiting on the AI's idea (Do it / I'll do it / Stop)
 //   flow-accounts-1 … flow-accounts-6   the Accounts steps, each chosen
+//   cleanup, cleanup-empty, cleanup-chosen, cleanup-ask       the Clean Up page
+//   plans, plans-none, plans-new, plans-edit, schedules, schedule-new, schedule-plan   Run Plans and Schedules
+//   flow-identity-proxy, flow-identity-seed, flow-identity-mobilerun, flow-identity-random   the identity steps
+//   flow-ai-local, flow-ai-step, settings-captcha             the flow maker on a local AI, an Ask AI step, Settings → Captchas
 import type { AppModel } from "./app/AppModel";
 import type { Backend, CoreEvent } from "./backend";
 import { Catalog } from "./kit/catalog";

@@ -1089,8 +1089,8 @@ export class AppModel {
       return true;
     } catch (e) {
       this.settingsError = errorText(e);
-      // The core stores the settings before it starts the API on its port: a port it couldn't use doesn't mean
-      // nothing was kept. Show what is stored now (the edits stay on the page), and the keys as they are.
+      // Nothing was kept (a port the API couldn't use puts the stored settings back, core.rs `save_settings`). What
+      // is stored is read again all the same (the edits stay on the page), and the keys as they are.
       try {
         this.settingsSaved = await this.api.getSettings();
       } catch {

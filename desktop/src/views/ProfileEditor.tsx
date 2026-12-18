@@ -521,6 +521,11 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
   useEffect(() => setResult(undefined), [fields.proxy]);
   // A pool proxy with a change-IP link or a phone: its IP can be changed from here.
   const pooled = app.proxyPool.find((p) => canChangeIp(p) && sameProxyAddress(p.address, fields.proxy));
+  // Change IP gives the proxy another exit IP: what Test found before it is about the old one.
+  const changingIp = pooled !== undefined && app.proxiesBusy.has(pooled.id);
+  useEffect(() => {
+    if (changingIp) setResult(undefined);
+  }, [changingIp]);
 
   const test = () => {
     setTesting(true);

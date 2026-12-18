@@ -1313,7 +1313,12 @@ export class RunWatch {
         this.told.add(run.id);
         const failed = run.items.filter((i) => i.status === "failed"), done = run.items.filter((i) => i.status === "ok").length;
         if (failed.length === 0) {
-          out.push({ id: run.id, title: `${name} finished`, body: run.items.length === 1 ? `${run.items[0].profile_name}: done.` : `All ${run.items.length} profiles done.` });
+          // Phones and cloud browsers are named as what they are, and one that was stopped doesn't count as done.
+          const kinds = runTargets(run.items);
+          const body = run.items.length === 1
+            ? `${run.items[0].profile_name}: ${done === 1 ? "done" : "stopped"}.`
+            : done < run.items.length ? `${done} of ${run.items.length} done.` : kinds.includes(" and ") ? `All done: ${kinds}.` : `All ${kinds} done.`;
+          out.push({ id: run.id, title: `${name} finished`, body });
         } else {
           const first = `${failed[0].profile_name}: ${failed[0].error ?? "it failed."}`;
           out.push({
