@@ -298,6 +298,14 @@ export interface ScreenArea {
   height: number;
 }
 
+/** The list with profiles the core just answered with (made, copied, saved): each takes its row's place, or goes last
+ *  if it has none. A profile a read of the list already brought is not listed twice. */
+export function withProfiles(list: Profile[], got: Profile[]): Profile[] {
+  const byId = new Map(got.map((p) => [p.id, p]));
+  const have = new Set(list.map((p) => p.id));
+  return [...list.map((p) => byId.get(p.id) ?? p), ...got.filter((p) => !have.has(p.id))];
+}
+
 /** Swift `profile.fields`, and `JSONValue(encoding: fields)`: just the fields, a fresh copy, with no group as no key
  *  at all (which the core reads as none). Use it for anything sent to the core or kept as a draft. */
 export function profileFields(p: ProfileFields): ProfileFields {
@@ -1469,7 +1477,8 @@ export function decodePlanRun(raw: unknown): PlanRun {
 export function waitText(secs: number): string {
   const s = Math.max(0, Math.round(secs));
   if (s < 60) return `${s} s`;
-  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  // Rounded to whole minutes before the hours are taken out: 59 min 50 s is "1 h", not "60 min".
+  const mins = Math.round(s / 60), h = Math.floor(mins / 60), m = mins % 60;
   if (h === 0) return `${m} min`;
   return m === 0 ? `${h} h` : `${h} h ${m} min`;
 }

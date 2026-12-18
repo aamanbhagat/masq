@@ -368,7 +368,7 @@ export function BulkCreateSheet() {
     void (async () => {
       try {
         const made = await app.api.bulkCreate(spec);
-        app.profiles = [...app.profiles, ...made];
+        app.keepProfiles(made);
         void app.attempt(() => app.loadProxyPool()); // which profiles use each proxy
         app.notify(`Created ${plural(made.length, "profile")}`);
         dismiss();
