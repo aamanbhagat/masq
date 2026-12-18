@@ -2092,7 +2092,7 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     // settings-telegram: nothing set up; -linked: a bot on with an account linked; -code: and a code waiting.
     if (name !== "settings-telegram") {
       Object.assign(backend.settings, { telegram_enabled: true, telegram_token: "7712345678:AAHk3v-demo_token_for_screens_only_x9" });
-      backend.telegramUsers = [{ id: 4242, name: "Aman Bhagat", username: "aman", linked_at: "2026-12-14T10:00:00Z" }];
+      backend.telegramUsers = [{ id: 4242, name: "Sam Rivera", username: "sam", linked_at: "2026-12-14T10:00:00Z" }];
       if (name === "settings-telegram-code") backend.telegramCode = "418 302".replace(" ", "");
     }
     openSettingsAt("telegram");
