@@ -171,6 +171,9 @@ export class CloudModel {
     this.runsError = undefined;
     this.openRun = undefined;
     this.runDetail = {};
+    // A read of the old account's logins or runs still out isn't shown when it answers.
+    this.loginsAsked += 1;
+    this.runsAsked += 1;
   }
 
   /** The browser's own read (traffic by site, cost, video). */
@@ -450,7 +453,7 @@ export class CloudModel {
     try {
       const got = await this.api.cloudCookiesToProfile(id, profileId);
       const n = typeof got?.imported === "number" ? got.imported : undefined;
-      this.notify(n === undefined ? `Copied the cookies to “${profileName}”` : `Copied ${n} cookies to “${profileName}”`);
+      this.notify(n === undefined ? `Copied the cookies to “${profileName}”` : `Copied ${plural(n, "cookie")} to “${profileName}”`);
     } catch (e) {
       this.notify(errorText(e), true);
     }
@@ -471,6 +474,7 @@ export class CloudModel {
       this.logins = Array.isArray(all) ? all.filter((l) => typeof l?.name === "string") : [];
       this.loginsError = undefined;
     } catch (e) {
+      if (mine !== this.loginsAsked) return; // a later read has answered, or will
       this.loginsError = errorText(e);
       this.logins ??= [];
     }
@@ -491,7 +495,7 @@ export class CloudModel {
   async importCookies(name: string, from: { profile_id?: string; file?: string }, sites: string[], replace: boolean): Promise<void> {
     const got = await this.api.cloudImportCookies(name, from, sites, replace);
     const n = typeof got?.imported === "number" ? got.imported : undefined;
-    this.notify(n === undefined ? `Copied the cookies to “${name}”` : `Copied ${n} cookies to “${name}”`);
+    this.notify(n === undefined ? `Copied the cookies to “${name}”` : `Copied ${plural(n, "cookie")} to “${name}”`);
     await this.loadLogins();
   }
 
@@ -512,6 +516,7 @@ export class CloudModel {
       this.runs = Array.isArray(all) ? all.filter((r) => typeof r?.id === "string") : [];
       this.runsError = undefined;
     } catch (e) {
+      if (mine !== this.runsAsked) return; // a later read has answered, or will
       this.runsError = errorText(e);
       this.runs ??= [];
     }

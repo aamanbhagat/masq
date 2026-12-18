@@ -50,6 +50,9 @@ describe("FormatTests", () => {
     assert.equal(proxyLabel("socks5://user:pw@gate.example.com:1080")?.scheme, "SOCKS5");
     assert.equal(proxyLabel("host.example:8080")?.scheme, "HTTP");
     assert.equal(proxyLabel("  "), undefined);
+    // An IPv6 host keeps its brackets beside a port: without them the port reads as part of the address.
+    assert.equal(proxyLabel("socks5://u:p@[2001:db8::1]:1080")?.host, "[2001:db8::1]:1080");
+    assert.equal(proxyLabel("http://[2001:db8::1]")?.host, "2001:db8::1");
   });
 
   test("aStickySessionGetsANewIdOfTheSameKind", () => {

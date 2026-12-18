@@ -759,7 +759,7 @@ export function BulkWarmupSheet({ profiles }: { profiles: Profile[] }) {
         actions={
           <>
             <Spacer />
-            <Button keyboardShortcut="cancelAction" onClick={dismiss}>
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
             <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy}>

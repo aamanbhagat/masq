@@ -56,7 +56,8 @@ export function proxyLabel(proxy: string): { scheme: string; host: string } | un
     const hostPort = authority.slice(authority.lastIndexOf("@") + 1);
     const hp = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(hostPort);
     if (hp && hp[1] !== "") {
-      const host = hp[1].startsWith("[") ? hp[1].slice(1, -1) : hp[1];
+      // An IPv6 address keeps its brackets beside a port, which would otherwise read as its last group.
+      const host = hp[1].startsWith("[") && !hp[2] ? hp[1].slice(1, -1) : hp[1];
       return { scheme: m[1].toUpperCase(), host: hp[2] ? `${host}:${Number(hp[2])}` : host };
     }
   }

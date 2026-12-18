@@ -86,7 +86,7 @@ export function googleSummary(states: GoogleState[], failed: number, open = 0): 
     signed_out: "signed out",
     none: "not signed in",
   };
-  const parts = order.map((s) => [s, states.filter((x) => x === s).length] as const).filter(([, n]) => n > 0).map(([s, n]) => `${n} ${words[s]}`);
+  const parts = order.map((s) => [s, states.filter((x) => x === s).length] as const).filter(([, n]) => n > 0).map(([s, n]) => `${n} ${s === "verify" && n === 1 ? "wants verification" : words[s]}`);
   if (failed > 0) parts.push(`${failed} couldn't be checked`);
   if (open > 0) parts.push(`${open} ${open === 1 ? "is" : "are"} open (close ${open === 1 ? "it" : "them"} to check)`);
   return parts.length === 0 ? "Nothing to check." : `Google: ${parts.join(", ")}.`;

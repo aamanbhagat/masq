@@ -110,15 +110,15 @@ const colorNames: Record<string, string> = {
 
 export function Swatches({ color, onChange, size = 18 }: { color: string; onChange: (color: string) => void; size?: number }) {
   return (
-    <div className="m-swatches" role="radiogroup">
+    <div className="m-swatches" role="radiogroup" aria-label="Color">
       {tagColors.map((c) => (
         <button
           key={c}
           type="button"
           role="radio"
           aria-checked={color === c}
-          aria-label={colorNames[c] ?? "Colour"}
-          title={colorNames[c] ?? "Colour"}
+          aria-label={colorNames[c] ?? "Color"}
+          title={colorNames[c] ?? "Color"}
           className="m-swatch"
           style={{ width: size, height: size, background: hexColor(c) }}
           onClick={() => onChange(c)}
@@ -438,7 +438,7 @@ export function ProfilePicker<P extends PickerProfile>({
             </button>
           );
         })}
-        {shown.length === 0 && <div className="m-picker-none">{`No ${noun[1].toLowerCase()} match.`}</div>}
+        {shown.length === 0 && <div className="m-picker-none">{profiles.length === 0 ? `No ${noun[1].toLowerCase()} yet.` : `No ${noun[1].toLowerCase()} match.`}</div>}
       </div>
     </div>
   );
