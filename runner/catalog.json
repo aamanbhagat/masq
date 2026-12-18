@@ -433,7 +433,7 @@
      "kind": "text"
     }
    ],
-   "hint": "Applies to dialogs from now on. Without this step dialogs are dismissed."
+   "hint": "Applies to dialogs from now on. Without this step dialogs are dismissed, except a page's \"Leave site?\", which is always accepted so the flow can go on."
   },
   {
    "type": "download_dir",
