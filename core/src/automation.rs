@@ -323,7 +323,8 @@ pub fn list_schedules(conn: &Connection) -> Result<Vec<Schedule>> {
     let mut st = conn.prepare("SELECT data FROM schedules")?;
     let mut out: Vec<Schedule> = st.query_map([], |r| r.get::<_, String>(0))?
         .filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok())).collect();
-    out.sort_by(|a, b| a.next.cmp(&b.next).then(a.id.cmp(&b.id)));
+    // What runs next first; one that is off (no next run) comes after them, not before.
+    out.sort_by(|a, b| a.next.is_none().cmp(&b.next.is_none()).then(a.next.cmp(&b.next)).then(a.id.cmp(&b.id)));
     Ok(out)
 }
 
@@ -839,6 +840,11 @@ mod tests {
         let sooner = save_schedule(&conn, mk(5, Some("2026-12-01T00:00:00Z"))).unwrap();
         assert_eq!(later.concurrency, 20);
         assert_eq!(list_schedules(&conn).unwrap().iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [sooner.id.clone(), later.id.clone()]);
+        // One that is off has no next run: it is listed after those that have.
+        let off = save_schedule(&conn, Schedule { enabled: false, ..mk(5, None) }).unwrap();
+        assert_eq!(off.next, None);
+        assert_eq!(list_schedules(&conn).unwrap().iter().map(|s| s.id.clone()).collect::<Vec<_>>(), [sooner.id.clone(), later.id.clone(), off.id.clone()]);
+        delete_schedule(&conn, &off.id).unwrap();
         // Every 0 minutes would run at every tick: refused, as a 409, not a "not found".
         let said = save_schedule(&conn, mk(0, None)).unwrap_err();
         assert!(said.to_string().contains("1 minute or more") && said.downcast_ref::<crate::db::Missing>().is_none(), "{said}");
