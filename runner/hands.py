@@ -955,12 +955,16 @@ class Hands:
     async def _walk(self, path: Path_) -> None:
         """Sends one move per frame along `path`, each stamped as a device reading a little earlier."""
         clock = await self.sync()
-        k = clock.index_after(time.time() * 1000 + clock.period * self.lead + 2.0)
+        perf = getattr(time, "perf_counter", time.monotonic)
+        wall0, mono0 = time.time() * 1000, perf()
+        now_ms = lambda: wall0 + (perf() - mono0) * 1000
+        k = clock.index_after(wall0 + clock.period * self.lead + 2.0)
         frame = clock.start(k)
         end, rested = self._snap(*path.end), None
         samples = list(frame_samples(path, clock.start(k), clock.period, self._next_lag, self._snap, self.last_stamp))
+        last_sent: float | None = None
         for i, (frame, stamp, x, y, _done) in enumerate(samples):
-            due = lambda f: (f - clock.period * self.lead - time.time() * 1000) / 1000
+            due = lambda f: (f - clock.period * self.lead - now_ms()) / 1000
             wait = due(frame)                       # so that it is handled as that frame starts
             if wait > 0:
                 await asyncio.sleep(wait)
@@ -969,11 +973,19 @@ class Hands:
                     # The loop's clock is coarse on Windows (about 15 ms), and a sleep there can end that early:
                     # the rest is slept in a thread, whose sleep is precise, or two moves land in one frame.
                     await asyncio.to_thread(time.sleep, wait)
+            if last_sent is not None:
+                gap = (clock.period * 0.5 - (now_ms() - last_sent)) / 1000
+                if gap > 0:
+                    if i + 1 < len(samples):
+                        continue
+                    await asyncio.to_thread(time.sleep, gap)
             if i + 1 < len(samples) and due(samples[i + 1][0]) <= clock.period / 2000:
                 # Held up (a busy moment), and the next move is due within half a frame: this one is dropped, so a
                 # frame never gets two moves.
                 continue
             await self._mouse("mouseMoved", x, y, stamp_ms=stamp)
+            last_sent = now_ms()
+            await asyncio.sleep(0)                  # let the scheduled send run now rather than bundling with the next move
             self.last_stamp, self.pos = stamp, (x, y)
             if math.hypot(x - end[0], y - end[1]) > 2.0:
                 rested = None
