@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flow import FlowError, Run, to_text
+from flow import FlowError, Run, first_line, to_text
 
 # A new Mobilerun proxy is waited for this long by default, at most MOST (seconds; the core caps it too).
 MOBILERUN_WAIT, MOBILERUN_MOST = 120, 300
@@ -36,6 +36,8 @@ LATER = " It takes effect the next time the browser opens."
 
 
 async def _change(run: Run, change: dict, reopen: bool, done: str, later: str = LATER) -> dict:
+    """`later` is said when the browser isn't opened again: empty when nothing on the profile changed (a proxy only
+    added to the list)."""
     w = _world(run)
     try:
         answer = await w.ask("profile_change", {"change": change})
@@ -48,7 +50,7 @@ async def _change(run: Run, change: dict, reopen: bool, done: str, later: str = 
         try:
             await w.reopen(answer["profile"])
         except Exception as e:
-            raise FlowError("failed", f"{done} But the browser couldn't open again with it: {e}") from None
+            raise FlowError("failed", f"{done} But the browser couldn't open again with it: {first_line(e)}") from None
         run.log("The browser is open again; the flow carries on.")
     else:
         run.log(done + later)

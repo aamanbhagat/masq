@@ -248,6 +248,14 @@ def codes(m: Mail, shape: Shape | None = None) -> list[tuple[str, float, str]]:
     return ranked
 
 
+def subject_of(m: Mail) -> str:
+    """The mail's subject for the log, with any code in it hidden ("482 913 is your code")."""
+    out = m.subject
+    for flat, _score, _why in codes(m):
+        out = re.sub(r"[ -]?".join(re.escape(c) for c in re.sub(r"[ -]", "", flat)), "•••", out, flags=re.I)
+    return out[:60]
+
+
 def best_code(m: Mail, shape: Shape | None = None) -> tuple[str | None, list[tuple[str, float, str]]]:
     """The code to use, or None when no candidate clearly wins (then the AI reads the mail, or the person does)."""
     ranked = [r for r in codes(m, shape) if r[1] >= 3.0]
@@ -271,7 +279,7 @@ LINK_YES = ["verify", "confirm", "activate", "validate", "magic", "sign in", "si
 HREF_YES = re.compile(r"verif|confirm|activat|validat|magic|token|auth|login|signin|sign-in|callback|email[-_]?(link|verify)|"
                       r"onboard|invite|reset|passwordless|otp|code=|key=", re.I)
 LINK_NO = re.compile(r"unsubscribe|optout|opt-out|preferences|privacy|terms|legal|help|support|faq|contact|careers|"
-                     r"twitter\.com|x\.com|facebook\.com|instagram\.com|linkedin\.com|youtube\.com|tiktok\.com|apps\.apple|"
+                     r"twitter\.com|(?<![\w-])x\.com|facebook\.com|instagram\.com|linkedin\.com|youtube\.com|tiktok\.com|apps\.apple|"
                      r"play\.google|mailto:|tel:|view in browser|view online|webversion", re.I)
 
 
@@ -287,7 +295,7 @@ def unwrap(href: str) -> str:
     if host.endswith("safelinks.protection.outlook.com"):
         q = parse_qs(u.query).get("url")
         if q:
-            return unquote(q[0])
+            return q[0]                      # parse_qs has decoded it once: a %2B in the site's own token must stay
     return h
 
 
@@ -300,7 +308,7 @@ def links(m: Mail, site: str) -> list[tuple[str, float, str]]:
         if not href.startswith(("http://", "https://")):
             continue
         text = (l.get("text") or "").strip()
-        if LINK_NO.search(href) or LINK_NO.search(text):
+        if LINK_NO.search(href.lower().replace(brand, "")) or LINK_NO.search(text):      # helpscout.com is no help page
             continue
         score = 0.0
         if words.has(text, LINK_YES):
@@ -362,7 +370,7 @@ class _Html:
 
             def handle_starttag(self, tag: str, attrs: list) -> None:
                 a = dict(attrs)
-                if tag in ("style", "script", "head", "title"):
+                if tag in ("style", "script", "title"):      # not the head: some mails never close theirs
                     self.skip += 1
                     return
                 style = (a.get("style") or "").lower().replace(" ", "")
@@ -379,7 +387,7 @@ class _Html:
                     self.link_text = []
 
             def handle_endtag(self, tag: str) -> None:
-                if tag in ("style", "script", "head", "title"):
+                if tag in ("style", "script", "title"):
                     self.skip = max(0, self.skip - 1)
                     return
                 while self.stack:
@@ -427,7 +435,10 @@ def parse_message(raw: bytes, key_prefix: str = "imap:") -> Mail:
             continue
         try:
             payload = part.get_payload(decode=True) or b""
-            text = payload.decode(part.get_content_charset() or "utf-8", "replace")
+            try:
+                text = payload.decode(part.get_content_charset() or "utf-8", "replace")
+            except LookupError:               # a character set Python doesn't know: its figures and links still read
+                text = payload.decode("utf-8", "replace")
         except Exception:
             continue
         if ctype == "text/plain" and not plain:
@@ -435,10 +446,14 @@ def parse_message(raw: bytes, key_prefix: str = "imap:") -> Mail:
         elif ctype == "text/html" and not html:
             html = text
     parsed = _Html(html) if html else None
+    if parsed and not parsed.text and plain.strip():
+        parsed = None                         # only pictures in the HTML: the plain part says it
     text = parsed.text if parsed else plain
-    found = parsed.links if parsed else [{"href": u, "text": ""} for u in re.findall(r"https?://[^\s<>\"')\]]+", plain)]
-    name, sender = email.utils.parseaddr(_decode(msg.get("From")))
-    to = [a for _n, a in email.utils.getaddresses([_decode(msg.get(h)) for h in ("To", "Cc", "Delivered-To", "X-Original-To") if msg.get(h)])]
+    found = parsed.links if parsed else [{"href": u.rstrip(".,;:!?"), "text": ""} for u in re.findall(r"https?://[^\s<>\"')\]]+", plain)]
+    # split before decoding: a name may hold a comma once decoded ("Acme, Inc")
+    name, sender = email.utils.parseaddr(str(msg.get("From") or ""))
+    name = _decode(name)
+    to = [a for _n, a in email.utils.getaddresses([str(msg.get(h)) for h in ("To", "Cc", "Delivered-To", "X-Original-To") if msg.get(h)])]
     try:
         when = email.utils.parsedate_to_datetime(msg.get("Date")) if msg.get("Date") else None
         if when is not None and when.tzinfo is None:
@@ -462,7 +477,18 @@ def _proxy_parts(proxy: str) -> tuple[str, str, int, str, str] | None:
     scheme = (u.scheme or "http").lower()
     if scheme not in ("http", "https", "socks5", "socks5h"):
         raise MailError(f"IMAP can't go through a {scheme} proxy; turn off 'through the profile's proxy' or use an HTTP or SOCKS5 proxy.")
-    return scheme, u.hostname or "", int(u.port or (1080 if scheme.startswith("socks") else 8080)), unquote(u.username or ""), unquote(u.password or "")
+    return scheme, u.hostname or "", int(u.port or (1080 if scheme.startswith("socks") else 443 if scheme == "https" else 80)), unquote(u.username or ""), unquote(u.password or "")
+
+
+def _take(s: socket.socket, n: int) -> bytes:
+    """Exactly `n` bytes: a proxy far away may send its answer in pieces."""
+    got = b""
+    while len(got) < n:
+        chunk = s.recv(n - len(got))
+        if not chunk:
+            raise MailError("The proxy closed the connection before it reached the mail server.")
+        got += chunk
+    return got
 
 
 def tunnel(host: str, port: int, proxy: str | None, timeout: float = 20.0) -> socket.socket:
@@ -475,21 +501,20 @@ def tunnel(host: str, port: int, proxy: str | None, timeout: float = 20.0) -> so
     try:
         if scheme.startswith("socks"):
             s.sendall(b"\x05\x02\x00\x02" if user else b"\x05\x01\x00")
-            ver, method = s.recv(2)
+            _ver, method = _take(s, 2)
             if method == 0x02:
                 u8, p8 = user.encode(), pw.encode()
                 s.sendall(b"\x01" + bytes([len(u8)]) + u8 + bytes([len(p8)]) + p8)
-                if s.recv(2)[1] != 0:
+                if _take(s, 2)[1] != 0:
                     raise MailError("The proxy refused its login for the mailbox connection.")
             elif method != 0x00:
                 raise MailError("The SOCKS proxy wants a way of logging in Masq doesn't have.")
             h = host.encode()
             s.sendall(b"\x05\x01\x00\x03" + bytes([len(h)]) + h + struct.pack(">H", port))
-            reply = s.recv(4)
-            if len(reply) < 2 or reply[1] != 0:
+            if _take(s, 2)[1] != 0:
                 raise MailError("The proxy couldn't reach the mail server.")
-            kind = reply[3]
-            s.recv(4 + 2 if kind == 1 else 16 + 2 if kind == 4 else s.recv(1)[0] + 2)
+            kind = _take(s, 2)[1]
+            _take(s, 4 + 2 if kind == 1 else 16 + 2 if kind == 4 else _take(s, 1)[0] + 2)
         else:
             auth = ""
             if user:
@@ -564,11 +589,15 @@ def _imap_fetch(cfg: dict, since: float, site: str, address: str, used: set[str]
             except Exception:
                 continue
             for uid in reversed(uids):
-                typ, got = box.uid("fetch", uid, "(BODY.PEEK[] INTERNALDATE)")
+                try:
+                    typ, got = box.uid("fetch", uid, "(BODY.PEEK[] INTERNALDATE)")
+                except Exception:
+                    break                     # the connection dropped: the next look reads the rest
                 if typ != "OK" or not got or not isinstance(got[0], tuple):
                     continue
                 m = parse_message(got[0][1])
-                when = imaplib.Internaldate2tuple(got[0][0]) if b"INTERNALDATE" in got[0][0] else None
+                said = b" ".join(g[0] if isinstance(g, tuple) else g for g in got if g)      # before or after the mail itself
+                when = imaplib.Internaldate2tuple(said) if b"INTERNALDATE" in said else None
                 if when:
                     m.at = time.mktime(when)
                 m.key = "imap:" + m.key[5:]
@@ -794,6 +823,7 @@ async def wait_for_mail(run: Any, w: Any, *, kind: str, cfg: dict, address: str,
     end = time.monotonic() + wait
     seen_why: dict[str, list[str]] = {}
     gm: Gmail | None = None
+    reached = False
     try:
         while True:
             run.check() if hasattr(run, "check") else None
@@ -801,8 +831,11 @@ async def wait_for_mail(run: Any, w: Any, *, kind: str, cfg: dict, address: str,
             if kind == "imap":
                 try:
                     got = await asyncio.to_thread(_imap_fetch, cfg, since, site, address, used, proxy, hosted)
-                except MailError:
-                    raise
+                    reached = True
+                except MailError as e:
+                    if not reached:
+                        raise
+                    log(f"{e} Trying again.")          # it answered a moment ago: one dropped connection isn't the end
             else:
                 if gm is None:
                     gm = Gmail(w, run, address, gmail_base)
@@ -832,7 +865,7 @@ async def wait_for_mail(run: Any, w: Any, *, kind: str, cfg: dict, address: str,
                     return m
                 if m.key not in seen_why:
                     seen_why[m.key] = why
-                    log(f"Skipped a mail ({m.subject[:60]!r}): {why[0]}.")
+                    log(f"Skipped a mail ({subject_of(m)!r}): {why[0]}.")
             if time.monotonic() >= end:
                 return None
             await run.sleep(min(end - time.monotonic(), w.rng.uniform(10.0, 15.0) if w is not None else 10.0))

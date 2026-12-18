@@ -73,6 +73,19 @@ def test_answers_are_read_by_kind():
         ai_step.read_answer(refused, "text")
 
 
+def test_another_ai_s_answer_is_held_to_the_kind_asked_for():
+    def got(answer, kind, **kw):
+        return ai_step.value_of({"answer": answer}, "", kind, "Fake", **kw)
+    assert got("No", "yesno") is False and got("yes", "yesno") is True and got(False, "yesno") is False and got(1, "yesno") is True
+    assert got("RED", "pick", options=["red", "blue"]) == "red"
+    assert got(["a", 2], "list") == ["a", "2"]
+    assert got({"name": "A", "price": "3"}, "fields", fields=["name", "price"]) == {"name": "A", "price": "3"}
+    for answer, kind, kw in (("maybe", "yesno", {}), ("green", "pick", {"options": ["red", "blue"]}), ("a, b", "list", {}),
+                             ({"name": "A"}, "fields", {"fields": ["name", "price"]}), ("A", "fields", {"fields": ["name"]})):
+        with pytest.raises(FlowError, match="Fake's answer wasn't in the form asked for"):
+            got(answer, kind, **kw)
+
+
 class FakeClient:
     """Stands in for anthropic.AsyncAnthropic: records the request and answers with `reply`."""
     calls: list = []
