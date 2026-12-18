@@ -428,7 +428,7 @@ export function LicenseStatus() {
         {info?.binary_version ? (
           <span>CloakBrowser {info.binary_version}</span>
         ) : (
-          model.infoLoaded && model.infoError === undefined && <span>Browser not downloaded yet</span>
+          model.infoLoaded && model.infoError === undefined && <span>CloakBrowser not downloaded yet</span>
         )}
         {cc && cc.total > 0 && <span>Clearcote: {cc.valid === 0 ? "no valid keys" : cc.capacity >= 1000 ? "no seat limit" : `${cc.free} free`}</span>}
       </span>

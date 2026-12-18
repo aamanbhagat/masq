@@ -432,7 +432,7 @@ export function IdentityTab({ profile, fields }: { profile: Profile; fields: Pro
             onClick={() =>
               app.run(async () => {
                 const seed = await app.api.newSeed();
-                app.setField("fingerprint_seed", seed);
+                if (app.open === profile.id) app.setField("fingerprint_seed", seed); // not into a profile opened meanwhile
               })
             }
           >
@@ -1084,8 +1084,6 @@ function LaunchArgsPanel({ fields, firefox }: { fields: ProfileFields; firefox: 
     </Panel>
   );
 }
-
-/** Where deleted files go on this computer. */
 
 export function DataTab({ profile, fields, active }: { profile: Profile; fields: ProfileFields; active: boolean }) {
   useStore();

@@ -19,7 +19,7 @@ function sizeText(bytes: number): string {
 }
 
 function PasswordFields({ password, setPassword, again, setAgain, disabled }: { password: string; setPassword: (s: string) => void; again?: string; setAgain?: (s: string) => void; disabled: boolean }) {
-  const short = password !== "" && password.length < MIN_PASSWORD;
+  const short = password !== "" && [...password].length < MIN_PASSWORD;
   const differ = again !== undefined && again !== "" && again !== password;
   return (
     <>
@@ -46,12 +46,15 @@ export function BackupSheet({ profiles, whole = false }: { profiles: Profile[]; 
   const [error, setError] = useState<string | undefined>(undefined);
   const [done, setDone] = useState<{ path: string; bytes: number; count: number; locked: string[] } | undefined>(undefined);
   const open = profiles.filter((p) => app.isActive(p.id));
-  const ready = password.length >= MIN_PASSWORD && again === password && open.length === 0 && (whole || profiles.length > 0);
+  const ready = [...password].length >= MIN_PASSWORD && again === password && open.length === 0 && (whole || profiles.length > 0);
   const one = !whole && profiles.length === 1 ? profiles[0].name : undefined;
 
   const run = () =>
     void (async () => {
-      const name = whole ? `Masq ${new Date().toISOString().slice(0, 10)}` : (one ?? `${profiles.length} profiles`);
+      // Today's date as this computer has it: the UTC date is yesterday's or tomorrow's for part of each day.
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const name = whole ? `Masq ${today}` : (one ?? `${profiles.length} profiles`);
       const path = await askSavePath(`${name.replace(/[^\p{L}\p{N}_.-]+/gu, "_")}.${EXT}`, [EXT]);
       if (!path) return;
       setBusy(true);
@@ -254,7 +257,16 @@ export function RestoreSheet({ file }: { file?: string }) {
                 text="Schedules are turned off and warm-ups are paused, so the same accounts aren't driven from two computers at once. Turn them on again once the proxies work here and the old computer no longer runs them."
               />
             ) : (
-              done.paused_warmups > 0 && <InlineNotice tone="info" text="The warm-up is paused. Resume it from the Warm-up tab once the proxy works on this computer." />
+              done.paused_warmups > 0 && (
+                <InlineNotice
+                  tone="info"
+                  text={
+                    done.paused_warmups === 1
+                      ? "The warm-up is paused. Resume it from the Warm-up tab once the proxy works on this computer."
+                      : `${done.paused_warmups} warm-ups are paused. Resume each from its profile's Warm-up tab once its proxy works on this computer.`
+                  }
+                />
+              )
             )}
             {done.app && <InlineNotice tone="info" text="Masq downloads each profile's browser the first time it opens here. Sites stay signed in: each profile's cookies go back in when it first opens." />}
             {done.telegram_off && (
