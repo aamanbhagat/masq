@@ -4,12 +4,13 @@ use crate::automation;
 use crate::core::Core;
 use crate::runs::RunRequest;
 use axum::body::Bytes;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -165,6 +166,70 @@ async fn flows(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
     }).collect())))
 }
 
+#[derive(Deserialize)]
+struct RunsQuery {
+    flow_id: Option<String>,
+}
+
+/// One saved flow, without secret values.
+async fn one_flow(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let f = ctx.core.with_db(|c| automation::get_flow(c, &id)).map_err(bad)?;
+    Ok(Json(automation::public_flow(&f)))
+}
+
+/// Creates a new flow and tells the app's UI.
+async fn create_flow(State(ctx): State<Ctx>, b: Bytes) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let mut flow = body(&b)?;
+    let obj = flow.as_object_mut().ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "the body must be a JSON object representing a flow".into()))?;
+    obj.remove("id"); // always assign a fresh id on create
+    let saved = ctx.core.save_flow(flow).map_err(bad)?;
+    Ok((StatusCode::CREATED, Json(automation::public_flow(&saved))))
+}
+
+/// Replaces an existing flow by id and tells the app's UI.
+async fn update_flow(State(ctx): State<Ctx>, Path(id): Path<String>, b: Bytes) -> Result<Json<Value>, ApiError> {
+    let _existing = ctx.core.with_db(|c| automation::get_flow(c, &id)).map_err(bad)?;
+    let mut flow = body(&b)?;
+    let obj = flow.as_object_mut().ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "the body must be a JSON object representing a flow".into()))?;
+    obj.insert("id".into(), json!(id));
+    let saved = ctx.core.save_flow(flow).map_err(bad)?;
+    Ok(Json(automation::public_flow(&saved)))
+}
+
+/// Deletes a flow (refuses if it is currently running).
+async fn remove_flow(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    ctx.core.with_db(|c| automation::get_flow(c, &id)).map_err(bad)?;
+    ctx.core.delete_flow(&id).map_err(bad)?;
+    Ok(Json(json!({ "id": id, "deleted": true })))
+}
+
+/// Checks a flow JSON for problems before saving or running it.
+async fn check_flow(State(ctx): State<Ctx>, b: Bytes) -> Result<Json<Value>, ApiError> {
+    let flow = body(&b)?;
+    if !flow.is_object() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "the body must be a JSON object representing a flow".into()));
+    }
+    let result = ctx.core.flow_check(flow, vec![], &[]).await.map_err(bad)?;
+    Ok(Json(result))
+}
+
+/// Recent runs, newest first, without full logs. Optionally filtered by `?flow_id=<id>`.
+async fn list_runs(State(ctx): State<Ctx>, Query(q): Query<RunsQuery>) -> Result<Json<Value>, ApiError> {
+    let runs = ctx.core.runs(q.flow_id.as_deref()).map_err(bad)?;
+    Ok(Json(Value::Array(runs)))
+}
+
+/// Starts a run for either a saved `flow_id` or an inline draft `flow` object.
+async fn start_run(State(ctx): State<Ctx>, b: Bytes) -> Result<Json<Value>, ApiError> {
+    let mut req: RunRequest = serde_json::from_value(body(&b)?).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("the body isn't a run: {e}")))?;
+    if req.flow_id.is_none() && req.flow.is_none() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "provide either flow_id or an inline flow object".into()));
+    }
+    req.trigger = Some("api".into());
+    let run_id = ctx.core.run_start(req).await.map_err(bad)?;
+    Ok(Json(json!({ "run_id": run_id })))
+}
+
 /// Body: `{"profile_ids": [...], "vars": {...}, "rows": {"<profile id>": {...}}, "concurrency": 3}`.
 /// Answers at once with the run's id; ask `/v1/runs/{id}` how it is going.
 async fn run_flow(State(ctx): State<Ctx>, Path(id): Path<String>, b: Bytes) -> Result<Json<Value>, ApiError> {
@@ -193,8 +258,11 @@ pub fn router(core: Arc<Core>, token: String) -> Router {
         .route("/v1/profiles/{id}", get(one).patch(change).delete(remove))
         .route("/v1/profiles/{id}/start", post(start))
         .route("/v1/profiles/{id}/stop", post(stop))
-        .route("/v1/flows", get(flows))
+        .route("/v1/flows", get(flows).post(create_flow))
+        .route("/v1/flows/check", post(check_flow))
+        .route("/v1/flows/{id}", get(one_flow).put(update_flow).delete(remove_flow))
         .route("/v1/flows/{id}/run", post(run_flow))
+        .route("/v1/runs", get(list_runs).post(start_run))
         .route("/v1/runs/{id}", get(run))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such endpoint".into()) })
@@ -287,6 +355,52 @@ mod tests {
         // And none of it without the token.
         assert_eq!(call(&app, "POST", "/v1/profiles", "wrong", Some(json!({}))).await.0, StatusCode::UNAUTHORIZED);
         assert!(core.list().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn flows_can_be_created_read_updated_deleted_and_runs_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let told: Arc<Mutex<Vec<String>>> = Default::default();
+        let t = told.clone();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}),
+                              Arc::new(|_| {}), Arc::new(move |name: &str, _: Value| t.lock().unwrap().push(name.into()))).unwrap();
+        let token = "t0k3n-for-the-test-only";
+        let app = super::router(core.clone(), token.into());
+
+        // Create flow
+        let (st, made) = call(&app, "POST", "/v1/flows", token, Some(json!({
+            "name": "Demo Flow",
+            "vars": [{ "name": "secret_key", "type": "secret", "default": "super-secret" }],
+            "steps": [{ "id": "s1", "type": "goto", "p": { "url": "https://example.com" } }]
+        }))).await;
+        assert_eq!(st, StatusCode::CREATED, "{made}");
+        let id = made["id"].as_str().unwrap().to_string();
+        assert_eq!(made["name"], "Demo Flow");
+        assert!(made["vars"][0].get("default").is_none(), "secret default must be stripped");
+
+        // Read flow
+        let (st, one) = call(&app, "GET", &format!("/v1/flows/{id}"), token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(one["steps"][0]["type"], "goto");
+
+        // Update flow
+        let (st, upd) = call(&app, "PUT", &format!("/v1/flows/{id}"), token, Some(json!({
+            "name": "Demo Flow v2",
+            "steps": []
+        }))).await;
+        assert_eq!(st, StatusCode::OK, "{upd}");
+        assert_eq!(upd["name"], "Demo Flow v2");
+
+        // List runs (empty)
+        let (st, runs) = call(&app, "GET", "/v1/runs", token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(runs, json!([]));
+
+        // Delete flow
+        let (st, del) = call(&app, "DELETE", &format!("/v1/flows/{id}"), token, None).await;
+        assert_eq!(st, StatusCode::OK, "{del}");
+        assert_eq!(call(&app, "GET", &format!("/v1/flows/{id}"), token, None).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(told.lock().unwrap().iter().filter(|n| *n == "flows-changed").count(), 3);
     }
 
     #[test]

@@ -120,6 +120,8 @@ mein wahi dikhte hain.
   save nahi hota. **Ask AI** step flow chalte waqt Claude se sawaal poochta hai.
 - **claude.ai se flows**: API key nahi hai? Taiyaar instructions aur poore action reference ke saath ek claude.ai
   project banao; Claude wahan flows likhta hai jo aap Masq mein import karte ho ([docs/claude-ai](docs/claude-ai/README.hinglish.md)).
+- **Claude Desktop MCP server**: Claude Desktop (free plan, bina API key) ko seedhe Masq ke local Automation API se
+  jodo taaki woh real time mein flows bana sake, check kare, chalaye, debug kare aur save kare ([scripts/masq-mcp](scripts/masq-mcp/README.md)).
 
 ![Flow record karna](docs/images/31-recording.png)
 
@@ -263,7 +265,14 @@ request ko wahan dikhne wala token chahiye.
 | `POST /v1/profiles/{id}/start` | Use launch karta hai; jawab mein Playwright ya Puppeteer ke liye `cdp_ws` (AliasMode Firefox mein nahi) |
 | `POST /v1/profiles/{id}/stop` | Use band karta hai |
 | `GET /v1/flows` | Flows ki list |
+| `POST /v1/flows` | Naya flow banata hai (secret defaults response mein nahi jaate) |
+| `GET /v1/flows/{id}` | Ek saved flow, bina secret defaults ke |
+| `PUT /v1/flows/{id}` | Maujooda saved flow ko replace karta hai |
+| `DELETE /v1/flows/{id}` | Saved flow delete karta hai (chal raha ho to mana karta hai) |
+| `POST /v1/flows/check` | Save ya chalane se pehle flow JSON mein galtiyan check karta hai |
 | `POST /v1/flows/{id}/run` | Saved flow chalata hai. Body: `profile_ids`, `vars`, `rows` (har profile ki values), `concurrency`, `keep_open`. Jawab `{"run_id": "..."}` |
+| `GET /v1/runs` | Haal ke runs ki list (optional `?flow_id=<id>`) |
+| `POST /v1/runs` | Saved `flow_id` ya inline draft `flow` object ka run shuru karta hai |
 | `GET /v1/runs/{id}` | Har profile ke liye run ki haalat, flow ke outputs ke saath |
 | `POST /v1/runs/{id}/stop` | Run rokta hai |
 
@@ -356,6 +365,7 @@ aapko ijazat hai.
 | `scripts/build-sidecar.sh` | Runner bundle karta hai (`--deps` sirf uske packages install karta hai) |
 | `scripts/docs-shots.py` | `docs/images` ke screenshots dobara banata hai |
 | `scripts/claude-ai/` | `make-reference.ts` action catalogue se `docs/claude-ai/MASQ_FLOW_REFERENCE.md` dobara banata hai; `check.ts` Masq ke bahar likha flow check karta hai |
+| `scripts/masq-mcp/` | Local zero-dependency MCP server jo Claude Desktop ko Masq ke Automation API se jodta hai |
 | `docs/` | User guide English aur Hinglish mein, aur uski images |
 | `.github/workflows/release.yml` | GitHub par teeno systems ke installers banata hai |
 | `app/` | Purana native Swift app, reference ke liye rakha hai |

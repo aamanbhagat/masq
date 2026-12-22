@@ -1,0 +1,51 @@
+# Masq MCP Server (for Claude Desktop Free)
+
+Connect **Claude Desktop** (free plan — no API key, no Claude Code needed) directly to Masq so Claude can look up actions, validate, create, edit, run, debug, and analyze flows in real time.
+
+## 1. Turn on Masq's Automation API
+
+1. Rebuild/restart Masq if you haven't yet so the new flow CRUD endpoints (`GET/POST /v1/flows`, `GET/PUT/DELETE /v1/flows/{id}`, `POST /v1/flows/check`, `GET/POST /v1/runs`) are active.
+2. In Masq, open **Settings → Automation API**.
+3. Turn it on and copy the **Bearer token** (default URL: `http://127.0.0.1:35100`).
+
+## 2. Add the MCP server to Claude Desktop
+
+Open (or create) `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS:
+
+```json
+{
+  "mcpServers": {
+    "masq": {
+      "command": "node",
+      "args": [
+        "--experimental-strip-types",
+        "/Users/aman/browser/scripts/masq-mcp/server.mjs"
+      ],
+      "env": {
+        "MASQ_API_URL": "http://127.0.0.1:35100",
+        "MASQ_API_TOKEN": "PASTE_YOUR_MASQ_TOKEN_HERE"
+      }
+    }
+  }
+}
+```
+
+Restart **Claude Desktop**. You should see the `masq` tools available in the chat.
+
+> **Tip:** Node 22+ is recommended. If Claude Desktop doesn't find `node` on its `PATH`, replace `"node"` with the full path from `which node` (e.g., `/Users/aman/.nvm/versions/node/v22.23.4/bin/node`).
+
+## 3. Available tools
+
+| Tool | What it does |
+|---|---|
+| `masq_get_reference` | Authoring rules, action list, search, or exact schema for one action |
+| `masq_validate_flow` | Validates flow JSON against Masq's official catalog |
+| `masq_list_profiles` / `masq_start_profile` / `masq_stop_profile` | Manage and launch browser profiles (returns `cdp_ws`) |
+| `masq_list_flows` / `masq_get_flow` | Inspect saved flows |
+| `masq_create_flow` / `masq_update_flow` / `masq_delete_flow` | Validate and save/update/delete flows directly in Masq |
+| `masq_run_flow` | Run a saved flow or inline draft flow and wait for outputs & logs |
+| `masq_list_runs` / `masq_get_run` / `masq_stop_run` | Inspect history, debug failures, and stop active runs |
+
+## Example prompt in Claude Desktop
+
+> "Use the `masq` tools to list my profiles, build a flow that opens `https://the-internet.herokuapp.com/dynamic_loading/2`, clicks Start, waits for the text, and returns it as an output. Test it on my first profile, inspect the run log if anything fails, fix it, and save it to Masq."

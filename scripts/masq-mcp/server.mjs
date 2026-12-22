@@ -1,0 +1,479 @@
+#!/usr/bin/env node
+// Zero-dependency MCP (stdio JSON-RPC 2.0) server for Masq.
+// Connects Claude Desktop (free plan, no API key) to Masq's local Automation API
+// so Claude can look up actions, validate, create, update, run, debug, and
+// analyze Masq flows in real time.
+//
+// Env vars:
+//   MASQ_API_URL    Default: http://127.0.0.1:35100
+//   MASQ_API_TOKEN  Bearer token from Masq -> Settings -> Automation API
+
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const CATALOG_PATH = path.join(REPO_ROOT, "runner", "catalog.json");
+const INSTRUCTIONS_PATH = path.join(REPO_ROOT, "docs", "claude-ai", "PROJECT_INSTRUCTIONS.md");
+const REFERENCE_PATH = path.join(REPO_ROOT, "docs", "claude-ai", "MASQ_FLOW_REFERENCE.md");
+
+const API_URL = (process.env.MASQ_API_URL || "http://127.0.0.1:35100").replace(/\/+$/, "");
+const API_TOKEN = process.env.MASQ_API_TOKEN || "";
+
+let catalogCache = null;
+function loadCatalog() {
+  if (!catalogCache) {
+    catalogCache = JSON.parse(fs.readFileSync(CATALOG_PATH, "utf8"));
+  }
+  return catalogCache;
+}
+
+// Optional local validator powered by Masq's own scripts/claude-ai/checkFlow.ts
+let checkTextFn = null;
+async function getLocalChecker() {
+  if (checkTextFn) return checkTextFn;
+  try {
+    const cf = await import(path.join(REPO_ROOT, "scripts", "claude-ai", "checkFlow.ts"));
+    checkTextFn = cf.checkText;
+    return checkTextFn;
+  } catch {
+    return null;
+  }
+}
+
+async function api(method, route, body) {
+  if (!API_TOKEN) {
+    throw new Error(
+      "MASQ_API_TOKEN is not set. Turn on Settings → Automation API in Masq and add MASQ_API_TOKEN to your MCP server config."
+    );
+  }
+  const headers = { Authorization: `Bearer ${API_TOKEN}` };
+  const init = { method, headers };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(`${API_URL}${route}`, init);
+  } catch (err) {
+    throw new Error(`Could not reach Masq Automation API at ${API_URL}. Is Masq running with Settings → Automation API turned on? (${err.message})`);
+  }
+  const text = await res.text();
+  let json;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = { raw: text };
+  }
+  if (!res.ok) {
+    const msg = json?.error || text || res.statusText;
+    throw new Error(`Masq API ${method} ${route} failed (${res.status}): ${msg}`);
+  }
+  return json;
+}
+
+function asFlowObject(flowOrText) {
+  if (typeof flowOrText === "string") {
+    const trimmed = flowOrText.trim().replace(/^```[a-zA-Z]*\s*\n/, "").replace(/\n?```$/, "");
+    return JSON.parse(trimmed);
+  }
+  return flowOrText;
+}
+
+async function validateFlow(flowOrText) {
+  const checkText = await getLocalChecker();
+  const rawText = typeof flowOrText === "string" ? flowOrText : JSON.stringify(flowOrText);
+  if (checkText) {
+    return checkText(rawText);
+  }
+  // Fallback: check against Masq API's /v1/flows/check
+  const obj = asFlowObject(flowOrText);
+  const res = await api("POST", "/v1/flows/check", obj);
+  return { shape: "flow", problems: res?.problems || [], warnings: res?.warnings || [], api_result: res };
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function isRunFinished(run) {
+  if (!run) return false;
+  if (["done", "finished", "failed", "stopped", "error", "cancelled"].includes(String(run.status || "").toLowerCase())) {
+    return true;
+  }
+  if (Array.isArray(run.items) && run.items.length > 0) {
+    return run.items.every((i) => !["queued", "pending", "running", "starting", "stopping"].includes(String(i.status || "").toLowerCase()));
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Tool definitions
+// ---------------------------------------------------------------------------
+
+const TOOLS = [
+  {
+    name: "masq_get_reference",
+    description:
+      "Look up Masq flow documentation and action schemas. Pass `section: 'instructions'` for the authoring rules, `section: 'actions'` to list all action types/groups, `action: '<type>'` for one action's exact fields/choices/defaults, or `query: '<keyword>'` to search actions.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        section: { type: "string", enum: ["instructions", "actions", "full_reference"] },
+        action: { type: "string", description: "Exact action type (e.g. click, type, goto, wait, if)" },
+        query: { type: "string", description: "Keyword to search action types, labels, and descriptions" },
+      },
+    },
+  },
+  {
+    name: "masq_validate_flow",
+    description:
+      "Validate a Masq flow JSON (object or string) against Masq's official action catalog before saving or running. Catches unknown actions, misspelled fields, invalid choices, empty required fields, and bad settings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        flow: { description: "Masq flow JSON object or JSON string (supports full flow file, single flow, or steps array)" },
+      },
+      required: ["flow"],
+    },
+  },
+  {
+    name: "masq_list_profiles",
+    description: "List all Masq browser profiles with their status, id, name, tags, and CDP endpoint if running.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "masq_start_profile",
+    description: "Launch a Masq browser profile and return its status and CDP endpoint (cdp_ws / cdp_http).",
+    inputSchema: {
+      type: "object",
+      properties: { profile_id: { type: "string" } },
+      required: ["profile_id"],
+    },
+  },
+  {
+    name: "masq_stop_profile",
+    description: "Stop/close a running Masq browser profile.",
+    inputSchema: {
+      type: "object",
+      properties: { profile_id: { type: "string" } },
+      required: ["profile_id"],
+    },
+  },
+  {
+    name: "masq_list_flows",
+    description: "List all saved Masq flows (ids, names, inputs, outputs, vars, updated_at).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "masq_get_flow",
+    description: "Fetch the full JSON definition of a saved Masq flow (secret defaults stripped).",
+    inputSchema: {
+      type: "object",
+      properties: { flow_id: { type: "string" } },
+      required: ["flow_id"],
+    },
+  },
+  {
+    name: "masq_create_flow",
+    description: "Validate and create a new flow directly in Masq so it appears immediately in the Flows list.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        flow: { type: "object", description: "Flow object with at least { name, steps, vars?, inputs?, outputs?, settings? }" },
+        skip_validation: { type: "boolean", description: "Set true only if you intentionally want to save a draft with validation warnings/problems" },
+      },
+      required: ["flow"],
+    },
+  },
+  {
+    name: "masq_update_flow",
+    description: "Validate and replace an existing saved flow in Masq by flow_id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        flow_id: { type: "string" },
+        flow: { type: "object", description: "Updated flow object" },
+        skip_validation: { type: "boolean" },
+      },
+      required: ["flow_id", "flow"],
+    },
+  },
+  {
+    name: "masq_delete_flow",
+    description: "Delete a saved Masq flow by flow_id (fails if currently running).",
+    inputSchema: {
+      type: "object",
+      properties: { flow_id: { type: "string" } },
+      required: ["flow_id"],
+    },
+  },
+  {
+    name: "masq_run_flow",
+    description:
+      "Run either a saved flow (`flow_id`) or an inline draft flow (`flow`) on one or more profiles. Set `wait: true` (default) to poll until completion and return outputs, errors, and step logs in one turn for fast debugging.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        flow_id: { type: "string", description: "Saved flow id to run (omit if passing inline `flow`)" },
+        flow: { type: "object", description: "Inline draft flow object to test without saving it first" },
+        profile_ids: { type: "array", items: { type: "string" }, description: "Profile ids to run the flow on" },
+        vars: { type: "object", description: "Optional variable overrides" },
+        rows: { type: "object", description: "Optional per-profile variable overrides keyed by profile_id" },
+        concurrency: { type: "number", description: "Max parallel profiles" },
+        keep_open: { type: "boolean", description: "Keep the browser open after the run finishes for inspection" },
+        wait: { type: "boolean", description: "Wait for the run to finish and return full logs/results (default: true)" },
+        timeout_seconds: { type: "number", description: "Max seconds to wait when wait=true (default: 120)" },
+      },
+      required: ["profile_ids"],
+    },
+  },
+  {
+    name: "masq_list_runs",
+    description: "List recent Masq flow runs (newest first) for debugging and analysis. Optionally filter by flow_id.",
+    inputSchema: {
+      type: "object",
+      properties: { flow_id: { type: "string" } },
+    },
+  },
+  {
+    name: "masq_get_run",
+    description: "Get the live or finished status, outputs, errors, and step-by-step logs for a run_id.",
+    inputSchema: {
+      type: "object",
+      properties: { run_id: { type: "string" } },
+      required: ["run_id"],
+    },
+  },
+  {
+    name: "masq_stop_run",
+    description: "Stop a running Masq flow run.",
+    inputSchema: {
+      type: "object",
+      properties: { run_id: { type: "string" } },
+      required: ["run_id"],
+    },
+  },
+];
+
+async function handleTool(name, args = {}) {
+  switch (name) {
+    case "masq_get_reference": {
+      if (args.section === "instructions") {
+        return { content: fs.readFileSync(INSTRUCTIONS_PATH, "utf8") };
+      }
+      if (args.section === "full_reference") {
+        return { content: fs.readFileSync(REFERENCE_PATH, "utf8") };
+      }
+      const catalog = loadCatalog();
+      const actions = Array.isArray(catalog.actions) ? catalog.actions : [];
+      if (args.action) {
+        const found = actions.find((a) => a.type === args.action);
+        if (!found) {
+          return { error: `Unknown action "${args.action}".`, available: actions.map((a) => a.type) };
+        }
+        return found;
+      }
+      if (args.query) {
+        const q = String(args.query).toLowerCase();
+        const matches = actions.filter(
+          (a) =>
+            String(a.type || "").toLowerCase().includes(q) ||
+            String(a.label || "").toLowerCase().includes(q) ||
+            String(a.description || "").toLowerCase().includes(q) ||
+            String(a.group || "").toLowerCase().includes(q)
+        );
+        return {
+          count: matches.length,
+          actions: matches.map((a) => ({
+            type: a.type,
+            label: a.label,
+            group: a.group,
+            description: a.description,
+            fields: a.fields,
+          })),
+        };
+      }
+      return {
+        count: actions.length,
+        groups: catalog.groups || undefined,
+        actions: actions.map((a) => ({ type: a.type, label: a.label, group: a.group, description: a.description })),
+      };
+    }
+
+    case "masq_validate_flow": {
+      return await validateFlow(args.flow);
+    }
+
+    case "masq_list_profiles":
+      return await api("GET", "/v1/profiles");
+
+    case "masq_start_profile":
+      return await api("POST", `/v1/profiles/${encodeURIComponent(args.profile_id)}/start`);
+
+    case "masq_stop_profile":
+      return await api("POST", `/v1/profiles/${encodeURIComponent(args.profile_id)}/stop`);
+
+    case "masq_list_flows":
+      return await api("GET", "/v1/flows");
+
+    case "masq_get_flow":
+      return await api("GET", `/v1/flows/${encodeURIComponent(args.flow_id)}`);
+
+    case "masq_create_flow": {
+      const flowObj = asFlowObject(args.flow);
+      if (!args.skip_validation) {
+        const report = await validateFlow(flowObj);
+        if (report.problems && report.problems.length > 0) {
+          return { saved: false, validation: report, note: "Fix these problems and retry, or pass skip_validation: true to force save." };
+        }
+      }
+      return await api("POST", "/v1/flows", flowObj);
+    }
+
+    case "masq_update_flow": {
+      const flowObj = asFlowObject(args.flow);
+      if (!args.skip_validation) {
+        const report = await validateFlow(flowObj);
+        if (report.problems && report.problems.length > 0) {
+          return { saved: false, validation: report, note: "Fix these problems and retry, or pass skip_validation: true to force save." };
+        }
+      }
+      return await api("PUT", `/v1/flows/${encodeURIComponent(args.flow_id)}`, flowObj);
+    }
+
+    case "masq_delete_flow":
+      return await api("DELETE", `/v1/flows/${encodeURIComponent(args.flow_id)}`);
+
+    case "masq_run_flow": {
+      const payload = {
+        profile_ids: args.profile_ids,
+        ...(args.vars !== undefined ? { vars: args.vars } : {}),
+        ...(args.rows !== undefined ? { rows: args.rows } : {}),
+        ...(args.concurrency !== undefined ? { concurrency: args.concurrency } : {}),
+        ...(args.keep_open !== undefined ? { keep_open: args.keep_open } : {}),
+      };
+      let started;
+      if (args.flow) {
+        const flowObj = asFlowObject(args.flow);
+        started = await api("POST", "/v1/runs", { ...payload, flow: flowObj });
+      } else if (args.flow_id) {
+        started = await api("POST", `/v1/flows/${encodeURIComponent(args.flow_id)}/run`, payload);
+      } else {
+        throw new Error("Provide either flow_id or an inline flow object.");
+      }
+      const runId = started.run_id;
+      const shouldWait = args.wait !== false;
+      if (!shouldWait) return started;
+
+      const deadline = Date.now() + Math.max(5, Number(args.timeout_seconds || 120)) * 1000;
+      let latest = await api("GET", `/v1/runs/${encodeURIComponent(runId)}`);
+      while (!isRunFinished(latest) && Date.now() < deadline) {
+        await sleep(1500);
+        latest = await api("GET", `/v1/runs/${encodeURIComponent(runId)}`);
+      }
+      return {
+        run_id: runId,
+        timed_out_waiting: !isRunFinished(latest),
+        run: latest,
+      };
+    }
+
+    case "masq_list_runs": {
+      const qs = args.flow_id ? `?flow_id=${encodeURIComponent(args.flow_id)}` : "";
+      return await api("GET", `/v1/runs${qs}`);
+    }
+
+    case "masq_get_run":
+      return await api("GET", `/v1/runs/${encodeURIComponent(args.run_id)}`);
+
+    case "masq_stop_run":
+      return await api("POST", `/v1/runs/${encodeURIComponent(args.run_id)}/stop`);
+
+    default:
+      throw new Error(`Unknown tool: ${name}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Stdio JSON-RPC 2.0 loop
+// ---------------------------------------------------------------------------
+
+function send(msg) {
+  process.stdout.write(`${JSON.stringify(msg)}\n`);
+}
+
+function sendError(id, code, message) {
+  send({ jsonrpc: "2.0", id, error: { code, message } });
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+rl.on("line", async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try {
+    req = JSON.parse(trimmed);
+  } catch (err) {
+    sendError(null, -32700, `Parse error: ${err.message}`);
+    return;
+  }
+
+  const { id, method, params } = req;
+  // Notifications have no id and expect no response.
+  if (id === undefined || id === null) return;
+
+  try {
+    switch (method) {
+      case "initialize": {
+        send({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: params?.protocolVersion || "2024-11-05",
+            capabilities: { tools: {} },
+            serverInfo: { name: "masq-mcp", version: "1.0.0" },
+          },
+        });
+        break;
+      }
+      case "ping": {
+        send({ jsonrpc: "2.0", id, result: {} });
+        break;
+      }
+      case "tools/list": {
+        send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+        break;
+      }
+      case "tools/call": {
+        const toolName = params?.name;
+        const toolArgs = params?.arguments || {};
+        try {
+          const data = await handleTool(toolName, toolArgs);
+          const text = typeof data === "string" ? data : JSON.stringify(data, null, 2);
+          send({
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text }], isError: false },
+          });
+        } catch (err) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            result: { content: [{ type: "text", text: err.message || String(err) }], isError: true },
+          });
+        }
+        break;
+      }
+      default: {
+        sendError(id, -32601, `Method not found: ${method}`);
+      }
+    }
+  } catch (err) {
+    sendError(id, -32603, err.message || String(err));
+  }
+});

@@ -111,6 +111,8 @@ macOS, Windows and Linux · [Install](INSTALL.md) ·
   with AI**). Nothing is saved until you press Save. The **Ask AI** step asks an AI a question while a flow runs.
 - **Flows from claude.ai**: no API key? Set up a claude.ai project with the ready instructions and the full action
   reference, and Claude writes flows there that you import into Masq ([docs/claude-ai](docs/claude-ai/README.md)).
+- **Claude Desktop MCP server**: connect Claude Desktop (free plan, no API key) directly to Masq's local Automation
+  API to build, validate, run, debug, and save flows in real time ([scripts/masq-mcp](scripts/masq-mcp/README.md)).
 
 ![Recording a flow](docs/images/31-recording.png)
 
@@ -253,7 +255,14 @@ request needs the token shown there.
 | `POST /v1/profiles/{id}/start` | Launches it; the answer has `cdp_ws` for Playwright or Puppeteer (AliasMode Firefox has none) |
 | `POST /v1/profiles/{id}/stop` | Closes it |
 | `GET /v1/flows` | Lists flows |
+| `POST /v1/flows` | Creates a flow (secret defaults stripped in the response) |
+| `GET /v1/flows/{id}` | One saved flow, without secret defaults |
+| `PUT /v1/flows/{id}` | Replaces an existing saved flow |
+| `DELETE /v1/flows/{id}` | Deletes a saved flow (refuses if running) |
+| `POST /v1/flows/check` | Checks a flow JSON for problems before saving or running |
 | `POST /v1/flows/{id}/run` | Runs a saved flow. Body: `profile_ids`, `vars`, `rows` (values per profile), `concurrency`, `keep_open`. Answers `{"run_id": "..."}` |
+| `GET /v1/runs` | Lists recent runs (optional `?flow_id=<id>`) |
+| `POST /v1/runs` | Starts a run for a saved `flow_id` or an inline draft `flow` object |
 | `GET /v1/runs/{id}` | A run's state for each profile, with the flow's outputs |
 | `POST /v1/runs/{id}/stop` | Stops a run |
 
@@ -344,6 +353,7 @@ fill forms, buy, post or download. Automate only accounts and sites you are allo
 | `scripts/build-sidecar.sh` | Bundles the runner (`--deps` only installs its packages) |
 | `scripts/docs-shots.py` | Regenerates the screenshots in `docs/images` |
 | `scripts/claude-ai/` | `make-reference.ts` remakes `docs/claude-ai/MASQ_FLOW_REFERENCE.md` from the action catalogue; `check.ts` checks a flow written outside Masq |
+| `scripts/masq-mcp/` | Local zero-dependency MCP server connecting Claude Desktop to Masq's Automation API for real-time flow building and debugging |
 | `docs/` | The user guide in English and Hinglish, and its images |
 | `.github/workflows/release.yml` | Builds installers for all three systems on GitHub |
 | `app/` | The earlier native Swift app, kept for reference |
