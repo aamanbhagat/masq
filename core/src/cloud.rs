@@ -1266,9 +1266,9 @@ impl std::fmt::Display for NotYet {
 
 impl std::error::Error for NotYet {}
 
-/// Clearcote turned a connection away, with this HTTP status.
+/// Clearcote turned a connection away, with this HTTP status (and optional provider detail).
 #[derive(Debug)]
-struct Refused(u16);
+struct Refused(u16, Option<String>);
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1282,6 +1282,58 @@ impl std::fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+fn percent_decode_bytes(s: &str) -> Vec<u8> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Splits `ws(s)://user:pass@host/path` into `(ws(s)://host/path, Some("user:pass"))` for HTTP Basic auth.
+/// `tokio_tungstenite` does not send URL userinfo as an `Authorization` header on its own.
+fn split_ws_basic_auth(at: &str) -> (String, Option<String>) {
+    let Some(scheme_end) = at.find("://") else { return (at.to_string(), None) };
+    let rest = &at[scheme_end + 3..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let Some(at_pos) = authority.rfind('@') else { return (at.to_string(), None) };
+    let userinfo = &authority[..at_pos];
+    let host_part = &authority[at_pos + 1..];
+    let tail = &rest[authority_end..];
+    let clean = format!("{}{}{}", &at[..scheme_end + 3], host_part, tail);
+    let (raw_user, raw_pass) = match userinfo.split_once(':') {
+        Some((u, p)) => (u, p),
+        None => (userinfo, ""),
+    };
+    let user = String::from_utf8_lossy(&percent_decode_bytes(raw_user)).into_owned();
+    let pass = String::from_utf8_lossy(&percent_decode_bytes(raw_pass)).into_owned();
+    if user.is_empty() && pass.is_empty() {
+        return (clean, None);
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}").as_bytes());
+    (clean, Some(format!("Basic {encoded}")))
+}
 
 /// A browser's status says it is over.
 fn over(session: &Value) -> bool {
@@ -1297,15 +1349,27 @@ fn roomy() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
 
 /// Opens a WebSocket: to a link as given, or to the API's own address with the key in the handshake.
 async fn open_socket(at: &str, key: Option<&str>) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>> {
-    let mut req = at.into_client_request().map_err(|_| anyhow!("Clearcote gave a connection Masq can't open"))?;
+    let (clean_url, basic_auth) = if key.is_none() { split_ws_basic_auth(at) } else { (at.to_string(), None) };
+    let mut req = clean_url.into_client_request().map_err(|_| anyhow!("The cloud browser gave a connection Masq can't open"))?;
     if let Some(key) = key {
         req.headers_mut().insert("Authorization", format!("Bearer {key}").parse().map_err(|_| anyhow!("The API key has characters it can't have"))?);
+    } else if let Some(auth) = basic_auth {
+        req.headers_mut().insert("Authorization", auth.parse().map_err(|_| anyhow!("The credentials have characters they can't have"))?);
     }
     let (ws, _) = tokio::time::timeout(CONNECT_PATIENCE, tokio_tungstenite::connect_async_with_config(req, Some(roomy()), false))
         .await
         .map_err(|_| anyhow!("The cloud browser didn't answer in time"))?
         .map_err(|e| match e {
-            tokio_tungstenite::tungstenite::Error::Http(r) => Refused(r.status().as_u16()).into(),
+            tokio_tungstenite::tungstenite::Error::Http(r) => {
+                let detail = r
+                    .headers()
+                    .get("x-brd-err-msg")
+                    .or_else(|| r.headers().get("x-brd-error"))
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                Refused(r.status().as_u16(), detail).into()
+            }
             other => anyhow!("Couldn't connect to the cloud browser: {other}"),
         })?;
     Ok(ws)
@@ -1609,11 +1673,22 @@ impl Core {
                 Err(e) => {
                     let Some(core) = core.upgrade() else { return };
                     if provider == Provider::BrightData {
-                        let msg = format!("{e:#}");
-                        let safe = if !msg.is_empty() && msg.contains("brd.superproxy.io") {
-                            "Couldn't connect to Bright Data Browser API. Check your credentials and zone status in Settings → Licenses.".to_string()
+                        let safe = if let Some(refused) = e.downcast_ref::<Refused>() {
+                            let extra = refused.1.as_deref().map(|d| format!(" ({d})")).unwrap_or_default();
+                            match refused.0 {
+                                401 => format!("Bright Data rejected the credentials (HTTP 401){extra}. Check your Bright Data username and password in Settings → Licenses."),
+                                403 => format!("Bright Data refused access (HTTP 403){extra}. Check your zone permissions or KYC status in Bright Data."),
+                                407 => format!("Bright Data proxy authentication failed (HTTP 407){extra}. Check your username, password, and targeting parameters."),
+                                503 => format!("Bright Data couldn't start the browser just now (HTTP 503){extra}. Try again in a moment."),
+                                code => format!("Bright Data refused the connection (HTTP {code}){extra}."),
+                            }
                         } else {
-                            msg
+                            let msg = format!("{e:#}");
+                            if !msg.is_empty() && msg.contains("brd.superproxy.io") {
+                                "Couldn't connect to Bright Data Browser API. Check your credentials and zone status in Settings → Licenses.".to_string()
+                            } else {
+                                msg
+                            }
                         };
                         return ended(Some(safe), "failed");
                     }
@@ -3188,6 +3263,13 @@ mod tests {
         assert_eq!(resolve_bd_device("iphone-15-pro").unwrap().unwrap().mobile, true);
         assert!(resolve_bd_device("random").unwrap().is_some());
         assert!(resolve_bd_device("unknown-device").is_err());
+
+        let (clean, auth) = split_ws_basic_auth("wss://brd-customer-1-zone-b:p%40ss%3A1@brd.superproxy.io:9222");
+        assert_eq!(clean, "wss://brd.superproxy.io:9222");
+        assert_eq!(auth.as_deref(), Some("Basic YnJkLWN1c3RvbWVyLTEtem9uZS1iOnBAc3M6MQ=="));
+        let (clean2, auth2) = split_ws_basic_auth("wss://clearcote.example/ws");
+        assert_eq!(clean2, "wss://clearcote.example/ws");
+        assert!(auth2.is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]
