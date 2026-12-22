@@ -11,6 +11,7 @@ import {
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
   withSettingsDefaults, type AccountItem, type AccountSecret, type AiAnswer, type AiConnection, type AiTestResult, type OllamaState, type SignupOptions, type SignupRoute,
   type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup, type Persona,
+  type RustProxyStatus,
 } from "./models.ts";
 import type { GoogleInfo } from "./google.ts";
 import type { CloudList, CloudLogin, CloudObject, CloudRun, CloudSession, LiveMessage, NewCloudBrowser, NewCloudRun } from "./cloud.ts";
@@ -183,6 +184,16 @@ export class API {
   /** `way` is how it was changed: "link", "airplane", or "data" (also an older Android asked for airplane mode). */
   changeProxyIp(id: string): Promise<{ before?: string | null; check: ProxyCheck; way: "link" | "airplane" | "data" }> {
     return this.get("change_proxy_ip", { id });
+  }
+  // RustProxy Mobile on-demand control via Cloudflare Worker
+  rustproxyStatus(): Promise<RustProxyStatus> {
+    return this.get("rustproxy_status");
+  }
+  rustproxyRequest(network: "sim" | "wifi" | "keep", rotate: boolean, airplaneSecs?: number): Promise<RustProxyStatus> {
+    return this.get("rustproxy_request", { network, rotate, airplane_secs: airplaneSecs ?? null });
+  }
+  rustproxyRelease(): Promise<RustProxyStatus> {
+    return this.get("rustproxy_release");
   }
   // Backups
   /** Writes the profiles into one password-locked file. `locked_cookies`: those whose sign-ins stay on this computer. */
@@ -374,6 +385,10 @@ export class API {
   /** Connects again to a browser started with Keep running. */
   cloudAttach(id: string): Promise<void> {
     return this.run("cloud_attach", { id });
+  }
+  /** Bright Data's live Chrome DevTools debugger URL via CDP `Page.inspect`. */
+  cloudInspectUrl(id: string): Promise<{ url: string }> {
+    return this.get("cloud_inspect_url", { id });
   }
   /** Opens the live screen: its pictures come as `cloud-frame` events of this generation. */
   cloudLiveStart(id: string, control: boolean): Promise<{ generation: number; interactive: boolean }> {

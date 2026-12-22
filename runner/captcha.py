@@ -621,6 +621,8 @@ def clearcote_clicks(w: Any) -> bool:
     the box still reads "not ticked", so Clearcote clicks it again (up to three times a page), which shuts the
     challenge being answered, and Masq presses it open again, until the captcha expires (seen live 2026-12-17)."""
     profile = getattr(w, "profile", None) or {}
+    if profile.get("cloud_provider", "clearcote") != "clearcote":
+        return False
     return bool(profile.get("cloud")) and profile.get("box_clicks") is not False
 
 

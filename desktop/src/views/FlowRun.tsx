@@ -14,7 +14,7 @@ import {
   type Phone, type Profile, type Run, type RunSummary, type Schedule,
 } from "../kit/models";
 import { flowIsScraper, scrapeSummary } from "../kit/scraper";
-import { cloudCantRun, sessionLive, sessionName, sessionPlace } from "../kit/cloud";
+import { cloudCantRun, providerLabel, sessionLive, sessionName, sessionPlace, sessionProvider } from "../kit/cloud";
 import type { Flow, FlowVar } from "../kit/flowTree";
 import type { FlowModel } from "../app/FlowModel";
 import type { AppModel } from "../app/AppModel";
@@ -275,14 +275,14 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
             noun={["Cloud Browser", "Cloud Browsers"]}
             fit
             unavailable={(c) => cloudCantRun(c.session)}
-            engineShort={(c) => sessionPlace(c.session) ?? "Cloud"}
+            engineShort={(c) => `${providerLabel(sessionProvider(c.session))}${sessionPlace(c.session) ? ` · ${sessionPlace(c.session)}` : ""}`}
           />
           {usableClouds.length > 0 && (
             <InlineNotice
               tone="info"
               text={
                 "Runs in the cloud browser's front tab, through Masq's connection: watch it on the browser's live screen in Cloud Browsers. " +
-                "Clearcote bills the data it uses (€1 per GB). The browser keeps running afterwards, unless the flow closes it."
+                "The browser keeps running afterwards, unless the flow closes it."
               }
             />
           )}

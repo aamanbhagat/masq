@@ -47,10 +47,11 @@ pub const METHODS: &[&str] = &[
     "list_schedules", "save_schedule", "delete_schedule", "list_plans", "save_plan", "delete_plan", "start_plan", "stop_plan", "list_plan_runs", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
     "test_element", "scrape_pick", "scrape_preview", "scrape_detect",
     "check_profile", "google_status", "google_check", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "set_proxy_phone", "list_android_phones", "check_pool_proxies", "change_proxy_ip",
+    "rustproxy_status", "rustproxy_request", "rustproxy_release",
     "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "backup_app", "restore_backup", "restore_stop",
     "list_phones", "create_phone", "start_phone", "stop_phone", "delete_phone", "phone_stream_token", "phone_details", "phone_countries",
     "mobilerun_proxies", "mobilerun_proxy_create", "mobilerun_proxy_take", "phone_link", "phone_link_take", "phone_profile_ip", "phone_set_network", "phone_set_idle_timeout", "phone_screen", "phone_warmups", "phone_warmup_start", "phone_warmup_op",
-    "cloud_list", "cloud_get", "cloud_create", "cloud_stop", "cloud_label", "cloud_attach", "cloud_live_start", "cloud_live_send", "cloud_live_stop",
+    "cloud_list", "cloud_get", "cloud_create", "cloud_stop", "cloud_label", "cloud_attach", "cloud_inspect_url", "cloud_live_start", "cloud_live_send", "cloud_live_stop",
     "cloud_tabs", "cloud_tab", "cloud_share", "cloud_events", "cloud_save_recording", "cloud_profiles", "cloud_profile_delete",
     "cloud_import_cookies", "cloud_cookies_to_profile", "cloud_runs", "cloud_run_create", "cloud_run_get", "cloud_run_cancel", "cloud_handoff_done",
     "list_accounts", "delete_account", "account_password", "export_accounts", "signup_start", "signup_sites_start", "account_check_start", "login_start",
@@ -84,6 +85,16 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "list_android_phones" => core.android_phones().await?,
         "check_pool_proxies" => json!(core.proxies_check(arg(&p, "ids")?).await?),
         "change_proxy_ip" => core.proxy_change_ip(&arg::<String>(&p, "id")?).await?,
+        "rustproxy_status" => json!(core.rustproxy_status().await?),
+        "rustproxy_request" => json!(
+            core.rustproxy_request(
+                &arg::<Option<String>>(&p, "network")?.unwrap_or_else(|| "keep".into()),
+                arg::<Option<bool>>(&p, "rotate")?.unwrap_or(false),
+                arg::<Option<u32>>(&p, "airplane_secs")?,
+            )
+            .await?
+        ),
+        "rustproxy_release" => json!(core.rustproxy_release().await?),
         // ----- saved logins (the keychain may ask the person first: off the async threads) -----
         "list_logins" => json!(core.logins(&arg::<String>(&p, "profile_id")?)?),
         "save_login" => {
@@ -272,6 +283,7 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "cloud_stop" => json!(core.cloud_stop(&arg::<String>(&p, "id")?).await?),
         "cloud_label" => core.cloud_label(&arg::<String>(&p, "id")?, &arg::<String>(&p, "name")?).await?,
         "cloud_attach" => json!(core.cloud_attach(&arg::<String>(&p, "id")?).await?),
+        "cloud_inspect_url" => core.cloud_inspect_url(&arg::<String>(&p, "id")?).await?,
         "cloud_live_start" => core.cloud_live_start(&arg::<String>(&p, "id")?, arg(&p, "control")?).await?,
         "cloud_live_send" => json!(core.cloud_live_send(&arg::<String>(&p, "id")?, &arg::<Vec<Value>>(&p, "messages")?)?),
         "cloud_live_stop" => json!(core.cloud_live_stop(&arg::<String>(&p, "id")?)),

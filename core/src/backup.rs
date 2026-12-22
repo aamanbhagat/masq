@@ -1228,6 +1228,13 @@ impl Core {
         if s.clearcote_api_key.is_empty() {
             s.clearcote_api_key = ours.clearcote_api_key;
         }
+        if s.brightdata_username.is_empty() && s.brightdata_password.is_empty() {
+            s.brightdata_username = ours.brightdata_username;
+            s.brightdata_password = ours.brightdata_password;
+            if s.brightdata_host.is_empty() {
+                s.brightdata_host = ours.brightdata_host;
+            }
+        }
         if s.claude_api_key.is_empty() {
             s.claude_api_key = ours.claude_api_key;
         }

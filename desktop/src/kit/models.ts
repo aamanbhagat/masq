@@ -367,6 +367,11 @@ export interface AppSettings {
   mobilerun_key: string;
   /** The person's own Clearcote API key (`cc_live_…`), for cloud browsers. Not a license key. Empty: none. */
   clearcote_api_key: string;
+  /** Bright Data Browser API credentials (`brd-customer-<id>-zone-<zone>` and password). Empty: not configured. */
+  brightdata_username: string;
+  brightdata_password: string;
+  /** Optional host:port override for Bright Data Browser API. Empty uses `brd.superproxy.io:9222`. */
+  brightdata_host: string;
   /** The person's own Claude API key (`sk-ant-…`), for the AI flow maker and Ask AI steps. Empty: no AI. */
   claude_api_key: string;
   /** The Claude model the AI uses (one of `aiModels`). */
@@ -402,6 +407,27 @@ export interface AppSettings {
   signup: SignupSettings;
   /** Delete a profile's disk cache each time its browser closes (core/src/autoclear.rs). Cookies and sign-ins stay. */
   clear_cache_on_close: boolean;
+  /** Cloudflare Worker URL for on-demand RustProxy Mobile control (empty: disabled). */
+  rustproxy_worker_url: string;
+  /** Shared secret API key for the RustProxy Mobile Cloudflare Worker. */
+  rustproxy_api_key: string;
+}
+
+export interface RustProxyStatus {
+  ok: boolean;
+  online: boolean;
+  seconds_since_seen?: number | null;
+  running: boolean;
+  status: string;
+  mode: string;
+  network: string;
+  exit_ip: string;
+  socks5h_url: string;
+  http_url: string;
+  https_url: string;
+  battery_pct: number;
+  shizuku_status: string;
+  error: string;
 }
 
 /** An AI other than the built-in Claude (docs/dev/signup-engine.md §1). */
@@ -486,6 +512,8 @@ export function withSettingsDefaults(s: AppSettings): AppSettings {
     ai_jobs: { signup: jobs.signup ?? "", ask: jobs.ask ?? "", persona: jobs.persona ?? "", flow: jobs.flow ?? "" },
     ai_backup: list(raw.ai_backup),
     clear_cache_on_close: raw.clear_cache_on_close === true,
+    rustproxy_worker_url: typeof raw.rustproxy_worker_url === "string" ? raw.rustproxy_worker_url : "",
+    rustproxy_api_key: typeof raw.rustproxy_api_key === "string" ? raw.rustproxy_api_key : "",
     signup: {
       rescue: got.rescue === "ask" || got.rescue === "off" ? got.rescue : "auto",
       max_rescues: typeof got.max_rescues === "number" ? got.max_rescues : d.max_rescues,

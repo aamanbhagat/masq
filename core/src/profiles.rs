@@ -585,6 +585,11 @@ pub struct Settings {
     pub mobilerun_key: String,
     /// The person's own Clearcote API key (`cc_live_…`), for cloud browsers. Not a license key. Empty: none.
     pub clearcote_api_key: String,
+    /// Bright Data Browser API credentials (`brd-customer-<id>-zone-<zone>` and password). Empty: not configured.
+    pub brightdata_username: String,
+    pub brightdata_password: String,
+    /// Optional host:port override for Bright Data Browser API. Empty uses `brd.superproxy.io:9222`.
+    pub brightdata_host: String,
     /// The person's own Claude API key (`sk-ant-…`), for the AI flow maker and Ask AI steps. Empty: no AI.
     pub claude_api_key: String,
     /// The Claude model the AI uses.
@@ -621,6 +626,10 @@ pub struct Settings {
     pub signup: SignupSettings,
     /// Delete a profile's disk cache each time its browser closes (autoclear.rs). Cookies and sign-ins stay.
     pub clear_cache_on_close: bool,
+    /// Cloudflare Worker URL for on-demand RustProxy Mobile control (empty: disabled).
+    pub rustproxy_worker_url: String,
+    /// Shared secret API key for the RustProxy Mobile Cloudflare Worker.
+    pub rustproxy_api_key: String,
 }
 
 /// An AI the person added: a known provider's, or any address that speaks OpenAI's or Anthropic's way.
@@ -730,6 +739,9 @@ impl Default for Settings {
             global_vars: Default::default(),
             mobilerun_key: String::new(),
             clearcote_api_key: String::new(),
+            brightdata_username: String::new(),
+            brightdata_password: String::new(),
+            brightdata_host: String::new(),
             claude_api_key: String::new(),
             ai_model: AI_MODELS[0].into(),
             ai_effort: "high".into(),
@@ -748,6 +760,8 @@ impl Default for Settings {
             ai_backup: Vec::new(),
             signup: SignupSettings::default(),
             clear_cache_on_close: false,
+            rustproxy_worker_url: String::new(),
+            rustproxy_api_key: String::new(),
         }
     }
 }

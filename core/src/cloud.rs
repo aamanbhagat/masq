@@ -27,6 +27,32 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
 pub const API_BASE: &str = "https://www.clearcotelabs.com";
+pub const BRIGHTDATA_DEFAULT_HOST: &str = "brd.superproxy.io:9222";
+pub const BRIGHTDATA_MAX_MINUTES: u32 = 60;
+pub const BRIGHTDATA_PREFIX: &str = "bd_";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    Clearcote,
+    BrightData,
+}
+
+impl Provider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provider::Clearcote => "clearcote",
+            Provider::BrightData => "brightdata",
+        }
+    }
+}
+
+pub fn is_brightdata_id(id: &str) -> bool {
+    id.starts_with(BRIGHTDATA_PREFIX)
+}
+
+pub fn provider_of(id: &str) -> Provider {
+    if is_brightdata_id(id) { Provider::BrightData } else { Provider::Clearcote }
+}
 
 pub fn api_base() -> &'static str {
     #[cfg(test)]
@@ -63,6 +89,8 @@ pub const MAX_AT_ONCE: u32 = 20;
 #[derive(Deserialize, Debug, Default, Clone)]
 #[serde(default)]
 pub struct NewBrowser {
+    /// "clearcote" (default) or "brightdata".
+    pub provider: String,
     /// The label Clearcote keeps with it ("note"); the list shows it as the name.
     pub name: String,
     /// The page it opens first.
@@ -805,22 +833,152 @@ pub(crate) fn check_key(key: &str) -> Result<String> {
     Ok(key.to_string())
 }
 
+/// Validates and normalizes Bright Data Browser API credentials from Settings.
+pub(crate) fn check_brightdata(username: &mut String, password: &mut String, host: &mut String) -> Result<()> {
+    *username = username.trim().to_string();
+    *password = password.trim().to_string();
+    *host = host.trim().to_string();
+    if username.is_empty() && password.is_empty() {
+        if !host.is_empty() {
+            validate_brightdata_host(host)?;
+        }
+        return Ok(());
+    }
+    if username.is_empty() || password.is_empty() {
+        bail!("Bright Data needs both a username (brd-customer-…-zone-…) and a zone password.");
+    }
+    if username.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("The Bright Data username can't contain spaces or line breaks.");
+    }
+    if password.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("The Bright Data password can't contain spaces or line breaks.");
+    }
+    if !host.is_empty() {
+        validate_brightdata_host(host)?;
+    }
+    Ok(())
+}
+
+fn validate_brightdata_host(host: &mut String) -> Result<()> {
+    let stripped = host
+        .strip_prefix("wss://")
+        .or_else(|| host.strip_prefix("ws://"))
+        .unwrap_or(host.as_str())
+        .trim_end_matches('/');
+    if stripped.is_empty() || stripped.contains('@') || stripped.contains('/') || stripped.contains('?') || stripped.contains('#') || stripped.chars().any(char::is_whitespace) {
+        bail!("Bright Data host must be a host:port like {BRIGHTDATA_DEFAULT_HOST}");
+    }
+    let test_url = format!("wss://{stripped}");
+    let parsed = reqwest::Url::parse(&test_url).map_err(|_| anyhow!("Bright Data host must be a host:port like {BRIGHTDATA_DEFAULT_HOST}"))?;
+    if parsed.host_str().is_none_or(str::is_empty) {
+        bail!("Bright Data host must be a host:port like {BRIGHTDATA_DEFAULT_HOST}");
+    }
+    *host = stripped.to_string();
+    Ok(())
+}
+
+fn percent_encode_userinfo(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Builds a Bright Data Scraping Browser CDP WebSocket URL without ever logging or returning secrets in errors.
+pub fn brightdata_ws_url(username: &str, password: &str, host: &str, country: &str) -> Result<String> {
+    let user = username.trim();
+    let pass = password.trim();
+    if user.is_empty() || pass.is_empty() {
+        bail!("Add your Bright Data Browser API credentials in Settings → Licenses.");
+    }
+    let mut effective_user = user.to_string();
+    let cc = country.trim().to_ascii_lowercase();
+    if !cc.is_empty() {
+        if cc.len() != 2 || !cc.chars().all(|c| c.is_ascii_lowercase()) {
+            bail!("Choose a country from the list");
+        }
+        if !effective_user.to_ascii_lowercase().contains("-country-") {
+            effective_user = format!("{effective_user}-country-{cc}");
+        }
+    }
+    let raw_host = if host.trim().is_empty() { BRIGHTDATA_DEFAULT_HOST } else { host.trim() };
+    let scheme = if cfg!(test) && raw_host.starts_with("127.0.0.1:") { "ws" } else { "wss" };
+    Ok(format!("{scheme}://{}:{}@{raw_host}", percent_encode_userinfo(&effective_user), percent_encode_userinfo(pass)))
+}
+
+/// A locally tracked Bright Data browser session (Bright Data has no list/history REST API).
+#[derive(Clone, Debug)]
+struct BdSession {
+    id: String,
+    note: String,
+    status: String,
+    country: String,
+    url: String,
+    started_at: String,
+    ended_at: Option<String>,
+    end_reason: Option<String>,
+    max_minutes: u32,
+}
+
+impl BdSession {
+    fn to_json(&self, held: Option<&str>) -> Value {
+        let mut o = json!({
+            "id": self.id,
+            "provider": "brightdata",
+            "status": self.status,
+            "createdAt": self.started_at,
+            "maxMinutes": self.max_minutes,
+        });
+        if !self.note.is_empty() {
+            o["note"] = json!(self.note);
+        }
+        if !self.country.is_empty() {
+            o["country"] = json!(self.country);
+        }
+        if !self.url.is_empty() {
+            o["url"] = json!(self.url);
+        }
+        if let Some(ended) = &self.ended_at {
+            o["endedAt"] = json!(ended);
+        }
+        if let Some(reason) = &self.end_reason {
+            o["reason"] = json!(reason);
+        }
+        if let Some(h) = held {
+            o["masq_held"] = json!(h);
+        }
+        o
+    }
+}
+
 // ── held browsers and the live screen ──────────────────────────────────────────────────────────────
 
 /// What a held browser's connection is asked to do.
 enum Ask {
-    /// One CDP request of the core's own.
-    Call(String, Value, oneshot::Sender<Result<Value>>),
+    /// One CDP request of the core's own (optionally scoped to a flat `sessionId`).
+    Call(Option<String>, String, Value, oneshot::Sender<Result<Value>>),
     /// A flow's runner came in through relay `n`: the browser's events, and the answers to what it sends, go to it.
     Join(u64, mpsc::UnboundedSender<String>),
     /// A CDP message from relay `n`'s runner, passed on.
     Up(u64, Value),
     /// Relay `n`'s runner left.
     Leave(u64),
+    /// A CDP live-screen watcher (`watcher_id`, `event_tx`).
+    Watch(u64, mpsc::UnboundedSender<Value>),
+    /// Remove a live-screen watcher.
+    Unwatch(u64),
+    /// Record a `sessionId` owned by a live-screen watcher so a leaving flow runner doesn't detach it.
+    OwnSession(String, bool),
 }
 
 /// A browser Masq started and stays connected to.
 struct Held {
+    provider: Provider,
     calls: mpsc::UnboundedSender<Ask>,
     keep_alive: bool,
     connected: bool,
@@ -830,8 +988,18 @@ struct Held {
 }
 
 /// The live screen of one browser, while its page shows.
+enum LiveKind {
+    Socket(mpsc::UnboundedSender<Message>),
+    Cdp {
+        session_id: String,
+        viewport: std::sync::Arc<Mutex<(f64, f64)>>,
+        watcher_id: u64,
+        calls: mpsc::UnboundedSender<Ask>,
+    },
+}
+
 struct Live {
-    out: mpsc::UnboundedSender<Message>,
+    kind: LiveKind,
     generation: u64,
     task: tokio::task::JoinHandle<()>,
 }
@@ -860,6 +1028,7 @@ impl Drop for Leave {
 #[derive(Default)]
 pub struct CloudState {
     held: Mutex<HashMap<String, Held>>,
+    bd_sessions: Mutex<HashMap<String, BdSession>>,
     live: Mutex<HashMap<String, Live>>,
     /// The live screen being opened for each browser (its generation), while it waits for the screen to come up:
     /// closing it, or opening another, takes it away, and it gives up.
@@ -937,33 +1106,111 @@ impl Core {
         Ok(key)
     }
 
-    /// The account's browsers (`{balanceEur, sessions}`), each with `masq_held` when Masq is connected to it.
+    pub(crate) fn has_clearcote(&self) -> bool {
+        self.settings().is_ok_and(|s| !s.clearcote_api_key.trim().is_empty())
+    }
+
+    pub(crate) fn has_brightdata(&self) -> bool {
+        self.settings().is_ok_and(|s| !s.brightdata_username.trim().is_empty() && !s.brightdata_password.trim().is_empty())
+    }
+
+    pub(crate) fn brightdata_creds(&self) -> Result<(String, String, String)> {
+        let s = self.settings()?;
+        if s.brightdata_username.trim().is_empty() || s.brightdata_password.trim().is_empty() {
+            bail!("Add your Bright Data Browser API credentials in Settings → Licenses to use Bright Data cloud browsers.");
+        }
+        Ok((s.brightdata_username, s.brightdata_password, s.brightdata_host))
+    }
+
+    pub(crate) fn cloud_provider(&self, id: &str) -> &'static str {
+        provider_of(id).as_str()
+    }
+
+    /// All cloud browsers across configured providers (`{balanceEur, sessions, providers, providerErrors?}`),
+    /// each with `provider` and `masq_held` when Masq is connected to it.
     pub async fn cloud_list(&self) -> Result<Value> {
-        let key = self.cloud_key()?;
-        let mut v = Client { http: &self.http, base: api_base(), key: &key }.list().await?;
-        let held = self.cloud.held.lock().unwrap();
-        if let Some(list) = v["sessions"].as_array_mut() {
-            for s in list {
-                if let Some(h) = s["id"].as_str().and_then(|id| held.get(id)) {
-                    s["masq_held"] = json!(if h.connected { "connected" } else { "connecting" });
+        let has_cc = self.has_clearcote();
+        let has_bd = self.has_brightdata();
+        if !has_cc && !has_bd {
+            bail!("Add your Clearcote API key or Bright Data Browser API credentials in Settings → Licenses to use cloud browsers.");
+        }
+        let mut sessions: Vec<Value> = Vec::new();
+        let mut balance = Value::Null;
+        let mut provider_errors = Map::new();
+
+        if has_cc {
+            let key = self.cloud_key()?;
+            let client = Client { http: &self.http, base: api_base(), key: &key };
+            match client.list().await {
+                Ok(v) => {
+                    balance = v["balanceEur"].clone();
+                    if let Some(list) = v["sessions"].as_array() {
+                        let held = self.cloud.held.lock().unwrap();
+                        for mut s in list.iter().cloned() {
+                            if s.get("provider").is_none() {
+                                s["provider"] = json!("clearcote");
+                            }
+                            if let Some(h) = s["id"].as_str().and_then(|id| held.get(id)) {
+                                s["masq_held"] = json!(if h.connected { "connected" } else { "connecting" });
+                            }
+                            sessions.push(s);
+                        }
+                    }
+                }
+                Err(e) if !has_bd => return Err(e),
+                Err(e) => {
+                    provider_errors.insert("clearcote".into(), json!(format!("{e:#}")));
                 }
             }
         }
-        Ok(v)
+
+        if has_bd {
+            let held = self.cloud.held.lock().unwrap();
+            let bd = self.cloud.bd_sessions.lock().unwrap();
+            let mut bd_list: Vec<&BdSession> = bd.values().collect();
+            bd_list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+            for s in bd_list {
+                let h = held.get(&s.id).map(|h| if h.connected { "connected" } else { "connecting" });
+                sessions.push(s.to_json(h));
+            }
+        }
+
+        let mut out = json!({
+            "sessions": sessions,
+            "providers": { "clearcote": has_cc, "brightdata": has_bd },
+        });
+        if !balance.is_null() {
+            out["balanceEur"] = balance;
+        }
+        if !provider_errors.is_empty() {
+            out["providerErrors"] = Value::Object(provider_errors);
+        }
+        Ok(out)
     }
 
     pub async fn cloud_get(&self, id: &str) -> Result<Value> {
+        if is_brightdata_id(id) {
+            let held = self.cloud.held.lock().unwrap();
+            let h = held.get(id).map(|h| if h.connected { "connected" } else { "connecting" });
+            let bd = self.cloud.bd_sessions.lock().unwrap();
+            let s = bd.get(id).ok_or_else(|| anyhow!("Masq doesn't know that Bright Data session anymore."))?;
+            return Ok(s.to_json(h));
+        }
         let key = self.cloud_key()?;
         let mut v = Client { http: &self.http, base: api_base(), key: &key }.get(id).await?;
+        v["provider"] = json!("clearcote");
         if let Some(h) = self.cloud.held.lock().unwrap().get(id) {
             v["masq_held"] = json!(if h.connected { "connected" } else { "connecting" });
         }
         Ok(v)
     }
 
-    /// Starts browsers as the sheet asked, and holds each. Answers with what Clearcote made, at once: each browser
+    /// Starts browsers as the sheet asked, and holds each. Answers with what was created, at once: each browser
     /// connects in the background and a `cloud-changed` event says when it is up (or why it isn't).
     pub async fn cloud_create(self: &std::sync::Arc<Self>, new: NewBrowser) -> Result<Vec<Value>> {
+        if new.provider.trim().eq_ignore_ascii_case("brightdata") {
+            return self.cloud_create_brightdata(new).await;
+        }
         let key = self.cloud_key()?;
         let count = new.count.unwrap_or(1);
         if !(1..=MAX_AT_ONCE).contains(&count) {
@@ -978,7 +1225,7 @@ impl Core {
         let client = Client { http: &self.http, base: api_base(), key: &key };
         let mut made = Vec::new();
         for body in bodies {
-            let created = match client.create(&body).await {
+            let mut created = match client.create(&body).await {
                 Ok(c) => c,
                 Err(e) if made.is_empty() => return Err(e),
                 Err(e) => {
@@ -990,8 +1237,70 @@ impl Core {
             path_id(&id)?;
             self.cloud_remember(&id, &body);
             let url = connect_url(&created)?;
-            self.cloud_hold(&id, url, new.keep_running, new.idle_minutes.is_some(), key.clone(), Some((body, RELAUNCHES)));
+            self.cloud_hold(Provider::Clearcote, &id, url, new.keep_running, new.idle_minutes.is_some(), key.clone(), Some((body, RELAUNCHES)), None, None);
+            created["provider"] = json!("clearcote");
             made.push(created);
+        }
+        Ok(made)
+    }
+
+    async fn cloud_create_brightdata(self: &std::sync::Arc<Self>, new: NewBrowser) -> Result<Vec<Value>> {
+        let (user, pass, host) = self.brightdata_creds()?;
+        let count = new.count.unwrap_or(1);
+        if !(1..=MAX_AT_ONCE).contains(&count) {
+            bail!("Start 1 to {MAX_AT_ONCE} browsers at a time");
+        }
+        let name = new.name.trim();
+        if name.chars().count() > 240 {
+            bail!("Keep the name under 240 characters");
+        }
+        let start_url = {
+            let u = new.url.trim();
+            if u.is_empty() { None } else { Some(web_address(u)?) }
+        };
+        let max_minutes = new.minutes.unwrap_or(BRIGHTDATA_MAX_MINUTES);
+        if !(1..=BRIGHTDATA_MAX_MINUTES).contains(&max_minutes) {
+            bail!("Bright Data sessions run for 1 to {BRIGHTDATA_MAX_MINUTES} minutes");
+        }
+        let country = new.country.trim().to_ascii_lowercase();
+        let ws_url = brightdata_ws_url(&user, &pass, &host, &country)?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut made = Vec::new();
+        for n in 1..=count {
+            let short = uuid::Uuid::new_v4().simple().to_string();
+            let id = format!("{BRIGHTDATA_PREFIX}{}", &short[..12]);
+            let note = if name.is_empty() {
+                String::new()
+            } else if count > 1 {
+                format!("{name} {n}")
+            } else {
+                name.to_string()
+            };
+            let session = BdSession {
+                id: id.clone(),
+                note,
+                status: "starting".into(),
+                country: country.clone(),
+                url: start_url.clone().unwrap_or_default(),
+                started_at: now.clone(),
+                ended_at: None,
+                end_reason: None,
+                max_minutes,
+            };
+            let json_val = session.to_json(Some("connecting"));
+            self.cloud.bd_sessions.lock().unwrap().insert(id.clone(), session);
+            self.cloud_hold(
+                Provider::BrightData,
+                &id,
+                ws_url.clone(),
+                false,
+                false,
+                String::new(),
+                None,
+                start_url.clone(),
+                Some(Duration::from_secs(u64::from(max_minutes) * 60)),
+            );
+            made.push(json_val);
         }
         Ok(made)
     }
@@ -1007,10 +1316,26 @@ impl Core {
     }
 
     /// Whether Clearcote clicks "verify you are human" boxes in this browser by itself: Some(false) only for one Masq
-    /// started with that off. None: not known (started elsewhere, or by an older Masq), which is Clearcote's default, on.
+    /// started with that off (or Bright Data, which isn't Clearcote). None: not known (started elsewhere, or by an
+    /// older Masq), which is Clearcote's default, on.
     pub(crate) fn cloud_box_clicks(&self, id: &str) -> Option<bool> {
+        if is_brightdata_id(id) {
+            return Some(false);
+        }
         let text = std::fs::read_to_string(self.paths.state.join("cloud").join(id).join("clearcote.json")).ok()?;
         serde_json::from_str::<Value>(&text).ok()?.get("solveCheckboxes")?.as_bool()
+    }
+
+    fn bd_mark_ended(&self, id: &str, status: &str, reason: Option<String>) {
+        if let Some(s) = self.cloud.bd_sessions.lock().unwrap().get_mut(id) {
+            if !over(&json!({ "status": s.status })) {
+                s.status = status.into();
+                s.ended_at = Some(chrono::Utc::now().to_rfc3339());
+                if s.end_reason.is_none() {
+                    s.end_reason = reason;
+                }
+            }
+        }
     }
 
     /// Connects to a browser and keeps it awake for as long as Masq is open. `relaunch` is what it was started with,
@@ -1018,19 +1343,34 @@ impl Core {
     /// `idle_limit`: it was started with "Ends unused". Masq then keeps it awake only while it is in use (its live
     /// screen is open, or a flow drives it), so Clearcote's own idle limit can end it when nobody is; without one, an
     /// unwatched browser would end at Clearcote's default of 5 minutes, which "Ends after" alone doesn't ask for.
-    fn cloud_hold(self: &std::sync::Arc<Self>, id: &str, connect: String, keep_alive: bool, idle_limit: bool, key: String, relaunch: Option<(Value, u8)>) {
+    #[allow(clippy::too_many_arguments)]
+    fn cloud_hold(
+        self: &std::sync::Arc<Self>,
+        provider: Provider,
+        id: &str,
+        connect: String,
+        keep_alive: bool,
+        idle_limit: bool,
+        key: String,
+        relaunch: Option<(Value, u8)>,
+        start_url: Option<String>,
+        max_duration: Option<Duration>,
+    ) {
         let (calls, mut incoming) = mpsc::unbounded_channel::<Ask>();
         let core = std::sync::Arc::downgrade(self);
         let sid = id.to_string();
         // Started here, or one that was running already (Keep running) and is only being connected to again.
-        let started_here = relaunch.is_some();
+        let started_here = relaunch.is_some() || provider == Provider::BrightData;
         let held_key = key.clone();
         // Locked until it is registered: the task looks itself up once it is connected.
         let mut held = self.cloud.held.lock().unwrap();
         let task = tokio::spawn(async move {
-            let ended = |why: Option<String>| {
+            let ended = |why: Option<String>, status: &str| {
                 if let Some(core) = core.upgrade() {
                     core.cloud.held.lock().unwrap().remove(&sid);
+                    if provider == Provider::BrightData {
+                        core.bd_mark_ended(&sid, status, why.clone());
+                    }
                     (core.notify)("cloud-changed", json!({ "id": sid, "error": why }));
                 }
             };
@@ -1038,6 +1378,15 @@ impl Core {
                 Ok(ws) => ws,
                 Err(e) => {
                     let Some(core) = core.upgrade() else { return };
+                    if provider == Provider::BrightData {
+                        let msg = format!("{e:#}");
+                        let safe = if !msg.is_empty() && msg.contains("brd.superproxy.io") {
+                            "Couldn't connect to Bright Data Browser API. Check your credentials and zone status in Settings → Licenses.".to_string()
+                        } else {
+                            msg
+                        };
+                        return ended(Some(safe), "failed");
+                    }
                     let client = Client { http: &core.http, base: api_base(), key: &key };
                     // Clearcote's own launch failed (it happens: "launch_failed", nothing billed): the same browser
                     // again, a new one in its place, which the page follows.
@@ -1049,12 +1398,12 @@ impl Core {
                                     if let (Some(new_id), Ok(url)) = (created["id"].as_str().filter(|i| path_id(i).is_ok()), connect_url(&created)) {
                                         core.cloud_remember(new_id, &body);
                                         core.cloud.held.lock().unwrap().remove(&sid);
-                                        core.cloud_hold(new_id, url, keep_alive, idle_limit, key.clone(), Some((body, left - 1)));
+                                        core.cloud_hold(Provider::Clearcote, new_id, url, keep_alive, idle_limit, key.clone(), Some((body, left - 1)), None, None);
                                         (core.notify)("cloud-changed", json!({ "id": sid, "replaced_by": created }));
                                         return;
                                     }
                                 }
-                                Err(again) => return ended(Some(format!("{e:#} Starting it again didn't work either: {again:#}"))),
+                                Err(again) => return ended(Some(format!("{e:#} Starting it again didn't work either: {again:#}")), "failed"),
                             }
                         }
                     }
@@ -1066,12 +1415,24 @@ impl Core {
                     }
                     // Not connected, it would sit there billed until it timed out: stop it.
                     let _ = client.stop(&sid).await;
-                    return ended(Some(format!("{e:#}")));
+                    return ended(Some(format!("{e:#}")), "failed");
                 }
             };
             if let Some(core) = core.upgrade() {
                 if let Some(h) = core.cloud.held.lock().unwrap().get_mut(&sid) {
                     h.connected = true;
+                }
+                if provider == Provider::BrightData {
+                    if let Some(s) = core.cloud.bd_sessions.lock().unwrap().get_mut(&sid) {
+                        s.status = "running".into();
+                    }
+                    if let Some(url) = start_url {
+                        let core2 = core.clone();
+                        let sid2 = sid.clone();
+                        tokio::spawn(async move {
+                            let _ = core2.bd_navigate_initial(&sid2, &url).await;
+                        });
+                    }
                 }
                 (core.notify)("cloud-changed", json!({ "id": sid }));
             }
@@ -1083,10 +1444,26 @@ impl Core {
             let mut runner: Option<(u64, mpsc::UnboundedSender<String>)> = None;
             let mut routed: HashMap<u64, Value> = HashMap::new();
             let mut sessions: HashSet<String> = HashSet::new();
+            // CDP live-screen watchers and their own attached page sessionIds (kept alive when a runner leaves).
+            let mut watchers: HashMap<u64, mpsc::UnboundedSender<Value>> = HashMap::new();
+            let mut watcher_sessions: HashSet<String> = HashSet::new();
             let mut awake = tokio::time::interval(KEEP_AWAKE);
             awake.tick().await;
+            let deadline = max_duration.map(|d| tokio::time::Instant::now() + d);
+            let mut end_reason: Option<String> = None;
             loop {
+                let wait_deadline = async {
+                    match deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                };
                 tokio::select! {
+                    _ = wait_deadline => {
+                        end_reason = Some("time_limit".into());
+                        let _ = tx.close().await;
+                        break;
+                    }
                     _ = awake.tick() => {
                         // Unused (no flow, no live screen): left to Clearcote's idle limit, which counts from the last
                         // command it got. Watching the live screen counts as using it, though nothing is pressed.
@@ -1098,14 +1475,31 @@ impl Core {
                     }
                     ask = incoming.recv() => match ask {
                         None => break,
-                        Some(Ask::Call(method, params, reply)) => {
+                        Some(Ask::Call(session_id, method, params, reply)) => {
                             n += 1;
-                            let msg = json!({ "id": n, "method": method, "params": params }).to_string();
-                            if tx.send(Message::text(msg)).await.is_err() {
+                            let mut msg = json!({ "id": n, "method": method, "params": params });
+                            if let Some(s) = session_id {
+                                msg["sessionId"] = json!(s);
+                            }
+                            if tx.send(Message::text(msg.to_string())).await.is_err() {
                                 let _ = reply.send(Err(anyhow!("The connection to the cloud browser closed")));
                                 break;
                             }
                             waiting.insert(n, reply);
+                        }
+                        Some(Ask::Watch(wid, to)) => {
+                            watchers.insert(wid, to);
+                        }
+                        Some(Ask::Unwatch(wid)) => {
+                            watchers.remove(&wid);
+                        }
+                        Some(Ask::OwnSession(session_id, owned)) => {
+                            if owned {
+                                watcher_sessions.insert(session_id.clone());
+                                sessions.remove(&session_id);
+                            } else {
+                                watcher_sessions.remove(&session_id);
+                            }
                         }
                         Some(Ask::Join(r, to)) => {
                             runner = Some((r, to));
@@ -1135,7 +1529,7 @@ impl Core {
                                 json!({ "method": "Target.setAutoAttach", "params": { "autoAttach": false, "waitForDebuggerOnStart": false, "flatten": true } }),
                                 json!({ "method": "Target.setDiscoverTargets", "params": { "discover": false } }),
                             ];
-                            undo.extend(sessions.drain().map(|sid| json!({ "method": "Target.detachFromTarget", "params": { "sessionId": sid } })));
+                            undo.extend(sessions.drain().filter(|s| !watcher_sessions.contains(s)).map(|sid| json!({ "method": "Target.detachFromTarget", "params": { "sessionId": sid } })));
                             for mut m in undo {
                                 n += 1;
                                 m["id"] = json!(n);
@@ -1155,18 +1549,41 @@ impl Core {
                                     v["id"] = theirs;
                                     let _ = to.send(v.to_string());
                                 }
-                            } else if let Some((_, to)) = runner.as_ref() {
-                                // An event: the core asks for none, so every one is the runner's.
-                                let sid = || v["params"]["sessionId"].as_str().map(String::from);
-                                match v["method"].as_str() {
-                                    Some("Target.attachedToTarget") => sessions.extend(sid()),
-                                    Some("Target.detachedFromTarget") => { if let Some(id) = sid() { sessions.remove(&id); } }
-                                    _ => {}
+                            } else {
+                                let method = v["method"].as_str().unwrap_or("");
+                                // Never leak screencast frames into a Playwright flow runner.
+                                let screencast_only = method == "Page.screencastFrame";
+                                if !watchers.is_empty() {
+                                    watchers.retain(|_, to| to.send(v.clone()).is_ok());
                                 }
-                                let _ = to.send(t.as_str().to_string());
+                                if !screencast_only {
+                                    if let Some((_, to)) = runner.as_ref() {
+                                        let esid = || v["params"]["sessionId"].as_str().map(String::from);
+                                        match method {
+                                            "Target.attachedToTarget" => {
+                                                if let Some(id) = esid().filter(|s| !watcher_sessions.contains(s)) {
+                                                    sessions.insert(id);
+                                                }
+                                            }
+                                            "Target.detachedFromTarget" => {
+                                                if let Some(id) = esid() {
+                                                    sessions.remove(&id);
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        let _ = to.send(t.as_str().to_string());
+                                    }
+                                }
                             }
                         }
-                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                        Some(Ok(Message::Close(frame))) => {
+                            if end_reason.is_none() {
+                                end_reason = frame.map(|f| f.reason.to_string()).filter(|r| !r.is_empty());
+                            }
+                            break;
+                        }
+                        None | Some(Err(_)) => break,
                         _ => {}
                     }
                 }
@@ -1174,9 +1591,9 @@ impl Core {
             for (_, reply) in waiting {
                 let _ = reply.send(Err(anyhow!("The cloud browser ended")));
             }
-            ended(None);
+            ended(end_reason, "ended");
         });
-        let old = held.insert(id.to_string(), Held { calls, keep_alive, connected: false, key: held_key, task });
+        let old = held.insert(id.to_string(), Held { provider, calls, keep_alive, connected: false, key: held_key, task });
         if let Some(old) = old {
             old.task.abort();
         }
@@ -1184,6 +1601,9 @@ impl Core {
 
     /// Connects again to a browser started with Keep running (after Masq was closed).
     pub async fn cloud_attach(self: &std::sync::Arc<Self>, id: &str) -> Result<()> {
+        if is_brightdata_id(id) {
+            bail!("Bright Data sessions can't be reconnected after disconnecting. Start a new session.");
+        }
         let _one = self.cloud.attaching.lock().await;
         if self.cloud.held.lock().unwrap().contains_key(id) {
             return Ok(());
@@ -1191,20 +1611,60 @@ impl Core {
         let key = self.cloud_key()?;
         let url = Client { http: &self.http, base: api_base(), key: &key }.reconnect(id).await?;
         // How long it may sit unused isn't kept: held awake, as before Masq closed.
-        self.cloud_hold(id, url, true, false, key, None);
+        self.cloud_hold(Provider::Clearcote, id, url, true, false, key, None, None, None);
         Ok(())
     }
 
     /// One CDP request through the browser's held connection.
     async fn cloud_cdp(&self, id: &str, method: &str, params: Value) -> Result<Value> {
+        self.cloud_cdp_session(id, None, method, params).await
+    }
+
+    /// One CDP request through the browser's held connection, optionally scoped to a flat target `sessionId`.
+    async fn cloud_cdp_session(&self, id: &str, session_id: Option<&str>, method: &str, params: Value) -> Result<Value> {
         let (reply, answer) = oneshot::channel();
         {
             let held = self.cloud.held.lock().unwrap();
             let h = held.get(id).filter(|h| h.connected).ok_or_else(|| anyhow!("Masq isn't connected to this browser (it was started elsewhere, or is still starting)"))?;
-            h.calls.send(Ask::Call(method.to_string(), params, reply)).map_err(|_| anyhow!("The cloud browser ended"))?;
+            h.calls.send(Ask::Call(session_id.map(String::from), method.to_string(), params, reply)).map_err(|_| anyhow!("The cloud browser ended"))?;
         }
         tokio::time::timeout(CDP_PATIENCE, answer).await.map_err(|_| anyhow!("The cloud browser didn't answer in time"))?
             .map_err(|_| anyhow!("The cloud browser ended"))?
+    }
+
+    /// Picks the first page target on a Bright Data browser (creating one if none exists) and attaches flatly.
+    async fn bd_attach_page(&self, id: &str) -> Result<(String, String, String, String)> {
+        let targets = self.cloud_cdp(id, "Target.getTargets", json!({})).await?;
+        let page = targets["targetInfos"].as_array().into_iter().flatten().find(|t| t["type"] == "page").cloned();
+        let (target_id, title, url) = match page {
+            Some(p) => (
+                p["targetId"].as_str().unwrap_or("").to_string(),
+                p["title"].as_str().unwrap_or("").to_string(),
+                p["url"].as_str().unwrap_or("").to_string(),
+            ),
+            None => {
+                let created = self.cloud_cdp(id, "Target.createTarget", json!({ "url": "about:blank" })).await?;
+                (created["targetId"].as_str().unwrap_or("").to_string(), String::new(), "about:blank".to_string())
+            }
+        };
+        if target_id.is_empty() {
+            bail!("Couldn't find or open a tab in the Bright Data browser.");
+        }
+        let attached = self.cloud_cdp(id, "Target.attachToTarget", json!({ "targetId": target_id, "flatten": true })).await?;
+        let session_id = attached["sessionId"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("The browser didn't return a page session."))?.to_string();
+        Ok((target_id, session_id, title, url))
+    }
+
+    async fn bd_navigate_initial(&self, id: &str, url: &str) -> Result<()> {
+        let (_, session_id, _, _) = self.bd_attach_page(id).await?;
+        let res = self.cloud_cdp_session(id, Some(&session_id), "Page.navigate", json!({ "url": url })).await;
+        let _ = self.cloud_cdp(id, "Target.detachFromTarget", json!({ "sessionId": session_id })).await;
+        if res.is_ok() {
+            if let Some(s) = self.cloud.bd_sessions.lock().unwrap().get_mut(id) {
+                s.url = url.to_string();
+            }
+        }
+        res.map(drop)
     }
 
     /// Waits until Masq holds a browser and is connected to it, for a flow to run on: one started with Keep running
@@ -1294,6 +1754,15 @@ impl Core {
     }
 
     pub async fn cloud_stop(&self, id: &str) -> Result<()> {
+        if is_brightdata_id(id) {
+            self.cloud_live_stop(id);
+            if let Some(h) = self.cloud.held.lock().unwrap().remove(id) {
+                h.task.abort();
+            }
+            self.bd_mark_ended(id, "ended", Some("stopped".into()));
+            (self.notify)("cloud-changed", json!({ "id": id }));
+            return Ok(());
+        }
         let key = self.cloud_key()?;
         Client { http: &self.http, base: api_base(), key: &key }.stop(id).await?;
         if let Some(h) = self.cloud.held.lock().unwrap().remove(id) {
@@ -1304,14 +1773,58 @@ impl Core {
     }
 
     pub async fn cloud_label(&self, id: &str, name: &str) -> Result<Value> {
+        if is_brightdata_id(id) {
+            let trimmed = name.trim();
+            if trimmed.chars().count() > 256 {
+                bail!("Keep the name under 256 characters");
+            }
+            let held = self.cloud.held.lock().unwrap();
+            let h = held.get(id).map(|h| if h.connected { "connected" } else { "connecting" });
+            let mut bd = self.cloud.bd_sessions.lock().unwrap();
+            let s = bd.get_mut(id).ok_or_else(|| anyhow!("Masq doesn't know that Bright Data session anymore."))?;
+            s.note = trimmed.to_string();
+            return Ok(s.to_json(h));
+        }
         let key = self.cloud_key()?;
         Client { http: &self.http, base: api_base(), key: &key }.label(id, name).await
+    }
+
+    /// Returns Bright Data's live Chrome DevTools debugger URL via CDP `Page.inspect`.
+    pub async fn cloud_inspect_url(&self, id: &str) -> Result<Value> {
+        if !is_brightdata_id(id) {
+            bail!("DevTools inspect links are only for Bright Data sessions.");
+        }
+        let live_sid = self.cloud.live.lock().unwrap().get(id).and_then(|l| match &l.kind {
+            LiveKind::Cdp { session_id, .. } => Some(session_id.clone()),
+            _ => None,
+        });
+        let (session_id, temp) = match live_sid {
+            Some(s) => (s, false),
+            None => {
+                let (_, s, _, _) = self.bd_attach_page(id).await?;
+                (s, true)
+            }
+        };
+        let result = async {
+            let tree = self.cloud_cdp_session(id, Some(&session_id), "Page.getFrameTree", json!({})).await?;
+            let frame_id = tree["frameTree"]["frame"]["id"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("Couldn't find the main frame in this tab."))?;
+            let insp = self.cloud_cdp_session(id, Some(&session_id), "Page.inspect", json!({ "frameId": frame_id })).await?;
+            let url = web_link(insp["url"].as_str().unwrap_or(""))?;
+            Ok::<_, anyhow::Error>(json!({ "url": url }))
+        }.await;
+        if temp {
+            let _ = self.cloud_cdp(id, "Target.detachFromTarget", json!({ "sessionId": session_id })).await;
+        }
+        result
     }
 
     /// Opens the live screen of a browser: its pictures come as `cloud-frame` events (`{id, generation, jpeg}`), what
     /// it shows as `cloud-live` (`{id, generation, info}`), and `cloud-live-ended` when it closes. Answers whether the
     /// person may drive it (`interactive`).
     pub async fn cloud_live_start(self: &std::sync::Arc<Self>, id: &str, control: bool) -> Result<Value> {
+        if is_brightdata_id(id) {
+            return self.bd_live_start(id, control).await;
+        }
         let key = self.cloud_key()?;
         path_id(id)?;
         self.cloud_live_stop(id);
@@ -1405,9 +1918,178 @@ impl Core {
             }
             notify("cloud-live-ended", json!({ "id": sid, "generation": generation, "reason": why }));
         });
-        lives.insert(id.to_string(), Live { out, generation, task });
+        lives.insert(id.to_string(), Live { kind: LiveKind::Socket(out), generation, task });
         drop(lives);
         Ok(json!({ "generation": generation, "interactive": interactive }))
+    }
+
+    async fn bd_live_start(self: &std::sync::Arc<Self>, id: &str, control: bool) -> Result<Value> {
+        path_id(id)?;
+        self.cloud_live_stop(id);
+        let generation = self.cloud.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let watcher_id = self.cloud.next.fetch_add(1, Ordering::Relaxed) + 1;
+        self.cloud.opening.lock().unwrap().insert(id.to_string(), generation);
+        let forget = || {
+            let mut opening = self.cloud.opening.lock().unwrap();
+            if opening.get(id) == Some(&generation) {
+                opening.remove(id);
+            }
+        };
+        let calls = match self.cloud.held.lock().unwrap().get(id).filter(|h| h.connected).map(|h| h.calls.clone()) {
+            Some(c) => c,
+            None => {
+                forget();
+                bail!("Masq isn't connected to this Bright Data session (it may still be starting or has ended).");
+            }
+        };
+        let (_, session_id, init_title, init_url) = match self.bd_attach_page(id).await {
+            Ok(got) => got,
+            Err(e) => {
+                forget();
+                return Err(e);
+            }
+        };
+        let _ = calls.send(Ask::OwnSession(session_id.clone(), true));
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<Value>();
+        let _ = calls.send(Ask::Watch(watcher_id, ev_tx));
+
+        let _ = self.cloud_cdp_session(id, Some(&session_id), "Page.enable", json!({})).await;
+        let (vw, vh) = self.cloud_cdp_session(id, Some(&session_id), "Page.getLayoutMetrics", json!({})).await
+            .ok()
+            .and_then(|m| {
+                let w = m["layoutViewport"]["clientWidth"].as_f64().or_else(|| m["cssLayoutViewport"]["clientWidth"].as_f64())?;
+                let h = m["layoutViewport"]["clientHeight"].as_f64().or_else(|| m["cssLayoutViewport"]["clientHeight"].as_f64())?;
+                (w > 0.0 && h > 0.0).then_some((w, h))
+            })
+            .unwrap_or((1280.0, 800.0));
+        let viewport = std::sync::Arc::new(Mutex::new((vw, vh)));
+
+        let screencast_ok = self.cloud_cdp_session(
+            id,
+            Some(&session_id),
+            "Page.startScreencast",
+            json!({ "format": "jpeg", "quality": 70, "maxWidth": 1280, "maxHeight": 800, "everyNthFrame": 1 }),
+        ).await.is_ok();
+
+        let still_wanted = {
+            let mut opening = self.cloud.opening.lock().unwrap();
+            if opening.get(id) == Some(&generation) {
+                opening.remove(id);
+                true
+            } else {
+                false
+            }
+        };
+        if !still_wanted {
+            let _ = calls.send(Ask::Unwatch(watcher_id));
+            let _ = calls.send(Ask::OwnSession(session_id.clone(), false));
+            let _ = self.cloud_cdp(id, "Target.detachFromTarget", json!({ "sessionId": session_id })).await;
+            bail!("The live screen was closed");
+        }
+
+        let core = std::sync::Arc::downgrade(self);
+        let sid = id.to_string();
+        let page_sid = session_id.clone();
+        let vp_task = viewport.clone();
+        let calls_task = calls.clone();
+        let init_tabs = self.cloud_tabs(id).await.ok().and_then(|v| v.as_array().map(|a| a.len())).unwrap_or(1);
+
+        let task = tokio::spawn(async move {
+            let notify = |name: &str, payload: Value| {
+                if let Some(core) = core.upgrade() {
+                    (core.notify)(name, payload);
+                }
+            };
+            notify("cloud-live", json!({ "id": sid, "generation": generation, "info": { "url": init_url, "title": init_title, "tabs": init_tabs } }));
+            let mut poll = tokio::time::interval(Duration::from_millis(if screencast_ok { 5000 } else { 350 }));
+            poll.tick().await;
+            let why = loop {
+                tokio::select! {
+                    ev = ev_rx.recv() => match ev {
+                        None => break "The browser ended".to_string(),
+                        Some(v) => {
+                            let method = v["method"].as_str().unwrap_or("");
+                            let ev_session = v["params"]["sessionId"].as_str().or_else(|| v["sessionId"].as_str());
+                            if let Some(es) = ev_session {
+                                if es != page_sid {
+                                    continue;
+                                }
+                            }
+                            match method {
+                                "Page.screencastFrame" => {
+                                    if let Some(data) = v["params"]["data"].as_str().filter(|d| !d.is_empty()) {
+                                        if let (Some(w), Some(h)) = (
+                                            v["params"]["metadata"]["deviceWidth"].as_f64().filter(|x| *x > 0.0),
+                                            v["params"]["metadata"]["deviceHeight"].as_f64().filter(|x| *x > 0.0),
+                                        ) {
+                                            *vp_task.lock().unwrap() = (w, h);
+                                        }
+                                        notify("cloud-frame", json!({ "id": sid, "generation": generation, "jpeg": data }));
+                                    }
+                                    if let Some(ack_id) = v["params"]["sessionId"].as_i64().or_else(|| v["params"]["sessionId"].as_u64().map(|x| x as i64)) {
+                                        let (tx, _) = oneshot::channel();
+                                        let _ = calls_task.send(Ask::Call(Some(page_sid.clone()), "Page.screencastFrameAck".into(), json!({ "sessionId": ack_id }), tx));
+                                    }
+                                }
+                                "Page.frameNavigated" => {
+                                    if v["params"]["frame"]["parentId"].is_null() {
+                                        let url = v["params"]["frame"]["url"].as_str().unwrap_or("");
+                                        if let Some(core) = core.upgrade() {
+                                            if let Some(s) = core.cloud.bd_sessions.lock().unwrap().get_mut(&sid) {
+                                                if !url.is_empty() {
+                                                    s.url = url.to_string();
+                                                }
+                                            }
+                                            let info_tabs = core.cloud_tabs(&sid).await.ok().and_then(|t| t.as_array().map(|a| a.len())).unwrap_or(1);
+                                            (core.notify)("cloud-live", json!({ "id": sid, "generation": generation, "info": { "url": url, "tabs": info_tabs } }));
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    },
+                    _ = poll.tick() => {
+                        let Some(core) = core.upgrade() else { break "The browser ended".to_string() };
+                        if !screencast_ok {
+                            if let Ok(shot) = core.cloud_cdp_session(&sid, Some(&page_sid), "Page.captureScreenshot", json!({ "format": "jpeg", "quality": 70 })).await {
+                                if let Some(data) = shot["data"].as_str().filter(|d| !d.is_empty()) {
+                                    notify("cloud-frame", json!({ "id": sid, "generation": generation, "jpeg": data }));
+                                }
+                            }
+                        }
+                        if let Ok(tabs) = core.cloud_tabs(&sid).await {
+                            if let Some(arr) = tabs.as_array() {
+                                if let Some(first) = arr.first() {
+                                    let url = first["url"].as_str().unwrap_or("");
+                                    let title = first["title"].as_str().unwrap_or("");
+                                    if !url.is_empty() {
+                                        if let Some(s) = core.cloud.bd_sessions.lock().unwrap().get_mut(&sid) {
+                                            s.url = url.to_string();
+                                        }
+                                    }
+                                    notify("cloud-live", json!({ "id": sid, "generation": generation, "info": { "url": url, "title": title, "tabs": arr.len() } }));
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            if let Some(core) = core.upgrade() {
+                let mut live = core.cloud.live.lock().unwrap();
+                if live.get(&sid).map(|l| l.generation) == Some(generation) {
+                    live.remove(&sid);
+                }
+            }
+            notify("cloud-live-ended", json!({ "id": sid, "generation": generation, "reason": why }));
+        });
+
+        self.cloud.live.lock().unwrap().insert(id.to_string(), Live {
+            kind: LiveKind::Cdp { session_id, viewport, watcher_id, calls },
+            generation,
+            task,
+        });
+        Ok(json!({ "generation": generation, "interactive": control }))
     }
 
     /// The person's mouse, keys, pasted text or navigation, to the live screen.
@@ -1415,8 +2097,95 @@ impl Core {
         let checked: Vec<Value> = msgs.iter().map(live_message).collect::<Result<_>>()?;
         let live = self.cloud.live.lock().unwrap();
         let l = live.get(id).ok_or_else(|| anyhow!("The live screen isn't open"))?;
-        for m in checked {
-            l.out.send(Message::text(m.to_string())).map_err(|_| anyhow!("The live connection closed"))?;
+        match &l.kind {
+            LiveKind::Socket(out) => {
+                for m in checked {
+                    out.send(Message::text(m.to_string())).map_err(|_| anyhow!("The live connection closed"))?;
+                }
+            }
+            LiveKind::Cdp { session_id, viewport, calls, .. } => {
+                let (w, h) = *viewport.lock().unwrap();
+                let sid = session_id.clone();
+                let calls = calls.clone();
+                for m in checked {
+                    let sid = sid.clone();
+                    let calls = calls.clone();
+                    tokio::spawn(async move {
+                        let send = |method: &str, params: Value| {
+                            let (tx, _) = oneshot::channel();
+                            let _ = calls.send(Ask::Call(Some(sid.clone()), method.to_string(), params, tx));
+                        };
+                        match m["t"].as_str().unwrap_or("") {
+                            "mouse" => {
+                                let ty = match m["e"].as_str().unwrap_or("") {
+                                    "down" => "mousePressed",
+                                    "up" => "mouseReleased",
+                                    _ => "mouseMoved",
+                                };
+                                let x = m["x"].as_f64().unwrap_or(0.0) * w;
+                                let y = m["y"].as_f64().unwrap_or(0.0) * h;
+                                let mut params = json!({
+                                    "type": ty,
+                                    "x": x,
+                                    "y": y,
+                                    "modifiers": m["m"].as_u64().unwrap_or(0),
+                                });
+                                if ty != "mouseMoved" {
+                                    params["button"] = m["b"].clone();
+                                    params["clickCount"] = m["n"].clone();
+                                }
+                                send("Input.dispatchMouseEvent", params);
+                            }
+                            "wheel" => {
+                                send("Input.dispatchMouseEvent", json!({
+                                    "type": "mouseWheel",
+                                    "x": m["x"].as_f64().unwrap_or(0.0) * w,
+                                    "y": m["y"].as_f64().unwrap_or(0.0) * h,
+                                    "deltaX": m["dx"].as_f64().unwrap_or(0.0),
+                                    "deltaY": m["dy"].as_f64().unwrap_or(0.0),
+                                }));
+                            }
+                            "key" => {
+                                let down = m["e"] == "down";
+                                let text = m["text"].as_str().unwrap_or("");
+                                let ty = if down { if text.is_empty() { "rawKeyDown" } else { "keyDown" } } else { "keyUp" };
+                                let mut params = json!({
+                                    "type": ty,
+                                    "key": m["key"],
+                                    "code": m["code"],
+                                    "windowsVirtualKeyCode": m["kc"],
+                                    "nativeVirtualKeyCode": m["kc"],
+                                    "modifiers": m["m"].as_u64().unwrap_or(0),
+                                });
+                                if !text.is_empty() && down {
+                                    params["text"] = json!(text);
+                                }
+                                send("Input.dispatchKeyEvent", params);
+                            }
+                            "text" => {
+                                send("Input.insertText", json!({ "text": m["text"] }));
+                            }
+                            "nav" => match m["a"].as_str().unwrap_or("") {
+                                "go" => send("Page.navigate", json!({ "url": m["url"] })),
+                                "reload" => send("Page.reload", json!({})),
+                                dir @ ("back" | "forward") => {
+                                    let (tx, rx) = oneshot::channel();
+                                    if calls.send(Ask::Call(Some(sid.clone()), "Page.getNavigationHistory".into(), json!({}), tx)).is_ok() {
+                                        if let Ok(Ok(Ok(hist))) = tokio::time::timeout(CDP_PATIENCE, rx).await {
+                                            let idx = hist["currentIndex"].as_i64().unwrap_or(0) + if dir == "back" { -1 } else { 1 };
+                                            if let Some(entry_id) = hist["entries"].as_array().and_then(|e| (idx >= 0).then(|| e.get(idx as usize)).flatten()).and_then(|e| e["id"].as_i64()) {
+                                                send("Page.navigateToHistoryEntry", json!({ "entryId": entry_id }));
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            },
+                            _ => {}
+                        }
+                    });
+                }
+            }
         }
         Ok(())
     }
@@ -1424,12 +2193,25 @@ impl Core {
     pub fn cloud_live_stop(&self, id: &str) {
         self.cloud.opening.lock().unwrap().remove(id);
         if let Some(l) = self.cloud.live.lock().unwrap().remove(id) {
-            drop(l.out); // the task closes the socket once its queue is done
             let task = l.task;
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                task.abort();
-            });
+            match l.kind {
+                LiveKind::Socket(out) => {
+                    drop(out); // the task closes the socket once its queue is done
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        task.abort();
+                    });
+                }
+                LiveKind::Cdp { session_id, watcher_id, calls, .. } => {
+                    task.abort();
+                    let (tx1, _) = oneshot::channel();
+                    let _ = calls.send(Ask::Call(Some(session_id.clone()), "Page.stopScreencast".into(), json!({}), tx1));
+                    let _ = calls.send(Ask::Unwatch(watcher_id));
+                    let _ = calls.send(Ask::OwnSession(session_id.clone(), false));
+                    let (tx2, _) = oneshot::channel();
+                    let _ = calls.send(Ask::Call(None, "Target.detachFromTarget".into(), json!({ "sessionId": session_id }), tx2));
+                }
+            }
         }
     }
 
@@ -1462,17 +2244,26 @@ impl Core {
     }
 
     pub async fn cloud_share(&self, id: &str, control: bool, minutes: u32, recording: bool) -> Result<Value> {
+        if is_brightdata_id(id) {
+            bail!("Share links aren't supported on Bright Data sessions. Use Open DevTools instead.");
+        }
         let key = self.cloud_key()?;
         Client { http: &self.http, base: api_base(), key: &key }.share(id, control, minutes, recording).await
     }
 
     pub async fn cloud_events(&self, id: &str) -> Result<Value> {
+        if is_brightdata_id(id) {
+            return Ok(json!([]));
+        }
         let key = self.cloud_key()?;
         Client { http: &self.http, base: api_base(), key: &key }.events(id).await
     }
 
     /// Saves the browser's video to `path`. The storage link is fetched without the key.
     pub async fn cloud_save_recording(&self, id: &str, path: &str) -> Result<u64> {
+        if is_brightdata_id(id) {
+            bail!("Bright Data doesn't record session videos.");
+        }
         let key = self.cloud_key()?;
         let link = Client { http: &self.http, base: api_base(), key: &key }.recording_link(id).await?;
         let mut res = reqwest::Client::builder().timeout(Duration::from_secs(600)).build()?.get(&link).send().await
@@ -1565,23 +2356,42 @@ impl Core {
         Client { http: &self.http, base: api_base(), key: &key }.handoff_done(id).await
     }
 
-    /// When Masq closes, or its Clearcote API key changes: the browsers it holds end with it (but for Keep running
-    /// ones), said out loud rather than left for Clearcote to notice the connection went. Each with the key it was
-    /// started with, which Settings may no longer hold.
+    /// When Masq closes: the browsers it holds end with it (but for Keep running ones).
     pub async fn cloud_quit(&self) {
-        let ending: Vec<(String, String)> = {
+        self.cloud_quit_matching(|_| true).await;
+    }
+
+    /// Lets go of browsers held for one provider (when that provider's credentials change in Settings).
+    pub async fn cloud_quit_provider(&self, provider: Provider) {
+        self.cloud_quit_matching(|p| p == provider).await;
+    }
+
+    async fn cloud_quit_matching<F: Fn(Provider) -> bool>(&self, match_fn: F) {
+        let ending: Vec<(Provider, String, String)> = {
             let mut held = self.cloud.held.lock().unwrap();
-            held.drain()
-                .filter_map(|(id, h)| {
+            let ids: Vec<String> = held.iter().filter(|(_, h)| match_fn(h.provider)).map(|(id, _)| id.clone()).collect();
+            ids.into_iter()
+                .filter_map(|id| {
+                    let h = held.remove(&id)?;
                     h.task.abort();
-                    (!h.keep_alive).then_some((id, h.key))
+                    if h.provider == Provider::BrightData {
+                        self.bd_mark_ended(&id, "ended", Some("disconnected".into()));
+                        None
+                    } else {
+                        (!h.keep_alive).then_some((h.provider, id, h.key))
+                    }
                 })
                 .collect()
         };
-        for (_, l) in self.cloud.live.lock().unwrap().drain() {
-            l.task.abort();
+        let live_ids: Vec<String> = {
+            self.cloud.live.lock().unwrap().keys().filter(|id| match_fn(provider_of(id))).cloned().collect()
+        };
+        for id in live_ids {
+            if let Some(l) = self.cloud.live.lock().unwrap().remove(&id) {
+                l.task.abort();
+            }
         }
-        let stops = ending.iter().map(|(id, key)| async move { Client { http: &self.http, base: api_base(), key }.stop(id).await });
+        let stops = ending.iter().map(|(_, id, key)| async move { Client { http: &self.http, base: api_base(), key }.stop(id).await });
         let _ = tokio::time::timeout(QUIT_WAIT, futures_util::future::join_all(stops)).await;
     }
 }
@@ -1879,7 +2689,7 @@ mod tests {
         }
         assert!(!ws.is_empty(), "the browser didn't start");
         let id = "bs_e2e";
-        core.cloud_hold(id, ws, true, false, "cc_live_unused".into(), None);
+        core.cloud_hold(Provider::Clearcote, id, ws, true, false, "cc_live_unused".into(), None, None, None);
         core.cloud_ready(id).await.unwrap();
 
         let pid = "cloud:bs_e2e";
@@ -1946,7 +2756,7 @@ mod tests {
         let ev = events.clone();
         let core = Core::open(paths, Arc::new(|_: &crate::runner::StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}),
                               Arc::new(move |n: &str, v: Value| ev.lock().unwrap().push((n.to_string(), v)))).unwrap();
-        assert!(core.cloud_list().await.unwrap_err().to_string().contains("Add your Clearcote API key"));
+        assert!(core.cloud_list().await.unwrap_err().to_string().contains("Settings → Licenses"));
         core.save_settings(Settings { clearcote_api_key: KEY.into(), ..core.settings().unwrap() }).await.unwrap();
 
         let made = core.cloud_create(NewBrowser { name: "Shop".into(), count: Some(2), ..Default::default() }).await.unwrap();
@@ -2055,5 +2865,232 @@ mod tests {
         core.save_settings(s).await.unwrap();
         assert!(core.cloud.held.lock().unwrap().is_empty());
         assert!(!seen.lock().unwrap().iter().any(|s| s.0 == "stop bs_kept"));
+    }
+
+    #[test]
+    fn brightdata_settings_and_ws_url_are_validated_and_encoded() {
+        let (mut u, mut p, mut h) = ("  ".to_string(), "".to_string(), "".to_string());
+        assert!(check_brightdata(&mut u, &mut p, &mut h).is_ok());
+
+        let (mut u, mut p, mut h) = ("brd-customer-1-zone-b".to_string(), "".to_string(), "".to_string());
+        assert!(check_brightdata(&mut u, &mut p, &mut h).is_err());
+
+        let (mut u, mut p, mut h) = ("brd-customer-1-zone-b".to_string(), "p@ss:w/rd!".to_string(), "wss://brd.superproxy.io:9222/".to_string());
+        assert!(check_brightdata(&mut u, &mut p, &mut h).is_ok());
+        assert_eq!(h, "brd.superproxy.io:9222");
+
+        let (mut u, mut p, mut h) = ("brd-customer-1-zone-b".to_string(), "pw".to_string(), "evil.com@brd.superproxy.io:9222".to_string());
+        assert!(check_brightdata(&mut u, &mut p, &mut h).is_err());
+
+        let ws = brightdata_ws_url("brd-customer-1-zone-b", "p@ss:1", "brd.superproxy.io:9222", "US").unwrap();
+        assert_eq!(ws, "wss://brd-customer-1-zone-b-country-us:p%40ss%3A1@brd.superproxy.io:9222");
+
+        let ws2 = brightdata_ws_url("brd-customer-1-zone-b-country-de", "pw", "", "us").unwrap();
+        assert_eq!(ws2, "wss://brd-customer-1-zone-b-country-de:pw@brd.superproxy.io:9222", "keeps explicit country in username");
+
+        assert!(brightdata_ws_url("u", "p", "", "usa").is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn brightdata_session_live_screencast_input_inspect_and_relay() {
+        use crate::paths::Paths;
+        use crate::profiles::Settings;
+
+        let calls_seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let cs = calls_seen.clone();
+        let fail_screencast = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fs_flag = fail_screencast.clone();
+
+        let app = Router::new().route("/", get(move |ws: WebSocketUpgrade| {
+            let cs = cs.clone();
+            let fs_flag = fs_flag.clone();
+            async move {
+                ws.on_upgrade(move |mut s| async move {
+                    while let Some(Ok(AxMessage::Text(t))) = s.recv().await {
+                        let v: Value = serde_json::from_str(t.as_str()).unwrap();
+                        cs.lock().unwrap().push(v.clone());
+                        let method = v["method"].as_str().unwrap_or("");
+                        let sid = v.get("sessionId").cloned();
+                        let reply = |id: Value, result: Value| {
+                            let mut m = json!({ "id": id, "result": result });
+                            if let Some(ref x) = sid {
+                                m["sessionId"] = x.clone();
+                            }
+                            m
+                        };
+                        match method {
+                            "Target.getTargets" => {
+                                let _ = s.send(AxMessage::Text(reply(v["id"].clone(), json!({
+                                    "targetInfos": [{ "targetId": "T1", "type": "page", "title": "BD Home", "url": "https://example.com/" }]
+                                })).to_string().into())).await;
+                            }
+                            "Target.attachToTarget" => {
+                                let _ = s.send(AxMessage::Text(reply(v["id"].clone(), json!({ "sessionId": "S1" })).to_string().into())).await;
+                            }
+                            "Page.getLayoutMetrics" => {
+                                let _ = s.send(AxMessage::Text(reply(v["id"].clone(), json!({
+                                    "layoutViewport": { "clientWidth": 1000, "clientHeight": 500 }
+                                })).to_string().into())).await;
+                            }
+                            "Page.startScreencast" => {
+                                if fs_flag.load(Ordering::Relaxed) {
+                                    let _ = s.send(AxMessage::Text(json!({ "id": v["id"], "error": { "message": "not supported" } }).to_string().into())).await;
+                                } else {
+                                    let _ = s.send(AxMessage::Text(reply(v["id"].clone(), json!({})).to_string().into())).await;
+                                    let _ = s.send(AxMessage::Text(json!({
+                                        "method": "Page.screencastFrame",
+                                        "params": {
+                                            "sessionId": 42,
+                                            "data": "/9j/",
+                                            "metadata": { "deviceWidth": 1000, "deviceHeight": 500 }
+                                        }
+                                    }).to_string().into())).await;
+                                }
+                            }
+                            "Page.captureScreenshot" => {
+                                let _ = s.send(AxMessage::Text(reply(v["id"].clone(), json!({ "data": "/9j/fb" })).to_string().into())).await;
+                            }
+                            "Page.getFrameTree" => {
+                                let _ = s.send(AxMessage::Text(reply(v["id"].clone(), json!({
+                                    "frameTree": { "frame": { "id": "F1" } }
+                                })).to_string().into())).await;
+                            }
+                            "Page.inspect" => {
+                                let _ = s.send(AxMessage::Text(reply(v["id"].clone(), json!({
+                                    "url": "https://devtools.brightdata.example/inspect/F1"
+                                })).to_string().into())).await;
+                            }
+                            "Storage.getCookies" => {
+                                let _ = s.send(AxMessage::Text(reply(v["id"].clone(), json!({
+                                    "cookies": [{ "name": "bd", "value": "1", "domain": ".example.com", "path": "/" }]
+                                })).to_string().into())).await;
+                            }
+                            _ => {
+                                let _ = s.send(AxMessage::Text(reply(v["id"].clone(), json!({})).to_string().into())).await;
+                            }
+                        }
+                    }
+                })
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("data"), tmp.path().join("cache"));
+        std::fs::create_dir_all(&paths.root).unwrap();
+        let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        let ev = events.clone();
+        let core = Core::open(
+            paths,
+            Arc::new(|_: &crate::runner::StatusInfo| {}),
+            Arc::new(|_: &str| {}),
+            Arc::new(|_| {}),
+            Arc::new(move |n: &str, v: Value| ev.lock().unwrap().push((n.to_string(), v))),
+        ).unwrap();
+
+        core.save_settings(Settings {
+            brightdata_username: "brd-customer-1-zone-test".into(),
+            brightdata_password: "secret".into(),
+            brightdata_host: host,
+            ..core.settings().unwrap()
+        }).await.unwrap();
+
+        let made = core.cloud_create(NewBrowser {
+            provider: "brightdata".into(),
+            name: "BD Test".into(),
+            url: "https://example.com".into(),
+            country: "us".into(),
+            minutes: Some(30),
+            ..Default::default()
+        }).await.unwrap();
+        let id = made[0]["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("bd_"));
+        assert_eq!(core.cloud_box_clicks(&id), Some(false));
+        assert_eq!(core.cloud_provider(&id), "brightdata");
+
+        core.cloud_ready(&id).await.unwrap();
+        let listed = core.cloud_list().await.unwrap();
+        assert_eq!(listed["providers"], json!({ "clearcote": false, "brightdata": true }));
+        assert_eq!(listed["sessions"][0]["id"], id);
+
+        let renamed = core.cloud_label(&id, "Renamed BD").await.unwrap();
+        assert_eq!(renamed["note"], "Renamed BD");
+
+        // Live screen via Page.startScreencast + ack.
+        let live = core.cloud_live_start(&id, true).await.unwrap();
+        assert_eq!(live["interactive"], true);
+        let mut got_frame = false;
+        for _ in 0..100 {
+            if events.lock().unwrap().iter().any(|(n, v)| n == "cloud-frame" && v["id"] == id) {
+                got_frame = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(got_frame, "expected screencast frame");
+
+        // Relay coexistence: a flow runner connects and must NOT receive Page.screencastFrame.
+        let relay = core.cloud_relay(&id).await.unwrap();
+        let (mut rws, _) = tokio_tungstenite::connect_async(&relay.url).await.unwrap();
+        let _ = rws.send(Message::text(json!({ "id": 9, "method": "Browser.getVersion" }).to_string())).await;
+        let reply_msg = tokio::time::timeout(Duration::from_secs(3), rws.next()).await.unwrap().unwrap().unwrap();
+        let reply_v: Value = serde_json::from_str(reply_msg.to_text().unwrap()).unwrap();
+        assert_eq!(reply_v["id"], 9);
+        assert_ne!(reply_v["method"], "Page.screencastFrame");
+        drop(rws);
+        drop(relay);
+
+        // Input forwarding + coordinate scaling (1000 x 500 viewport).
+        core.cloud_live_send(&id, &[
+            json!({ "t": "mouse", "e": "down", "x": 0.5, "y": 0.2, "b": "left", "n": 1 }),
+            json!({ "t": "text", "text": "hello" }),
+            json!({ "t": "nav", "a": "go", "url": "https://example.com/next" }),
+        ]).unwrap();
+        for _ in 0..100 {
+            if calls_seen.lock().unwrap().iter().any(|c| c["method"] == "Input.dispatchMouseEvent")
+                && calls_seen.lock().unwrap().iter().any(|c| c["method"] == "Input.insertText")
+                && calls_seen.lock().unwrap().iter().any(|c| c["method"] == "Page.screencastFrameAck")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let seen = calls_seen.lock().unwrap().clone();
+        let mouse = seen.iter().find(|c| c["method"] == "Input.dispatchMouseEvent").unwrap();
+        assert_eq!(mouse["params"]["x"], 500.0);
+        assert_eq!(mouse["params"]["y"], 100.0);
+        assert!(seen.iter().any(|c| c["method"] == "Page.screencastFrameAck" && c["params"]["sessionId"] == 42));
+
+        // Inspect URL.
+        let insp = core.cloud_inspect_url(&id).await.unwrap();
+        assert_eq!(insp["url"], "https://devtools.brightdata.example/inspect/F1");
+
+        // Screencast unsupported fallback -> captureScreenshot.
+        core.cloud_live_stop(&id);
+        fail_screencast.store(true, Ordering::Relaxed);
+        core.cloud_live_start(&id, false).await.unwrap();
+        let mut got_fb = false;
+        for _ in 0..100 {
+            if events.lock().unwrap().iter().any(|(n, v)| n == "cloud-frame" && v["jpeg"] == "/9j/fb") {
+                got_fb = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(got_fb, "expected captureScreenshot fallback frame");
+
+        // Clearcote-only change must NOT stop Bright Data session.
+        let mut s = core.settings().unwrap();
+        s.clearcote_api_key = "cc_live_other".into();
+        core.save_settings(s).await.unwrap();
+        assert!(core.cloud.held.lock().unwrap().contains_key(&id));
+
+        // Changing Bright Data credentials disconnects Bright Data session.
+        let mut s = core.settings().unwrap();
+        s.brightdata_password = "new_secret".into();
+        core.save_settings(s).await.unwrap();
+        assert!(!core.cloud.held.lock().unwrap().contains_key(&id));
     }
 }

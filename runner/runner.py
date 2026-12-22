@@ -672,11 +672,13 @@ async def run_cloud(cfg: dict) -> None:
         raise RuntimeError("No connection to the cloud browser was given.")
     state_dir = Path(cfg["state_dir"])
     state_dir.mkdir(parents=True, exist_ok=True)
-    # What a flow sees as {{ profile }}. Its browser steps go by Chromium, which Clearcote's browser is.
+    # What a flow sees as {{ profile }}. Its browser steps go by Chromium, which Clearcote and Bright Data both are.
     # `box_clicks`: Clearcote clicks "verify you are human" boxes there by itself (None: not known, Clearcote's default
     # is on). Solve captcha keeps its hands off those boxes then (captcha.clearcote_clicks).
-    profile = {"id": str(cfg.get("id") or "cloud"), "name": str(cfg.get("name") or "Cloud browser"), "engine": "clearcote",
-               "tags": [], "notes": "", "proxy": "", "cloud": True, "box_clicks": cfg.get("box_clicks")}
+    provider = str(cfg.get("provider") or "clearcote")
+    profile = {"id": str(cfg.get("id") or "cloud"), "name": str(cfg.get("name") or "Cloud browser"), "engine": provider,
+               "tags": [], "notes": "", "proxy": "", "cloud": True, "cloud_provider": provider,
+               "box_clicks": False if provider != "clearcote" else cfg.get("box_clicks")}
     session = CloudSession(profile, state_dir)
     await session.connect(endpoint)
     emit({"event": "ready"})

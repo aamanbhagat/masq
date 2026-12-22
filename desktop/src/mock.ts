@@ -300,6 +300,8 @@ function settings(): AppSettings {
     clearcote_keys: ["cc_lic_demo00000000000009xk2"], python_path: "python3", api_enabled: true, api_port: 35100,
     api_token: "demo-token-7f3a9c1e5b2d4f6a8c0e", global_vars: { site: "https://shop.example.com", team: "growth" },
     mobilerun_key: "dr_sk_demo000000000000000000m7q2", clearcote_api_key: "cc_live_demo0000000000000000k4v8",
+    brightdata_username: "", brightdata_password: "", brightdata_host: "",
+    rustproxy_worker_url: "", rustproxy_api_key: "",
     claude_api_key: "", ai_model: "claude-opus-5-5", ai_effort: "high", ai_budget: 5, ai_ask_first: true,
     telegram_enabled: false, telegram_token: "", telegram_notify: true,
     captcha_provider: "2captcha", captcha_key: "demo0000000000000000000000c4p7", captcha_max_paid: 10, captcha_share_proxy: false, captcha_auto: true,
@@ -1157,6 +1159,27 @@ export class MockBackend implements Backend {
           if (x) x.check = { at: isoString(new Date()), ok: true, ip: "192.0.2.201", country: x.check?.country ?? "DE", timezone: x.check?.timezone ?? "Europe/Berlin", latency_ms: 1210 };
           return { before, check: x?.check, way: x?.phone ? x.phone.way : "link" };
         });
+      case "rustproxy_status":
+        return {
+          ok: true, online: true, seconds_since_seen: 2, running: false, status: "STANDBY",
+          mode: "pinggy", network: "SIM • 5G (NSA)", exit_ip: "223.236.96.239",
+          socks5h_url: "", http_url: "", https_url: "", battery_pct: 84, shizuku_status: "Ready", error: "",
+        };
+      case "rustproxy_request":
+        return sleep(600).then(() => ({
+          ok: true, online: true, seconds_since_seen: 0, running: true, status: "RUNNING",
+          mode: "pinggy", network: a.network === "wifi" ? "Wi-Fi" : "SIM • 5G (NSA)", exit_ip: "223.236.96.241",
+          socks5h_url: "socks5h://demo:pass@demo.run.pinggy-free.link:43210",
+          http_url: "http://demo:pass@demo.run.pinggy-free.link:43210",
+          https_url: "https://demo:pass@demo.run.pinggy-free.link:43210",
+          battery_pct: 83, shizuku_status: "Ready", error: "",
+        }));
+      case "rustproxy_release":
+        return sleep(400).then(() => ({
+          ok: true, online: true, seconds_since_seen: 0, running: false, status: "STANDBY",
+          mode: "pinggy", network: "SIM • 5G (NSA)", exit_ip: "223.236.96.241",
+          socks5h_url: "", http_url: "", https_url: "", battery_pct: 83, shizuku_status: "Ready", error: "",
+        }));
       case "backup_profiles":
         return sleep(this.screen === "backup-running" ? 600000 : 1200).then(() => ({
           profiles: (a.ids as string[]).length, bytes: 48_300_000,
@@ -1518,17 +1541,32 @@ export class MockBackend implements Backend {
       }
       case "phone_countries":
         return [{ code: "de", name: "Germany" }, { code: "in", name: "India" }, { code: "gb", name: "United Kingdom" }, { code: "us", name: "United States" }];
-      // Cloud browsers (Clearcote)
-      case "cloud_list":
-        if (this.settings.clearcote_api_key === "") throw new Error("Add your Clearcote API key in Settings → Licenses to use cloud browsers.");
-        return { balanceEur: 4.2913, sessions: cloneJSON(this.cloudSessions) };
+      // Cloud browsers (Clearcote + Bright Data)
+      case "cloud_list": {
+        const hasCc = this.settings.clearcote_api_key !== "";
+        const hasBd = this.settings.brightdata_username !== "" && this.settings.brightdata_password !== "";
+        if (!hasCc && !hasBd) throw new Error("Add your Clearcote API key or Bright Data Browser API credentials in Settings → Licenses to use cloud browsers.");
+        return {
+          ...(hasCc ? { balanceEur: 4.2913 } : {}),
+          providers: { clearcote: hasCc, brightdata: hasBd },
+          sessions: cloneJSON(this.cloudSessions),
+        };
+      }
       case "cloud_get":
         return cloneJSON(this.cloudSessions.find((x) => x.id === a.id) ?? { id: a.id, status: "ended" });
       case "cloud_create": {
         const spec = a.browser as unknown as NewCloudBrowser;
+        const isBd = spec.provider === "brightdata";
         const made: CloudSession[] = Array.from({ length: spec.count || 1 }, (_, i) => ({
-          id: `bs_${Math.random().toString(36).slice(2, 12)}`, status: "starting", note: spec.name ? (spec.count > 1 ? `${spec.name} ${i + 1}` : spec.name) : undefined,
-          country: spec.country || undefined, createdAt: isoString(new Date()), masq_held: "connecting" as const, keepAlive: spec.keep_running,
+          id: `${isBd ? "bd" : "bs"}_${Math.random().toString(36).slice(2, 12)}`,
+          provider: isBd ? "brightdata" : "clearcote",
+          status: "starting",
+          note: spec.name ? (spec.count > 1 ? `${spec.name} ${i + 1}` : spec.name) : undefined,
+          country: spec.country || undefined,
+          createdAt: isoString(new Date()),
+          masq_held: "connecting" as const,
+          keepAlive: isBd ? false : spec.keep_running,
+          ...(isBd ? { maxMinutes: spec.minutes ?? 60 } : {}),
         }));
         this.cloudSessions.unshift(...made);
         setTimeout(() => {
@@ -1540,6 +1578,8 @@ export class MockBackend implements Backend {
         }, 2500);
         return made;
       }
+      case "cloud_inspect_url":
+        return { url: `https://brd.superproxy.io/devtools/inspect?session=${String(a.id)}` };
       case "cloud_stop": {
         const x = this.cloudSessions.find((s) => s.id === a.id);
         if (x) {

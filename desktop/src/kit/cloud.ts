@@ -2,12 +2,15 @@
 // as Clearcote wrote them (camelCase), adding only `masq_held`; these read them, carefully, since Clearcote may add,
 // rename or leave out fields: everything here has a fallback. Also what the sheets send, and the live screen's input.
 
-/** Something Clearcote sent: an object of its own fields. */
+export type CloudProvider = "clearcote" | "brightdata";
+
+/** Something Clearcote or Bright Data sent: an object of its own fields. */
 export type CloudObject = Record<string, unknown>;
 
-/** A cloud browser, as Clearcote lists it (`GET /api/v1/browsers`). */
+/** A cloud browser, as Clearcote or Bright Data lists it. */
 export interface CloudSession extends CloudObject {
   id: string;
+  provider?: CloudProvider;
   /** "connecting" while Masq connects to the browser it started, "connected" once it holds it. */
   masq_held?: "connecting" | "connected";
 }
@@ -15,10 +18,23 @@ export interface CloudSession extends CloudObject {
 export interface CloudList {
   balanceEur?: number;
   sessions: CloudSession[];
+  providers?: { clearcote: boolean; brightdata: boolean };
+  providerErrors?: { clearcote?: string; brightdata?: string };
 }
 
-/** What the New Cloud Browser sheet sends. "" and null leave Clearcote's default. */
+/** Which provider owns a session. */
+export function sessionProvider(s: CloudSession): CloudProvider {
+  if (s.provider === "brightdata" || s.id.startsWith("bd_")) return "brightdata";
+  return "clearcote";
+}
+
+export function providerLabel(p: CloudProvider): string {
+  return p === "brightdata" ? "Bright Data" : "Clearcote";
+}
+
+/** What the New Cloud Browser sheet sends. "" and null leave provider defaults. */
 export interface NewCloudBrowser {
+  provider?: CloudProvider;
   name: string;
   url: string;
   country: string;
@@ -110,7 +126,7 @@ function firstNumber(o: unknown, ...paths: string[]): number | undefined {
 
 /** The browser's name: its label, or a short form of its id. */
 export function sessionName(s: CloudSession): string {
-  return firstString(s, "note") ?? `Cloud browser ${s.id.replace(/^bs_/, "").slice(-6)}`;
+  return firstString(s, "note") ?? (sessionProvider(s) === "brightdata" ? `Bright Data ${s.id.replace(/^bd_/, "").slice(-6)}` : `Cloud browser ${s.id.replace(/^bs_/, "").slice(-6)}`);
 }
 
 export type CloudPhase = "starting" | "running" | "waiting" | "ended" | "failed";

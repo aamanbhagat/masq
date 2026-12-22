@@ -12,10 +12,10 @@ import { isMac, openUrl, readClipboard, swallowSecondClick } from "../native";
 import { onLiveFrame, type CloudTab } from "../app/CloudModel";
 import {
   CLOUD_COUNTRIES, bytesText, countryName, euro, keyMessage, modifierBits, mouseButton, newCloudBrowser, phaseLabel, pick, pointOnPicture,
-  runActive, runBrowserId, runCost, runHandoffLink, runHandoffReason, runOutput, runPhase, runPhaseLabel, runResultNote, runStarted, runSteps,
+  providerLabel, runActive, runBrowserId, runCost, runHandoffLink, runHandoffReason, runOutput, runPhase, runPhaseLabel, runResultNote, runStarted, runSteps,
   runTask, schemaOf, sessionBytes, sessionCost, sessionCountry, sessionEndReason, sessionEnded, sessionKeepsRunning, sessionLive, sessionName,
-  sessionPhase, sessionPlace, sessionRecording, sessionStarted, sessionTraffic, type AnswerField, type CloudLogin, type CloudObject, type CloudPhase,
-  type CloudRun, type CloudSecret, type CloudSession, type LiveMessage, type NewCloudBrowser, type RunPhase,
+  sessionPhase, sessionPlace, sessionProvider, sessionRecording, sessionStarted, sessionTraffic, type AnswerField, type CloudLogin, type CloudObject, type CloudPhase,
+  type CloudProvider, type CloudRun, type CloudSecret, type CloudSession, type LiveMessage, type NewCloudBrowser, type RunPhase,
 } from "../kit/cloud";
 import {
   Alert, BackButton, Button, Check, CopyButton, Dropdown, EmptyState, Icon, InlineNotice, Input, Menu, Paint, Pill, ProgressView, Row, Segmented,
@@ -33,6 +33,9 @@ const API_KEYS = "https://www.clearcotelabs.com/dashboard/api-keys";
 
 const COST_NOTE =
   "Clearcote bills €1 per GB of data a cloud browser uses, with its home-internet IP included; time is free. A browser needs €0.50 on the account to start, and every one stops when the balance reaches €0. A browser Masq starts ends when Masq closes, unless it was started with Keep running.";
+
+const BRIGHTDATA_COST_NOTE =
+  "Bright Data Browser API bills per GB (~$8/GB pay-as-you-go). Sessions support manual control inside Masq, DevTools inspect links, and Masq flows. Max 60 minutes per session, single-domain context, and password entry requires Bright Data KYC. Sessions end when Masq closes.";
 
 /** The Cloud Browsers page, or one browser's, or one run's. */
 export function CloudArea() {
@@ -108,7 +111,7 @@ function CloudHome() {
         }
         trailing={
           <>
-            {!noKey && (
+            {!noKey && cloud.hasClearcote && (
               <Button icon="arrow.up.forward.circle" title="Clearcote takes payments on its own site" onClick={() => void openUrl(ADD_FUNDS)}>
                 Add Funds
               </Button>
@@ -123,10 +126,10 @@ function CloudHome() {
         <div className="pl-fill">
           <EmptyState
             symbol="cloud"
-            title="Cloud browsers need your Clearcote API key"
-            text="Masq starts browsers on Clearcote's servers, with a home-internet IP, on your own Clearcote account. Make an API key at clearcotelabs.com (Dashboard → API keys; it starts with cc_live_), then paste it in Settings → Licenses."
+            title="Cloud browsers need a provider key"
+            text="Add a Clearcote API key (cc_live_…) or Bright Data Browser API credentials (username and password) in Settings → Licenses to start cloud browser sessions, control them manually, and run flows."
           >
-            <Button onClick={() => void openUrl(API_KEYS)}>Make a Key</Button>
+            <Button onClick={() => void openUrl(API_KEYS)}>Clearcote Key</Button>
             <Button
               kind="primary"
               onClick={() => {
@@ -140,6 +143,9 @@ function CloudHome() {
         </div>
       ) : (
         <>
+          {cloud.providerErrors.clearcote && (
+            <InlineNotice tone="caution" text={`Clearcote: ${cloud.providerErrors.clearcote}`} />
+          )}
           <div className="cl-tabs">
             <Segmented<CloudTab>
               aria-label="Show"
@@ -288,6 +294,8 @@ function BrowserRow({ session, last }: { session: CloudSession; last: boolean })
   const open = () => (cloud.open = session.id);
   const place = sessionPlace(session);
   const country = sessionCountry(session);
+  const provider = sessionProvider(session);
+  const isBd = provider === "brightdata";
   return (
     <div
       className={`pl-row cl-row${ticked ? " pl-row-ticked" : ""}${last ? " pl-row-last" : ""}`}
@@ -319,9 +327,11 @@ function BrowserRow({ session, last }: { session: CloudSession; last: boolean })
       <div className="cl-col-name" role="cell">
         <CloudGlyph />
         <div className="ph-lines">
-          <span className="ph-name">{name}</span>
+          <span className="ph-name">
+            {name} <Pill text={providerLabel(provider)} />
+          </span>
           <span className="ph-sub">
-            {place ? `${country ? `${countryFlag(country)} ` : ""}${place}` : "Clearcote IP"}
+            {place ? `${country ? `${countryFlag(country)} ` : ""}${place}` : isBd ? "Bright Data IP" : "Clearcote IP"}
             {session.masq_held === "connected" ? " · Held by Masq" : ""}
           </span>
         </div>
@@ -379,23 +389,38 @@ function BrowserPage({ session }: { session: CloudSession }) {
   const phase = sessionPhase(session);
   const live = sessionLive(session);
   const held = session.masq_held === "connected";
-  const keeps = sessionKeepsRunning(session);
-  const video = sessionRecording(session);
+  const provider = sessionProvider(session);
+  const isBd = provider === "brightdata";
+  const keeps = !isBd && sessionKeepsRunning(session);
+  const video = isBd ? undefined : sessionRecording(session);
+  const [openingDevtools, setOpeningDevtools] = useState(false);
+
+  const openDevTools = () => {
+    setOpeningDevtools(true);
+    void (async () => {
+      try {
+        const url = await cloud.inspectUrl(id);
+        if (url) await openUrl(url);
+      } finally {
+        setOpeningDevtools(false);
+      }
+    })();
+  };
 
   useEffect(() => {
     void cloud.loadDetail(id);
-    void cloud.loadEvents(id);
+    if (!isBd) void cloud.loadEvents(id);
     void cloud.loadTabs(id);
-  }, [cloud, id]);
+  }, [cloud, id, isBd]);
   // A browser left running (Keep running) that Masq isn't connected to: connect again, so it stays awake. Once for
   // each time its page is opened: if that fails it is told, and Connect Again in the menu tries again.
   const attached = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (live && keeps && session.masq_held === undefined && phase === "running" && attached.current !== id) {
+    if (!isBd && live && keeps && session.masq_held === undefined && phase === "running" && attached.current !== id) {
       attached.current = id;
       void cloud.attach(id);
     }
-  }, [cloud, id, live, keeps, session.masq_held, phase]);
+  }, [cloud, id, isBd, live, keeps, session.masq_held, phase]);
   useEffect(() => {
     if (!live) return;
     const t = setInterval(() => void cloud.loadDetail(id), 15000);
@@ -404,12 +429,18 @@ function BrowserPage({ session }: { session: CloudSession }) {
 
   const menu = [
     { label: "Rename…", icon: "pencil", action: () => (app.sheet = { kind: "cloudRename", id }) },
-    { label: "Share a Link…", icon: "link", disabled: !live, action: () => (app.sheet = { kind: "cloudShare", id }) },
+    ...(isBd
+      ? [{ label: "Open DevTools", icon: "safari", disabled: !held || openingDevtools, action: openDevTools }]
+      : [{ label: "Share a Link…", icon: "link", disabled: !live, action: () => (app.sheet = { kind: "cloudShare", id }) }]),
     { label: "Copy Cookies to a Profile…", icon: "doc.on.doc", disabled: !held, action: () => (app.sheet = { kind: "cloudCookies", id }) },
-    { divider: true as const },
-    { label: "Save the Video…", icon: "square.and.arrow.down", disabled: video?.status !== "ready" || cloud.busy.has(`video:${id}`), action: () => void cloud.saveRecording(id) },
-    { label: "Share the Video…", icon: "square.and.arrow.up", disabled: video?.status !== "ready", action: () => (app.sheet = { kind: "cloudShare", id, video: true }) },
-    ...(live && keeps && !held ? [{ divider: true as const }, { label: "Connect Again", icon: "arrow.triangle.2.circlepath", action: () => void cloud.attach(id) }] : []),
+    ...(!isBd
+      ? [
+          { divider: true as const },
+          { label: "Save the Video…", icon: "square.and.arrow.down", disabled: video?.status !== "ready" || cloud.busy.has(`video:${id}`), action: () => void cloud.saveRecording(id) },
+          { label: "Share the Video…", icon: "square.and.arrow.up", disabled: video?.status !== "ready", action: () => (app.sheet = { kind: "cloudShare", id, video: true }) },
+        ]
+      : []),
+    ...(!isBd && live && keeps && !held ? [{ divider: true as const }, { label: "Connect Again", icon: "arrow.triangle.2.circlepath", action: () => void cloud.attach(id) }] : []),
     ...(live ? [{ divider: true as const }, { label: "Stop…", icon: "stop.fill", destructive: true, disabled: cloud.busy.has(id), action: () => (cloud.stopping = [id]) }] : []),
   ];
 
@@ -426,11 +457,17 @@ function BrowserPage({ session }: { session: CloudSession }) {
               }}
             />
             <span className="pe-title">{sessionName(session)}</span>
+            <Pill text={providerLabel(provider)} />
             <PhasePill phase={phase} />
           </>
         }
         trailing={
           <>
+            {isBd && live && (
+              <Button icon="safari" onClick={openDevTools} disabled={!held || openingDevtools} title="Open Bright Data's live Chrome DevTools debugger URL">
+                {openingDevtools ? "Opening…" : "Open DevTools"}
+              </Button>
+            )}
             {live && (
               <Button icon="stop.fill" onClick={() => (cloud.stopping = [id])} disabled={cloud.busy.has(id)}>
                 Stop
@@ -466,25 +503,27 @@ function BrowserPage({ session }: { session: CloudSession }) {
         </div>
         <aside className="pe-summary cl-summary" hidden={live && cloud.hideDetails}>
           <Block title="Browser">
+            <Fact label="Provider" value={providerLabel(provider)} />
             <Fact label="Status" value={phaseLabel(phase)} />
-            <Fact label="Location" value={sessionPlace(session) ?? "Clearcote IP"} />
-            <Fact label="Data used" value={bytesText(sessionBytes(session)) || "None yet"} />
-            <Fact label="Cost" value={euro(sessionCost(session)) || "€0.00"} />
+            <Fact label="Location" value={sessionPlace(session) ?? (isBd ? "Bright Data IP" : "Clearcote IP")} />
+            {!isBd && <Fact label="Data used" value={bytesText(sessionBytes(session)) || "None yet"} />}
+            {!isBd && <Fact label="Cost" value={euro(sessionCost(session)) || "€0.00"} />}
+            {isBd && typeof session.maxMinutes === "number" && <Fact label="Max length" value={`${session.maxMinutes} min`} />}
             <Fact label="Started" value={timeAgo(sessionStarted(session)) ?? ""} />
             {!live && sessionEnded(session) && <Fact label="Ended" value={timeAgo(sessionEnded(session)) ?? ""} />}
             {!live && sessionEndReason(session) && <Fact label="Why" value={sessionEndReason(session)} />}
             {live && <Fact label="When Masq closes" value={keeps ? "Keeps running" : "Ends"} />}
             {live && <Fact label="Masq" value={held ? "Holds it (keeps it awake)" : session.masq_held === "connecting" ? "Connecting" : "Not connected"} />}
             <div className="pe-fact">
-              <span className="pe-fact-label">Clearcote id</span>
+              <span className="pe-fact-label">{isBd ? "Session id" : "Clearcote id"}</span>
               <Spacer />
               <span className="ph-id mono" title={id}>
                 {id.slice(0, 12)}
               </span>
-              <CopyButton text={id} what="the browser's Clearcote id" />
+              <CopyButton text={id} what={isBd ? "the Bright Data session id" : "the browser's Clearcote id"} />
             </div>
           </Block>
-          <TrafficBlock session={session} />
+          {!isBd && <TrafficBlock session={session} />}
           {video && (
             <Block title="Video">
               <Fact label="Status" value={video.status === "ready" ? "Ready" : video.status === "recording" ? "Recording" : video.status === "processing" ? "Being made" : video.status} />
@@ -501,8 +540,8 @@ function BrowserPage({ session }: { session: CloudSession }) {
               )}
             </Block>
           )}
-          <ActivityBlock id={id} />
-          <div className="ph-cost">{COST_NOTE}</div>
+          {!isBd && <ActivityBlock id={id} />}
+          <div className="ph-cost">{isBd ? BRIGHTDATA_COST_NOTE : COST_NOTE}</div>
         </aside>
       </div>
     </div>
@@ -879,6 +918,17 @@ function RunList() {
   useStore();
   const app = useApp();
   const cloud = app.cloud;
+  if (!cloud.hasClearcote) {
+    return (
+      <div className="pl-fill">
+        <EmptyState
+          symbol="wand.and.stars"
+          title="Agent Runs use Clearcote"
+          text="Bright Data Browser API doesn't include built-in agent runs. Add a Clearcote API key in Settings → Licenses to use Agent Runs, or run your own Masq flows on Bright Data sessions."
+        />
+      </div>
+    );
+  }
   const runs = cloud.runs;
   if (runs === undefined) {
     return (
@@ -1148,6 +1198,17 @@ function LoginList() {
   useStore();
   const app = useApp();
   const cloud = app.cloud;
+  if (!cloud.hasClearcote) {
+    return (
+      <div className="pl-fill">
+        <EmptyState
+          symbol="person.crop.circle"
+          title="Cloud Logins use Clearcote"
+          text="Bright Data Browser API doesn't include persistent server profiles. Add a Clearcote API key in Settings → Licenses to save Cloud Logins, or use Copy Cookies to a Profile on a running Bright Data session."
+        />
+      </div>
+    );
+  }
   const logins = cloud.logins;
   if (logins === undefined) {
     return (
@@ -1264,6 +1325,10 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
   const cloud = app.cloud;
   const dismiss = useDismiss();
   const logins = useCloudLogins();
+  const bothProviders = cloud.hasClearcote && cloud.hasBrightData;
+  const defaultProvider: CloudProvider = cloud.hasClearcote ? "clearcote" : "brightdata";
+  const [provider, setProvider] = useState<CloudProvider>(defaultProvider);
+  const isBd = provider === "brightdata";
   const [b, setB] = useState<NewCloudBrowser>(() => ({ ...newCloudBrowser(), login: startLogin ?? "" }));
   const [where, setWhere] = useState<"clearcote" | "proxy">("clearcote");
   const [loginChoice, setLoginChoice] = useState<string>(startLogin ?? "");
@@ -1280,21 +1345,32 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
   const count = Math.max(1, Math.min(20, b.count || 1));
 
   // Your own proxy chosen, but which one not yet: the browser would start on Clearcote's IP instead.
-  const noProxy = where === "proxy" && !b.proxy_id;
+  const noProxy = !isBd && where === "proxy" && !b.proxy_id;
   const start = () => {
     if (noProxy) return;
     setBusy(true);
     setError(undefined);
-    const spec: NewCloudBrowser = {
-      ...b,
-      count,
-      login: newLogin ? b.login.trim() : loginChoice,
-      proxy_id: where === "proxy" ? b.proxy_id : null,
-      country: where === "proxy" ? "" : b.country,
-      state: where === "proxy" ? "" : b.state,
-      city: where === "proxy" ? "" : b.city,
-      sticky: where === "proxy" ? "" : b.sticky,
-    };
+    const spec: NewCloudBrowser = isBd
+      ? {
+          ...newCloudBrowser(),
+          provider: "brightdata",
+          name: b.name,
+          url: b.url,
+          country: b.country,
+          minutes: b.minutes !== null ? Math.max(1, Math.min(60, b.minutes)) : 60,
+          count,
+        }
+      : {
+          ...b,
+          provider: "clearcote",
+          count,
+          login: newLogin ? b.login.trim() : loginChoice,
+          proxy_id: where === "proxy" ? b.proxy_id : null,
+          country: where === "proxy" ? "" : b.country,
+          state: where === "proxy" ? "" : b.state,
+          city: where === "proxy" ? "" : b.city,
+          sticky: where === "proxy" ? "" : b.sticky,
+        };
     void (async () => {
       try {
         await cloud.create(spec);
@@ -1314,21 +1390,38 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
     <Sheet open={true} onCancel={dismiss}>
       <SheetLayout
         title="New cloud browser"
-        message="A browser on Clearcote's servers, with its own home-internet IP and device. It's ready in a few seconds; watch it or take control of it in Masq."
+        message={
+          isBd
+            ? "A Bright Data Browser API session you can control manually inside Masq, open in Chrome DevTools, or run flows on."
+            : "A browser on Clearcote's servers, with its own home-internet IP and device. It's ready in a few seconds; watch it or take control of it in Masq."
+        }
         width={600}
         actions={
           <>
-            <span className="cl-sheet-cost">€1 per GB used · needs €0.50 to start</span>
+            <span className="cl-sheet-cost">{isBd ? "~$8 per GB used · max 60 min" : "€1 per GB used · needs €0.50 to start"}</span>
             <Spacer />
             <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
             </Button>
-            <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || noProxy || (newLogin && b.login.trim() === "")}>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || noProxy || (!isBd && newLogin && b.login.trim() === "")}>
               {busy ? "Starting…" : count > 1 ? `Start ${count} Browsers` : "Start Browser"}
             </Button>
           </>
         }
       >
+        {bothProviders && (
+          <SheetGroup title="Provider">
+            <Segmented<CloudProvider>
+              aria-label="Provider"
+              value={provider}
+              onChange={setProvider}
+              options={[
+                { value: "clearcote", label: "Clearcote" },
+                { value: "brightdata", label: "Bright Data" },
+              ]}
+            />
+          </SheetGroup>
+        )}
         <SheetGroup title="Browser">
           <Row label="Name">
             <Input value={b.name} onChange={(v) => set("name", v)} prompt="Shop A" aria-label="Name" width={300} />
@@ -1342,6 +1435,33 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
             <span className="cl-hint">Each its own IP and device</span>
           </Row>
         </SheetGroup>
+
+        {isBd ? (
+          <>
+            <SheetGroup title="Where it is">
+              <Row label="Country">
+                <Dropdown<string>
+                  title="Country"
+                  value={b.country}
+                  onChange={(c) => set("country", c)}
+                  current={b.country === "" ? "Zone default" : `${countryFlag(b.country)} ${countryName(b.country)}`}
+                  width={300}
+                  options={[{ value: "", label: "Zone default" }, ...[...CLOUD_COUNTRIES].sort((x, y) => countryName(x).localeCompare(countryName(y))).map((c) => ({ value: c, label: `${countryFlag(c)} ${countryName(c)}` }))]}
+                />
+              </Row>
+              <div className="sheets-callout">
+                Bright Data sessions use your Browser API zone's proxy network. Single-domain context, max 60 minutes per session, and password entry requires Bright Data KYC. Sessions end when Masq closes.
+              </div>
+            </SheetGroup>
+            <SheetGroup title="Limits">
+              <Row label="Ends after">
+                {numberInput(b.minutes, (n) => set("minutes", n), "60", "Minutes it may run")}
+                <span className="cl-hint">minutes (1–60)</span>
+              </Row>
+            </SheetGroup>
+          </>
+        ) : (
+        <>
 
         <SheetGroup title="Where it is">
           <Segmented
@@ -1485,6 +1605,8 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
             <span className="cl-hint">GB, then it stops (at most this many euros)</span>
           </Row>
         </SheetGroup>
+        </>
+        )}
         {error !== undefined && <InlineNotice tone="error" text={error} />}
       </SheetLayout>
     </Sheet>

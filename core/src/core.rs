@@ -441,6 +441,9 @@ impl Core {
         s.clearcote_keys = profiles::normalize_keys(&s.clearcote_keys)?;
         s.mobilerun_key = crate::phones::check_key(&s.mobilerun_key)?;
         s.clearcote_api_key = crate::cloud::check_key(&s.clearcote_api_key)?;
+        crate::cloud::check_brightdata(&mut s.brightdata_username, &mut s.brightdata_password, &mut s.brightdata_host)?;
+        crate::rustproxy::check_worker_url(&mut s.rustproxy_worker_url)?;
+        s.rustproxy_api_key = s.rustproxy_api_key.trim().to_string();
         profiles::check_ai(&mut s)?;
         crate::captcha::check(&mut s)?;
         s.telegram_token = crate::telegram::check_token(&s.telegram_token)?;
@@ -475,9 +478,15 @@ impl Core {
             }
         }
         if before.clearcote_api_key != s.clearcote_api_key {
-            // Another key may be another account: Masq lets go of the browsers it held with the old one, as when it
-            // closes, rather than keeping them awake where no list shows them.
-            self.cloud_quit().await;
+            // Another key may be another account: Masq lets go of the Clearcote browsers it held with the old one,
+            // as when it closes, rather than keeping them awake where no list shows them.
+            self.cloud_quit_provider(crate::cloud::Provider::Clearcote).await;
+        }
+        if (before.brightdata_username != s.brightdata_username)
+            || (before.brightdata_password != s.brightdata_password)
+            || (before.brightdata_host != s.brightdata_host)
+        {
+            self.cloud_quit_provider(crate::cloud::Provider::BrightData).await;
         }
         Ok(s)
     }

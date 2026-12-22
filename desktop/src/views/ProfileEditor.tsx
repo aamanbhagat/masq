@@ -515,8 +515,41 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
   const app = useApp();
   const [result, setResult] = useState<TestResult | undefined>(undefined);
   const [testing, setTesting] = useState(false);
+  const [rpBusy, setRpBusy] = useState<string | undefined>(undefined);
+  const [rpMsg, setRpMsg] = useState<{ tone: "ok" | "error"; text: string } | undefined>(undefined);
   const current = useRef(fields.proxy);
   current.current = fields.proxy;
+
+  const demandRustProxy = (action: "sim" | "wifi" | "rotate_sim" | "release") => {
+    setRpBusy(action);
+    setRpMsg(undefined);
+    setResult(undefined);
+    void (async () => {
+      try {
+        const s =
+          action === "release"
+            ? await app.api.rustproxyRelease()
+            : await app.api.rustproxyRequest(
+                action === "wifi" ? "wifi" : "sim",
+                action === "rotate_sim",
+              );
+        const bat = s.battery_pct >= 0 ? ` • ${s.battery_pct}%` : "";
+        const net = s.network ? ` • ${s.network}` : "";
+        if (action === "release") {
+          setRpMsg({ tone: "ok", text: `Phone released to standby (normal phone)${bat}.` });
+        } else {
+          app.setField("proxy", s.socks5h_url);
+          setRpMsg({
+            tone: "ok",
+            text: `Live from phone: ${s.exit_ip || "connected"}${net}${bat}`,
+          });
+        }
+      } catch (e) {
+        setRpMsg({ tone: "error", text: errorText(e) });
+      }
+      setRpBusy(undefined);
+    })();
+  };
 
   useEffect(() => setResult(undefined), [fields.proxy]);
   // A pool proxy with a change-IP link or a phone: its IP can be changed from here.
@@ -572,7 +605,7 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
               </Button>
             </div>
           </StackedField>
-          <div className="m-hstack">
+          <div className="m-hstack" style={{ flexWrap: "wrap", gap: 6 }}>
             <Button
               small
               icon="globe"
@@ -581,7 +614,40 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
             >
               New Mobilerun Proxy…
             </Button>
+            <Button
+              small
+              title="Asks your RustProxy Mobile phone (via Cloudflare Worker) to switch to SIM data and return its live SOCKS5H URL"
+              disabled={rpBusy !== undefined}
+              onClick={() => demandRustProxy("sim")}
+            >
+              {rpBusy === "sim" ? "Starting SIM…" : "RustProxy SIM"}
+            </Button>
+            <Button
+              small
+              title="Toggles Airplane Mode on your RustProxy Mobile phone, switches to SIM data, and updates this profile with the new IP & URL"
+              disabled={rpBusy !== undefined}
+              onClick={() => demandRustProxy("rotate_sim")}
+            >
+              {rpBusy === "rotate_sim" ? "Rotating IP…" : "Rotate SIM IP"}
+            </Button>
+            <Button
+              small
+              title="Asks your RustProxy Mobile phone to switch to Wi-Fi and return its live SOCKS5H URL"
+              disabled={rpBusy !== undefined}
+              onClick={() => demandRustProxy("wifi")}
+            >
+              {rpBusy === "wifi" ? "Starting Wi-Fi…" : "RustProxy Wi-Fi"}
+            </Button>
+            <Button
+              small
+              title="Turns off the proxy on your phone so it runs as a normal user phone to save battery"
+              disabled={rpBusy !== undefined}
+              onClick={() => demandRustProxy("release")}
+            >
+              {rpBusy === "release" ? "Releasing…" : "Release Phone"}
+            </Button>
           </div>
+          {rpMsg && <InlineNotice tone={rpMsg.tone === "ok" ? "info" : "error"} text={rpMsg.text} title={rpMsg.tone === "ok" ? "RustProxy Mobile." : "RustProxy failed."} />}
           {result && "error" in result && <InlineNotice tone="error" text={result.error} title="Connection failed." />}
           {result && "ok" in result && (
             <div className="pe-proxyresult">

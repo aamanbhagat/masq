@@ -46,6 +46,10 @@ export class CloudModel {
 
   tab: CloudTab = "browsers";
   sessions: CloudSession[] = [];
+  /** Which providers are configured in Settings. */
+  providers: { clearcote: boolean; brightdata: boolean } = { clearcote: false, brightdata: false };
+  /** Non-fatal error for one provider when the other still returned sessions. */
+  providerErrors: { clearcote?: string; brightdata?: string } = {};
   /** Euros left on the account, as Clearcote last said. */
   balance: number | undefined = undefined;
   loaded = false;
@@ -114,7 +118,15 @@ export class CloudModel {
   }
 
   get noKey(): boolean {
-    return [this.error, this.runsError, this.loginsError].some((e) => e?.includes("Add your Clearcote API key") === true);
+    return !this.providers.clearcote && !this.providers.brightdata && [this.error, this.runsError, this.loginsError].some((e) => e?.includes("Settings → Licenses") === true);
+  }
+
+  get hasClearcote(): boolean {
+    return this.providers.clearcote;
+  }
+
+  get hasBrightData(): boolean {
+    return this.providers.brightdata;
   }
 
   /** Reads the list again. A failure is kept in `error` (the page shows it): this runs on a timer. */
@@ -142,12 +154,17 @@ export class CloudModel {
     try {
       const list: CloudList = await this.api.cloudList();
       this.sessions = Array.isArray(list.sessions) ? list.sessions.filter((s) => typeof s?.id === "string") : [];
-      this.balance = typeof list.balanceEur === "number" ? list.balanceEur : this.balance;
+      this.providers = list.providers ?? { clearcote: true, brightdata: false };
+      this.providerErrors = list.providerErrors ?? {};
+      this.balance = typeof list.balanceEur === "number" ? list.balanceEur : this.providers.clearcote ? this.balance : undefined;
       const ids = new Set(this.sessions.map((s) => s.id));
       this.selection = new Set([...this.selection].filter((id) => ids.has(id)));
       this.error = undefined;
     } catch (e) {
       this.error = errorText(e);
+      if (this.error.includes("Settings → Licenses")) {
+        this.providers = { clearcote: false, brightdata: false };
+      }
     } finally {
       this.loaded = true;
     }
@@ -296,6 +313,16 @@ export class CloudModel {
       await this.load();
     } catch (e) {
       this.notify(errorText(e), true);
+    }
+  }
+
+  async inspectUrl(id: string): Promise<string | undefined> {
+    try {
+      const res = await this.api.cloudInspectUrl(id);
+      return res.url;
+    } catch (e) {
+      this.notify(errorText(e), true);
+      return undefined;
     }
   }
 

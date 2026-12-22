@@ -34,6 +34,7 @@ mod proxies;
 mod rpc;
 mod runner;
 mod runs;
+mod rustproxy;
 mod telegram;
 mod warmup;
 mod windows;

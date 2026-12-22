@@ -4,7 +4,7 @@
 // window or quitting asks (MainWindow shows that question).
 import { useEffect, useState } from "react";
 import { aiEfforts, aiModels, browserStateIsActive, captchaServices, engineName, type AppSettings, type Engine, type KeyStatus, type TelegramUser } from "../kit/models";
-import { maskKey, plural } from "../kit/format";
+import { maskKey, plural, errorText } from "../kit/format";
 import { openUrl, platform } from "../native";
 import { useStore } from "../store";
 import {
@@ -157,7 +157,136 @@ function LicenseSettings({ settings, saved }: { settings: AppSettings; saved?: A
       >
         <ApiKey value={settings.clearcote_api_key} onChange={(v) => (settings.clearcote_api_key = v)} prompt="Paste a cc_live_ key" name="Clearcote API key" />
       </Panel>
+      <BrightDataPanel settings={settings} />
+      <RustProxyPanel settings={settings} />
     </>
+  );
+}
+
+/** RustProxy Mobile on-demand control via the user's free Cloudflare Worker broker. */
+function RustProxyPanel({ settings }: { settings: AppSettings }) {
+  const model = useApp();
+  const [testing, setTesting] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<{ tone: "ok" | "error"; text: string } | undefined>(undefined);
+  const test = () => {
+    setTesting(true);
+    setStatusMsg(undefined);
+    void (async () => {
+      try {
+        const s = await model.api.rustproxyStatus();
+        const bat = s.battery_pct >= 0 ? ` • Battery ${s.battery_pct}%` : "";
+        const net = s.network ? ` • ${s.network}` : "";
+        setStatusMsg({
+          tone: "ok",
+          text: s.online
+            ? `Phone online (${s.status}${net}${bat})`
+            : "Worker reachable, phone currently offline (open RustProxy Mobile & enable Masq Demand Link).",
+        });
+      } catch (e) {
+        setStatusMsg({ tone: "error", text: errorText(e) });
+      }
+      setTesting(false);
+    })();
+  };
+  return (
+    <Panel
+      title="RustProxy Mobile (Cloudflare Worker)"
+      note="On-demand control for your Android phone running RustProxy Mobile (Vivo V21e 5G). Uses your own free Cloudflare Worker so Masq can request SIM/Wi-Fi proxy URLs, rotate IP via Airplane Mode, and put the phone back in standby."
+    >
+      <PanelRow className="m-key">
+        <Input
+          value={settings.rustproxy_worker_url}
+          onChange={(v) => (settings.rustproxy_worker_url = v.trim())}
+          mono
+          plain
+          prompt="https://rustproxy-broker.<your-subdomain>.workers.dev"
+          aria-label="RustProxy Worker URL"
+          autoComplete="off"
+          spellCheck={false}
+          style={{ flex: "1 1 auto", minWidth: 0 }}
+        />
+      </PanelRow>
+      <ApiKey value={settings.rustproxy_api_key} onChange={(v) => (settings.rustproxy_api_key = v)} prompt="Worker API key (wrangler secret API_KEY)" name="RustProxy Worker API key" />
+      <PanelRow>
+        <Button small onClick={test} disabled={testing}>
+          {testing ? "Checking…" : "Check Phone Status"}
+        </Button>
+        {statusMsg && <span style={{ fontSize: 12, color: statusMsg.tone === "ok" ? "var(--m-green, #34d399)" : "var(--m-red, #f87171)" }}>{statusMsg.text}</span>}
+      </PanelRow>
+    </Panel>
+  );
+}
+
+/** Bright Data Browser API credentials (`brd-customer-...-zone-...`, password, optional host), with URL paste auto-fill. */
+function BrightDataPanel({ settings }: { settings: AppSettings }) {
+  const [pasteErr, setPasteErr] = useState<string | undefined>(undefined);
+  const applyUrl = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setPasteErr(undefined);
+      return;
+    }
+    try {
+      const u = new URL(trimmed.includes("://") ? trimmed : `wss://${trimmed}`);
+      if (!u.username || !u.password || !u.hostname) {
+        setPasteErr("Expected wss://username:password@brd.superproxy.io:9222");
+        return;
+      }
+      settings.brightdata_username = decodeURIComponent(u.username);
+      settings.brightdata_password = decodeURIComponent(u.password);
+      settings.brightdata_host = u.port ? `${u.hostname}:${u.port}` : u.hostname;
+      setPasteErr(undefined);
+    } catch {
+      setPasteErr("Expected wss://username:password@brd.superproxy.io:9222");
+    }
+  };
+  return (
+    <Panel
+      title="Bright Data Browser API"
+      note="For Cloud Browsers: hosted Scraping Browser sessions on your own Bright Data account (billed per GB, ~$8/GB pay-as-you-go). Sessions support manual live control, DevTools inspect links, and flows; max 60 minutes per session, single-domain, and password entry requires Bright Data KYC."
+    >
+      <PanelRow className="m-key">
+        <Input
+          value={settings.brightdata_username}
+          onChange={(v) => (settings.brightdata_username = v.trim())}
+          mono
+          plain
+          prompt="brd-customer-xxx-zone-yyy"
+          aria-label="Bright Data username"
+          autoComplete="off"
+          spellCheck={false}
+          style={{ flex: "1 1 auto", minWidth: 0 }}
+        />
+      </PanelRow>
+      <ApiKey value={settings.brightdata_password} onChange={(v) => (settings.brightdata_password = v)} prompt="Bright Data zone password" name="Bright Data password" />
+      <PanelRow className="m-key">
+        <Input
+          value={settings.brightdata_host}
+          onChange={(v) => (settings.brightdata_host = v.trim())}
+          mono
+          plain
+          prompt="brd.superproxy.io:9222 (default)"
+          aria-label="Bright Data host"
+          autoComplete="off"
+          spellCheck={false}
+          style={{ flex: "1 1 auto", minWidth: 0 }}
+        />
+      </PanelRow>
+      <PanelRow className="m-key">
+        <Input
+          value=""
+          onChange={applyUrl}
+          mono
+          plain
+          prompt="Paste full wss://username:password@host:port to fill above"
+          aria-label="Paste Bright Data connection URL"
+          autoComplete="off"
+          spellCheck={false}
+          style={{ flex: "1 1 auto", minWidth: 0 }}
+        />
+      </PanelRow>
+      {pasteErr && <InlineNotice tone="error" text={pasteErr} />}
+    </Panel>
   );
 }
 

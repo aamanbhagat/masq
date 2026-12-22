@@ -1075,9 +1075,16 @@ export class AppModel {
         this.phones.reset(); // another key may be another account
         if (kept.mobilerun_key !== "") void this.phones.load();
       }
-      if (kept.clearcote_api_key !== before?.clearcote_api_key) {
-        this.cloud.reset(); // another key may be another account
-        if (kept.clearcote_api_key !== "") void this.cloud.load();
+      if (
+        kept.clearcote_api_key !== before?.clearcote_api_key ||
+        kept.brightdata_username !== before?.brightdata_username ||
+        kept.brightdata_password !== before?.brightdata_password ||
+        kept.brightdata_host !== before?.brightdata_host
+      ) {
+        this.cloud.reset(); // another key/account: reload clean state
+        if (kept.clearcote_api_key !== "" || (kept.brightdata_username !== "" && kept.brightdata_password !== "")) {
+          void this.cloud.load();
+        }
       }
       // As with a profile: what was changed while the save was out stays on the page, unsaved.
       if (deepEqual(this.settingsDraft, sent)) this.settingsDraft = cloneJSON(kept);
