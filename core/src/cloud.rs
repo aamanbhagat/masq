@@ -103,6 +103,12 @@ pub struct NewBrowser {
     pub sticky: String,
     /// A proxy from Masq's pool instead of Clearcote's IPs (HTTP or SOCKS5).
     pub proxy_id: Option<String>,
+    /// Bright Data: optional ZIP/postal code (`-zip-<code>`).
+    pub zip: String,
+    /// Bright Data: optional ASN / ISP number (`-asn-<number>`).
+    pub asn: String,
+    /// Bright Data: CDP device emulation preset id, `"random"`, or `""` for default desktop.
+    pub bd_device: String,
     /// The device: the same name gives the same fingerprint every time ("fingerprint").
     pub device: String,
     /// Chrome, Edge, Opera or Vivaldi.
@@ -889,26 +895,209 @@ fn percent_encode_userinfo(s: &str) -> String {
     out
 }
 
-/// Builds a Bright Data Scraping Browser CDP WebSocket URL without ever logging or returning secrets in errors.
-pub fn brightdata_ws_url(username: &str, password: &str, host: &str, country: &str) -> Result<String> {
+/// Geo-targeting and sticky-session parameters for a Bright Data Browser API WebSocket URL.
+#[derive(Clone, Debug, Default)]
+pub struct BrightDataGeo {
+    pub country: String,
+    pub state: String,
+    pub city: String,
+    pub zip: String,
+    pub asn: String,
+    pub sticky: String,
+}
+
+/// CDP device emulation preset for Bright Data remote Chromium sessions.
+#[derive(Clone, Copy, Debug)]
+pub struct BdDevicePreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    pub mobile: bool,
+    pub user_agent: &'static str,
+    pub platform: &'static str,
+}
+
+pub const BD_DEVICE_PRESETS: &[BdDevicePreset] = &[
+    BdDevicePreset {
+        id: "desktop-1440",
+        label: "Desktop 1440×900 (Windows)",
+        width: 1440,
+        height: 900,
+        scale: 1.0,
+        mobile: false,
+        user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        platform: "Win32",
+    },
+    BdDevicePreset {
+        id: "desktop-1920",
+        label: "Desktop 1920×1080 (Windows)",
+        width: 1920,
+        height: 1080,
+        scale: 1.0,
+        mobile: false,
+        user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        platform: "Win32",
+    },
+    BdDevicePreset {
+        id: "desktop-mac",
+        label: "MacBook Pro 1512×982 (macOS)",
+        width: 1512,
+        height: 982,
+        scale: 2.0,
+        mobile: false,
+        user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        platform: "MacIntel",
+    },
+    BdDevicePreset {
+        id: "iphone-15-pro",
+        label: "iPhone 15 Pro (iOS)",
+        width: 393,
+        height: 852,
+        scale: 3.0,
+        mobile: true,
+        user_agent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+        platform: "iPhone",
+    },
+    BdDevicePreset {
+        id: "iphone-14",
+        label: "iPhone 14 (iOS)",
+        width: 390,
+        height: 844,
+        scale: 3.0,
+        mobile: true,
+        user_agent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+        platform: "iPhone",
+    },
+    BdDevicePreset {
+        id: "pixel-8",
+        label: "Google Pixel 8 (Android)",
+        width: 412,
+        height: 915,
+        scale: 2.625,
+        mobile: true,
+        user_agent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        platform: "Linux armv8l",
+    },
+    BdDevicePreset {
+        id: "galaxy-s24",
+        label: "Samsung Galaxy S24 (Android)",
+        width: 360,
+        height: 780,
+        scale: 3.0,
+        mobile: true,
+        user_agent: "Mozilla/5.0 (Linux; Android 14; SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        platform: "Linux armv8l",
+    },
+    BdDevicePreset {
+        id: "ipad-pro",
+        label: "iPad Pro 11\" (iPadOS)",
+        width: 834,
+        height: 1194,
+        scale: 2.0,
+        mobile: true,
+        user_agent: "Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+        platform: "iPad",
+    },
+];
+
+pub fn resolve_bd_device(raw: &str) -> Result<Option<&'static BdDevicePreset>> {
+    let id = raw.trim().to_ascii_lowercase();
+    if id.is_empty() {
+        return Ok(None);
+    }
+    if id == "random" {
+        let b = uuid::Uuid::new_v4().as_bytes()[0] as usize;
+        return Ok(Some(&BD_DEVICE_PRESETS[b % BD_DEVICE_PRESETS.len()]));
+    }
+    let found = BD_DEVICE_PRESETS.iter().find(|p| p.id == id);
+    match found {
+        Some(p) => Ok(Some(p)),
+        None => bail!("Unknown device preset: {id}"),
+    }
+}
+
+fn sanitize_bd_slug(raw: &str, field: &str) -> Result<String> {
+    let s = raw.trim().to_ascii_lowercase().replace(' ', "_");
+    if s.is_empty() {
+        return Ok(String::new());
+    }
+    if !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) {
+        bail!("{field} may only contain letters, numbers, spaces, hyphens, or underscores");
+    }
+    Ok(s)
+}
+
+/// Builds a Bright Data Scraping Browser CDP WebSocket URL with optional geo-targeting and sticky session.
+pub fn brightdata_ws_url_with_geo(username: &str, password: &str, host: &str, geo: &BrightDataGeo) -> Result<String> {
     let user = username.trim();
     let pass = password.trim();
     if user.is_empty() || pass.is_empty() {
         bail!("Add your Bright Data Browser API credentials in Settings → Licenses.");
     }
     let mut effective_user = user.to_string();
-    let cc = country.trim().to_ascii_lowercase();
+    let lower_user = user.to_ascii_lowercase();
+
+    let cc = geo.country.trim().to_ascii_lowercase();
     if !cc.is_empty() {
         if cc.len() != 2 || !cc.chars().all(|c| c.is_ascii_lowercase()) {
             bail!("Choose a country from the list");
         }
-        if !effective_user.to_ascii_lowercase().contains("-country-") {
+        if !lower_user.contains("-country-") {
             effective_user = format!("{effective_user}-country-{cc}");
         }
     }
+    let state = sanitize_bd_slug(&geo.state, "State")?;
+    if !state.is_empty() && !lower_user.contains("-state-") {
+        if cc.is_empty() && !lower_user.contains("-country-") {
+            bail!("Choose a country before specifying a state");
+        }
+        effective_user = format!("{effective_user}-state-{state}");
+    }
+    let city = sanitize_bd_slug(&geo.city, "City")?;
+    if !city.is_empty() && !lower_user.contains("-city-") {
+        if cc.is_empty() && !lower_user.contains("-country-") {
+            bail!("Choose a country before specifying a city");
+        }
+        effective_user = format!("{effective_user}-city-{city}");
+    }
+    let zip = sanitize_bd_slug(&geo.zip, "ZIP code")?;
+    if !zip.is_empty() && !lower_user.contains("-zip-") {
+        if cc.is_empty() && !lower_user.contains("-country-") {
+            bail!("Choose a country before specifying a ZIP code");
+        }
+        effective_user = format!("{effective_user}-zip-{zip}");
+    }
+    let asn = geo.asn.trim();
+    if !asn.is_empty() && !lower_user.contains("-asn-") {
+        if !asn.chars().all(|c| c.is_ascii_digit()) {
+            bail!("ASN must be digits only (for example, 15169)");
+        }
+        effective_user = format!("{effective_user}-asn-{asn}");
+    }
+    let sticky = geo.sticky.trim();
+    if !sticky.is_empty() && !lower_user.contains("-session-") {
+        if !sticky.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) {
+            bail!("Same IP label may only contain letters, numbers, hyphens, or underscores");
+        }
+        effective_user = format!("{effective_user}-session-{sticky}");
+    }
+
     let raw_host = if host.trim().is_empty() { BRIGHTDATA_DEFAULT_HOST } else { host.trim() };
     let scheme = if cfg!(test) && raw_host.starts_with("127.0.0.1:") { "ws" } else { "wss" };
     Ok(format!("{scheme}://{}:{}@{raw_host}", percent_encode_userinfo(&effective_user), percent_encode_userinfo(pass)))
+}
+
+/// Builds a Bright Data Scraping Browser CDP WebSocket URL without ever logging or returning secrets in errors.
+#[cfg(test)]
+pub fn brightdata_ws_url(username: &str, password: &str, host: &str, country: &str) -> Result<String> {
+    brightdata_ws_url_with_geo(
+        username,
+        password,
+        host,
+        &BrightDataGeo { country: country.to_string(), ..Default::default() },
+    )
 }
 
 /// A locally tracked Bright Data browser session (Bright Data has no list/history REST API).
@@ -918,6 +1107,13 @@ struct BdSession {
     note: String,
     status: String,
     country: String,
+    state: String,
+    city: String,
+    zip: String,
+    asn: String,
+    sticky: String,
+    device_id: String,
+    device_label: String,
     url: String,
     started_at: String,
     ended_at: Option<String>,
@@ -939,6 +1135,24 @@ impl BdSession {
         }
         if !self.country.is_empty() {
             o["country"] = json!(self.country);
+        }
+        if !self.state.is_empty() {
+            o["state"] = json!(self.state);
+        }
+        if !self.city.is_empty() {
+            o["city"] = json!(self.city);
+        }
+        if !self.zip.is_empty() {
+            o["zip"] = json!(self.zip);
+        }
+        if !self.asn.is_empty() {
+            o["asn"] = json!(self.asn);
+        }
+        if !self.sticky.is_empty() {
+            o["sticky"] = json!(self.sticky);
+        }
+        if !self.device_label.is_empty() {
+            o["device"] = json!(self.device_label);
         }
         if !self.url.is_empty() {
             o["url"] = json!(self.url);
@@ -1262,8 +1476,16 @@ impl Core {
         if !(1..=BRIGHTDATA_MAX_MINUTES).contains(&max_minutes) {
             bail!("Bright Data sessions run for 1 to {BRIGHTDATA_MAX_MINUTES} minutes");
         }
-        let country = new.country.trim().to_ascii_lowercase();
-        let ws_url = brightdata_ws_url(&user, &pass, &host, &country)?;
+        let geo = BrightDataGeo {
+            country: new.country.trim().to_ascii_lowercase(),
+            state: new.state.trim().to_string(),
+            city: new.city.trim().to_string(),
+            zip: new.zip.trim().to_string(),
+            asn: new.asn.trim().to_string(),
+            sticky: new.sticky.trim().to_string(),
+        };
+        let ws_url = brightdata_ws_url_with_geo(&user, &pass, &host, &geo)?;
+        let _ = resolve_bd_device(&new.bd_device)?;
         let now = chrono::Utc::now().to_rfc3339();
         let mut made = Vec::new();
         for n in 1..=count {
@@ -1276,11 +1498,19 @@ impl Core {
             } else {
                 name.to_string()
             };
+            let picked_device = resolve_bd_device(&new.bd_device)?;
             let session = BdSession {
                 id: id.clone(),
                 note,
                 status: "starting".into(),
-                country: country.clone(),
+                country: geo.country.clone(),
+                state: geo.state.clone(),
+                city: geo.city.clone(),
+                zip: geo.zip.clone(),
+                asn: geo.asn.clone(),
+                sticky: geo.sticky.clone(),
+                device_id: picked_device.map(|p| p.id.to_string()).unwrap_or_default(),
+                device_label: picked_device.map(|p| p.label.to_string()).unwrap_or_default(),
                 url: start_url.clone().unwrap_or_default(),
                 started_at: now.clone(),
                 ended_at: None,
@@ -1423,14 +1653,23 @@ impl Core {
                     h.connected = true;
                 }
                 if provider == Provider::BrightData {
-                    if let Some(s) = core.cloud.bd_sessions.lock().unwrap().get_mut(&sid) {
-                        s.status = "running".into();
-                    }
-                    if let Some(url) = start_url {
+                    let device_id = core
+                        .cloud
+                        .bd_sessions
+                        .lock()
+                        .unwrap()
+                        .get_mut(&sid)
+                        .map(|s| {
+                            s.status = "running".into();
+                            s.device_id.clone()
+                        })
+                        .unwrap_or_default();
+                    if start_url.is_some() || !device_id.is_empty() {
                         let core2 = core.clone();
                         let sid2 = sid.clone();
+                        let url2 = start_url.clone();
                         tokio::spawn(async move {
-                            let _ = core2.bd_navigate_initial(&sid2, &url).await;
+                            let _ = core2.bd_setup_initial(&sid2, &device_id, url2.as_deref()).await;
                         });
                     }
                 }
@@ -1655,16 +1894,55 @@ impl Core {
         Ok((target_id, session_id, title, url))
     }
 
-    async fn bd_navigate_initial(&self, id: &str, url: &str) -> Result<()> {
+    async fn bd_setup_initial(&self, id: &str, device_id: &str, url: Option<&str>) -> Result<()> {
         let (_, session_id, _, _) = self.bd_attach_page(id).await?;
-        let res = self.cloud_cdp_session(id, Some(&session_id), "Page.navigate", json!({ "url": url })).await;
-        let _ = self.cloud_cdp(id, "Target.detachFromTarget", json!({ "sessionId": session_id })).await;
-        if res.is_ok() {
-            if let Some(s) = self.cloud.bd_sessions.lock().unwrap().get_mut(id) {
-                s.url = url.to_string();
-            }
+        if let Some(preset) = BD_DEVICE_PRESETS.iter().find(|p| p.id == device_id) {
+            let _ = self
+                .cloud_cdp_session(
+                    id,
+                    Some(&session_id),
+                    "Emulation.setDeviceMetricsOverride",
+                    json!({
+                        "width": preset.width,
+                        "height": preset.height,
+                        "deviceScaleFactor": preset.scale,
+                        "mobile": preset.mobile,
+                    }),
+                )
+                .await;
+            let _ = self
+                .cloud_cdp_session(
+                    id,
+                    Some(&session_id),
+                    "Emulation.setUserAgentOverride",
+                    json!({
+                        "userAgent": preset.user_agent,
+                        "platform": preset.platform,
+                    }),
+                )
+                .await;
+            let _ = self
+                .cloud_cdp_session(
+                    id,
+                    Some(&session_id),
+                    "Emulation.setTouchEmulationEnabled",
+                    json!({ "enabled": preset.mobile }),
+                )
+                .await;
         }
-        res.map(drop)
+        let res = if let Some(u) = url {
+            let r = self.cloud_cdp_session(id, Some(&session_id), "Page.navigate", json!({ "url": u })).await;
+            if r.is_ok() {
+                if let Some(s) = self.cloud.bd_sessions.lock().unwrap().get_mut(id) {
+                    s.url = u.to_string();
+                }
+            }
+            r.map(drop)
+        } else {
+            Ok(())
+        };
+        let _ = self.cloud_cdp(id, "Target.detachFromTarget", json!({ "sessionId": session_id })).await;
+        res
     }
 
     /// Waits until Masq holds a browser and is connected to it, for a flow to run on: one started with Keep running
@@ -2889,6 +3167,27 @@ mod tests {
         assert_eq!(ws2, "wss://brd-customer-1-zone-b-country-de:pw@brd.superproxy.io:9222", "keeps explicit country in username");
 
         assert!(brightdata_ws_url("u", "p", "", "usa").is_err());
+
+        let geo = BrightDataGeo {
+            country: "US".into(),
+            state: "NY".into(),
+            city: "New York".into(),
+            zip: "10001".into(),
+            asn: "15169".into(),
+            sticky: "shop-a".into(),
+        };
+        let ws3 = brightdata_ws_url_with_geo("brd-customer-1-zone-b", "pw", "", &geo).unwrap();
+        assert_eq!(
+            ws3,
+            "wss://brd-customer-1-zone-b-country-us-state-ny-city-new_york-zip-10001-asn-15169-session-shop-a:pw@brd.superproxy.io:9222"
+        );
+        assert!(brightdata_ws_url_with_geo("u", "p", "", &BrightDataGeo { city: "london".into(), ..Default::default() }).is_err());
+        assert!(brightdata_ws_url_with_geo("u", "p", "", &BrightDataGeo { asn: "abc".into(), ..Default::default() }).is_err());
+
+        assert!(resolve_bd_device("").unwrap().is_none());
+        assert_eq!(resolve_bd_device("iphone-15-pro").unwrap().unwrap().mobile, true);
+        assert!(resolve_bd_device("random").unwrap().is_some());
+        assert!(resolve_bd_device("unknown-device").is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]

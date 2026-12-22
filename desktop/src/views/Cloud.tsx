@@ -11,9 +11,10 @@ import { countryFlag } from "../kit/models";
 import { isMac, openUrl, readClipboard, swallowSecondClick } from "../native";
 import { onLiveFrame, type CloudTab } from "../app/CloudModel";
 import {
-  CLOUD_COUNTRIES, bytesText, countryName, euro, keyMessage, modifierBits, mouseButton, newCloudBrowser, phaseLabel, pick, pointOnPicture,
+  BD_DEVICE_PRESETS, CLOUD_COUNTRIES, bytesText, countryName, euro, keyMessage, modifierBits, mouseButton, newCloudBrowser, phaseLabel, pick,
+  pickRandomBdDevice, pickRandomBdLocation, pointOnPicture,
   providerLabel, runActive, runBrowserId, runCost, runHandoffLink, runHandoffReason, runOutput, runPhase, runPhaseLabel, runResultNote, runStarted, runSteps,
-  runTask, schemaOf, sessionBytes, sessionCost, sessionCountry, sessionEndReason, sessionEnded, sessionKeepsRunning, sessionLive, sessionName,
+  runTask, schemaOf, sessionBytes, sessionCost, sessionCountry, sessionDevice, sessionEndReason, sessionEnded, sessionKeepsRunning, sessionLive, sessionName,
   sessionPhase, sessionPlace, sessionProvider, sessionRecording, sessionStarted, sessionTraffic, type AnswerField, type CloudLogin, type CloudObject, type CloudPhase,
   type CloudProvider, type CloudRun, type CloudSecret, type CloudSession, type LiveMessage, type NewCloudBrowser, type RunPhase,
 } from "../kit/cloud";
@@ -332,6 +333,7 @@ function BrowserRow({ session, last }: { session: CloudSession; last: boolean })
           </span>
           <span className="ph-sub">
             {place ? `${country ? `${countryFlag(country)} ` : ""}${place}` : isBd ? "Bright Data IP" : "Clearcote IP"}
+            {sessionDevice(session) ? ` · ${sessionDevice(session)}` : ""}
             {session.masq_held === "connected" ? " · Held by Masq" : ""}
           </span>
         </div>
@@ -1443,14 +1445,68 @@ export function NewCloudBrowserSheet({ login: startLogin }: { login?: string }) 
                 <Dropdown<string>
                   title="Country"
                   value={b.country}
-                  onChange={(c) => set("country", c)}
+                  onChange={(c) => setB((x) => ({ ...x, country: c, state: c === "" ? "" : x.state, city: c === "" ? "" : x.city, zip: c === "" ? "" : x.zip }))}
                   current={b.country === "" ? "Zone default" : `${countryFlag(b.country)} ${countryName(b.country)}`}
-                  width={300}
+                  width={216}
                   options={[{ value: "", label: "Zone default" }, ...[...CLOUD_COUNTRIES].sort((x, y) => countryName(x).localeCompare(countryName(y))).map((c) => ({ value: c, label: `${countryFlag(c)} ${countryName(c)}` }))]}
                 />
+                <Button
+                  icon="shuffle"
+                  title="Pick a random country, state, city, and ZIP"
+                  onClick={() => {
+                    const loc = pickRandomBdLocation();
+                    setB((x) => ({ ...x, country: loc.country, state: loc.state, city: loc.city, zip: loc.zip }));
+                  }}
+                >
+                  Random
+                </Button>
+              </Row>
+              <Row label="State, city">
+                <Input value={b.state} onChange={(v) => set("state", v)} prompt="State (e.g. ny)" aria-label="State or region" width={146} disabled={b.country === ""} />
+                <Input value={b.city} onChange={(v) => set("city", v)} prompt="City (e.g. new_york)" aria-label="City" width={146} disabled={b.country === ""} />
+              </Row>
+              <Row label="ZIP, ASN">
+                <Input value={b.zip} onChange={(v) => set("zip", v)} prompt="ZIP (optional)" aria-label="ZIP or postal code" width={146} disabled={b.country === ""} />
+                <Input value={b.asn} onChange={(v) => set("asn", v)} prompt="ASN digits (optional)" aria-label="ASN number" width={146} />
+              </Row>
+              <Row label="Same IP">
+                <Input value={b.sticky} onChange={(v) => set("sticky", v)} prompt="Sticky label, e.g. shop-a (optional)" aria-label="Same IP label" width={300} />
               </Row>
               <div className="sheets-callout">
-                Bright Data sessions use your Browser API zone's proxy network. Single-domain context, max 60 minutes per session, and password entry requires Bright Data KYC. Sessions end when Masq closes.
+                Country works on all Bright Data networks; state, city, ZIP, and ASN require a Residential Browser API zone. Single-domain context, max 60 minutes per session, and password entry requires Bright Data KYC. Sessions end when Masq closes.
+              </div>
+            </SheetGroup>
+            <SheetGroup title="Device">
+              <Row label="Device">
+                <Dropdown<string>
+                  title="Device"
+                  value={b.bd_device}
+                  onChange={(v) => set("bd_device", v)}
+                  current={
+                    b.bd_device === ""
+                      ? "Zone default"
+                      : b.bd_device === "random"
+                        ? "Random device (per browser)"
+                        : (BD_DEVICE_PRESETS.find((p) => p.id === b.bd_device)?.label ?? b.bd_device)
+                  }
+                  width={216}
+                  options={[
+                    { value: "", label: "Zone default" },
+                    { value: "random", label: "Random device (per browser)" },
+                    { divider: true },
+                    ...BD_DEVICE_PRESETS.map((p) => ({ value: p.id, label: p.label })),
+                  ]}
+                />
+                <Button
+                  icon="shuffle"
+                  title="Pick a random device preset"
+                  onClick={() => set("bd_device", pickRandomBdDevice().id)}
+                >
+                  Random
+                </Button>
+              </Row>
+              <div className="sheets-callout">
+                Bright Data runs managed remote Chromium. Selecting a device applies CDP viewport, touch, and user-agent emulation when the session connects. Choose Random device to pick a different preset for each browser.
               </div>
             </SheetGroup>
             <SheetGroup title="Limits">

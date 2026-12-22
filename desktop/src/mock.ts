@@ -72,7 +72,7 @@ import {
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
-import type { CloudLogin, CloudRun, CloudSession, NewCloudBrowser, NewCloudRun } from "./kit/cloud";
+import { BD_DEVICE_PRESETS, pickRandomBdDevice, type CloudLogin, type CloudRun, type CloudSession, type NewCloudBrowser, type NewCloudRun } from "./kit/cloud";
 import { browserDialogs } from "./native";
 import type { CleanupItem } from "./kit/cleanup";
 import { openSettingsAt } from "./views/SettingsView";
@@ -1557,17 +1557,30 @@ export class MockBackend implements Backend {
       case "cloud_create": {
         const spec = a.browser as unknown as NewCloudBrowser;
         const isBd = spec.provider === "brightdata";
-        const made: CloudSession[] = Array.from({ length: spec.count || 1 }, (_, i) => ({
-          id: `${isBd ? "bd" : "bs"}_${Math.random().toString(36).slice(2, 12)}`,
-          provider: isBd ? "brightdata" : "clearcote",
-          status: "starting",
-          note: spec.name ? (spec.count > 1 ? `${spec.name} ${i + 1}` : spec.name) : undefined,
-          country: spec.country || undefined,
-          createdAt: isoString(new Date()),
-          masq_held: "connecting" as const,
-          keepAlive: isBd ? false : spec.keep_running,
-          ...(isBd ? { maxMinutes: spec.minutes ?? 60 } : {}),
-        }));
+        const made: CloudSession[] = Array.from({ length: spec.count || 1 }, (_, i) => {
+          const bdDeviceLabel = isBd && spec.bd_device
+            ? spec.bd_device === "random"
+              ? pickRandomBdDevice().label
+              : BD_DEVICE_PRESETS.find((p) => p.id === spec.bd_device)?.label
+            : undefined;
+          return {
+            id: `${isBd ? "bd" : "bs"}_${Math.random().toString(36).slice(2, 12)}`,
+            provider: isBd ? "brightdata" : "clearcote",
+            status: "starting",
+            note: spec.name ? (spec.count > 1 ? `${spec.name} ${i + 1}` : spec.name) : undefined,
+            country: spec.country || undefined,
+            state: spec.state || undefined,
+            city: spec.city || undefined,
+            zip: isBd ? spec.zip || undefined : undefined,
+            asn: isBd ? spec.asn || undefined : undefined,
+            sticky: spec.sticky || undefined,
+            device: isBd ? bdDeviceLabel : undefined,
+            createdAt: isoString(new Date()),
+            masq_held: "connecting" as const,
+            keepAlive: isBd ? false : spec.keep_running,
+            ...(isBd ? { maxMinutes: spec.minutes ?? 60 } : {}),
+          };
+        });
         this.cloudSessions.unshift(...made);
         setTimeout(() => {
           for (const m of made) {

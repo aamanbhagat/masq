@@ -40,8 +40,11 @@ export interface NewCloudBrowser {
   country: string;
   state: string;
   city: string;
+  zip: string;
+  asn: string;
   sticky: string;
   proxy_id: string | null;
+  bd_device: string;
   device: string;
   brand: string;
   timezone: string;
@@ -62,10 +65,64 @@ export interface NewCloudBrowser {
 
 export function newCloudBrowser(): NewCloudBrowser {
   return {
-    name: "", url: "", country: "", state: "", city: "", sticky: "", proxy_id: null, device: "", brand: "", timezone: "", locale: "",
+    name: "", url: "", country: "", state: "", city: "", zip: "", asn: "", sticky: "", proxy_id: null, bd_device: "", device: "", brand: "", timezone: "", locale: "",
     login: "", save_login: false, block_ads: false, solvers: true, box_clicks: false, record: false, keep_running: false, minutes: null, idle_minutes: null,
     max_gb: null, count: 1,
   };
+}
+
+export interface BdDevicePreset {
+  id: string;
+  label: string;
+  category: "Desktop" | "Mobile" | "Tablet";
+}
+
+export const BD_DEVICE_PRESETS: BdDevicePreset[] = [
+  { id: "desktop-1440", label: "Desktop 1440×900 (Windows)", category: "Desktop" },
+  { id: "desktop-1920", label: "Desktop 1920×1080 (Windows)", category: "Desktop" },
+  { id: "desktop-mac", label: "MacBook Pro 1512×982 (macOS)", category: "Desktop" },
+  { id: "iphone-15-pro", label: "iPhone 15 Pro (iOS)", category: "Mobile" },
+  { id: "iphone-14", label: "iPhone 14 (iOS)", category: "Mobile" },
+  { id: "pixel-8", label: "Google Pixel 8 (Android)", category: "Mobile" },
+  { id: "galaxy-s24", label: "Samsung Galaxy S24 (Android)", category: "Mobile" },
+  { id: "ipad-pro", label: "iPad Pro 11\" (iPadOS)", category: "Tablet" },
+];
+
+export interface BdLocationPreset {
+  country: string;
+  state: string;
+  city: string;
+  zip: string;
+  label: string;
+}
+
+export const BD_LOCATION_PRESETS: BdLocationPreset[] = [
+  { country: "us", state: "ny", city: "new_york", zip: "10001", label: "New York, NY, US" },
+  { country: "us", state: "ca", city: "los_angeles", zip: "90001", label: "Los Angeles, CA, US" },
+  { country: "us", state: "il", city: "chicago", zip: "60601", label: "Chicago, IL, US" },
+  { country: "us", state: "fl", city: "miami", zip: "33101", label: "Miami, FL, US" },
+  { country: "us", state: "tx", city: "austin", zip: "73301", label: "Austin, TX, US" },
+  { country: "gb", state: "eng", city: "london", zip: "EC1A", label: "London, UK" },
+  { country: "gb", state: "eng", city: "manchester", zip: "M1", label: "Manchester, UK" },
+  { country: "de", state: "be", city: "berlin", zip: "10115", label: "Berlin, Germany" },
+  { country: "de", state: "by", city: "munich", zip: "80331", label: "Munich, Germany" },
+  { country: "fr", state: "idf", city: "paris", zip: "75001", label: "Paris, France" },
+  { country: "ca", state: "on", city: "toronto", zip: "M5H", label: "Toronto, Canada" },
+  { country: "ca", state: "bc", city: "vancouver", zip: "V6B", label: "Vancouver, Canada" },
+  { country: "au", state: "nsw", city: "sydney", zip: "2000", label: "Sydney, Australia" },
+  { country: "in", state: "mh", city: "mumbai", zip: "400001", label: "Mumbai, India" },
+  { country: "in", state: "ka", city: "bengaluru", zip: "560001", label: "Bengaluru, India" },
+  { country: "jp", state: "13", city: "tokyo", zip: "100-0001", label: "Tokyo, Japan" },
+  { country: "sg", state: "", city: "singapore", zip: "018989", label: "Singapore" },
+  { country: "nl", state: "nh", city: "amsterdam", zip: "1012", label: "Amsterdam, Netherlands" },
+];
+
+export function pickRandomBdLocation(): BdLocationPreset {
+  return BD_LOCATION_PRESETS[Math.floor(Math.random() * BD_LOCATION_PRESETS.length)];
+}
+
+export function pickRandomBdDevice(): BdDevicePreset {
+  return BD_DEVICE_PRESETS[Math.floor(Math.random() * BD_DEVICE_PRESETS.length)];
 }
 
 export interface CloudSecret {
@@ -194,6 +251,10 @@ export function sessionPlace(s: CloudSession): string | undefined {
 
 export function sessionCountry(s: CloudSession): string | undefined {
   return firstString(s, "country", "proxy.country", "geo.country", "exitCountry")?.toLowerCase();
+}
+
+export function sessionDevice(s: CloudSession): string | undefined {
+  return firstString(s, "device");
 }
 
 /** Why it ended, when Clearcote said. */
