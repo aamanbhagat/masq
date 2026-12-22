@@ -43,8 +43,30 @@ Restart **Claude Desktop**. You should see the `masq` tools available in the cha
 | `masq_list_profiles` / `masq_start_profile` / `masq_stop_profile` | Manage and launch browser profiles (returns `cdp_ws`) |
 | `masq_list_flows` / `masq_get_flow` | Inspect saved flows |
 | `masq_create_flow` / `masq_update_flow` / `masq_delete_flow` | Validate and save/update/delete flows directly in Masq |
-| `masq_run_flow` | Run a saved flow or inline draft flow and wait for outputs & logs |
+| `masq_run_flow` | Run a saved flow or inline draft flow and wait for outputs, logs, or a pending chat question |
 | `masq_list_runs` / `masq_get_run` / `masq_stop_run` | Inspect history, debug failures, and stop active runs |
+| `masq_get_pending_questions` / `masq_wait_for_question` | List or wait for paused `Ask AI` steps using `"ai": "chat"` |
+| `masq_answer_question` | Send a decision back to resume a paused flow run |
+
+### Let a flow ask Claude chat for decisions
+
+In any **Ask AI** (`"type": "ai"`) step, set `"ai": "chat"`:
+
+```json
+{
+  "id": "decide_1",
+  "type": "ai",
+  "p": {
+    "prompt": "Is this product in stock?",
+    "look": "text",
+    "answer": "yesno",
+    "into": "in_stock",
+    "ai": "chat"
+  }
+}
+```
+
+When the flow hits that step, Masq pauses that profile's run and queues the question with the page context (no API key needed). Your active Claude Desktop chat receives it via `masq_run_flow` (which returns early with `waiting_for_question: true`) or `masq_wait_for_question`, decides the answer, and calls `masq_answer_question` to resume the flow immediately.
 
 ## Example prompt in Claude Desktop
 

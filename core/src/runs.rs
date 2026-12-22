@@ -1008,6 +1008,53 @@ impl Core {
         Ok(())
     }
 
+    /// Pending Ask AI (chat) decision questions across all active runs.
+    pub fn pending_questions(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for run in self.active.lock().unwrap().values() {
+            for item in &run.items {
+                if let Some(q) = &item.question {
+                    out.push(json!({
+                        "run_id": run.id,
+                        "flow_id": run.flow_id,
+                        "flow_name": run.flow_name,
+                        "profile_id": item.profile_id,
+                        "profile_name": item.profile_name,
+                        "step": item.step,
+                        "question": q,
+                    }));
+                }
+            }
+        }
+        out
+    }
+
+    /// Answers an active Ask AI (chat) decision question and resumes the paused profile's run.
+    pub async fn run_question_answer(&self, run_id: &str, profile_id: &str, value: Value) -> Result<()> {
+        let waiting = self.active.lock().unwrap().get(run_id).and_then(|r| {
+            r.items.iter().find(|i| i.profile_id == profile_id).map(|i| i.question.is_some())
+        });
+        match waiting {
+            None => {
+                self.run(run_id)?;
+                bail!("That run has already finished.");
+            }
+            Some(false) => bail!("That profile isn't waiting for a chat answer right now."),
+            Some(true) => {}
+        }
+        let encoded = match value {
+            Value::String(s) => s,
+            other => other.to_string(),
+        };
+        self.sup.command(profile_id, json!({
+            "cmd": "flow_ctl",
+            "run_id": format!("{run_id}:{profile_id}"),
+            "op": "answer",
+            "value": encoded,
+        })).await?;
+        Ok(())
+    }
+
     /// Signs a profile up on a site, in a run of its own (a one-step flow). `options`: the Sign up step's other
     /// fields (catalog.json), as the step takes them.
     pub async fn signup_start(self: &Arc<Self>, profile_id: &str, url: &str, options: Value, trigger: &str) -> Result<String> {

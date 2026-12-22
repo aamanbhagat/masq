@@ -431,13 +431,16 @@ pub struct RunItem {
     /// first): the screen, why, and the AI's idea (`{screen, why, suggestion, action}`), for Do it / I'll do it / Stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rescue: Option<Value>,
+    /// While an Ask AI (chat) step waits for an active MCP chat client (e.g. Claude Desktop) to answer a decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Value>,
 }
 
 impl RunItem {
     pub fn new(profile_id: &str, profile_name: &str) -> Self {
         RunItem {
             profile_id: profile_id.into(), profile_name: profile_name.into(), status: ItemStatus::Queued, note: None, error: None,
-            started_at: None, ended_at: None, step: None, steps_run: 0, log: Vec::new(), outputs: Value::Null, screenshot: None, rescue: None,
+            started_at: None, ended_at: None, step: None, steps_run: 0, log: Vec::new(), outputs: Value::Null, screenshot: None, rescue: None, question: None,
         }
     }
 
@@ -488,9 +491,24 @@ impl RunItem {
                 });
                 self.rescue = Some(q);
             }
+            Some("paused") if !over && ev["reason"] == "chat_question" => {
+                let q = match &ev["message"] {
+                    Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({ "question": s })),
+                    Value::Object(_) => ev["message"].clone(),
+                    _ => json!({}),
+                };
+                self.status = ItemStatus::Paused;
+                self.rescue = None;
+                self.note = Some(match q["question"].as_str().filter(|w| !w.is_empty()) {
+                    Some(text) => format!("Waiting for chat answer: {text}"),
+                    None => "Waiting for chat answer".to_string(),
+                });
+                self.question = Some(q);
+            }
             Some("paused") if !over => {
                 self.status = ItemStatus::Paused;
                 self.rescue = None;
+                self.question = None;
                 let reason = match ev["reason"].as_str() {
                     Some("challenge") => "A bot check needs you",
                     Some("breakpoint") => "At a breakpoint",
@@ -506,6 +524,7 @@ impl RunItem {
                 self.status = ItemStatus::Running;
                 self.note = None;
                 self.rescue = None;
+                self.question = None;
             }
             _ => {}
         }
@@ -524,6 +543,7 @@ impl RunItem {
         self.steps_run = result["steps_run"].as_u64().unwrap_or(self.steps_run);
         self.note = None;
         self.rescue = None;
+        self.question = None;
         self.ended_at = Some(Utc::now());
     }
 
@@ -533,6 +553,7 @@ impl RunItem {
         self.line("error", message, None);
         self.note = None;
         self.rescue = None;
+        self.question = None;
         self.ended_at = Some(Utc::now());
     }
 }
@@ -581,7 +602,7 @@ impl Run {
             "ended_at": self.ended_at, "status": self.status, "concurrency": self.concurrency, "plan_run_id": self.plan_run_id,
             "items": self.items.iter().map(|i| json!({
                 "profile_id": i.profile_id, "profile_name": i.profile_name, "status": i.status, "note": i.note, "step": i.step,
-                "error": i.error.as_ref().map(|e| e["message"].clone()), "rescue": i.rescue,
+                "error": i.error.as_ref().map(|e| e["message"].clone()), "rescue": i.rescue, "question": i.question,
             })).collect::<Vec<_>>(),
         })
     }

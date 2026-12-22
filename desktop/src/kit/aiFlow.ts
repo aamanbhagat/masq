@@ -252,8 +252,8 @@ function normParams(spec: Action, p: JSONObject, cat: Catalog, where: string, wa
         v = normCond(v, cat, label);
         break;
       case "ai":
-        if (typeof v !== "string" || !/^(|flow|local|online|claude|c_[0-9a-f]{8})$/.test(v)) {
-          throw new EditError(`${label}: "" (the flow's choice), "local" (on this computer), "online", or leave it for the person to pick an AI by name.`);
+        if (typeof v !== "string" || !/^(|flow|local|online|claude|chat|c_[0-9a-f]{8})$/.test(v)) {
+          throw new EditError(`${label}: "" (the flow's choice), "chat" (ask Claude chat via MCP), "local" (on this computer), "online", or leave it for the person to pick an AI by name.`);
         }
         if (v === "" || v === "flow") continue;
         break;

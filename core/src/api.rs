@@ -251,6 +251,23 @@ async fn stop_run(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json
     Ok(Json(json!({ "run_id": id, "status": "stopping" })))
 }
 
+async fn pending_questions(State(ctx): State<Ctx>) -> Json<Value> {
+    Json(Value::Array(ctx.core.pending_questions()))
+}
+
+async fn answer_question(
+    State(ctx): State<Ctx>,
+    Path((run_id, profile_id)): Path<(String, String)>,
+    b: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let payload = body(&b)?;
+    let answer = payload.get("answer").cloned().ok_or_else(|| {
+        ApiError(StatusCode::BAD_REQUEST, "body must include an \"answer\" field".into())
+    })?;
+    ctx.core.run_question_answer(&run_id, &profile_id, answer).await.map_err(bad)?;
+    Ok(Json(json!({ "run_id": run_id, "profile_id": profile_id, "answered": true })))
+}
+
 pub fn router(core: Arc<Core>, token: String) -> Router {
     let ctx = Ctx { core, token: Arc::new(token) };
     Router::new()
@@ -265,6 +282,8 @@ pub fn router(core: Arc<Core>, token: String) -> Router {
         .route("/v1/runs", get(list_runs).post(start_run))
         .route("/v1/runs/{id}", get(run))
         .route("/v1/runs/{id}/stop", post(stop_run))
+        .route("/v1/runs/{run_id}/profiles/{profile_id}/answer", post(answer_question))
+        .route("/v1/questions", get(pending_questions))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such endpoint".into()) })
         .method_not_allowed_fallback(|| async { ApiError(StatusCode::METHOD_NOT_ALLOWED, "this endpoint doesn't take that method".into()) })
         .layer(middleware::from_fn_with_state(ctx.clone(), auth))
@@ -401,6 +420,48 @@ mod tests {
         assert_eq!(st, StatusCode::OK, "{del}");
         assert_eq!(call(&app, "GET", &format!("/v1/flows/{id}"), token, None).await.0, StatusCode::NOT_FOUND);
         assert_eq!(told.lock().unwrap().iter().filter(|n| *n == "flows-changed").count(), 3);
+    }
+
+    #[tokio::test]
+    async fn pending_questions_can_be_listed_and_validated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(Paths::new(tmp.path().join("data"), tmp.path().join("cache")), Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}),
+                              Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {})).unwrap();
+        let token = "t0k3n-for-the-test-only";
+        let app = super::router(core.clone(), token.into());
+
+        // Initially empty.
+        let (st, qs) = call(&app, "GET", "/v1/questions", token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(qs, json!([]));
+
+        // Simulate a paused Ask AI (chat) step in an active run.
+        let mut item = crate::automation::RunItem::new("p1", "Profile 1");
+        item.apply(&json!({
+            "t": "paused",
+            "reason": "chat_question",
+            "step": "ai_1",
+            "message": json!({ "question": "Is it in stock?", "answer": "yesno", "page_url": "https://example.com" }).to_string(),
+        }));
+        let run = crate::automation::Run {
+            id: "r1".into(), flow_id: "f1".into(), flow_name: "Check Stock".into(), trigger: "api".into(),
+            started_at: chrono::Utc::now(), ended_at: None, concurrency: 1, status: "running".into(),
+            items: vec![item], flow: json!({}), schedule_id: None, groups: None, plan_run_id: None,
+        };
+        core.active.lock().unwrap().insert("r1".into(), run);
+
+        let (st, qs) = call(&app, "GET", "/v1/questions", token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(qs.as_array().unwrap().len(), 1);
+        assert_eq!(qs[0]["run_id"], "r1");
+        assert_eq!(qs[0]["profile_id"], "p1");
+        assert_eq!(qs[0]["question"]["question"], "Is it in stock?");
+
+        // Missing answer field -> 400.
+        assert_eq!(call(&app, "POST", "/v1/runs/r1/profiles/p1/answer", token, Some(json!({}))).await.0, StatusCode::BAD_REQUEST);
+        // Valid request reaches runner dispatch (not running in unit test -> 409).
+        let (st, err) = call(&app, "POST", "/v1/runs/r1/profiles/p1/answer", token, Some(json!({ "answer": true }))).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{err}");
     }
 
     #[test]

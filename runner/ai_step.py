@@ -156,12 +156,62 @@ class _CanFallBack(FlowError):
     """Claude failed in a way another AI could cover: a refused key, a rate limit, an outage, no connection."""
 
 
+async def ask_chat(run: Run, step: dict, p: dict, prompt: str, kind: str, page: dict | None) -> Any:
+    """Ask an active MCP chat client (e.g. Claude Desktop): pause with the question payload and wait for `op: 'answer'`."""
+    fields = split_list(p.get("fields"))
+    options = split_list(p.get("options"))
+    payload: dict[str, Any] = {
+        "question": prompt,
+        "answer": kind,
+        "fields": fields,
+        "options": options,
+        "step_id": step.get("id"),
+        "into": to_text(p.get("into")).strip() or "answer",
+    }
+    if page:
+        if page.get("url"):
+            payload["page_url"] = page["url"]
+        if page.get("title"):
+            payload["page_title"] = page["title"]
+        if page.get("text") is not None:
+            payload["page_text"] = page["text"]
+        if page.get("shot"):
+            payload["has_screenshot"] = True
+            # Keep payload compact; full base64 JPEG can be omitted unless explicitly requested.
+            payload["screenshot_jpeg_base64"] = page["shot"]
+    run.log("Waiting for Claude chat (MCP) to answer…", step=step.get("id"))
+    run.answer = None
+    run.pause_reason, run.paused = "chat_question", True
+    await run._held("chat_question", json.dumps(payload, ensure_ascii=False))
+    raw = run.answer
+    run.answer = None
+    if raw is None or (kind != "text" and to_text(raw).strip() == ""):
+        raise FlowError("failed", "Ask AI (chat): no answer was provided.")
+    if kind == "text":
+        return to_text(raw).strip()
+    try:
+        parsed = json.loads(raw)
+        obj = parsed if isinstance(parsed, dict) and "answer" in parsed else {"answer": parsed}
+    except (ValueError, TypeError):
+        obj = {"answer": raw}
+    return value_of(obj, to_text(raw), kind, "Claude chat", fields, options)
+
+
 async def do_ai(run: Run, step: dict, p: dict) -> None:
+    prompt = to_text(p.get("prompt")).strip()
+    if not prompt:
+        raise FlowError("value", "Ask AI: write the question.")
+    kind = to_text(p.get("answer")).strip() or "text"
+    choice = llm.choice_of(p, getattr(run, "settings", None))
+    if choice == "chat":
+        page = await page_now(run, to_text(p.get("look")).strip() or "text")
+        value = await ask_chat(run, step, p, prompt, kind, page)
+        run.set_var(p.get("into") or "answer", value)
+        return
     config = getattr(run.world, "ai", None) if run.world is not None else None
     if not isinstance(config, dict):
         config = {}
     job = to_text((config.get("jobs") or {}).get("ask")).strip() or "claude"
-    choice = llm.choice_of(p, getattr(run, "settings", None))
     conns = llm.for_step(config, "ask", choice)
     on_claude = bool(conns) and to_text(conns[0].get("id")) == "claude"
     if not conns and llm.why_none(config, choice):
@@ -172,10 +222,6 @@ async def do_ai(run: Run, step: dict, p: dict) -> None:
         own = next((c for c in config.get("connections") or [] if isinstance(c, dict) and to_text(c.get("id")) == job), None)
         raise FlowError("failed", (f"Ask AI is set to use {llm.label(own)}, which has no key or model yet. Finish it in Settings → AI."
                                    if own else "Ask AI's AI was removed. Choose another for Ask AI in Settings → AI."))
-    prompt = to_text(p.get("prompt")).strip()
-    if not prompt:
-        raise FlowError("value", "Ask AI: write the question.")
-    kind = to_text(p.get("answer")).strip() or "text"
     page = await page_now(run, to_text(p.get("look")).strip() or "text")
     if on_claude:
         backups = [c for c in conns if to_text(c.get("id")) != "claude"]

@@ -257,6 +257,37 @@ const TOOLS = [
       required: ["run_id"],
     },
   },
+  {
+    name: "masq_get_pending_questions",
+    description:
+      "List pending decision questions from active Masq flows that used an Ask AI step with `ai: 'chat'` and are paused waiting for Claude to answer.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "masq_wait_for_question",
+    description:
+      "Wait until an active Masq flow pauses with a chat decision question (`ai: 'chat'`), or until timeout_seconds elapses.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        timeout_seconds: { type: "number", description: "Max seconds to wait (default: 60)" },
+      },
+    },
+  },
+  {
+    name: "masq_answer_question",
+    description:
+      "Send the decision answer back to a paused Masq flow run (`run_id`, `profile_id`) so it resumes immediately with that value.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        run_id: { type: "string" },
+        profile_id: { type: "string" },
+        answer: { description: "Decision value matching the question's `answer` kind (string, boolean, number, array, or object)" },
+      },
+      required: ["run_id", "profile_id", "answer"],
+    },
+  },
 ];
 
 async function handleTool(name, args = {}) {
@@ -372,6 +403,22 @@ async function handleTool(name, args = {}) {
       const deadline = Date.now() + Math.max(5, Number(args.timeout_seconds || 120)) * 1000;
       let latest = await api("GET", `/v1/runs/${encodeURIComponent(runId)}`);
       while (!isRunFinished(latest) && Date.now() < deadline) {
+        const waiting = Array.isArray(latest?.items) ? latest.items.filter((i) => i.question) : [];
+        if (waiting.length > 0) {
+          return {
+            run_id: runId,
+            waiting_for_question: true,
+            pending_questions: waiting.map((i) => ({
+              run_id: runId,
+              profile_id: i.profile_id,
+              profile_name: i.profile_name,
+              step: i.step,
+              question: i.question,
+            })),
+            note: "A flow step is paused waiting for your decision. Call masq_answer_question to resume it, then masq_get_run to check the final result.",
+            run: latest,
+          };
+        }
         await sleep(1500);
         latest = await api("GET", `/v1/runs/${encodeURIComponent(runId)}`);
       }
@@ -392,6 +439,26 @@ async function handleTool(name, args = {}) {
 
     case "masq_stop_run":
       return await api("POST", `/v1/runs/${encodeURIComponent(args.run_id)}/stop`);
+
+    case "masq_get_pending_questions":
+      return await api("GET", "/v1/questions");
+
+    case "masq_wait_for_question": {
+      const deadline = Date.now() + Math.max(5, Number(args.timeout_seconds || 60)) * 1000;
+      let qs = await api("GET", "/v1/questions");
+      while (Array.isArray(qs) && qs.length === 0 && Date.now() < deadline) {
+        await sleep(1000);
+        qs = await api("GET", "/v1/questions");
+      }
+      return { count: Array.isArray(qs) ? qs.length : 0, questions: qs };
+    }
+
+    case "masq_answer_question":
+      return await api(
+        "POST",
+        `/v1/runs/${encodeURIComponent(args.run_id)}/profiles/${encodeURIComponent(args.profile_id)}/answer`,
+        { answer: args.answer }
+      );
 
     default:
       throw new Error(`Unknown tool: ${name}`);
