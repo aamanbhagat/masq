@@ -16,6 +16,7 @@ import {
   type Login, type PoolProxy, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout, type Persona,
 } from "../kit/models";
 import { flowIsScraper } from "../kit/scraper";
+import { flowIsSearchBoost } from "../kit/searchBoost";
 import { googleSummary, mergeGoogle, type GoogleInfo, type GoogleState } from "../kit/google";
 import { FlowModel } from "./FlowModel";
 import { claudeKeyProblem } from "./claudeKey";
@@ -44,6 +45,7 @@ export type SidebarItem =
   | { kind: "group"; id: string }
   | { kind: "flows" }
   | { kind: "scrapers" }
+  | { kind: "search" }
   | { kind: "accounts" }
   | { kind: "plans" }
   | { kind: "schedules" }
@@ -878,6 +880,7 @@ export class AppModel {
       case "group": return this.profiles.filter((p) => p.group_id === item.id).length;
       case "flows": return this.flows.plainFlows.length;
       case "scrapers": return this.flows.scrapers.length;
+      case "search": return this.flows.searchBoosts.length;
       case "accounts": return this.accounts.accounts.filter((a) => a.status === "needs_you").length;
       case "plans": return this.plans.plans.length;
       case "schedules": return this.plans.schedules.length;
@@ -899,6 +902,7 @@ export class AppModel {
       case "group": return this.group(s.id)?.name ?? "Group";
       case "flows": return "Flows";
       case "scrapers": return "Scrapers";
+      case "search": return "Search Traffic";
       case "accounts": return "Accounts";
       case "plans": return "Run Plans";
       case "schedules": return "Schedules";
@@ -953,9 +957,9 @@ export class AppModel {
 
   // MARK: Unsaved changes
 
-  /** The Automations side of the window is showing (flows or scrapers), not profiles. */
+  /** The Automations side of the window is showing (flows, scrapers or search traffic), not profiles. */
   get inAutomations(): boolean {
-    return this.sidebar.kind === "flows" || this.sidebar.kind === "scrapers";
+    return this.sidebar.kind === "flows" || this.sidebar.kind === "scrapers" || this.sidebar.kind === "search";
   }
   /** Whichever editor is showing has edits that aren't saved. (The Settings page's are `settingsDirty`.) */
   get dirty(): boolean {
@@ -964,7 +968,7 @@ export class AppModel {
   get dirtyName(): string {
     const name = this.inAutomations ? this.flows.draft?.name : this.draft?.fields.name;
     if (name !== undefined && name.trim() !== "") return name;
-    return this.inAutomations ? (this.flows.draft && flowIsScraper(this.flows.draft) ? "Untitled scraper" : "Untitled flow") : "Untitled profile";
+    return this.inAutomations ? (this.flows.draft && flowIsScraper(this.flows.draft) ? "Untitled scraper" : this.flows.draft && flowIsSearchBoost(this.flows.draft) ? "Untitled campaign" : "Untitled flow") : "Untitled profile";
   }
 
   /** Runs `action` now, or after the user decides what to do with unsaved changes: the Settings page's (asked with

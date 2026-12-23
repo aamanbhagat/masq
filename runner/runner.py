@@ -424,9 +424,11 @@ class Session:
         else:
             fut.set_exception(RuntimeError(str(msg.get("error") or "Masq refused.")))
 
-    async def reopen(self, profile: dict) -> Any:
+    async def reopen(self, profile: dict, before_open: Callable[[], Awaitable[dict | None]] | None = None, *, save_tabs: bool = True) -> Any:
         """Closes the browser and opens it again with `profile` (a new fingerprint seed or proxy), in this same runner,
-        so a flow going on keeps its place. A proxy that doesn't answer is found before the old browser closes."""
+        so a flow going on keeps its place. A proxy that doesn't answer is found before the old browser closes.
+        When `before_open` is given, it runs while the browser is closed (for example to clear profile data), and if it
+        returns a dict containing `profile`, that updated profile is used to relaunch."""
         cfg = self.launch.get("cfg") or {}
         profile = for_launch(cfg, profile)
         validate_profile(profile)
@@ -437,23 +439,47 @@ class Session:
         self.closing = True                 # its tabs closing must not stop the session or save an empty tab list
         try:
             try:
-                self.save_tabs_now()
+                if save_tabs:
+                    self.save_tabs_now()
                 await self.ctx.close()
             except Exception:
                 pass
-            self.profile = profile
             udd = profile["user_data_dir"]
             stale = Path(udd) / "DevToolsActivePort"
             if stale.exists():
                 stale.unlink()
+            if before_open is not None:
+                try:
+                    got = await before_open()
+                except Exception:
+                    self.broken = True
+                    raise
+                if isinstance(got, dict) and isinstance(got.get("profile"), dict):
+                    profile = for_launch(cfg, got["profile"])
+                    validate_profile(profile)
+                    udd = profile["user_data_dir"]
+                    stale = Path(udd) / "DevToolsActivePort"
+                    if stale.exists():
+                        stale.unlink()
+            self.profile = profile
+            if engine_of(profile) == "clearcote":
+                # Clearcote's free tier enforces one active browser and needs a brief beat to release the seat after close.
+                await asyncio.sleep(1.0)
             import focus
             front = focus.front_app()
-            try:
-                ctx = await open_context(profile, self.launch.get("settings") or {}, cfg, self.state_dir, cdp=self.launch.get("cdp", False),
-                                         progress=opening)
-            except Exception:
-                self.broken = True
-                raise
+            ctx = None
+            for attempt in range(4):
+                try:
+                    ctx = await open_context(profile, self.launch.get("settings") or {}, cfg, self.state_dir, cdp=self.launch.get("cdp", False),
+                                             progress=opening)
+                    break
+                except Exception as e:
+                    msg = str(e).lower()
+                    if attempt < 3 and "already running" in msg and engine_of(profile) == "clearcote":
+                        await asyncio.sleep(2.0 + attempt)
+                        continue
+                    self.broken = True
+                    raise
             if front:
                 focus.hand_back(front)
             self.ctx = ctx
@@ -473,6 +499,23 @@ class Session:
         finally:
             self.reopening = False
             self.closing = self.broken
+
+    async def close_and_clear(self, clear_fn: Callable[[], Awaitable[dict | None]], *, save_tabs: bool = False) -> dict | None:
+        """Closes the browser, runs `clear_fn` while its files are unlocked, and marks the session closed."""
+        self.closing = True
+        self.broken = True
+        try:
+            if save_tabs:
+                self.save_tabs_now()
+            await self.ctx.close()
+        except Exception:
+            pass
+        udd = self.profile.get("user_data_dir")
+        if udd:
+            stale = Path(udd) / "DevToolsActivePort"
+            if stale.exists():
+                stale.unlink()
+        return await clear_fn()
 
     def save_tabs_now(self) -> None:
         if self._save_handle:
@@ -801,12 +844,12 @@ async def read_stdin_lines(session: Session) -> None:
                                             out=emit)
         if isinstance(session, Session):
             # A profile's own browser: a step may change the profile (identity.py) and open the browser again.
-            async def reopener(profile: dict) -> Any:
-                ctx = await session.reopen(profile)
+            async def reopener(profile: dict, before_open: Any = None, *, save_tabs: bool = True) -> Any:
+                ctx = await session.reopen(profile, before_open=before_open, save_tabs=save_tabs)
                 if watcher is not None:
                     watcher.ctx, watcher.profile = ctx, session.profile     # its new proxy, not the one it had
                 return ctx
-            world.ask, world.reopener = session.ask, reopener
+            world.ask, world.reopener, world.closer = session.ask, reopener, session.close_and_clear
         flows[run_id] = run
         if run_id in early_stops:
             early_stops.discard(run_id)

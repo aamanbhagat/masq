@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flow import FlowError, Run, first_line, to_text
+from flow import FlowError, Run, Stopped, first_line, to_text
 
 # A new Mobilerun proxy is waited for this long by default, at most MOST (seconds; the core caps it too).
 MOBILERUN_WAIT, MOBILERUN_MOST = 120, 300
@@ -72,10 +72,28 @@ async def do_set_proxy(run: Run, _step: dict, p: dict) -> None:
         change.update(unused=_yes(p.get("unused")), working=_yes(p.get("working"), False), country=to_text(p.get("country")).strip())
     elif use == "address":
         change["address"] = to_text(p.get("address")).strip()
+    reopen = _yes(p.get("reopen"))
+    w = _world(run)
+    try:
+        answer = await w.ask("profile_change", {"change": change})
+    except FlowError:
+        raise
+    except Exception as e:
+        raise FlowError("failed", str(e)) from None
+    unchanged = use in ("none", "pool", "address") and answer.get("changed") is False
     done = {"none": "The profile now goes online without a proxy.", "ip": "The proxy has a new IP."}.get(use, "The profile has another proxy.")
-    # A new IP is the proxy's own, so it is in use at once; what was set from the old one when the browser opened isn't.
     later = " The browser's time zone and language follow it the next time it opens." if use == "ip" else LATER
-    answer = await _change(run, change, _yes(p.get("reopen")), done, later)
+    if unchanged:
+        run.log("Already on direct connection (no proxy)." if use == "none" else "The profile already uses this proxy.")
+    elif reopen:
+        run.log(f"{done} Opening the browser again with it…")
+        try:
+            await w.reopen(answer["profile"])
+        except Exception as e:
+            raise FlowError("failed", f"{done} But the browser couldn't open again with it: {first_line(e)}") from None
+        run.log("The browser is open again; the flow carries on.")
+    else:
+        run.log(done + later)
     if answer.get("proxy"):
         ip = ((answer.get("check") or {}).get("ip"))
         run.log(f"Proxy: {answer['proxy']}" + (f", IP {ip}" if ip else ""))
@@ -97,4 +115,52 @@ async def do_mobilerun_proxy(run: Run, _step: dict, p: dict) -> None:
         run.set_var(p["into"], answer.get("proxy") or "")
 
 
-HANDLERS = {"new_seed": do_new_seed, "set_proxy": do_set_proxy, "mobilerun_proxy": do_mobilerun_proxy}
+async def do_clear_data(run: Run, _step: dict, p: dict) -> None:
+    w = _world(run)
+    raw = p.get("categories")
+    if isinstance(raw, str):
+        cats = [x.strip() for x in raw.split(",") if x.strip()]
+    elif isinstance(raw, list):
+        cats = [to_text(x).strip() for x in raw if to_text(x).strip()]
+    else:
+        cats = []
+    if not cats:
+        cats = ["cache", "cookies"]
+    reopen = _yes(p.get("reopen"), True)
+    save_tabs = not any(c in ("session", "everything") for c in cats)
+    label = ", ".join(cats)
+    got_box: dict[str, Any] = {}
+
+    async def clear_now() -> dict | None:
+        answer = await w.ask("profile_clear", {"categories": cats})
+        got_box["answer"] = answer
+        return answer
+
+    if reopen:
+        run.log(f"Closing browser to clear data ({label})…")
+        try:
+            await w.reopen(w.profile, before_open=clear_now, save_tabs=save_tabs)
+        except FlowError:
+            raise
+        except Exception as e:
+            raise FlowError("failed", f"Couldn't clear profile data: {first_line(e)}") from None
+        removed = (got_box.get("answer") or {}).get("removed", 0)
+        if p.get("into"):
+            run.set_var(p["into"], removed)
+        run.log(f"Cleared {removed} item(s) ({label}). Browser is open again.")
+    else:
+        run.log(f"Closing browser and clearing data ({label})…")
+        try:
+            await w.close_and_clear(clear_now, save_tabs=save_tabs)
+        except FlowError:
+            raise
+        except Exception as e:
+            raise FlowError("failed", f"Couldn't clear profile data: {first_line(e)}") from None
+        removed = (got_box.get("answer") or {}).get("removed", 0)
+        if p.get("into"):
+            run.set_var(p["into"], removed)
+        run.log(f"Cleared {removed} item(s) ({label}).")
+        raise Stopped(True, f"Cleared {removed} item(s) ({label})", close=True)
+
+
+HANDLERS = {"new_seed": do_new_seed, "set_proxy": do_set_proxy, "mobilerun_proxy": do_mobilerun_proxy, "clear_data": do_clear_data}

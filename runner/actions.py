@@ -204,7 +204,8 @@ class World:
         # Set by the runner for a flow in a profile's own browser (identity.py): `ask(what, payload)` asks Masq's core
         # and returns its answer; `reopen(profile)` closes the browser and opens it again with that profile.
         self.ask: Callable[[str, dict], Awaitable[dict]] | None = None
-        self.reopener: Callable[[dict], Awaitable[Any]] | None = None
+        self.reopener: Callable[..., Awaitable[Any]] | None = None
+        self.closer: Callable[..., Awaitable[dict | None]] | None = None
 
     @property
     def page(self) -> Any:
@@ -242,27 +243,43 @@ class World:
                 asyncio.ensure_future(_quietly(d.cdp.detach()))
         self.kits.clear()
 
-    async def reopen(self, profile: dict) -> None:
+    async def reopen(self, profile: dict, before_open: Callable[[], Awaitable[dict | None]] | None = None, *, save_tabs: bool = True) -> None:
         """The browser is closed and opened again with `profile` (a new seed or proxy): the run carries on in the new
         one, in its first tab, with new hands when the seed changed (the motor persona comes from it)."""
         if self.reopener is None:
             raise FlowError("failed", "This browser can't be opened again from a flow.")
         self.stop()
+        chosen = profile
+        wrapped = before_open
+        if before_open is not None:
+            async def wrapped() -> dict | None:
+                nonlocal chosen
+                got = await before_open()
+                if isinstance(got, dict) and isinstance(got.get("profile"), dict):
+                    chosen = got["profile"]
+                return got
         try:
-            ctx = await self.reopener(profile)
+            ctx = await self.reopener(profile, before_open=wrapped, save_tabs=save_tabs)
         except BaseException:
             # A proxy that doesn't answer is found before the old browser closes: the run goes on listening to it.
             if any(not x.is_closed() for x in self.ctx.pages):
                 self.watched = set()
                 await self.start()
             raise
-        self.ctx, self.profile, self._page = ctx, profile, None
+        self.ctx, self.profile, self._page = ctx, chosen, None
         self.watched, self.owned = set(), []
         self.opened.clear()
         self.responses.clear()
         self.saved.clear()
-        self.persona = handslib.load_persona(self.state_dir, int(profile.get("fingerprint_seed") or 0))
+        self.persona = handslib.load_persona(self.state_dir, int(chosen.get("fingerprint_seed") or 0))
         await self.start()
+
+    async def close_and_clear(self, clear_fn: Callable[[], Awaitable[dict | None]], *, save_tabs: bool = False) -> dict | None:
+        """Closes the browser and calls `clear_fn` while its files are unlocked."""
+        if self.closer is None:
+            raise FlowError("failed", "This browser can't be closed and cleared from a flow.")
+        self.stop()
+        return await self.closer(clear_fn, save_tabs=save_tabs)
 
     def _on_page(self, page: Any) -> None:
         self.opened.append((time.monotonic(), page))

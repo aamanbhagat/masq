@@ -342,6 +342,7 @@ export function Sidebar() {
           <Heading title="Automations" />
           {row({ kind: "flows" }, "Flows", "arrow.triangle.branch")}
           {row({ kind: "scrapers" }, "Scrapers", "tablecells")}
+          {row({ kind: "search" }, "Search Traffic", "magnifyingglass")}
           {row({ kind: "accounts" }, "Accounts", "person.badge.plus", model.count({ kind: "accounts" }) === 0 ? undefined : warm)}
           {row({ kind: "plans" }, "Run Plans", "list.number")}
           {row({ kind: "schedules" }, "Schedules", "calendar.badge.clock")}

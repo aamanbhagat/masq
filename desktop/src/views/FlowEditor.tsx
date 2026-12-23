@@ -10,6 +10,7 @@ import { addBranch, canRunFrom, inner, removeBranch, rowId, stepIsDisabled, unwr
 import { plural } from "../kit/format";
 import { textOf } from "../kit/json";
 import { flowIsScraper } from "../kit/scraper";
+import { flowIsSearchBoost } from "../kit/searchBoost";
 import { isCommandKey, quietMenu, shortcut, swallowSecondClick } from "../native";
 import {
   Alert, BackButton, Button, ControlSize, EmptyState, Icon, InlineNotice, Input, Menu, Pill, SaveBar, Sheet, SheetLayout, Spacer, TabStrip, TopBar, hexColor,
@@ -20,6 +21,7 @@ import { FlowInspector } from "./FlowInspector";
 import { FlowDataTab, RecordSheet, RunLog, RunSheet, RunStrip, RunsTab, ScheduleTab, VariablesTab } from "./FlowRun";
 import { PhoneRecordPanel } from "./PhoneLive";
 import { ScraperEditor, ScrapersPage, ScraperStepSheet } from "./ScraperEditor";
+import { SearchBoostEditor, SearchBoostPage } from "./SearchBoost";
 import { pictureImage } from "./FlowPicture";
 import "./FlowEditor.css";
 import { ProgressView } from "../ui";
@@ -132,7 +134,15 @@ export function FlowsArea() {
   const deleting = flows.deleting !== undefined ? flows.flows.find((f) => f.id === flows.deleting) : undefined;
   return (
     <>
-      {draft ? flowIsScraper(draft) ? <ScraperEditor /> : <FlowEditor /> : app.sidebar.kind === "scrapers" ? <ScrapersPage /> : <FlowsPage />}
+      {draft ? (
+        flowIsScraper(draft) ? <ScraperEditor /> : flowIsSearchBoost(draft) ? <SearchBoostEditor /> : <FlowEditor />
+      ) : app.sidebar.kind === "scrapers" ? (
+        <ScrapersPage />
+      ) : app.sidebar.kind === "search" ? (
+        <SearchBoostPage />
+      ) : (
+        <FlowsPage />
+      )}
       <Sheet open={sheet !== undefined} onCancel={sheet?.kind === "picture" ? () => (flows.sheet = undefined) : undefined}>
         {sheet?.kind === "run" && <RunSheet flow={sheet.flow} from={sheet.from} stepMode={sheet.stepMode} />}
         {sheet?.kind === "record" && <RecordSheet />}
@@ -145,7 +155,7 @@ export function FlowsArea() {
         message="Its schedules and each profile's data for it are deleted too. Past runs stay in the history."
         buttons={[
           {
-            label: deleting && flowIsScraper(deleting) ? "Delete Scraper" : "Delete Flow",
+            label: deleting && flowIsScraper(deleting) ? "Delete Scraper" : deleting && flowIsSearchBoost(deleting) ? "Delete Campaign" : "Delete Flow",
             role: "destructive",
             action: () => {
               const id = flows.deleting;

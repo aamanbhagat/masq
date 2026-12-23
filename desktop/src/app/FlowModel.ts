@@ -26,6 +26,7 @@ import {
   flowIsScraper, flowScraper, newScraperFlow, setFlowScraper, setStepScraperSpec, stepScraperSpec, type ScrapeCandidate, type ScrapePicked,
   type ScrapePreview, type ScraperSpec,
 } from "../kit/scraper";
+import { duplicateSearchBoostAsFlow, flowIsSearchBoost, newSearchBoostFlow, refreshSearchBoostFlow, type SearchBoostSpec } from "../kit/searchBoost";
 import { AiModel } from "./AiModel";
 import { commitEditing, type AppModel } from "./AppModel";
 import { readTextFile, writeTextFile } from "./files";
@@ -534,12 +535,13 @@ export class FlowModel {
       return true;
     }
     if (d.name.trim() === "") {
-      this.saveError = flowIsScraper(d) ? "Give the scraper a name." : "Give the flow a name.";
+      this.saveError = flowIsScraper(d) ? "Give the scraper a name." : flowIsSearchBoost(d) ? "Give the campaign a name." : "Give the flow a name.";
       return false;
     }
     this.saving = true;
     try {
-      const saved = await this.api.saveFlow(d);
+      const toSave = flowIsSearchBoost(d) ? refreshSearchBoostFlow(d) : d;
+      const saved = await this.api.saveFlow(toSave);
       this.flowsAsked += 1; // a look at the list sent before the save would put the flow back as it was
       this.flows = this.flows.map((f) => (f.id === saved.id ? saved : f)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "accent" }));
       // Unless the flow was left while the save was out (its edits discarded, another opened): those have their own.
@@ -550,7 +552,7 @@ export class FlowModel {
         this.saveError = undefined;
         this.aiMarks = new Set();
       }
-      this.notify(flowIsScraper(saved) ? "Scraper saved" : "Flow saved");
+      this.notify(flowIsScraper(saved) ? "Scraper saved" : flowIsSearchBoost(saved) ? "Campaign saved" : "Flow saved");
       // A renamed per-profile variable took its Data values along in the core: the rows here are read again.
       if (d.vars.some((v) => v.was !== undefined) && this.dataFor === saved.id) await this.loadData();
       // Problems shown from the last check are looked at again, so the ones just fixed go.
@@ -692,6 +694,52 @@ export class FlowModel {
     });
   }
 
+  createSearchBoost(preset?: Partial<SearchBoostSpec>, baseName = "Search Campaign"): void {
+    this.app?.guarded(() => {
+      void (async () => {
+        try {
+          const made = await this.api.saveFlow(newSearchBoostFlow(this.freeName(baseName), preset));
+          this.flowsAsked += 1;
+          this.flows = [...this.flows, made];
+          this.cancelPick();
+          this.stopRecording();
+          if (this.app) this.app.sidebar = { kind: "search" };
+          this.selectedID = made.id;
+          this.tab = "steps";
+          this.syncDraft();
+          this.runs = [];
+          if (this.app) this.app.focusName = true;
+        } catch (e) {
+          this.notify(errorText(e), true);
+        }
+      })();
+    });
+  }
+
+  duplicateAsFlow(id: string): void {
+    const src = this.draft?.id === id ? this.draft : this.flows.find((f) => f.id === id);
+    if (!src) return;
+    this.app?.guarded(() => {
+      void (async () => {
+        try {
+          const made = await this.api.saveFlow(duplicateSearchBoostAsFlow(src, this.freeName(`${src.name || "Search Campaign"} (flow)`)));
+          this.flowsAsked += 1;
+          this.flows = [...this.flows, made];
+          this.cancelPick();
+          this.stopRecording();
+          if (this.app) this.app.sidebar = { kind: "flows" };
+          this.selectedID = made.id;
+          this.tab = "steps";
+          this.syncDraft();
+          this.runs = [];
+          this.notify("Copied as an editable flow");
+        } catch (e) {
+          this.notify(errorText(e), true);
+        }
+      })();
+    });
+  }
+
   /** The Scraper step whose setup is open over a plain flow (undefined: a scraper's own page, or none). */
   get scraperStepID(): string | undefined {
     return this.sheet?.kind === "scraper" ? this.sheet.step : undefined;
@@ -746,8 +794,9 @@ export class FlowModel {
 
   /** Saves a flow, as it was last saved, to a file the person chooses. */
   async exportFlow(id: string): Promise<void> {
-    const flow = this.flows.find((f) => f.id === id);
-    if (!flow) return;
+    const found0 = this.flows.find((f) => f.id === id);
+    if (!found0) return;
+    const flow = flowIsSearchBoost(found0) ? refreshSearchBoostFlow(found0) : found0;
     const name = flow.name.replace(/[/\\:*?"<>|]/g, "-");
     const path = await chooseSaveFile({ defaultPath: `${name}.masqflow.json`, filters: [{ name: "JSON", extensions: ["json"] }] });
     if (path) await this.exportFlowTo(id, path);
@@ -755,8 +804,9 @@ export class FlowModel {
 
   /** Swift `exportFlow(_:to:)`. */
   async exportFlowTo(id: string, path: string): Promise<void> {
-    const flow = this.flows.find((f) => f.id === id);
-    if (!flow) return;
+    const found0 = this.flows.find((f) => f.id === id);
+    if (!found0) return;
+    const flow = flowIsSearchBoost(found0) ? refreshSearchBoostFlow(found0) : found0;
     try {
       await writeTextFile(path, flowFile(flow, this.flows));
       this.notify(`Exported ${flow.name}`);
@@ -779,7 +829,7 @@ export class FlowModel {
 
   /** Adds the flows in exported files as new flows; nothing already here is replaced (Swift `importFlows(from:)`). */
   async importFlowsFrom(paths: string[]): Promise<void> {
-    let made = 0, scrapersMade = 0;
+    let made = 0, scrapersMade = 0, campaignsMade = 0;
     const failed: string[] = [];
     for (const path of paths) {
       try {
@@ -787,6 +837,7 @@ export class FlowModel {
         for (const flow of found) {
           this.flows = [...this.flows, await this.api.saveFlow(flow)];
           if (flowIsScraper(flow)) scrapersMade++;
+          else if (flowIsSearchBoost(flow)) campaignsMade++;
           else made++;
         }
       } catch (e) {
@@ -796,14 +847,18 @@ export class FlowModel {
     }
     await this.load();
     // One notice for the whole import, so what failed isn't covered at once by what worked.
-    const parts = [made > 0 ? plural(made, "flow") : undefined, scrapersMade > 0 ? plural(scrapersMade, "scraper") : undefined].filter((p): p is string => p !== undefined);
+    const parts = [
+      made > 0 ? plural(made, "flow") : undefined,
+      scrapersMade > 0 ? plural(scrapersMade, "scraper") : undefined,
+      campaignsMade > 0 ? plural(campaignsMade, "campaign") : undefined,
+    ].filter((p): p is string => p !== undefined);
     const said = [...(parts.length > 0 ? ["Imported " + parts.join(" and ") + "."] : []), ...failed];
     if (said.length > 0) this.notify(said.join(" "), failed.length > 0);
   }
 
   deleteFlow(id: string): void {
     const gone = this.flows.find((f) => f.id === id);
-    const what = gone && flowIsScraper(gone) ? "Scraper" : "Flow";
+    const what = gone && flowIsScraper(gone) ? "Scraper" : gone && flowIsSearchBoost(gone) ? "Campaign" : "Flow";
     void (async () => {
       try {
         await this.api.deleteFlow(id);
@@ -835,12 +890,15 @@ export class FlowModel {
     return this.selected.length === 1 ? findStep(this.steps, this.selected[0]) : undefined;
   }
 
-  /** The flows of steps, and the scrapers: each has a list of its own. */
+  /** The flows of steps, the scrapers, and the search traffic campaigns: each has a list of its own. */
   get plainFlows(): Flow[] {
-    return this.flows.filter((f) => !flowIsScraper(f));
+    return this.flows.filter((f) => !flowIsScraper(f) && !flowIsSearchBoost(f));
   }
   get scrapers(): Flow[] {
     return this.flows.filter(flowIsScraper);
+  }
+  get searchBoosts(): Flow[] {
+    return this.flows.filter(flowIsSearchBoost);
   }
 
   flowName(id: string): string {
@@ -898,7 +956,7 @@ export class FlowModel {
   /** The step commands (select all, delete, copy, paste, move, wrap) work on a flow's steps. A scraper is a flow with
    *  one hidden step: they would change that. */
   private get stepsEditable(): boolean {
-    return this.draft !== undefined && !flowIsScraper(this.draft);
+    return this.draft !== undefined && !flowIsScraper(this.draft) && !flowIsSearchBoost(this.draft);
   }
 
   nudgeSelection(dir: number): void {
@@ -1134,7 +1192,7 @@ export class FlowModel {
     return this.draft !== undefined && this.activeRun === undefined && this.recording === undefined;
   }
   get canRecord(): boolean {
-    return this.draft !== undefined && !flowIsScraper(this.draft) && this.activeRun === undefined && this.recording === undefined;
+    return this.draft !== undefined && !flowIsScraper(this.draft) && !flowIsSearchBoost(this.draft) && this.activeRun === undefined && this.recording === undefined;
   }
   /** The run the strip under the toolbar shows: one in progress, or the one being looked at. */
   get shownRun(): RunSummary | undefined {
@@ -1271,9 +1329,10 @@ export class FlowModel {
   openRun(opts: { from?: string; stepMode?: boolean } = {}): void {
     const d = this.draft;
     if (!d) return;
+    const ready = flowIsSearchBoost(d) ? refreshSearchBoostFlow(d) : d;
     void (async () => {
       try {
-        const found = await this.api.checkFlow(d);
+        const found = await this.api.checkFlow(ready);
         if (this.draft?.id !== d.id) return; // another flow opened meanwhile
         this.problems = found;
         if (this.problems.length > 0) {
@@ -1281,7 +1340,7 @@ export class FlowModel {
           this.notify(`Fix ${plural(this.problems.length, "problem")} before running.`, true);
           return;
         }
-        this.sheet = { kind: "run", flow: d, from: opts.from, stepMode: opts.stepMode ?? false };
+        this.sheet = { kind: "run", flow: ready, from: opts.from, stepMode: opts.stepMode ?? false };
       } catch (e) {
         this.notify(errorText(e), true);
       }
@@ -1291,8 +1350,9 @@ export class FlowModel {
   /** Runs a saved flow from the list of flows. The list stays until there is something to see in the flow: a run
    *  already going, problems to fix, or the run this starts. */
   run(id: string): void {
-    const flow = this.flows.find((f) => f.id === id);
-    if (!flow) return;
+    const found0 = this.flows.find((f) => f.id === id);
+    if (!found0) return;
+    const flow = flowIsSearchBoost(found0) ? refreshSearchBoostFlow(found0) : found0;
     void (async () => {
       try {
         const going = (await this.api.listRuns(id)).some((r) => r.status === "running");
@@ -1321,7 +1381,7 @@ export class FlowModel {
     // browser as "cloud:<its Clearcote id>".
     const first = ids[0] ?? (phones[0] !== undefined ? `phone:${phones[0]}` : clouds[0] !== undefined ? `cloud:${clouds[0]}` : undefined);
     if (first === undefined) return;
-    const run = await this.api.runFlow(runRequest(flow, ids, opts.concurrency, opts.from, opts.stepMode, opts.keepOpen, phones, clouds));
+    const run = await this.api.runFlow(runRequest(flowIsSearchBoost(flow) ? refreshSearchBoostFlow(flow) : flow, ids, opts.concurrency, opts.from, opts.stepMode, opts.keepOpen, phones, clouds));
     if (this.selectedID !== flow.id) this.show(flow.id); // started from the list: open it, to watch the run
     this.live = newLive();
     this.watching = { run, profile: first };

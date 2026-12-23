@@ -14,6 +14,7 @@ import {
   type Phone, type Profile, type Run, type RunSummary, type Schedule,
 } from "../kit/models";
 import { flowIsScraper, scrapeSummary } from "../kit/scraper";
+import { flowIsSearchBoost } from "../kit/searchBoost";
 import { cloudCantRun, providerLabel, sessionLive, sessionName, sessionPlace, sessionProvider } from "../kit/cloud";
 import type { Flow, FlowVar } from "../kit/flowTree";
 import type { FlowModel } from "../app/FlowModel";
@@ -223,7 +224,7 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
       message={
         stepMode
           ? "Runs one step, then waits for you. Use it to see where a flow goes wrong."
-          : flowIsScraper(flow)
+          : flowIsScraper(flow) || flowIsSearchBoost(flow)
             ? "Each profile runs it in its own browser."
             : "Each profile runs it in its own browser, with its own row from the Data tab."
       }

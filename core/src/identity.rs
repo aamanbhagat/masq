@@ -2,6 +2,7 @@
 //! or a new Mobilerun proxy. The runner asks (an `ask` event on its output), the core changes the stored profile and
 //! answers with it on the runner's input, and the runner opens the browser again with it if the step says so
 //! (runner.py `Session.reopen`). Only a profile that a flow is running in may ask.
+use crate::clear::{self, Category, ProfileDirs};
 use crate::core::{Core, Role};
 use crate::profiles;
 use crate::proxies::{self, PoolEntry};
@@ -54,6 +55,7 @@ impl Core {
     pub(crate) async fn answer_ask(self: &Arc<Self>, profile_id: &str, ev: Value) {
         let result = match ev["what"].as_str() {
             Some("profile_change") => self.profile_change(profile_id, &ev["change"]).await,
+            Some("profile_clear") => self.profile_clear(profile_id, &ev["categories"]).await,
             _ => Err(anyhow!("Masq doesn't know that question.")),
         };
         let line = match result {
@@ -130,7 +132,13 @@ impl Core {
                     }
                     other => bail!("Masq doesn't change a proxy to “{other}”."),
                 };
-                if !proxies::same_address(&address, &current) || address.trim().is_empty() != current.trim().is_empty() {
+                let changed = if address.trim().is_empty() && current.trim().is_empty() {
+                    false
+                } else {
+                    !proxies::same_address(&address, &current)
+                };
+                said["changed"] = json!(changed);
+                if changed {
                     // `update` checks the address as the editor does: one it refuses never reaches the browser.
                     self.with_db(|c| profiles::set_proxies(c, &[(id.to_string(), address)]))?;
                 }
@@ -157,6 +165,31 @@ impl Core {
         said["seed"] = json!(p.fields.fingerprint_seed);
         Ok(said)
     }
+
+    /// Clears browsing data for a profile while the flow's runner has temporarily closed its browser context.
+    pub(crate) async fn profile_clear(self: &Arc<Self>, id: &str, raw_cats: &Value) -> Result<Value> {
+        if crate::runner::is_remote(id) {
+            bail!("Only a profile's own browser can clear its data.");
+        }
+        if self.claims.lock().unwrap().get(id) != Some(&Role::Flow) {
+            bail!("Only a flow running in this profile can clear its data.");
+        }
+        let cats: Vec<Category> = serde_json::from_value(raw_cats.clone())
+            .map_err(|_| anyhow!("Choose valid data categories to clear."))?;
+        if cats.is_empty() {
+            bail!("Choose at least one category of data to clear.");
+        }
+        let p = self.get(id)?;
+        let (udd, cache, state) = self.dirs(&p)?;
+        let dirs = ProfileDirs {
+            udd: &udd,
+            cache: cache.as_deref(),
+            state: &state,
+            firefox: p.fields.engine == profiles::ENGINE_FIREFOX,
+        };
+        let removed = clear::clear(&dirs, &cats)?.len();
+        Ok(json!({ "removed": removed, "profile": p }))
+    }
 }
 
 #[cfg(test)]
@@ -174,6 +207,28 @@ mod tests {
             },
             used_by: used_by.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    #[tokio::test]
+    async fn direct_mode_reports_unchanged_when_profile_already_has_no_proxy() {
+        let t = tempfile::tempdir().unwrap();
+        let core = Core::open(
+            crate::paths::Paths::new(t.path().join("data"), t.path().join("cache")),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .unwrap();
+        let p = core.create(profiles::ProfileFields { name: "Direct".into(), ..Default::default() }).unwrap();
+        let _claim = core.claim(&p.id, Role::Flow).unwrap();
+        let ans = core.profile_change(&p.id, &json!({ "kind": "proxy", "use": "none" })).await.unwrap();
+        assert_eq!(ans["changed"], json!(false), "already direct must report changed=false");
+        core.set_proxies(&[(p.id.clone(), "http://h1.example:80".into())]).unwrap();
+        let ans2 = core.profile_change(&p.id, &json!({ "kind": "proxy", "use": "none" })).await.unwrap();
+        assert_eq!(ans2["changed"], json!(true), "removing a real proxy must report changed=true");
+        let ans3 = core.profile_change(&p.id, &json!({ "kind": "proxy", "use": "none" })).await.unwrap();
+        assert_eq!(ans3["changed"], json!(false), "second none must report changed=false");
     }
 
     #[test]

@@ -358,6 +358,60 @@
    "hint": "Puts another proxy on this profile, from Proxies or as written here, and opens the browser again through it. A random pick never takes the proxy the profile has now. A new IP on the same proxy uses its change-IP link, or the Android phone it runs on, set up under Proxies."
   },
   {
+   "type": "clear_data",
+   "group": "profile",
+   "label": "Clear profile data",
+   "summary": "Clear profile data: {categories}",
+   "timeout": false,
+   "fields": [
+    {
+     "key": "categories",
+     "label": "What to clear",
+     "kind": "choices",
+     "options": [
+      [
+       "cache",
+       "Cache"
+      ],
+      [
+       "cookies",
+       "Cookies & site storage"
+      ],
+      [
+       "history",
+       "History"
+      ],
+      [
+       "session",
+       "Tabs & session"
+      ],
+      [
+       "passwords",
+       "Passwords & autofill"
+      ],
+      [
+       "everything",
+       "Everything (keeps seed)"
+      ]
+     ],
+     "hint": "Leave all off to clear cache and cookies. Everything removes all browsing data while keeping the profile's fingerprint seed file."
+    },
+    {
+     "key": "reopen",
+     "label": "Open the browser again after clearing",
+     "kind": "bool",
+     "default": true,
+     "hint": "Turned off, the browser stays closed after clearing and the run ends cleanly."
+    },
+    {
+     "key": "into",
+     "label": "Save removed count into",
+     "kind": "var"
+    }
+   ],
+   "hint": "Closes the browser, deletes the chosen data categories from the profile folder (like Clear history and data), and optionally reopens it with any queued proxy or fingerprint change."
+  },
+  {
    "type": "mobilerun_proxy",
    "group": "profile",
    "label": "New Mobilerun proxy",
