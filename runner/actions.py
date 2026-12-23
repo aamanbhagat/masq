@@ -544,9 +544,34 @@ class World:
             run.log(f"A bot check is still showing ({check}); this flow never pauses for one, so it carries on.", "warn")
             return
         while check:
-            run.log(f"A bot check is showing ({check}): deal with it in the browser, then resume.", "warn")
-            await run.pause_for("challenge", f"Bot check: {check}")
+            run.log(f"A bot check is showing ({check}): the run carries on by itself once it is solved.", "warn")
+            await self.wait_bot_check(run, d, check)
             check = await captcha.still_checking(self.page, d)   # a reCAPTCHA ticked by hand no longer counts
+
+    async def wait_bot_check(self, run: Run, d: Any, check: str, every: float = 1.0) -> None:
+        """Pauses for a bot check, and resumes by itself once it is solved (by a solver or by hand).
+        Resume still works, and a pause the person asked for meanwhile is left alone."""
+        import captcha
+
+        async def watch() -> None:
+            clear = 0
+            while run.paused and run.pause_reason == "challenge":
+                await asyncio.sleep(every)       # not run.sleep: the run is paused
+                try:
+                    left = await captcha.still_checking(self.page, d)
+                except Exception:
+                    left = check                 # the page couldn't be read: not proof it passed
+                clear = 0 if left else clear + 1
+                # Two clear looks in a row: a page on its way somewhere can look clear for a moment.
+                if clear >= 2 and run.paused and run.pause_reason == "challenge":
+                    run.log("The bot check is solved, so the run carries on.")
+                    run.control("step" if getattr(run, "step_mode", False) else "resume")
+
+        watcher = asyncio.ensure_future(watch())
+        try:
+            await run.pause_for("challenge", f"Bot check: {check}")
+        finally:
+            watcher.cancel()
 
     async def check_left(self, run: Run, d: Any, seconds: float = 6.0) -> str | None:
         """After a solve, passed or not: the bot check still showing once the page has had a few seconds to move on

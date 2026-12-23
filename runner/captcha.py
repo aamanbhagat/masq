@@ -928,6 +928,12 @@ async def still_checking(page: Any, d: Any, check: str | None = None) -> str | N
     check = check if check is not None else await challenged(page)
     if not check:
         return None
+    if check.endswith("hcaptcha.com"):
+        try:     # solved by a solver or by hand: the box stays, its token is in the form
+            if await d.call("""() => [...document.querySelectorAll('[name="h-captcha-response"]')].some(e => e.value)"""):
+                return None
+        except Exception:
+            pass
     ours = {urlparse(f.url).netloc for f in page.frames if ANCHOR.search(f.url) or BFRAME.search(f.url) or TURNSTILE_HOST in f.url}
     if check not in ours:
         return check
