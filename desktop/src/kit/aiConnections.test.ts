@@ -119,14 +119,16 @@ describe("AI connections", () => {
     const none = newConnection("gemini", [o, g]);
     s.ai_connections = [o, g, none];
     assert.deepEqual(flowAiChoices(s, "flow").map((c) => c.label), [
-      "As in Settings → AI", "On this computer (local)", "Online (API)", "Claude (online)", "Ollama (this computer)", "Groq (online)",
+      "As in Settings → AI", "Claude chat (MCP)", "On this computer (local)", "Online (API)", "Claude (online)", "Ollama (this computer)", "Groq (online)",
     ]);
+    assert.equal(jobChoice(s, "chat", true), "chat");
+    assert.equal(jobChoice(s, "chat", false), "claude");
     assert.equal(flowAiChoices(s, "step")[0].label, "The flow's choice: as in Settings → AI");
     assert.equal(flowAiChoices(s, "step", "local")[0].label, "The flow's choice: On this computer (local)");
     assert.equal(flowAiChoices(s, "step", o.id)[0].label, "The flow's choice: Ollama (this computer)");
     assert.equal(flowAiLabel(s, "step", "c_00000000"), "An AI that was removed");
     assert.equal(flowAiLabel(undefined, "step", o.id), "An AI from Settings → AI");
-    assert.deepEqual(flowAiChoices(undefined, "flow").map((c) => c.id), ["", "local", "online"]);
+    assert.deepEqual(flowAiChoices(undefined, "flow").map((c) => c.id), ["", "chat", "local", "online"]);
   });
 });
 

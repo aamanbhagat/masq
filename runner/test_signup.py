@@ -127,6 +127,35 @@ def test_a_home_page_is_not_a_finished_sign_up_nor_a_plan_page():
     assert kind("Dashboard", buttons=[B("New project")]) == kind("Your work", buttons=entry + [B("Log out")]) == "done"
 
 
+def test_a_sticky_header_div_without_a_dismiss_button_does_not_hide_landing():
+    buttons = [B("Products", id=1, area="header"), B("Log in", id=2, kind="link", href="/login", area="header"),
+               B("Start free", id=3, kind="link", href="#popup-155639", area="header", primary=True, inview=True)]
+    header_pop = {"k": 0, "box": [0, 0, 1440, 70], "dialog": False, "cover": False,
+                  "text": "Products Log in Start free", "cls": "page_header", "buttons": [1, 2, 3], "fields": []}
+    s = screen.Screen(url="https://brightdata.com/", title="Bright Data", headings=["Web Data"], text="Web Data", buttons=buttons, pops=[header_pop])
+    e = E()
+    assert e.classify(s) == "landing"
+    assert e.find_entry(s)["text"] == "Start free"
+    # A real dialog or a cookie banner or a pop-up with a Close button is still handled as a pop-up.
+    close_btn = B("Close", id=4, area="dialog")
+    for pop in (dict(header_pop, dialog=True), dict(header_pop, text="We use cookies for consent"), dict(header_pop, buttons=[4])):
+        s2 = screen.Screen(url="https://brightdata.com/", title="Bright Data", headings=["Web Data"], text="Web Data",
+                           buttons=buttons + [close_btn], pops=[pop])
+        assert e.classify(s2) == "popup"
+
+
+def test_find_google_ignores_product_links_like_google_gemini():
+    e = E()
+    gemini = B("Google Gemini", id=1, kind="link", href="/products/google-gemini", area="main", inview=True)
+    cloud = B("Google Cloud", id=2, kind="link", href="/cloud", area="main", inview=True)
+    play = B("Google Play", id=3, kind="link", href="/play", area="main", inview=True)
+    assert e.find_google(screen.Screen(buttons=[gemini, cloud, play])) is None
+    oauth = B("Continue with Google", id=4, kind="button", area="dialog", inview=True)
+    assert e.find_google(screen.Screen(buttons=[gemini, oauth]))["id"] == 4
+    exact = B("Google", id=5, kind="button", area="dialog", inview=True)
+    assert e.find_google(screen.Screen(buttons=[gemini, exact]))["id"] == 5
+
+
 def test_a_taken_username_is_not_an_email_with_an_account():
     def kind(said, own=""):
         fields = [dict(F(label="Email"), id=1, role="email"), dict(F(label="Username"), id=2, role="username", error=own)]

@@ -6,7 +6,7 @@ import { useStore } from "../store";
 import { useApp } from "./context";
 import { errorText, isoString } from "../kit/format";
 import {
-  aiChoices, aiProviders, changeConnection, connectionProblem, flowMakerChoice, flowMakerChoices, headersFromText, headersText, jobChoice, moveBackup, newConnection, ollamaSummary, providerInfo, removeConnection,
+  aiChoices, aiProviders, changeConnection, chatChoice, connectionProblem, flowMakerChoice, flowMakerChoices, headersFromText, headersText, jobChoice, moveBackup, newConnection, ollamaSummary, providerInfo, removeConnection,
   testedAs, testSummary, type AiChoice,
 } from "../kit/aiConnections";
 import type { AiConnection, AiJobs, AiTestResult, AppSettings, OllamaState, SignupSettings, SignupWords } from "../kit/models";
@@ -320,13 +320,14 @@ const jobRows: { job: keyof AiJobs; title: string; hint: string }[] = [
 function JobsPanel({ settings, choices }: { settings: AppSettings; choices: AiChoice[] }) {
   useStore();
   const noClaude = settings.claude_api_key.trim() === "";
-  const chosen = (job: keyof AiJobs) => (job === "flow" ? flowMakerChoice(settings) : jobChoice(settings, settings.ai_jobs[job]));
+  const canChat = (job: keyof AiJobs) => job === "signup" || job === "ask";
+  const chosen = (job: keyof AiJobs) => (job === "flow" ? flowMakerChoice(settings) : jobChoice(settings, settings.ai_jobs[job], canChat(job)));
   const claudeJobs = jobRows.filter((r) => chosen(r.job) === "claude");
   return (
-    <Panel title="Which AI does what" footer="The AI flow maker can use Claude or an AI that speaks like OpenAI (Ollama, LM Studio and the others above). It keeps to the one chosen and doesn't move to the backups below.">
+    <Panel title="Which AI does what" footer="Sign up and Ask AI can also ask Claude chat through MCP (no API key needed: Masq pauses and queues the question for your active MCP chat). The AI flow maker can use Claude or an AI that speaks like OpenAI (Ollama, LM Studio and the others above). It keeps to the one chosen and doesn't move to the backups below.">
       {jobRows.map((r) => {
         const id = chosen(r.job);
-        const rowChoices = r.job === "flow" ? flowMakerChoices(settings) : choices;
+        const rowChoices = r.job === "flow" ? flowMakerChoices(settings) : canChat(r.job) ? [...choices, chatChoice] : choices;
         return (
           <Row key={r.job} label={<Explained title={r.title} hint={r.hint} />}>
             <Dropdown
@@ -341,7 +342,7 @@ function JobsPanel({ settings, choices }: { settings: AppSettings; choices: AiCh
         );
       })}
       {noClaude && claudeJobs.length > 0 && (
-        <InlineNotice tone="caution" text={`${claudeJobs.map((r) => r.title).join(", ")} ${claudeJobs.length === 1 ? "uses" : "use"} Claude, which has no key yet. Add one above, or choose another AI.`} />
+        <InlineNotice tone="caution" text={`${claudeJobs.map((r) => r.title).join(", ")} ${claudeJobs.length === 1 ? "uses" : "use"} Claude, which has no key yet. Add one above, or choose another AI (like Claude chat (MCP) or an OpenAI OAuth connection).`} />
       )}
     </Panel>
   );

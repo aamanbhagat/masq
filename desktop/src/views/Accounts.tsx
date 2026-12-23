@@ -10,7 +10,8 @@ import {
   accountCounts, accountHealthLabel, accountHealthTone, accountStatusLabel, accountStatusTone, defaultSignupOptions, detailsMissing, exportFileName, screenLabel, siteBlocked, siteHost,
   siteUrl, statusFilters, type Tone,
 } from "../kit/accounts";
-import { countryFlag, engineShort, type AccountItem, type AccountSecret, type Profile, type SignupOptions } from "../kit/models";
+import { flowAiChoices } from "../kit/aiConnections";
+import { countryFlag, engineShort, type AccountItem, type AccountSecret, type AppSettings, type Profile, type SignupOptions } from "../kit/models";
 import { copyText } from "../native";
 import type { RescueWait } from "../app/AccountsModel";
 import { openSettingsAt } from "./SettingsView";
@@ -390,13 +391,20 @@ export function SignupSheet({ profileId, url: givenUrl }: { profileId?: string; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [blockList, setBlockList] = useState<string[]>([]);
+  const [settings, setSettings] = useState<AppSettings | undefined>(undefined);
   useEffect(() => {
     let live = true;
-    app.api.getSettings().then((s) => live && setBlockList(s.signup.block_list), () => undefined);
+    app.api.getSettings().then((s) => {
+      if (!live) return;
+      setBlockList(s.signup.block_list);
+      setSettings(s);
+    }, () => undefined);
     return () => {
       live = false;
     };
   }, [app]);
+  const aiChoicesList = flowAiChoices(settings, "flow");
+  const aiValue = opts.ai ?? "";
 
   const typed = url.split(/[\s,]+/).filter((t) => t !== "");
   const fulls = typed.map((t) => siteUrl(t));
@@ -499,6 +507,16 @@ export function SignupSheet({ profileId, url: givenUrl }: { profileId?: string; 
           </Row>
           <Row label="If it already has an account there">
             <Dropdown title="If it already has an account there" value={opts.exists} current={existsChoices.find((c) => c.value === opts.exists)?.label ?? ""} width={200} onChange={(v) => set("exists", v)} options={existsChoices} />
+          </Row>
+          <Row label={<Explained title="Which AI" hint="Who helps if the sign-up gets stuck or can't find a code in an email: Settings → AI's default, Claude chat (MCP), or one of your AI connections (like OpenAI OAuth)." />}>
+            <Dropdown
+              title="Which AI"
+              value={aiValue}
+              current={aiChoicesList.find((c) => c.id === aiValue)?.label ?? "As in Settings → AI"}
+              width={270}
+              onChange={(v) => set("ai", v)}
+              options={aiChoicesList.map((c) => ({ value: c.id, label: c.label }))}
+            />
           </Row>
           <Row label={<Explained title="Wait for each mail up to" hint="Empty: the time in Settings → Sign up." />}>
             <InputBox width={90}>

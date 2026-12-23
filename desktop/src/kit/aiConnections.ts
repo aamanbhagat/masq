@@ -137,6 +137,8 @@ export interface AiChoice {
 }
 
 /** Claude, then each connection, by name. */
+export const chatChoice: AiChoice = { id: "chat", label: "Claude chat (MCP)" };
+
 export function aiChoices(s: Pick<AppSettings, "claude_api_key" | "ai_connections">): AiChoice[] {
   return [
     { id: "claude", label: s.claude_api_key.trim() === "" ? "Claude (no key yet)" : "Claude" },
@@ -144,8 +146,10 @@ export function aiChoices(s: Pick<AppSettings, "claude_api_key" | "ai_connection
   ];
 }
 
-/** The id a job uses: "" means Claude, as does an id no connection has any more. */
-export function jobChoice(s: Pick<AppSettings, "ai_connections">, id: string): string {
+/** The id a job uses: "" means Claude, as does an id no connection has any more. `"chat"` (Claude chat via MCP) is
+ *  kept only for jobs that support pausing for an MCP answer (`allowChat`). */
+export function jobChoice(s: Pick<AppSettings, "ai_connections">, id: string, allowChat = false): string {
+  if (allowChat && id === "chat") return "chat";
   return id === "" || id === "claude" || !s.ai_connections.some((c) => c.id === id) ? "claude" : id;
 }
 
@@ -210,7 +214,7 @@ export function flowAiChoices(
           .map((c) => ({ id: c.id, label: `${c.name.trim() || providerShortName(c.provider)} (${isLocalConnection(c) ? "this computer" : "online"})` })),
       ]
     : [];
-  return [first, { id: "local", label: "On this computer (local)" }, { id: "online", label: "Online (API)" }, ...named];
+  return [first, chatChoice, { id: "local", label: "On this computer (local)" }, { id: "online", label: "Online (API)" }, ...named];
 }
 
 /** What a "Which AI" value shows as, also for an AI that was removed or settings not loaded yet. */

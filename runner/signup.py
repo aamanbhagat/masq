@@ -629,10 +629,18 @@ class Engine:
             return "done"
         if words.has(heads + " " + text[:600], words.DONE) and self.begun():
             return "done"
+        entry_ready = self.goal != "check" and not self.begun() and self.find_entry(s, login=self.goal == "login") is not None and \
+            not words.has(" ".join(s.headings[:1] + [s.title]), words.PLAN + words.ONBOARDING)
         if pops:
-            return "popup"
-        if self.goal != "check" and not self.begun() and self.find_entry(s, login=self.goal == "login") is not None and \
-                not words.has(" ".join(s.headings[:1] + [s.title]), words.PLAN + words.ONBOARDING):
+            # A non-dialog, non-covering fixed bar with no dismiss button and no cookie/newsletter text (e.g. a sticky
+            # navbar wrapped in a div) shouldn't hide a landing page's sign-up button.
+            pop = pops[0]
+            dismissible = pop.get("dialog") or tutorials.newsletter(pop, s) or \
+                bool(words.has(pop.get("text") or "", words.COOKIES)) or \
+                tutorials.pick(pop, s, (self.settings.get("extra_words") or {}).get("skip"), self.tried.get(s.signature(), set()))[0] is not None
+            if dismissible or not entry_ready:
+                return "popup"
+        if entry_ready:
             return "landing"                # a home page that also says "Pricing" or "Tell us about your team"
         if words.has(heads + " " + text[:2500], words.PLAN) and self.goal == "signup":
             return "plan"
@@ -1219,17 +1227,55 @@ class Engine:
         return await self.ai_mail(m, shape, want, ranked, lranked)
 
     def ai_choice(self) -> str:
-        """The step's "Which AI" (or its flow's): "" for Settings → AI's, "local", "online" or an AI's id."""
+        """The step's "Which AI" (or its flow's): "" for Settings → AI's, "chat", "local", "online" or an AI's id."""
         import llm
         return llm.choice_of(self.p, getattr(self.run, "settings", None))
+
+    def use_chat(self) -> bool:
+        choice = self.ai_choice()
+        if choice == "chat":
+            return True
+        if choice:
+            return False
+        cfg = getattr(self.w, "ai", None) or {}
+        return str((cfg.get("jobs") or {}).get("signup") or "").strip() == "chat"
+
+    async def ask_chat(self, *, system: str, prompt: str, schema: dict, shot: str | None = None, kind: str = "rescue", page_url: str = "") -> dict | None:
+        payload: dict[str, Any] = {
+            "question": f"{system}\n\n{prompt}\n\nAnswer as JSON matching this schema:\n{json.dumps(schema)}",
+            "answer": "json",
+            "source": "signup",
+            "kind": kind,
+            "site": self.site,
+            "page_url": page_url or getattr(getattr(self.w, "page", None), "url", ""),
+        }
+        if shot:
+            payload["has_screenshot"] = True
+            payload["screenshot_jpeg_base64"] = shot
+        self.log("Waiting for Claude chat (MCP) to answer…")
+        self.run.answer = None
+        self.run.pause_reason, self.run.paused = "chat_question", True
+        await self.run._held("chat_question", json.dumps(payload, ensure_ascii=False))
+        raw = self.run.answer
+        self.run.answer = None
+        if raw is None or not str(raw).strip():
+            return None
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+        except (ValueError, TypeError):
+            return None
+        if isinstance(parsed, dict) and "answer" in parsed and isinstance(parsed["answer"], dict):
+            return parsed["answer"]
+        return parsed if isinstance(parsed, dict) else None
 
     def ai_conns(self) -> list[dict]:
         import llm
         return llm.for_step(getattr(self.w, "ai", None), "signup", self.ai_choice())
 
     async def ai_mail(self, m: mailbox.Mail, shape: mailbox.Shape | None, want: str, ranked: list, lranked: list) -> tuple[str | None, str | None]:
-        conns = self.ai_conns()
-        if not conns:
+        via_chat = self.use_chat()
+        conns = [] if via_chat else self.ai_conns()
+        if not via_chat and not conns:
             return None, None
         hint = ""
         if shape and shape.length:
@@ -1242,13 +1288,18 @@ class Engine:
                   "\n".join(f"- {l.get('text', '')[:60]!r}: {mailbox.unwrap(l.get('href') or '')[:200]}" for l in m.links[:40]))
         schema = {"type": "object", "properties": {"code": {"type": "string"}, "link": {"type": "string"}, "sure": {"type": "boolean"}},
                   "required": ["code", "link", "sure"], "additionalProperties": False}
-        try:
-            a = await llm.ask(conns, system=system, parts=[{"type": "text", "text": prompt}], schema=schema, max_tokens=600,
-                              budget=self.budget, log=lambda t: self.log(t, "warn"))
-        except Exception as e:
-            self.log(f"The AI couldn't read the mail: {str(e).splitlines()[0] if str(e) else type(e).__name__}", "warn")
-            return None, None
-        v = a.value or {}
+        if via_chat:
+            v = await self.ask_chat(system=system, prompt=prompt, schema=schema, kind="mail") or {}
+            who = "Claude chat (MCP)"
+        else:
+            try:
+                a = await llm.ask(conns, system=system, parts=[{"type": "text", "text": prompt}], schema=schema, max_tokens=600,
+                                  budget=self.budget, log=lambda t: self.log(t, "warn"))
+            except Exception as e:
+                self.log(f"The AI couldn't read the mail: {str(e).splitlines()[0] if str(e) else type(e).__name__}", "warn")
+                return None, None
+            v = a.value or {}
+            who = a.name
         if not v.get("sure"):
             return None, None
         code = (v.get("code") or "").strip()
@@ -1257,7 +1308,7 @@ class Engine:
             code = ""                          # only what is really in the mail
         if link and not any(mailbox.unwrap(l.get("href") or "") == link for l in m.links) and link not in m.text:
             link = ""
-        self.log(f"The AI ({a.name}) read the {'code' if code else 'link'} from the mail.")
+        self.log(f"The AI ({who}) read the {'code' if code else 'link'} from the mail.")
         return (code or None), (link or None)
 
     async def open_link(self, link: str) -> None:
@@ -1417,11 +1468,30 @@ class Engine:
         return self.mail_kind == "gmail" and self.email.endswith(("@gmail.com", "@googlemail.com")) or bool(self.details.get("google_email"))
 
     def find_google(self, s: screenlib.Screen) -> dict | None:
+        phrases = [p for p in words.GOOGLE if p != "google"]
+        hits: list[tuple[float, dict]] = []
         for b in s.buttons:
+            if b.get("disabled") or b.get("area") == "footer":
+                continue
             label = " ".join(filter(None, (b.get("text"), b.get("aria"), b.get("title"))))
-            if words.has(label, words.GOOGLE) and not words.has(label, ["google play", "app store"]) and not b.get("disabled"):
-                return b
-        return None
+            if words.has(label, ["google play", "app store"]):
+                continue
+            # Require an auth phrase ("Continue with Google", "Sign up with Google", …) or an exact "Google" label;
+            # otherwise product/marketing links like "Google Gemini" or "Google Cloud" get clicked as OAuth buttons.
+            exact = any(words.is_exactly(b.get(k), ["google"]) for k in ("text", "aria", "title"))
+            if not (exact or words.has(label, phrases)):
+                continue
+            score = 0.0
+            if b.get("area") == "dialog":
+                score += 4
+            elif b.get("area") == "main":
+                score += 2
+            if b.get("inview"):
+                score += 1
+            if b.get("kind") == "button":
+                score += 1
+            hits.append((score, b))
+        return max(hits, key=lambda x: x[0])[1] if hits else None
 
     async def with_google(self, b: dict) -> bool:
         """Signs up with the profile's Google account: its account chooser and consent window are answered for this
@@ -1507,9 +1577,10 @@ class Engine:
             raise NeedsYou(f"Stuck on the {LABEL.get(kind, kind).lower()} screen after {self.rescues} AI tries.", kind)
         if self.rescue_on_screen.get(sig, 0) >= RESCUES_PER_SCREEN + (1 if fix else 0):
             raise NeedsYou(f"Stuck on the {LABEL.get(kind, kind).lower()} screen: the AI's ideas didn't move it on.", kind)
+        via_chat = self.use_chat()
         import llm
-        conns = self.ai_conns()
-        if not conns:
+        conns = [] if via_chat else self.ai_conns()
+        if not via_chat and not conns:
             none = llm.why_none(getattr(self.w, "ai", None), self.ai_choice()) or "no AI is set up in Settings → AI"
             raise NeedsYou(f"Stuck on the {LABEL.get(kind, kind).lower()} screen ({why}), and {none}", kind)
         self.rescues += 1
@@ -1524,26 +1595,34 @@ class Engine:
                   f"Details Masq can type (you name them, Masq types the value): {', '.join(have + ['password', 'code'])}.\n\n"
                   + s.for_ai())
         parts: list[dict] = [{"type": "text", "text": prompt}]
+        shot_data: str | None = None
         try:
             import picture
             _page, _h, d = await self.w.tools()
             view = await d.view()
             shot = await picture.capture(self.w.page, d.cdp)
-            parts.insert(0, {"type": "image", "data": picture.preview(shot, float(view["w"]), float(view["h"]), width=1100)})
+            shot_data = picture.preview(shot, float(view["w"]), float(view["h"]), width=1100)
+            parts.insert(0, {"type": "image", "data": shot_data})
         except Exception:
             pass
-        try:
-            # A small model on this computer did better on the page's text alone (5 of 6 practice runs against 2 of 6
-            # with the picture, and 4 times as fast); an online AI after it in the chain still gets the picture.
-            a = await llm.ask(conns, system=system, parts=parts, schema=RESCUE_SCHEMA, max_tokens=900, budget=self.budget,
-                              local_pictures=False,
-                              log=lambda t: self.log(t, "warn"))
-        except Exception as e:
-            raise NeedsYou(f"Stuck on the {LABEL.get(kind, kind).lower()} screen, and the AI couldn't help: "
-                           f"{str(e).splitlines()[0] if str(e) else type(e).__name__}", kind)
-        action = a.value or {}
-        cost = f" (${a.cost:.3f})" if a.cost else ""
-        self.log(f"Stuck: {why}. Asked {a.name}: {action.get('reason') or action.get('action')}{cost}.")
+        if via_chat:
+            action = await self.ask_chat(system=system, prompt=prompt, schema=RESCUE_SCHEMA, shot=shot_data, kind=kind, page_url=s.url)
+            if not action:
+                raise NeedsYou(f"Stuck on the {LABEL.get(kind, kind).lower()} screen, and Claude chat (MCP) sent no valid action.", kind)
+            self.log(f"Stuck: {why}. Asked Claude chat (MCP): {action.get('reason') or action.get('action')}.")
+        else:
+            try:
+                # A small model on this computer did better on the page's text alone (5 of 6 practice runs against 2 of 6
+                # with the picture, and 4 times as fast); an online AI after it in the chain still gets the picture.
+                a = await llm.ask(conns, system=system, parts=parts, schema=RESCUE_SCHEMA, max_tokens=900, budget=self.budget,
+                                  local_pictures=False,
+                                  log=lambda t: self.log(t, "warn"))
+            except Exception as e:
+                raise NeedsYou(f"Stuck on the {LABEL.get(kind, kind).lower()} screen, and the AI couldn't help: "
+                               f"{str(e).splitlines()[0] if str(e) else type(e).__name__}", kind)
+            action = a.value or {}
+            cost = f" (${a.cost:.3f})" if a.cost else ""
+            self.log(f"Stuck: {why}. Asked {a.name}: {action.get('reason') or action.get('action')}{cost}.")
         if action.get("action") == "needs_person":
             raise NeedsYou(action.get("reason") or "The AI says a person must do this screen.", kind, action.get("reason") or "")
         if action.get("action") == "done":

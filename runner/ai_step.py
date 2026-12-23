@@ -203,15 +203,15 @@ async def do_ai(run: Run, step: dict, p: dict) -> None:
         raise FlowError("value", "Ask AI: write the question.")
     kind = to_text(p.get("answer")).strip() or "text"
     choice = llm.choice_of(p, getattr(run, "settings", None))
-    if choice == "chat":
-        page = await page_now(run, to_text(p.get("look")).strip() or "text")
-        value = await ask_chat(run, step, p, prompt, kind, page)
-        run.set_var(p.get("into") or "answer", value)
-        return
     config = getattr(run.world, "ai", None) if run.world is not None else None
     if not isinstance(config, dict):
         config = {}
     job = to_text((config.get("jobs") or {}).get("ask")).strip() or "claude"
+    if choice == "chat" or (choice == "" and job == "chat"):
+        page = await page_now(run, to_text(p.get("look")).strip() or "text")
+        value = await ask_chat(run, step, p, prompt, kind, page)
+        run.set_var(p.get("into") or "answer", value)
+        return
     conns = llm.for_step(config, "ask", choice)
     on_claude = bool(conns) and to_text(conns[0].get("id")) == "claude"
     if not conns and llm.why_none(config, choice):

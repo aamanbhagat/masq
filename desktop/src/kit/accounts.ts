@@ -144,7 +144,7 @@ export function siteBlocked(host: string, blockList: string[]): boolean {
 
 /** The Sign up sheet's choices as it opens: the catalog's own defaults for the step. */
 export function defaultSignupOptions(): SignupOptions {
-  return { mail: "profile", exists: "resume", google: true, browse: true, tutorials: true, wait: "" };
+  return { mail: "profile", exists: "resume", google: true, browse: true, tutorials: true, wait: "", ai: "" };
 }
 
 /** What is missing from a profile's sign-up details for a sign-up with this mail choice, in plain words: what stops

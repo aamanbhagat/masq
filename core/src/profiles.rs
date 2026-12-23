@@ -883,9 +883,9 @@ fn check_connections(s: &mut Settings) -> Result<()> {
         }
     }
     let known = |id: &str| id == "claude" || s.ai_connections.iter().any(|c| c.id == id);
-    for job in [&mut s.ai_jobs.signup, &mut s.ai_jobs.ask, &mut s.ai_jobs.persona, &mut s.ai_jobs.flow] {
+    for (job, can_chat) in [(&mut s.ai_jobs.signup, true), (&mut s.ai_jobs.ask, true), (&mut s.ai_jobs.persona, false), (&mut s.ai_jobs.flow, false)] {
         *job = job.trim().to_string();
-        if !known(job) {
+        if !(known(job) || (can_chat && job == "chat")) {
             job.clear(); // an AI that was removed: the job goes back to Claude
         }
     }
@@ -1060,6 +1060,11 @@ mod tests {
         assert_eq!((c.base_url.as_str(), c.name.as_str(), c.json_mode.as_str()), ("https://gw.example.com/v1", "Custom", ""));
         assert_eq!(s.ai_jobs, AiJobs { signup: "c_0000000a".into(), ask: String::new(), persona: "claude".into(), flow: String::new() });
         assert_eq!(s.ai_backup, vec!["claude".to_string(), "c_0000000a".to_string()]);
+        s.ai_jobs = AiJobs { signup: "chat".into(), ask: "chat".into(), persona: "chat".into(), flow: "chat".into() };
+        s.ai_backup = vec!["chat".into(), "claude".into()];
+        check_ai(&mut s).unwrap();
+        assert_eq!(s.ai_jobs, AiJobs { signup: "chat".into(), ask: "chat".into(), persona: String::new(), flow: String::new() });
+        assert_eq!(s.ai_backup, vec!["claude".to_string()]);
 
         let refused = |f: &dyn Fn(&mut AiConnection)| {
             let mut s = Settings::default();

@@ -730,6 +730,8 @@ export interface SignupOptions {
   tutorials: boolean;
   /** Seconds, as text ("" = the setting). */
   wait: string;
+  /** Which AI helps when stuck or reading a mail: "" (Settings → AI), "chat" (Claude chat via MCP), "local", "online" or a connection id. */
+  ai?: string;
 }
 
 /** A site's saved way through its sign-up (opaque to the core; shown as it is). */

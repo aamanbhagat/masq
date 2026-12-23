@@ -169,7 +169,11 @@ READ_JS = r"""(opts) => {
     const role = el.getAttribute('role');
     const isDialog = role === 'dialog' || role === 'alertdialog' || el.getAttribute('aria-modal') === 'true' || (el.localName === 'dialog' && el.open);
     let cs = null;
-    if (!isDialog) { cs = getComputedStyle(el); if (cs.position !== 'fixed' && !(cs.position === 'absolute' && TOUR.test(typeof el.className === 'string' ? el.className : ''))) continue; }
+    if (!isDialog) {
+      if (el.localName === 'header' || el.localName === 'nav' || role === 'banner' || role === 'navigation' || el.closest('header, nav, [role=banner], [role=navigation]')) continue;
+      cs = getComputedStyle(el);
+      if (cs.position !== 'fixed' && !(cs.position === 'absolute' && TOUR.test(typeof el.className === 'string' ? el.className : ''))) continue;
+    }
     const r = shown(el);
     if (!r) continue;
     const area = r.width * r.height, big = area > W * H * 0.04;
