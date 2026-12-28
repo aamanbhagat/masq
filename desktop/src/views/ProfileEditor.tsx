@@ -28,7 +28,7 @@ import {
   type ProxyResult,
   type StatusInfo,
 } from "../kit/models";
-import { errorText, hasProxySession, plural, proxyLabel, timeAgo, withNewProxySession } from "../kit/format";
+import { errorText, formatBytes, hasProxySession, plural, proxyLabel, timeAgo, withNewProxySession } from "../kit/format";
 import {
   Alert,
   Avatar,
@@ -684,6 +684,33 @@ export function NetworkTab({ fields }: { fields: ProfileFields }) {
             <Input value={fields.locale} onChange={(v) => app.setField("locale", v)} prompt="en-US" aria-label="Language" width={240} disabled={fields.geoip} />
           </Row>
         </Disabled>
+      </Panel>
+      <Panel title="Data meter and saver" footer="Counts network traffic transferred by this profile (including through its proxy).">
+        <Row label={<Explained title="Data used" hint="Total bytes transferred across browsing, warm-ups, and flow runs." />}>
+          <div className="m-hstack" style={{ gap: 8 }}>
+            <span className="mono" style={{ fontWeight: 500 }}>
+              {formatBytes(app.open ? (app.traffic[app.open]?.bytes ?? 0) : 0)}
+            </span>
+            {app.open && (app.traffic[app.open]?.blocked ?? 0) > 0 && (
+              <span className="pe-callout" style={{ color: Paint.text2 }}>
+                {plural(app.traffic[app.open]?.blocked ?? 0, "media request")} blocked
+              </span>
+            )}
+            <Button
+              small
+              disabled={!app.open || ((app.traffic[app.open]?.bytes ?? 0) === 0 && (app.traffic[app.open]?.blocked ?? 0) === 0)}
+              onClick={() => app.open && app.resetTraffic(app.open)}
+            >
+              Reset
+            </Button>
+          </div>
+        </Row>
+        <Switch checked={fields.data_saver === true} onChange={(v) => app.setField("data_saver", v)}>
+          <Explained
+            title="Data saver (block images and video)"
+            hint="Aborts image and video requests to save residential proxy bandwidth. Off by default because it can break picture steps, some captchas, and sites that require images."
+          />
+        </Switch>
       </Panel>
       <Panel title="Check">
         <Row

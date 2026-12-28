@@ -4,7 +4,7 @@ import { useStore } from "../store";
 import { isMac, quietMenu, screenArea, shortcut, swallowSecondClick } from "../native";
 import type { AppModel, ProfileDraft, ProfileSort } from "../app/AppModel";
 import { browserStateIsActive, browserStateLabel, engineName, type BrowserState, type Profile } from "../kit/models";
-import { plural, proxyLabel, timeAgo } from "../kit/format";
+import { formatBytes, plural, proxyLabel, timeAgo } from "../kit/format";
 import { googleView, type GoogleTone } from "../kit/google";
 import {
   Avatar,
@@ -402,6 +402,11 @@ export function ProfileRow({ profile, cols, last }: { profile: Profile; cols: Co
             <>
               <span className="pl-scheme">{proxy.scheme}</span>
               <MiddleText text={proxy.host} className="pl-host" title={proxy.host} />
+              {(app.traffic[profile.id]?.bytes ?? 0) > 0 && (
+                <span className="pl-direct" style={{ fontSize: 11, flexShrink: 0 }} title="Proxy data used by this profile">
+                  · {formatBytes(app.traffic[profile.id].bytes)}
+                </span>
+              )}
               {app.deadProxy(profile.id) && (
                 <button
                   type="button"

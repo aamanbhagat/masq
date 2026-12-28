@@ -115,7 +115,7 @@ function profile(
     name, engine: o.engine ?? "cloak", group_id: o.group ?? null, fingerprint_seed: o.seed, proxy: o.proxy ?? "", timezone: "",
     locale: "", geoip: true, screen_w: 1512, screen_h: 982, gpu_mode: "auto", gpu_vendor: "", gpu_renderer: "", humanize: true,
     human_preset: "default", auto_launch: false, capture_preview: true, restore_tabs: true, allow_3p_cookies: true,
-    transparent_proxy: false, portable_cookies: false, search_engine: "google",
+    transparent_proxy: false, portable_cookies: false, data_saver: false, search_engine: "google",
     tags: (o.tags ?? []).map(([tag, c]) => ({ tag, color: tagColors[c] })), extension_paths: [], launch_args: [],
     start_urls: ["https://example.com"], notes: o.notes ?? "",
   };
@@ -1742,6 +1742,23 @@ export class MockBackend implements Backend {
       case "delete_flow":
         this.flows = this.flows.filter((f) => f.id !== a.id);
         return null;
+      case "list_profile_traffic":
+        return {};
+      case "reset_profile_traffic":
+        return null;
+      case "list_flow_versions":
+        return [];
+      case "restore_flow_version":
+        throw new Error("No version to restore in demo mode.");
+      case "list_flow_trash":
+        return [];
+      case "restore_deleted_flow":
+      case "purge_deleted_flow":
+        return null;
+      case "empty_flow_trash":
+        return 0;
+      case "retry_failed_run":
+        throw new Error("No failed run to retry in demo mode.");
       case "cleanup_scan":
         return sleep(500).then(() => ({ items: this.unused }));
       case "cleanup_delete": {

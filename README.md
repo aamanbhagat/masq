@@ -267,6 +267,13 @@ request needs the token shown there.
 | `POST /v1/runs` | Starts a run for a saved `flow_id` or an inline draft `flow` object |
 | `GET /v1/runs/{id}` | A run's state for each profile, with the flow's outputs |
 | `POST /v1/runs/{id}/stop` | Stops a run |
+| `POST /v1/runs/{id}/retry-failed` | Re-runs only the failed profiles/phones/cloud browsers from a finished run with the same inputs |
+| `GET /v1/flows/{id}/versions` | Lists up to 20 previous saved versions of a flow |
+| `POST /v1/flows/{id}/versions/{version_id}/restore` | Restores a saved version (saves the current version first) |
+| `GET /v1/flows/trash` | Lists deleted flows in Trash |
+| `POST /v1/flows/trash/{id}/restore` | Restores a deleted flow from Trash (schedules come back disabled) |
+| `DELETE /v1/flows/trash/{id}` | Permanently deletes a flow from Trash |
+| `GET /v1/traffic` | Reads cumulative network bytes and blocked image/video counts per profile |
 | `GET /v1/schedules` | Lists saved schedules, next-due first |
 | `POST /v1/schedules` | Creates a schedule for a `flow_id` or `plan_id`. Answers `201` with the saved schedule |
 | `GET /v1/schedules/{id}` | One saved schedule |

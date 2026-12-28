@@ -77,7 +77,9 @@ export type FlowSheet =
   | { kind: "record" }
   | { kind: "scraper"; step: string }
   /** A step's picture, shown large (`png`: its base64 data). */
-  | { kind: "picture"; png: string };
+  | { kind: "picture"; png: string }
+  | { kind: "history"; flowId: string; name: string }
+  | { kind: "trash" };
 
 /** Swift `sheet.id`. */
 export function flowSheetId(s: FlowSheet): string {
@@ -86,6 +88,8 @@ export function flowSheetId(s: FlowSheet): string {
     case "record": return "record";
     case "scraper": return `scraper-${s.step}`;
     case "picture": return "picture";
+    case "history": return "history";
+    case "trash": return "trash";
   }
 }
 
@@ -142,6 +146,8 @@ export class FlowModel {
   sheet: FlowSheet | undefined = undefined;
   /** The flow the user is being asked about deleting. */
   deleting: string | undefined = undefined;
+  /** Number of deleted flows currently in Trash. */
+  trashCount = 0;
   /** Bumped when the core says schedules changed, so the Schedule tab loads them again. */
   scheduleTick = 0;
   /** A schedule for the Schedule tab to open in its sheet once it has read the list. */
@@ -242,7 +248,7 @@ export class FlowModel {
         this.selectedID = undefined;
       }
       this.syncDraft();
-      await this.loadRuns();
+      await Promise.all([this.loadRuns(), this.loadTrashCount()]);
       await this.announce(); // the first look: runs already over are not news
     } catch (e) {
       this.notify(errorText(e), true);
@@ -856,6 +862,52 @@ export class FlowModel {
     if (said.length > 0) this.notify(said.join(" "), failed.length > 0);
   }
 
+  async loadTrashCount(): Promise<void> {
+    try {
+      this.trashCount = (await this.api.listFlowTrash()).length;
+    } catch {
+      // keep previous count
+    }
+  }
+
+  async restoreVersion(flowId: string, versionId: string): Promise<void> {
+    const saved = await this.api.restoreFlowVersion(flowId, versionId);
+    const fixed = { ...saved, steps: uniqueIDs(saved.steps) };
+    const i = this.flows.findIndex((f) => f.id === fixed.id);
+    if (i >= 0) this.flows[i] = fixed;
+    else this.flows = [...this.flows, fixed];
+    this.past = [];
+    this.future = [];
+    this.aiMarks = new Set();
+    if (this.selectedID === fixed.id) {
+      this.base = cloneJSON(fixed);
+      this.draft = cloneJSON(fixed);
+    }
+    this.sheet = undefined;
+    this.notify("Version restored (previous copy saved to History)");
+  }
+
+  async restoreFromTrash(id: string): Promise<void> {
+    await this.api.restoreDeletedFlow(id);
+    await this.load();
+    this.notify("Flow restored from Trash (its schedules are turned off)");
+  }
+
+  async retryFailed(runId: string): Promise<void> {
+    try {
+      const nextRunId = await this.api.retryFailedRun(runId);
+      const nextRun = await this.api.getRun(nextRunId);
+      const first = nextRun.items[0]?.profile_id;
+      this.live = newLive();
+      if (first) this.watching = { run: nextRunId, profile: first };
+      this.showLog = true;
+      await this.loadRuns();
+      this.notify(`Re-running ${plural(nextRun.items.length, "failed profile")}`);
+    } catch (e) {
+      this.notify(errorText(e), true);
+    }
+  }
+
   deleteFlow(id: string): void {
     const gone = this.flows.find((f) => f.id === id);
     const what = gone && flowIsScraper(gone) ? "Scraper" : gone && flowIsSearchBoost(gone) ? "Campaign" : "Flow";
@@ -867,7 +919,7 @@ export class FlowModel {
           this.draft = undefined;
         }
         await this.load();
-        this.notify(`${what} deleted`);
+        this.notify(`${what} moved to Trash`);
       } catch (e) {
         this.notify(errorText(e), true);
       }

@@ -400,6 +400,7 @@ class Session:
         self.broken = False                 # a reopen failed: no browser is left, and the runner ends after the flow
         self.asks: dict[int, asyncio.Future] = {}
         self._asked = 0
+        self.meter: Any = None              # meter.DataMeter attached to self.ctx
 
     async def ask(self, what: str, payload: dict, timeout: float = 600) -> dict:
         """Asks Masq's core something (an `ask` event) and waits for its answer, which comes in as an `answer` line."""
@@ -438,6 +439,8 @@ class Session:
         self.reopening = True
         self.closing = True                 # its tabs closing must not stop the session or save an empty tab list
         try:
+            if self.meter is not None:
+                await self.meter.detach()
             try:
                 if save_tabs:
                     self.save_tabs_now()
@@ -483,6 +486,10 @@ class Session:
             if front:
                 focus.hand_back(front)
             self.ctx = ctx
+            if self.meter is not None:
+                self.meter.engine = engine_of(profile)
+                self.meter.block_media = bool(profile.get("data_saver"))
+                await self.meter.attach(ctx)
             ctx.on("close", self.on_close)
             ctx.on("page", self.track)
             for page in ctx.pages:
@@ -504,6 +511,8 @@ class Session:
         """Closes the browser, runs `clear_fn` while its files are unlocked, and marks the session closed."""
         self.closing = True
         self.broken = True
+        if self.meter is not None:
+            await self.meter.detach()
         try:
             if save_tabs:
                 self.save_tabs_now()
@@ -593,6 +602,12 @@ class Session:
             if not self.closing:
                 await self.capture_preview()
 
+    async def traffic_loop(self) -> None:
+        while not self.done.is_set():
+            await asyncio.sleep(10)
+            if self.meter is not None and not self.closing:
+                self.meter.flush()
+
     async def stop(self) -> None:
         if self.closing:
             return
@@ -605,6 +620,8 @@ class Session:
         if self.profile.get("capture_preview"):
             await self.capture_preview()
         self.closing = True
+        if self.meter is not None:
+            await self.meter.detach()
         try:
             await self.ctx.close()
         except Exception:
@@ -833,11 +850,24 @@ async def read_stdin_lines(session: Session) -> None:
     async def flow_run(msg: dict) -> dict:
         """Runs a flow in this browser. Steps and the log stream out as `flow` events; the reply is the result."""
         import actions
+        import meter as meterlib
 
         run_id = str(msg.get("run_id") or "")
+        flow_def = msg.get("flow") or {}
+        flow_data_saver = bool((flow_def.get("settings") or {}).get("data_saver"))
         device = getattr(session, "phone", None)
         if device is not None:
-            await session.browser_for(msg.get("flow") or {}, msg.get("flows") or {})
+            await session.browser_for(flow_def, msg.get("flows") or {})
+        active_meter = getattr(session, "meter", None)
+        temp_meter = None
+        if active_meter is None and session.ctx is not None:
+            temp_meter = meterlib.DataMeter(engine_of(session.profile), emit=None,
+                                            block_media=bool(session.profile.get("data_saver")))
+            await temp_meter.attach(session.ctx)
+            active_meter = temp_meter
+        start_mark = active_meter.mark() if active_meter is not None else (0, 0)
+        if active_meter is not None and flow_data_saver:
+            await active_meter.push_flow_block()
         # In the tab in front, even on a profile someone has open: a run never opens a tab of its own.
         run, world = await actions.run_flow(session.ctx, session.profile, session.state_dir, engine_of(session.profile), msg,
                                             lambda e: emit({"event": "flow", "run": run_id, **redact_errors(e)}), phone=device,
@@ -854,8 +884,21 @@ async def read_stdin_lines(session: Session) -> None:
         if run_id in early_stops:
             early_stops.discard(run_id)
             run.control("stop")
+
+        async def report_run_traffic() -> None:
+            while active_meter is not None and run_id in flows:
+                await asyncio.sleep(5)
+                if run_id in flows:
+                    rb, rblk = active_meter.since(start_mark)
+                    emit({"event": "flow", "run": run_id, "t": "traffic", "bytes": rb, "blocked": rblk})
+
+        traffic_task = asyncio.ensure_future(report_run_traffic()) if active_meter is not None else None
         try:
             result = await run.run()
+            if active_meter is not None:
+                rb, rblk = active_meter.since(start_mark)
+                result["traffic_bytes"] = rb
+                result["traffic_blocked"] = rblk
             if result["status"] == "failed":
                 try:  # what the page looked like when it failed
                     shots = session.state_dir / "runs"
@@ -873,6 +916,14 @@ async def read_stdin_lines(session: Session) -> None:
             return redact_errors(result)
         finally:
             flows.pop(run_id, None)
+            if traffic_task is not None:
+                traffic_task.cancel()
+            if active_meter is not None and flow_data_saver:
+                await active_meter.pop_flow_block()
+            if temp_meter is not None:
+                await temp_meter.detach()
+            elif active_meter is not None:
+                active_meter.flush()
             world.stop()
             if getattr(session, "broken", False):
                 # A reopen failed and left no browser: the reply goes out first, then this runner ends.
@@ -1102,6 +1153,9 @@ async def run_launch(cfg: dict) -> None:
         focus.hand_back(front)
     await put_carried_cookies(ctx, state_dir)  # before any page opens
     session = Session(ctx, profile, state_dir)
+    import meter as meterlib
+    session.meter = meterlib.DataMeter(engine_of(profile), emit=emit, block_media=bool(profile.get("data_saver")))
+    await session.meter.attach(ctx)
     session.launch = {"cfg": cfg, "settings": settings, "cdp": cdp}
     # Opened by the person (not for a warm-up or a flow): Solve captchas while I browse may act in it.
     session.opened_by_person = not (cfg.get("warmup") or cfg.get("automation"))
@@ -1119,7 +1173,7 @@ async def run_launch(cfg: dict) -> None:
     endpoint = await asyncio.get_event_loop().run_in_executor(None, read_cdp, udd) if cdp else None
     emit({"event": "ready", **(endpoint or {})})
 
-    tasks = [asyncio.ensure_future(read_stdin_lines(session))]
+    tasks = [asyncio.ensure_future(read_stdin_lines(session)), asyncio.ensure_future(session.traffic_loop())]
     if profile.get("capture_preview"):
         tasks.append(asyncio.ensure_future(session.preview_loop()))
     await session.done.wait()

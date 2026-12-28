@@ -79,6 +79,8 @@ export interface ProfileFields {
   allow_3p_cookies: boolean;
   transparent_proxy: boolean;
   portable_cookies: boolean;
+  /** Block images and video to save proxy bandwidth (off by default). */
+  data_saver?: boolean;
   search_engine: string;
   tags: Tag[];
   extension_paths: string[];
@@ -117,7 +119,7 @@ export function emptySignupDetails(): SignupDetails {
 export const profileFieldKeys: (keyof ProfileFields)[] = [
   "name", "engine", "group_id", "fingerprint_seed", "proxy", "timezone", "locale", "geoip", "screen_w", "screen_h", "gpu_mode",
   "gpu_vendor", "gpu_renderer", "humanize", "human_preset", "auto_launch", "capture_preview", "restore_tabs", "allow_3p_cookies",
-  "transparent_proxy", "portable_cookies", "search_engine", "tags", "extension_paths", "launch_args", "start_urls", "notes", "signup",
+  "transparent_proxy", "portable_cookies", "data_saver", "search_engine", "tags", "extension_paths", "launch_args", "start_urls", "notes", "signup",
 ];
 
 export function seedValid(f: ProfileFields): boolean {
@@ -1281,6 +1283,8 @@ export interface RunItem {
   log: RunLogLine[];
   outputs?: JSONObject | null;
   screenshot?: string | null;
+  traffic_bytes?: number;
+  traffic_blocked?: number;
 }
 
 export interface Run {
@@ -1411,6 +1415,33 @@ export interface RunSummaryItem {
   note?: string | null;
   rescue?: unknown;
   error?: string | null;
+  traffic_bytes?: number;
+  traffic_blocked?: number;
+}
+
+export interface ProfileTraffic {
+  bytes: number;
+  blocked: number;
+  updated_at?: string;
+}
+
+export interface FlowVersionSummary {
+  id: string;
+  flow_id: string;
+  saved_at: string;
+  name: string;
+  steps_count: number;
+  vars_count: number;
+}
+
+export interface TrashedFlowSummary {
+  id: string;
+  name: string;
+  deleted_at: string;
+  steps_count: number;
+  vars_count: number;
+  schedules_count: number;
+  kind?: string | null;
 }
 
 export interface RunSummary {

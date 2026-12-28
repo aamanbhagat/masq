@@ -274,6 +274,55 @@ const TOOLS = [
     },
   },
   {
+    name: "masq_retry_failed_run",
+    description: "Re-run only the failed profiles/phones/cloud browsers from a finished run, keeping the same inputs and per-profile data.",
+    inputSchema: {
+      type: "object",
+      properties: { run_id: { type: "string" } },
+      required: ["run_id"],
+    },
+  },
+  {
+    name: "masq_list_flow_versions",
+    description: "List up to 20 previous saved versions of a flow (newest first).",
+    inputSchema: {
+      type: "object",
+      properties: { flow_id: { type: "string" } },
+      required: ["flow_id"],
+    },
+  },
+  {
+    name: "masq_restore_flow_version",
+    description: "Restore a previous saved version of a flow. The current version is automatically saved to history first.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        flow_id: { type: "string" },
+        version_id: { type: "string" },
+      },
+      required: ["flow_id", "version_id"],
+    },
+  },
+  {
+    name: "masq_list_flow_trash",
+    description: "List deleted flows currently in Trash.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "masq_restore_deleted_flow",
+    description: "Restore a deleted flow from Trash along with its per-profile data and schedules (schedules come back disabled).",
+    inputSchema: {
+      type: "object",
+      properties: { flow_id: { type: "string" } },
+      required: ["flow_id"],
+    },
+  },
+  {
+    name: "masq_get_traffic",
+    description: "Read cumulative proxy/network bytes transferred and blocked image/video counts per profile.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "masq_get_pending_questions",
     description:
       "List pending decision questions from active Masq flows that used an Ask AI step with `ai: 'chat'` and are paused waiting for Claude to answer.",
@@ -529,6 +578,27 @@ async function handleTool(name, args = {}) {
 
     case "masq_stop_run":
       return await api("POST", `/v1/runs/${encodeURIComponent(args.run_id)}/stop`);
+
+    case "masq_retry_failed_run":
+      return await api("POST", `/v1/runs/${encodeURIComponent(args.run_id)}/retry-failed`);
+
+    case "masq_list_flow_versions":
+      return await api("GET", `/v1/flows/${encodeURIComponent(args.flow_id)}/versions`);
+
+    case "masq_restore_flow_version":
+      return await api(
+        "POST",
+        `/v1/flows/${encodeURIComponent(args.flow_id)}/versions/${encodeURIComponent(args.version_id)}/restore`
+      );
+
+    case "masq_list_flow_trash":
+      return await api("GET", "/v1/flows/trash");
+
+    case "masq_restore_deleted_flow":
+      return await api("POST", `/v1/flows/trash/${encodeURIComponent(args.flow_id)}/restore`);
+
+    case "masq_get_traffic":
+      return await api("GET", "/v1/traffic");
 
     case "masq_get_pending_questions":
       return await api("GET", "/v1/questions");

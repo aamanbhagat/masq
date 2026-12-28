@@ -116,6 +116,29 @@ pub(crate) const MIGRATIONS: &[&str] = &[r#"
         id TEXT PRIMARY KEY,
         data TEXT NOT NULL
     );
+"#, r#"
+    CREATE TABLE flow_versions (
+        id TEXT PRIMARY KEY,
+        flow_id TEXT NOT NULL,
+        saved_at TEXT NOT NULL,
+        name TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX flow_versions_by_flow ON flow_versions (flow_id, saved_at DESC);
+    CREATE TABLE flow_trash (
+        id TEXT PRIMARY KEY,
+        deleted_at TEXT NOT NULL,
+        name TEXT NOT NULL,
+        data TEXT NOT NULL,
+        flow_data TEXT NOT NULL,
+        schedules TEXT NOT NULL
+    );
+    CREATE TABLE profile_traffic (
+        profile_id TEXT PRIMARY KEY,
+        bytes INTEGER NOT NULL DEFAULT 0,
+        blocked INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+    );
 "#];
 
 /// Something asked for by id that isn't in the store (a profile, group, flow or run). Its text is what the person

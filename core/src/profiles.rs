@@ -56,6 +56,8 @@ pub struct ProfileFields {
     pub allow_3p_cookies: bool,
     pub transparent_proxy: bool,
     pub portable_cookies: bool,
+    /// Block images and video to save proxy bandwidth (off by default: can break picture steps and some sites).
+    pub data_saver: bool,
     pub search_engine: String,
     pub tags: Vec<Tag>,
     pub extension_paths: Vec<String>,
@@ -163,6 +165,7 @@ impl Default for ProfileFields {
             allow_3p_cookies: true,
             transparent_proxy: false,
             portable_cookies: false,
+            data_saver: false,
             search_engine: "google".into(),
             tags: vec![],
             extension_paths: vec![],
@@ -361,6 +364,7 @@ pub fn store(conn: &Connection, id: &str, fields: &ProfileFields) -> Result<Prof
 /// Removes the row. The caller owns moving the profile's files to the Trash.
 pub fn delete(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("DELETE FROM profiles WHERE id = ?1", [id])?;
+    conn.execute("DELETE FROM profile_traffic WHERE profile_id = ?1", [id])?;
     Ok(())
 }
 

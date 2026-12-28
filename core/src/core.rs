@@ -25,6 +25,22 @@ pub(crate) fn no_free_key(e: &anyhow::Error) -> bool {
         || e.downcast_ref::<runner::LaunchFailure>().is_some_and(|f| f.code.as_deref() == Some("key_busy"))
 }
 
+/// Returned by `Core::claim` when a profile, phone, or cloud browser is already held by another job,
+/// so flow runs can wait for it to become free instead of failing right away.
+#[derive(Debug)]
+pub(crate) struct Busy {
+    pub what: &'static str,
+    pub message: String,
+}
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Busy {}
+
 /// A profile's place in `Core::launching`, given back when dropped.
 pub(crate) struct Launching<'a>(&'a Mutex<HashSet<String>>, &'a str);
 
@@ -294,14 +310,69 @@ impl Core {
     pub(crate) fn claim(self: &Arc<Self>, id: &str, role: Role) -> Result<Claim> {
         if let Some(what) = self.busy_with(id) {
             let fallback = if crate::runner::is_phone(id) { "That phone" } else { "That profile" };
-            bail!("{} is busy with {what}.", self.get(id).map(|p| p.fields.name).unwrap_or_else(|_| fallback.into()));
+            let message = format!("{} is busy with {what}.", self.get(id).map(|p| p.fields.name).unwrap_or_else(|_| fallback.into()));
+            return Err(Busy { what, message }.into());
         }
         let mut claims = self.claims.lock().unwrap();
         if claims.contains_key(id) {
-            bail!("That profile is busy with another automation.");
+            return Err(Busy { what: "another automation", message: "That profile is busy with another automation.".into() }.into());
         }
         claims.insert(id.to_string(), role);
         Ok(Claim { core: self.clone(), id: id.to_string(), role })
+    }
+
+    /// Adds network bytes/blocked media counts reported by a profile's runner.
+    pub(crate) fn add_traffic(&self, profile_id: &str, bytes: u64, blocked: u64) {
+        if bytes == 0 && blocked == 0 {
+            return;
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let ok = self.with_db(|c| {
+            c.execute(
+                "INSERT INTO profile_traffic (profile_id, bytes, blocked, updated_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(profile_id) DO UPDATE SET
+                   bytes = profile_traffic.bytes + excluded.bytes,
+                   blocked = profile_traffic.blocked + excluded.blocked,
+                   updated_at = excluded.updated_at",
+                rusqlite::params![profile_id, bytes as i64, blocked as i64, now],
+            )?;
+            Ok(())
+        });
+        if ok.is_ok() {
+            (self.notify)("traffic-changed", json!(profile_id));
+        }
+    }
+
+    pub fn profile_traffic_map(&self) -> Result<Value> {
+        let mut out = serde_json::Map::new();
+        self.with_db(|c| {
+            let mut st = c.prepare("SELECT profile_id, bytes, blocked, updated_at FROM profile_traffic")?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?;
+            for row in rows.flatten() {
+                out.insert(
+                    row.0,
+                    json!({ "bytes": row.1.max(0), "blocked": row.2.max(0), "updated_at": row.3 }),
+                );
+            }
+            Ok(())
+        })?;
+        Ok(Value::Object(out))
+    }
+
+    pub fn reset_profile_traffic(&self, profile_id: &str) -> Result<()> {
+        self.with_db(|c| {
+            c.execute("DELETE FROM profile_traffic WHERE profile_id = ?1", [profile_id])?;
+            Ok(())
+        })?;
+        (self.notify)("traffic-changed", json!(profile_id));
+        Ok(())
     }
 
     pub(crate) fn with_db<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {

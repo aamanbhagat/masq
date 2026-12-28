@@ -14,6 +14,64 @@ use std::collections::HashMap;
 pub const RUNS_KEPT: usize = 200;
 /// Log lines kept per profile in a run.
 pub const LOG_CAP: usize = 300;
+/// Previous saved versions kept per flow.
+pub const FLOW_VERSIONS_KEPT: usize = 20;
+
+/// Metadata for one saved version of a flow.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct FlowVersionSummary {
+    pub id: String,
+    pub flow_id: String,
+    pub saved_at: String,
+    pub name: String,
+    pub steps_count: usize,
+    pub vars_count: usize,
+}
+
+/// Metadata for one deleted flow sitting in Trash.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct TrashedFlowSummary {
+    pub id: String,
+    pub name: String,
+    pub deleted_at: String,
+    pub steps_count: usize,
+    pub vars_count: usize,
+    pub schedules_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+fn flow_without_timestamp(flow: &Value) -> Value {
+    let mut copy = flow.clone();
+    if let Some(obj) = copy.as_object_mut() {
+        obj.remove("updated_at");
+    }
+    copy
+}
+
+fn flow_step_count(flow: &Value) -> usize {
+    fn count(steps: &Value) -> usize {
+        steps
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| {
+                let nested: usize = s["branches"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|b| count(&b["steps"]))
+                    .sum();
+                1 + nested
+            })
+            .sum()
+    }
+    count(&flow["steps"])
+}
+
+fn flow_var_count(flow: &Value) -> usize {
+    flow["vars"].as_array().map(|a| a.len()).unwrap_or(0)
+}
 
 // ---------------------------------------------------------------------------
 // Flows
@@ -61,6 +119,26 @@ pub fn save_flow(conn: &Connection, mut flow: Value) -> Result<Value> {
         }
     }
     let tx = conn.unchecked_transaction()?;
+    // Keep the previous saved copy in version history whenever the flow actually changed.
+    if let Some(prev_raw) = tx.query_row("SELECT data FROM flows WHERE id = ?1", [&id], |r| r.get::<_, String>(0)).optional()? {
+        if let Ok(prev) = serde_json::from_str::<Value>(&prev_raw) {
+            if flow_without_timestamp(&prev) != flow_without_timestamp(&flow) {
+                let prev_name = prev["name"].as_str().unwrap_or("Untitled flow").to_string();
+                let ver_id = uuid::Uuid::new_v4().to_string();
+                let saved_at = Utc::now().to_rfc3339();
+                tx.execute(
+                    "INSERT INTO flow_versions (id, flow_id, saved_at, name, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![ver_id, id, saved_at, prev_name, prev_raw],
+                )?;
+                tx.execute(
+                    "DELETE FROM flow_versions WHERE flow_id = ?1 AND id NOT IN (
+                        SELECT id FROM flow_versions WHERE flow_id = ?1 ORDER BY saved_at DESC, rowid DESC LIMIT ?2
+                    )",
+                    params![id, FLOW_VERSIONS_KEPT as i64],
+                )?;
+            }
+        }
+    }
     if !renamed.is_empty() {
         let ids: Vec<String> = flow_data(&tx, &id)?.into_keys().collect();
         for profile_id in ids {
@@ -83,17 +161,196 @@ pub fn save_flow(conn: &Connection, mut flow: Value) -> Result<Value> {
     Ok(flow)
 }
 
-/// Deletes a flow with its per-profile data and schedules. Past runs stay in the history.
+/// Moves a flow to Trash along with its per-profile data and schedules. Past runs stay in the history,
+/// and version history stays linked so restoring brings everything back.
 pub fn delete_flow(conn: &Connection, id: &str) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
+    let raw: String = tx
+        .query_row("SELECT data FROM flows WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?
+        .ok_or(crate::db::Missing("That flow no longer exists"))?;
+    let flow: Value = serde_json::from_str(&raw)?;
+    let name = flow["name"].as_str().unwrap_or("Untitled flow").to_string();
+    let mut st = tx.prepare("SELECT profile_id, data FROM flow_data WHERE flow_id = ?1")?;
+    let data_rows: Vec<(String, String)> = st
+        .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .filter_map(|r| r.ok())
+        .collect();
+    drop(st);
+    let data_json = serde_json::to_string(&data_rows)?;
+    let schedules: Vec<Schedule> = list_schedules(&tx)?.into_iter().filter(|s| s.flow_id == id).collect();
+    let schedules_json = serde_json::to_string(&schedules)?;
+    let deleted_at = Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO flow_trash (id, deleted_at, name, data, flow_data, schedules) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(id) DO UPDATE SET deleted_at = excluded.deleted_at, name = excluded.name,
+         data = excluded.data, flow_data = excluded.flow_data, schedules = excluded.schedules",
+        params![id, deleted_at, name, raw, data_json, schedules_json],
+    )?;
     tx.execute("DELETE FROM flows WHERE id = ?1", [id])?;
     tx.execute("DELETE FROM flow_data WHERE flow_id = ?1", [id])?;
-    let ids: Vec<String> = list_schedules(&tx)?.into_iter().filter(|s| s.flow_id == id).map(|s| s.id).collect();
-    for sid in ids {
-        tx.execute("DELETE FROM schedules WHERE id = ?1", [sid])?;
+    for s in &schedules {
+        tx.execute("DELETE FROM schedules WHERE id = ?1", [&s.id])?;
     }
     tx.commit()?;
     Ok(())
+}
+
+pub fn list_flow_versions(conn: &Connection, flow_id: &str) -> Result<Vec<FlowVersionSummary>> {
+    let mut st = conn.prepare(
+        "SELECT id, flow_id, saved_at, name, data FROM flow_versions WHERE flow_id = ?1 ORDER BY saved_at DESC, rowid DESC",
+    )?;
+    let rows = st.query_map([flow_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows.flatten() {
+        let (id, flow_id, saved_at, name, raw) = row;
+        let flow: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        out.push(FlowVersionSummary {
+            id,
+            flow_id,
+            saved_at,
+            name,
+            steps_count: flow_step_count(&flow),
+            vars_count: flow_var_count(&flow),
+        });
+    }
+    Ok(out)
+}
+
+pub fn get_flow_version(conn: &Connection, version_id: &str) -> Result<Value> {
+    let raw: Option<String> = conn
+        .query_row("SELECT data FROM flow_versions WHERE id = ?1", [version_id], |r| r.get(0))
+        .optional()?;
+    Ok(serde_json::from_str(
+        &raw.ok_or(crate::db::Missing("That flow version no longer exists"))?,
+    )?)
+}
+
+/// Restores a saved version back over its flow. Calls `save_flow`, so the current flow is saved as a new version first.
+pub fn restore_flow_version(conn: &Connection, flow_id: Option<&str>, version_id: &str) -> Result<Value> {
+    let (owner_id, raw): (String, String) = conn
+        .query_row("SELECT flow_id, data FROM flow_versions WHERE id = ?1", [version_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?
+        .ok_or(crate::db::Missing("That flow version no longer exists"))?;
+    if let Some(expected) = flow_id {
+        if owner_id != expected {
+            return Err(crate::db::Missing("That flow version doesn't belong to this flow").into());
+        }
+    }
+    let mut flow: Value = serde_json::from_str(&raw)?;
+    if let Some(obj) = flow.as_object_mut() {
+        obj.insert("id".into(), json!(owner_id));
+    }
+    save_flow(conn, flow)
+}
+
+pub fn list_flow_trash(conn: &Connection) -> Result<Vec<TrashedFlowSummary>> {
+    let mut st = conn.prepare("SELECT id, deleted_at, name, data, schedules FROM flow_trash ORDER BY deleted_at DESC, rowid DESC")?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows.flatten() {
+        let (id, deleted_at, name, raw, sched_raw) = row;
+        let flow: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        let scheds: Vec<Schedule> = serde_json::from_str(&sched_raw).unwrap_or_default();
+        let kind = flow["kind"].as_str().map(String::from);
+        out.push(TrashedFlowSummary {
+            id,
+            name,
+            deleted_at,
+            steps_count: flow_step_count(&flow),
+            vars_count: flow_var_count(&flow),
+            schedules_count: scheds.len(),
+            kind,
+        });
+    }
+    Ok(out)
+}
+
+/// Restores a deleted flow from Trash along with its per-profile data and schedules (schedules come back disabled).
+pub fn restore_deleted_flow(conn: &Connection, id: &str) -> Result<Value> {
+    let tx = conn.unchecked_transaction()?;
+    let (raw, data_raw, sched_raw): (String, String, String) = tx
+        .query_row(
+            "SELECT data, flow_data, schedules FROM flow_trash WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(crate::db::Missing("That flow isn't in the Trash"))?;
+    let mut flow: Value = serde_json::from_str(&raw)?;
+    if let Some(obj) = flow.as_object_mut() {
+        obj.insert("id".into(), json!(id));
+        obj.insert("updated_at".into(), json!(Utc::now()));
+    }
+    tx.execute(
+        "INSERT INTO flows (id, data) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        params![id, flow.to_string()],
+    )?;
+    let data_rows: Vec<(String, String)> = serde_json::from_str(&data_raw).unwrap_or_default();
+    for (profile_id, data) in data_rows {
+        tx.execute(
+            "INSERT INTO flow_data (flow_id, profile_id, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT(flow_id, profile_id) DO UPDATE SET data = excluded.data",
+            params![id, profile_id, data],
+        )?;
+    }
+    let schedules: Vec<Schedule> = serde_json::from_str(&sched_raw).unwrap_or_default();
+    for mut s in schedules {
+        s.enabled = false;
+        s.next = None;
+        s.note = Some("Restored from Trash — turn on when ready.".into());
+        tx.execute(
+            "INSERT INTO schedules (id, data) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+            params![s.id, serde_json::to_string(&s)?],
+        )?;
+    }
+    tx.execute("DELETE FROM flow_trash WHERE id = ?1", [id])?;
+    tx.commit()?;
+    Ok(flow)
+}
+
+/// Permanently deletes one flow from Trash along with its version history.
+pub fn purge_deleted_flow(conn: &Connection, id: &str) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let gone = tx.execute("DELETE FROM flow_trash WHERE id = ?1", [id])?;
+    if gone == 0 {
+        return Err(crate::db::Missing("That flow isn't in the Trash").into());
+    }
+    tx.execute("DELETE FROM flow_versions WHERE flow_id = ?1", [id])?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Permanently deletes every flow in Trash along with their version histories.
+pub fn empty_flow_trash(conn: &Connection) -> Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let ids: Vec<String> = tx
+        .prepare("SELECT id FROM flow_trash")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .filter_map(|r| r.ok())
+        .collect();
+    for id in &ids {
+        tx.execute("DELETE FROM flow_versions WHERE flow_id = ?1", [id])?;
+    }
+    tx.execute("DELETE FROM flow_trash", [])?;
+    tx.commit()?;
+    Ok(ids.len())
 }
 
 /// A flow as the API may show it: secret values are left out.
@@ -434,6 +691,12 @@ pub struct RunItem {
     /// While an Ask AI (chat) step waits for an active MCP chat client (e.g. Claude Desktop) to answer a decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<Value>,
+    /// Network bytes transferred through the browser during this profile's part of the run.
+    #[serde(default)]
+    pub traffic_bytes: u64,
+    /// Image/video requests blocked by Data saver during this profile's part of the run.
+    #[serde(default)]
+    pub traffic_blocked: u64,
 }
 
 impl RunItem {
@@ -441,7 +704,12 @@ impl RunItem {
         RunItem {
             profile_id: profile_id.into(), profile_name: profile_name.into(), status: ItemStatus::Queued, note: None, error: None,
             started_at: None, ended_at: None, step: None, steps_run: 0, log: Vec::new(), outputs: Value::Null, screenshot: None, rescue: None, question: None,
+            traffic_bytes: 0, traffic_blocked: 0,
         }
+    }
+
+    pub fn add_log(&mut self, level: &str, message: &str) {
+        self.line(level, message, None);
     }
 
     fn line(&mut self, level: &str, message: &str, step: Option<&str>) {
@@ -526,6 +794,14 @@ impl RunItem {
                 self.rescue = None;
                 self.question = None;
             }
+            Some("traffic") => {
+                if let Some(b) = ev["bytes"].as_u64() {
+                    self.traffic_bytes = self.traffic_bytes.max(b);
+                }
+                if let Some(blk) = ev["blocked"].as_u64() {
+                    self.traffic_blocked = self.traffic_blocked.max(blk);
+                }
+            }
             _ => {}
         }
     }
@@ -541,6 +817,12 @@ impl RunItem {
         self.outputs = result["outputs"].clone();
         self.screenshot = result["screenshot"].as_str().map(String::from);
         self.steps_run = result["steps_run"].as_u64().unwrap_or(self.steps_run);
+        if let Some(b) = result["traffic_bytes"].as_u64() {
+            self.traffic_bytes = self.traffic_bytes.max(b);
+        }
+        if let Some(blk) = result["traffic_blocked"].as_u64() {
+            self.traffic_blocked = self.traffic_blocked.max(blk);
+        }
         self.note = None;
         self.rescue = None;
         self.question = None;
@@ -556,6 +838,21 @@ impl RunItem {
         self.question = None;
         self.ended_at = Some(Utc::now());
     }
+}
+
+/// The inputs given when a run started, so "Run Failed Again" can replay them on just the failed profiles.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct RunInputs {
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub vars: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub rows: HashMap<String, Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub keep_open: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -584,6 +881,9 @@ pub struct Run {
     /// The run plan it is a stage of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_run_id: Option<String>,
+    /// Inputs passed for this run (kept so failed profiles can be run again with the same data).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<RunInputs>,
 }
 
 impl Run {
@@ -603,11 +903,12 @@ impl Run {
             "items": self.items.iter().map(|i| json!({
                 "profile_id": i.profile_id, "profile_name": i.profile_name, "status": i.status, "note": i.note, "step": i.step,
                 "error": i.error.as_ref().map(|e| e["message"].clone()), "rescue": i.rescue, "question": i.question,
+                "traffic_bytes": i.traffic_bytes, "traffic_blocked": i.traffic_blocked,
             })).collect::<Vec<_>>(),
         })
     }
 
-    /// For the API: no secret values, in the flow copy or in what profiles returned.
+    /// For the API: no secret values, in the flow copy, outputs, or saved run inputs.
     pub fn public(&self) -> Value {
         let mut v = serde_json::to_value(self).unwrap_or_default();
         v["flow"] = public_flow(&self.flow);
@@ -616,6 +917,20 @@ impl Run {
             if let Some(out) = item["outputs"].as_object_mut() {
                 for name in &secrets {
                     out.remove(name);
+                }
+            }
+        }
+        if let Some(inputs) = v.get_mut("inputs").and_then(Value::as_object_mut) {
+            if let Some(vars) = inputs.get_mut("vars").and_then(Value::as_object_mut) {
+                for name in &secrets {
+                    vars.remove(name);
+                }
+            }
+            if let Some(rows) = inputs.get_mut("rows").and_then(Value::as_object_mut) {
+                for row in rows.values_mut().filter_map(Value::as_object_mut) {
+                    for name in &secrets {
+                        row.remove(name);
+                    }
                 }
             }
         }
@@ -919,7 +1234,7 @@ mod tests {
         let mk = |n: i64, flow_id: &str, status: &str| Run {
             id: format!("r{n}"), flow_id: flow_id.into(), flow_name: "Search".into(), trigger: "manual".into(),
             started_at: DateTime::parse_from_rfc3339("2026-11-29T00:00:00Z").unwrap().with_timezone(&Utc) + Duration::minutes(n), ended_at: None,
-            concurrency: 3, status: status.into(), items: vec![RunItem::new("p1", "One")], flow: flow("Search"), schedule_id: None, groups: None, plan_run_id: None,
+            concurrency: 3, status: status.into(), items: vec![RunItem::new("p1", "One")], flow: flow("Search"), schedule_id: None, groups: None, plan_run_id: None, inputs: None,
         };
         for n in 0..(RUNS_KEPT as i64 + 5) {
             save_run(&conn, &mk(n, if n % 2 == 0 { "f" } else { "g" }, "done")).unwrap();
@@ -946,11 +1261,81 @@ mod tests {
     #[test]
     fn the_api_never_shows_secret_values() {
         let mut run = Run { id: "r".into(), flow_id: "f".into(), flow_name: "S".into(), trigger: "api".into(), started_at: Utc::now(), ended_at: None,
-                            concurrency: 1, status: "done".into(), items: vec![RunItem::new("p1", "One")], flow: flow("S"), schedule_id: None, groups: None, plan_run_id: None };
+                            concurrency: 1, status: "done".into(), items: vec![RunItem::new("p1", "One")], flow: flow("S"), schedule_id: None, groups: None, plan_run_id: None, inputs: None };
         run.items[0].outputs = json!({ "pw": "hunter2", "total": 3 });
+        run.inputs = Some(RunInputs {
+            vars: json!({ "pw": "hunter2", "q": "shoes" }).as_object().unwrap().clone(),
+            rows: HashMap::from([("p1".into(), json!({ "pw": "hunter2", "city": "NYC" }).as_object().unwrap().clone())]),
+            ..Default::default()
+        });
         let shown = run.public().to_string();
-        assert!(!shown.contains("hunter2") && shown.contains("\"total\":3"));
+        assert!(!shown.contains("hunter2") && shown.contains("\"total\":3") && shown.contains("\"q\":\"shoes\"") && shown.contains("\"city\":\"NYC\""));
         assert!(!run.summary().to_string().contains("hunter2"));
         assert_eq!(public_flow(&flow("S"))["vars"][0]["name"], "q");
+    }
+
+    #[test]
+    fn flow_versions_keep_last_20_and_restore_saves_current() {
+        let conn = crate::db::memory();
+        let saved = save_flow(&conn, flow("V0")).unwrap();
+        let id = saved["id"].as_str().unwrap().to_string();
+        // Saving again with identical contents (only timestamp changes) creates no version.
+        save_flow(&conn, saved.clone()).unwrap();
+        assert!(list_flow_versions(&conn, &id).unwrap().is_empty());
+
+        for i in 1..=25 {
+            let mut next = get_flow(&conn, &id).unwrap();
+            next["name"] = json!(format!("V{i}"));
+            save_flow(&conn, next).unwrap();
+        }
+        let vers = list_flow_versions(&conn, &id).unwrap();
+        assert_eq!(vers.len(), FLOW_VERSIONS_KEPT);
+        assert_eq!(vers[0].name, "V24");
+        assert_eq!(vers.last().unwrap().name, "V5");
+
+        let restored = restore_flow_version(&conn, Some(&id), &vers[0].id).unwrap();
+        assert_eq!(restored["name"], "V24");
+        let after = list_flow_versions(&conn, &id).unwrap();
+        assert_eq!(after.len(), FLOW_VERSIONS_KEPT);
+        assert_eq!(after[0].name, "V25", "restoring saves the replaced flow first");
+    }
+
+    #[test]
+    fn deleting_a_flow_moves_it_to_trash_and_restore_brings_it_back() {
+        let conn = crate::db::memory();
+        let saved = save_flow(&conn, flow("Important")).unwrap();
+        let id = saved["id"].as_str().unwrap().to_string();
+        let mut edited = saved.clone();
+        edited["name"] = json!("Important v2");
+        save_flow(&conn, edited).unwrap();
+        save_inputs(&conn, &id, &HashMap::from([("p1".into(), json!({ "q": "hats" }).as_object().unwrap().clone())])).unwrap();
+        save_schedule(&conn, Schedule {
+            id: String::new(), flow_id: id.clone(), profile_ids: vec!["p1".into()], rule: Rule::Every { minutes: 30 },
+            enabled: true, next: Some(Utc::now()), ..Default::default()
+        }).unwrap();
+
+        delete_flow(&conn, &id).unwrap();
+        assert!(get_flow(&conn, &id).is_err());
+        assert!(flow_data(&conn, &id).unwrap().is_empty());
+        assert!(list_schedules(&conn).unwrap().is_empty());
+        let trash = list_flow_trash(&conn).unwrap();
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0].name, "Important v2");
+        assert_eq!(trash[0].schedules_count, 1);
+
+        let back = restore_deleted_flow(&conn, &id).unwrap();
+        assert_eq!(back["name"], "Important v2");
+        assert_eq!(flow_data(&conn, &id).unwrap()["p1"].vars["q"], "hats");
+        let scheds = list_schedules(&conn).unwrap();
+        assert_eq!(scheds.len(), 1);
+        assert!(!scheds[0].enabled && scheds[0].next.is_none(), "restored schedules start disabled");
+        assert_eq!(list_flow_versions(&conn, &id).unwrap().len(), 1, "version history survived trash");
+        assert!(list_flow_trash(&conn).unwrap().is_empty());
+
+        delete_flow(&conn, &id).unwrap();
+        purge_deleted_flow(&conn, &id).unwrap();
+        assert!(list_flow_trash(&conn).unwrap().is_empty());
+        assert!(list_flow_versions(&conn, &id).unwrap().is_empty());
+        assert!(purge_deleted_flow(&conn, &id).is_err());
     }
 }

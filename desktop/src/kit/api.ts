@@ -7,8 +7,8 @@ import { decodeFlow, type Flow } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, member, asInt, type JSONObject, type JSONValue } from "./json.ts";
 import {
   decodeSchedule, decodePlan, decodePlanRun, type Plan, type PlanRun, profileFields, type AppSettings, type TelegramState, type BulkSpec, type FromTemplate, type ProfileTemplate, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
-  type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy,
-  type ProxyReplaced,
+  type FlowProblem, type FlowVersionSummary, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy,
+  type ProfileTraffic, type ProxyReplaced, type TrashedFlowSummary,
   type ProxyWatch, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
   withSettingsDefaults, type AccountItem, type AccountSecret, type AiAnswer, type AiConnection, type AiTestResult, type OllamaState, type SignupOptions, type SignupRoute,
@@ -185,6 +185,12 @@ export class API {
   /** Profiles whose latest part of a flow run failed. */
   runFailures(): Promise<string[]> {
     return this.get("run_failures");
+  }
+  listProfileTraffic(): Promise<Record<string, ProfileTraffic>> {
+    return this.get("list_profile_traffic");
+  }
+  resetProfileTraffic(id: string): Promise<void> {
+    return this.run("reset_profile_traffic", { id });
   }
   listProxyPool(): Promise<PoolProxy[]> {
     return this.get("list_proxy_pool");
@@ -568,6 +574,27 @@ export class API {
   }
   deleteFlow(id: string): Promise<void> {
     return this.run("delete_flow", { id });
+  }
+  listFlowVersions(flowId: string): Promise<FlowVersionSummary[]> {
+    return this.get("list_flow_versions", { flow_id: flowId });
+  }
+  async restoreFlowVersion(flowId: string, versionId: string): Promise<Flow> {
+    return decodeFlow(await this.get<unknown>("restore_flow_version", { flow_id: flowId, id: versionId }));
+  }
+  listFlowTrash(): Promise<TrashedFlowSummary[]> {
+    return this.get("list_flow_trash");
+  }
+  async restoreDeletedFlow(id: string): Promise<Flow> {
+    return decodeFlow(await this.get<unknown>("restore_deleted_flow", { id }));
+  }
+  purgeDeletedFlow(id: string): Promise<void> {
+    return this.run("purge_deleted_flow", { id });
+  }
+  emptyFlowTrash(): Promise<number> {
+    return this.get("empty_flow_trash");
+  }
+  retryFailedRun(id: string): Promise<string> {
+    return this.get("retry_failed_run", { id });
   }
   /** Problems that would stop a run. `extra`: flows not saved yet that it may run (sub-flows the AI made or changed). */
   checkFlow(flow: Flow, extra: Flow[] = []): Promise<FlowProblem[]> {

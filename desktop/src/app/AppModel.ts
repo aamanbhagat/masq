@@ -13,7 +13,7 @@ import { newQueue, queued, ReadOrder } from "../kit/serial";
 import {
   browserStateIsActive, engineName, engineScreenFromSeed, profileFields, seedValid, transparentProxyValid, warmupIsOpen, withProfiles,
   type AppSettings, type TelegramState, type Engine, type EngineInfo, type ExtensionInfo, type Profile, type ProfileFields, type ProfileGroup, type RuntimeInfo,
-  type Login, type PoolProxy,
+  type Login, type PoolProxy, type ProfileTraffic,
   type ProxyWatch,
   warmupGmailHeld, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout, type Persona,
 } from "../kit/models";
@@ -76,7 +76,7 @@ export function editorTabLabel(t: EditorTab): string {
 /** The tab a profile setting is on, by its name on the wire (Swift `EditorTab.of(_:)`). */
 export function editorTabOf(key: string): EditorTab {
   switch (key) {
-    case "proxy": case "timezone": case "locale": case "geoip": return "network";
+    case "proxy": case "timezone": case "locale": case "geoip": case "data_saver": return "network";
     case "screen_w": case "screen_h": case "gpu_mode": case "gpu_vendor": case "gpu_renderer": return "hardware";
     case "humanize": case "human_preset": case "auto_launch": case "capture_preview": case "restore_tabs": case "start_urls": return "behavior";
     case "allow_3p_cookies": case "transparent_proxy": case "portable_cookies": case "search_engine": return "compatibility";
@@ -234,6 +234,8 @@ export class AppModel {
   personas: Persona[] = [];
   /** The proxy pool, each with the profiles that use it. */
   proxyPool: PoolProxy[] = [];
+  /** Cumulative proxy/network bytes and blocked image/video counts per profile. */
+  traffic: Record<string, ProfileTraffic> = {};
   /** Pool proxies being checked or given a new IP right now. Replace it; a Set isn't watched in place. */
   proxiesBusy: Set<string> = new Set();
   /** Each profile's Google sign-in, by id: from its cookies, with the last live check. */
@@ -452,6 +454,9 @@ export class AppModel {
       case "proxies-changed":
         void this.attempt(() => this.loadProxyPool());
         break;
+      case "traffic-changed":
+        void this.attempt(() => this.loadTraffic());
+        break;
       case "phone-warmup-changed":
         void this.phones.loadWarmups();
         break;
@@ -597,7 +602,7 @@ export class AppModel {
     this.selection = new Set([...this.selection].filter((id) => known.has(id)));
     if (this.open !== undefined && !known.has(this.open)) this.open = undefined;
     this.syncDraft();
-    await this.loadProxyPool(); // which profiles use each proxy may have changed
+    await Promise.all([this.loadProxyPool(), this.loadTraffic()]); // which profiles use each proxy and their data usage
   }
 
   /** Puts profiles the core just made, copied or saved into the list. A read of the list still out was asked for
@@ -702,6 +707,22 @@ export class AppModel {
     const asked = this.poolOrder.ask();
     const pool = await this.api.listProxyPool();
     if (this.poolOrder.take(asked)) this.proxyPool = pool; // each checked proxy asks for a read: the last one asked counts
+  }
+
+  async loadTraffic(): Promise<void> {
+    try {
+      this.traffic = await this.api.listProfileTraffic();
+    } catch {
+      // Quietly keep the last readings on transient errors.
+    }
+  }
+
+  resetTraffic(profileId: string): void {
+    this.run(async () => {
+      await this.api.resetProfileTraffic(profileId);
+      await this.loadTraffic();
+      this.notify("Data meter reset");
+    });
   }
 
   private proxiesWorking(ids: string[], on: boolean): void {

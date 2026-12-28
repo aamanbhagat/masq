@@ -20,6 +20,10 @@ const NO_LIMIT: Duration = Duration::from_secs(14 * 24 * 3600);
 const KEY_WAIT: Duration = Duration::from_secs(10);
 /// How long a profile waits for a free key or seat before its part of the run fails.
 const KEY_WAIT_ROUNDS: usize = 720;
+/// How often a run checks whether a busy profile (warm-up, sync, another run, recording) has become free.
+const BUSY_WAIT: Duration = Duration::from_secs(2);
+/// How long a profile waits when busy before its part of the run fails.
+const BUSY_WAIT_LIMIT: Duration = Duration::from_secs(20 * 60);
 /// How long a run waits for a phone to be ready (started, made, rebooted) before its part fails.
 const PHONE_WAIT: Duration = Duration::from_secs(8 * 60);
 const PHONE_LOOK: Duration = Duration::from_secs(4);
@@ -315,6 +319,44 @@ impl Core {
         Ok(())
     }
 
+    pub fn flow_versions(&self, flow_id: &str) -> Result<Vec<automation::FlowVersionSummary>> {
+        self.with_db(|c| automation::list_flow_versions(c, flow_id))
+    }
+
+    pub fn flow_version(&self, version_id: &str) -> Result<Value> {
+        self.with_db(|c| automation::get_flow_version(c, version_id))
+    }
+
+    pub fn restore_flow_version(&self, flow_id: Option<&str>, version_id: &str) -> Result<Value> {
+        if let Some(id) = flow_id {
+            if self.active.lock().unwrap().values().any(|r| r.flow_id == id) {
+                bail!("This flow is running. Stop the run first.");
+            }
+        }
+        let saved = self.with_db(|c| automation::restore_flow_version(c, flow_id, version_id))?;
+        (self.notify)("flows-changed", saved["id"].clone());
+        Ok(saved)
+    }
+
+    pub fn flow_trash(&self) -> Result<Vec<automation::TrashedFlowSummary>> {
+        self.with_db(automation::list_flow_trash)
+    }
+
+    pub fn restore_deleted_flow(&self, id: &str) -> Result<Value> {
+        let restored = self.with_db(|c| automation::restore_deleted_flow(c, id))?;
+        (self.notify)("flows-changed", json!(id));
+        (self.notify)("schedules-changed", Value::Null);
+        Ok(restored)
+    }
+
+    pub fn purge_deleted_flow(&self, id: &str) -> Result<()> {
+        self.with_db(|c| automation::purge_deleted_flow(c, id))
+    }
+
+    pub fn empty_flow_trash(&self) -> Result<usize> {
+        self.with_db(automation::empty_flow_trash)
+    }
+
     /// Every saved flow by id, with `extra` (flows not saved yet, such as sub-flows the AI made) in place of the saved ones.
     fn flow_map(&self, extra: &[Value]) -> Result<Value> {
         let mut map: Map<String, Value> = self.flows()?.into_iter().filter_map(|f| f["id"].as_str().map(String::from).map(|id| (id, f))).collect();
@@ -572,6 +614,13 @@ impl Core {
             schedule_id: req.schedule_id.clone(),
             groups: req.groups.clone(),
             plan_run_id: req.plan_run.clone(),
+            inputs: Some(automation::RunInputs {
+                vars: req.vars.clone(),
+                rows: req.rows.clone(),
+                from_step: req.from_step.clone(),
+                mode: req.mode.clone(),
+                keep_open: req.keep_open,
+            }),
         };
         // Everything that can fail comes before the run is shown as going, so a failure never leaves one "running".
         let data = if flow_id.is_empty() { HashMap::new() } else { self.flow_inputs(&flow_id).unwrap_or_default() };
@@ -591,6 +640,113 @@ impl Core {
         let id = run_id.clone();
         tokio::spawn(async move { core.drive(id, ids, limit, shared).await });
         Ok(run_id)
+    }
+
+    /// Re-runs only the failed profiles/phones/cloud browsers from a finished run, keeping the same inputs and per-profile data.
+    pub async fn run_retry_failed(self: &Arc<Self>, run_id: &str, trigger: Option<&str>) -> Result<String> {
+        let old = self.run(run_id)?;
+        if old.active() {
+            bail!("This run is still going. Wait for it to finish or stop it first.");
+        }
+        let mut profile_ids = Vec::new();
+        let mut phone_ids = Vec::new();
+        let mut cloud_ids = Vec::new();
+        let mut failed_keys = std::collections::HashSet::new();
+        for item in old.items.iter().filter(|i| i.status == ItemStatus::Failed) {
+            failed_keys.insert(item.profile_id.clone());
+            if let Some(id) = item.profile_id.strip_prefix("phone:") {
+                phone_ids.push(id.to_string());
+            } else if let Some(id) = item.profile_id.strip_prefix("cloud:") {
+                cloud_ids.push(id.to_string());
+            } else {
+                profile_ids.push(item.profile_id.clone());
+            }
+        }
+        if failed_keys.is_empty() {
+            bail!("No profiles failed in that run.");
+        }
+        let inputs = old.inputs.unwrap_or_default();
+        let rows: HashMap<String, Map<String, Value>> = inputs
+            .rows
+            .into_iter()
+            .filter(|(k, _)| failed_keys.contains(k))
+            .collect();
+        // Use the current saved flow if it still exists (so fixes apply while keeping its Data tab);
+        // otherwise fall back to the snapshot that ran.
+        let use_saved = !old.flow_id.is_empty()
+            && self.with_db(|c| automation::get_flow(c, &old.flow_id)).is_ok();
+        let req = RunRequest {
+            flow_id: use_saved.then(|| old.flow_id.clone()),
+            flow: (!use_saved).then(|| old.flow.clone()),
+            profile_ids,
+            phone_ids,
+            cloud_ids,
+            vars: inputs.vars,
+            rows,
+            concurrency: Some(old.concurrency),
+            from_step: inputs.from_step,
+            mode: inputs.mode,
+            keep_open: inputs.keep_open,
+            trigger: trigger.map(String::from).or_else(|| Some("manual".into())),
+            groups: old.groups,
+            ..Default::default()
+        };
+        self.run_start(req).await
+    }
+
+    /// Waits for a busy profile/phone/cloud browser to become free (up to `limit`), or stops early if the run is cancelled.
+    /// Returns `None` when stopped/quitting while waiting.
+    async fn claim_when_free_within(
+        self: &Arc<Self>,
+        run_id: &str,
+        pid: &str,
+        limit: Duration,
+        poll: Duration,
+    ) -> Option<Result<crate::core::Claim>> {
+        let started = tokio::time::Instant::now();
+        let mut waiting = false;
+        loop {
+            if self.stop_asked(run_id) || self.quitting() {
+                return None;
+            }
+            match self.claim(pid, Role::Flow) {
+                Ok(c) => {
+                    if waiting {
+                        self.item(run_id, pid, |i| i.note = None);
+                    }
+                    return Some(Ok(c));
+                }
+                Err(e) => {
+                    let Some(busy) = e.downcast_ref::<crate::core::Busy>() else {
+                        return Some(Err(e));
+                    };
+                    if started.elapsed() >= limit {
+                        let mins = (limit.as_secs() / 60).max(1);
+                        let name = self.get(pid).map(|p| p.fields.name).unwrap_or_else(|_| pid.to_string());
+                        return Some(Err(anyhow!("{name} was still busy with {} after {mins} min.", busy.what)));
+                    }
+                    waiting = true;
+                    let note = format!("Waiting for {} to finish", busy.what);
+                    self.item(run_id, pid, |i| {
+                        i.status = ItemStatus::Queued;
+                        i.note = Some(note);
+                    });
+                    let slice = Duration::from_millis(250).min(poll);
+                    let mut slept = Duration::ZERO;
+                    while slept < poll {
+                        if self.stop_asked(run_id) || self.quitting() {
+                            return None;
+                        }
+                        tokio::time::sleep(slice).await;
+                        slept += slice;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn claim_when_free(self: &Arc<Self>, run_id: &str, pid: &str) -> Option<Result<crate::core::Claim>> {
+        self.claim_when_free_within(run_id, pid, BUSY_WAIT_LIMIT, BUSY_WAIT).await
     }
 
     async fn drive(self: Arc<Self>, run_id: String, ids: Vec<String>, limit: usize, shared: Arc<Shared>) {
@@ -705,12 +861,14 @@ impl Core {
         if self.stop_asked(run_id) {
             return self.item(run_id, pid, stopped);
         }
-        let _claim = match self.claim(pid, Role::Flow) {
-            Ok(c) => c,
-            Err(e) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+        let _claim = match self.claim_when_free(run_id, pid).await {
+            Some(Ok(c)) => c,
+            Some(Err(e)) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+            None => return self.item(run_id, pid, stopped),
         };
         self.item(run_id, pid, |i| {
             i.status = ItemStatus::Starting;
+            i.note = None;
             i.started_at = Some(Utc::now());
         });
         // A browser on its way up or down is waited for, so it is never driven half open.
@@ -722,6 +880,7 @@ impl Core {
         let keep = sh.req.keep_open || sh.flow["settings"]["keep_open"] == true;
         if !was_open {
             let mut rounds = 0;
+            let mut proxy_retried = false;
             loop {
                 if self.stop_asked(run_id) {
                     return self.item(run_id, pid, stopped);
@@ -740,6 +899,33 @@ impl Core {
                     });
                     tokio::time::sleep(KEY_WAIT).await;
                     continue;
+                }
+                // Dead proxy at launch: roll a new sticky session or take a same-country spare and retry once.
+                if !proxy_retried && crate::watch::is_proxy_connect_error(&err) && !self.stop_asked(run_id) {
+                    proxy_retried = true;
+                    let trying = "Proxy didn't connect. Trying a new session or spare from the pool…";
+                    self.item(run_id, pid, |i| {
+                        i.status = ItemStatus::Starting;
+                        i.note = Some(trying.into());
+                        i.add_log("warn", trying);
+                    });
+                    (self.notify)("flow-event", json!({ "run": run_id, "profile": pid, "event": { "t": "log", "level": "warn", "message": trying } }));
+                    match self.fix_dead_proxy_for_launch(pid, &err).await {
+                        Ok(what) => {
+                            let line = format!("{what} Retrying launch once.");
+                            self.item(run_id, pid, |i| {
+                                i.note = Some(line.clone());
+                                i.add_log("info", &line);
+                            });
+                            (self.notify)("flow-event", json!({ "run": run_id, "profile": pid, "event": { "t": "log", "level": "info", "message": line } }));
+                            continue;
+                        }
+                        Err(fix_err) => {
+                            let line = format!("Auto-fix couldn't replace the proxy: {fix_err:#}");
+                            self.item(run_id, pid, |i| i.add_log("warn", &line));
+                            (self.notify)("flow-event", json!({ "run": run_id, "profile": pid, "event": { "t": "log", "level": "warn", "message": line } }));
+                        }
+                    }
                 }
                 if self.stop_asked(run_id) {
                     return self.item(run_id, pid, stopped);
@@ -808,12 +994,14 @@ impl Core {
         if self.stop_asked(run_id) {
             return self.item(run_id, pid, item_stopped);
         }
-        let _claim = match self.claim(pid, Role::Flow) {
-            Ok(c) => c,
-            Err(e) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+        let _claim = match self.claim_when_free(run_id, pid).await {
+            Some(Ok(c)) => c,
+            Some(Err(e)) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+            None => return self.item(run_id, pid, item_stopped),
         };
         self.item(run_id, pid, |i| {
             i.status = ItemStatus::Starting;
+            i.note = None;
             i.started_at = Some(Utc::now());
         });
         let device = pid.trim_start_matches("phone:");
@@ -899,9 +1087,10 @@ impl Core {
         if self.stop_asked(run_id) {
             return self.item(run_id, pid, item_stopped);
         }
-        let _claim = match self.claim(pid, Role::Flow) {
-            Ok(c) => c,
-            Err(e) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+        let _claim = match self.claim_when_free(run_id, pid).await {
+            Some(Ok(c)) => c,
+            Some(Err(e)) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
+            None => return self.item(run_id, pid, item_stopped),
         };
         self.item(run_id, pid, |i| {
             i.status = ItemStatus::Starting;
@@ -1382,6 +1571,14 @@ impl Core {
             Some("captcha") => (self.notify)("captcha-notice", json!({ "profile": profile_id, "text": ev["text"], "error": ev["error"] })),
             // What a sign-up made or learned (accounts.rs). May hold a password: never logged.
             Some("signup") => self.signup_event(profile_id, &ev),
+            // Network bytes and blocked image/video count reported by the runner's DataMeter.
+            Some("traffic") => {
+                if !crate::runner::is_remote(profile_id) {
+                    let bytes = ev["bytes"].as_u64().unwrap_or(0);
+                    let blocked = ev["blocked"].as_u64().unwrap_or(0);
+                    self.add_traffic(profile_id, bytes, blocked);
+                }
+            }
             _ => {}
         }
     }
@@ -1574,7 +1771,7 @@ mod tests {
         assert!(core.run_answer("r", "p", "maybe").await.unwrap_err().to_string().contains("do, self or stop"));
         assert!(core.run_answer("r", "p", "do").await.unwrap_err().downcast_ref::<crate::db::Missing>().is_some());
         let mut run = Run { id: "r".into(), flow_id: String::new(), flow_name: "Sign up on x.com".into(), trigger: "manual".into(), started_at: Utc::now(),
-                            ended_at: None, concurrency: 1, status: "running".into(), items: vec![RunItem::new("p", "P")], flow: json!({}), schedule_id: None, groups: None, plan_run_id: None };
+                            ended_at: None, concurrency: 1, status: "running".into(), items: vec![RunItem::new("p", "P")], flow: json!({}), schedule_id: None, groups: None, plan_run_id: None, inputs: None };
         run.items[0].apply(&json!({ "t": "paused", "reason": "challenge" }));
         core.active.lock().unwrap().insert("r".into(), run);
         assert!(core.run_answer("r", "p", "do").await.unwrap_err().to_string().contains("isn't waiting"));
@@ -1596,5 +1793,74 @@ mod tests {
         assert!(!closes_after(false, false, true), "unless the run or the flow keeps it open");
         assert!(!closes_after(false, true, false), "and one that was open before stays open");
         assert!(closes_after(true, true, false) && closes_after(true, false, true) && closes_after(true, true, true), "the step closes it in every case");
+    }
+
+    #[tokio::test]
+    async fn claim_when_free_waits_for_busy_profile_and_times_out() {
+        let t = tempfile::tempdir().unwrap();
+        let core = core(t.path());
+        let p = core.create(ProfileFields { name: "Shop 2".into(), ..Default::default() }).unwrap();
+        let run = Run {
+            id: "r_busy".into(), flow_id: "f1".into(), flow_name: "Wait test".into(), trigger: "manual".into(),
+            started_at: Utc::now(), ended_at: None, concurrency: 1, status: "running".into(),
+            items: vec![RunItem::new(&p.id, &p.fields.name)], flow: json!({}), schedule_id: None, groups: None, plan_run_id: None, inputs: None,
+        };
+        core.active.lock().unwrap().insert("r_busy".into(), run);
+
+        // Simulate a warm-up ending shortly after the run starts waiting.
+        core.warming.lock().unwrap().insert(p.id.clone());
+        let c2 = core.clone();
+        let pid = p.id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            c2.warming.lock().unwrap().remove(&pid);
+        });
+        let got = core.claim_when_free_within("r_busy", &p.id, Duration::from_secs(2), Duration::from_millis(20)).await;
+        assert!(matches!(got, Some(Ok(_))), "wait succeeds once warm-up finishes");
+
+        // Keep it busy past the timeout: returns a clear error naming the profile and reason.
+        core.warming.lock().unwrap().insert(p.id.clone());
+        let timed = core.claim_when_free_within("r_busy", &p.id, Duration::from_millis(50), Duration::from_millis(15)).await;
+        let err = timed.unwrap().err().unwrap().to_string();
+        assert!(err.contains("Shop 2") && err.contains("a warm-up session"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn retry_failed_keeps_inputs_and_selects_only_failed_profiles() {
+        let t = tempfile::tempdir().unwrap();
+        let core = core(t.path());
+        let p1 = core.create(ProfileFields { name: "One".into(), ..Default::default() }).unwrap();
+        let p2 = core.create(ProfileFields { name: "Two".into(), ..Default::default() }).unwrap();
+        let mut ok_item = RunItem::new(&p1.id, "One");
+        ok_item.status = ItemStatus::Ok;
+        let mut bad_item = RunItem::new(&p2.id, "Two");
+        bad_item.status = ItemStatus::Failed;
+        let flow = core.save_flow(json!({ "name": "Replay", "vars": [{ "name": "q" }], "steps": [] })).unwrap();
+        let fid = flow["id"].as_str().unwrap().to_string();
+        let old = Run {
+            id: "r_old".into(), flow_id: fid, flow_name: "Replay".into(), trigger: "manual".into(),
+            started_at: Utc::now(), ended_at: Some(Utc::now()), concurrency: 2, status: "done".into(),
+            items: vec![ok_item, bad_item], flow: flow.clone(), schedule_id: None, groups: None, plan_run_id: None,
+            inputs: Some(automation::RunInputs {
+                vars: json!({ "q": "shoes" }).as_object().unwrap().clone(),
+                rows: HashMap::from([
+                    (p1.id.clone(), json!({ "city": "LA" }).as_object().unwrap().clone()),
+                    (p2.id.clone(), json!({ "city": "NYC" }).as_object().unwrap().clone()),
+                ]),
+                from_step: None, mode: None, keep_open: true,
+            }),
+        };
+        core.with_db(|c| automation::save_run(c, &old)).unwrap();
+        let new_id = core.run_retry_failed("r_old", Some("api")).await.unwrap();
+        let started = core.run(&new_id).unwrap();
+        assert_eq!(started.items.len(), 1);
+        assert_eq!(started.items[0].profile_id, p2.id);
+        let ins = started.inputs.unwrap();
+        assert_eq!(ins.vars["q"], "shoes");
+        assert_eq!(ins.rows.len(), 1);
+        assert_eq!(ins.rows[&p2.id]["city"], "NYC");
+        assert!(ins.keep_open);
+        core.run_stop(&new_id).await.ok();
+        core.runs_ended().await;
     }
 }

@@ -1,13 +1,14 @@
 // Port of MasqUI/FlowEditor.swift: the Automations side of the window: the table of flows, and one flow open with its
 // steps (a numbered, nested list to select, drag, collapse and right-click), its other tabs and the Save bar.
-import { useEffect, useRef, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import type { FlowModel, FlowTab } from "../app/FlowModel";
 import { Catalog, Target } from "../kit/catalog";
 import { StepPicture } from "../kit/picture";
 import { addBranch, canRunFrom, inner, removeBranch, rowId, stepIsDisabled, unwrap, update as updateStep, walk, type Flow, type Row, type Step } from "../kit/flowTree";
-import { plural } from "../kit/format";
+import { errorText, plural, timeAgo, whenText } from "../kit/format";
+import type { FlowVersionSummary, TrashedFlowSummary } from "../kit/models";
 import { textOf } from "../kit/json";
 import { flowIsScraper } from "../kit/scraper";
 import { flowIsSearchBoost } from "../kit/searchBoost";
@@ -143,19 +144,21 @@ export function FlowsArea() {
       ) : (
         <FlowsPage />
       )}
-      <Sheet open={sheet !== undefined} onCancel={sheet?.kind === "picture" ? () => (flows.sheet = undefined) : undefined}>
+      <Sheet open={sheet !== undefined} onCancel={sheet?.kind === "picture" || sheet?.kind === "history" || sheet?.kind === "trash" ? () => (flows.sheet = undefined) : undefined}>
         {sheet?.kind === "run" && <RunSheet flow={sheet.flow} from={sheet.from} stepMode={sheet.stepMode} />}
         {sheet?.kind === "record" && <RecordSheet />}
         {sheet?.kind === "scraper" && <ScraperStepSheet />}
         {sheet?.kind === "picture" && <PictureSheet png={sheet.png} />}
+        {sheet?.kind === "history" && <FlowHistorySheet flowId={sheet.flowId} name={sheet.name} />}
+        {sheet?.kind === "trash" && <FlowTrashSheet />}
       </Sheet>
       <Alert
         open={flows.deleting !== undefined}
-        title={`Delete “${deleting?.name ?? ""}”?`}
-        message="Its schedules and each profile's data for it are deleted too. Past runs stay in the history."
+        title={`Move “${deleting?.name ?? ""}” to Trash?`}
+        message="Its schedules and each profile's data for it move to Trash too, where you can restore them. Past runs stay in the history."
         buttons={[
           {
-            label: deleting && flowIsScraper(deleting) ? "Delete Scraper" : deleting && flowIsSearchBoost(deleting) ? "Delete Campaign" : "Delete Flow",
+            label: deleting && flowIsScraper(deleting) ? "Move Scraper to Trash" : deleting && flowIsSearchBoost(deleting) ? "Move Campaign to Trash" : "Move to Trash",
             role: "destructive",
             action: () => {
               const id = flows.deleting;
@@ -189,6 +192,9 @@ export function FlowsPage() {
         }
         trailing={
           <>
+            <Button icon="trash" onClick={() => (flows.sheet = { kind: "trash" })} title="View and restore deleted flows">
+              {flows.trashCount > 0 ? `Trash (${flows.trashCount})` : "Trash"}
+            </Button>
             <Button icon="square.and.arrow.down" onClick={() => void flows.importFlows()} title="Add flows from a file exported from Masq">
               Import…
             </Button>
@@ -329,6 +335,15 @@ export function FlowEditor() {
         }
         trailing={
           <>
+            {draft !== undefined && draft.id !== "" && (
+              <Button
+                icon="clock.arrow.circlepath"
+                onClick={() => (flows.sheet = { kind: "history", flowId: draft.id, name: draft.name })}
+                title="View and restore the last 20 saved versions of this flow"
+              >
+                History
+              </Button>
+            )}
             <Button
               kind={flows.ai.open ? "tinted" : undefined}
               icon="wand.and.stars"
@@ -932,5 +947,202 @@ export function WrapBar() {
         </Button>
       </div>
     </ControlSize>
+  );
+}
+
+/** Shows up to 20 previously saved versions of a flow, with one-click Restore (current copy is saved first). */
+function FlowHistorySheet({ flowId, name }: { flowId: string; name: string }) {
+  useStore();
+  const flows = useApp().flows;
+  const [versions, setVersions] = useState<FlowVersionSummary[] | undefined>(undefined);
+  const [busyId, setBusyId] = useState<string | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    let alive = true;
+    flows.api.listFlowVersions(flowId).then(
+      (list) => alive && setVersions(list),
+      (e) => alive && setError(errorText(e)),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [flows.api, flowId]);
+  const close = () => {
+    flows.sheet = undefined;
+  };
+  return (
+    <SheetLayout
+      title={`History — ${name || "Untitled flow"}`}
+      message="Up to 20 previous saved versions are kept (including edits made through MCP or the API). Restoring saves the current copy first."
+      width={540}
+      actions={
+        <>
+          <Spacer />
+          <Button kind="primary" keyboardShortcut="defaultAction" onClick={close} disabled={busyId !== undefined}>
+            Done
+          </Button>
+        </>
+      }
+    >
+      {error && <InlineNotice tone="error" text={error} />}
+      {versions === undefined && !error && <ProgressView size={14} label="Loading history" />}
+      {versions !== undefined && versions.length === 0 && (
+        <span style={{ color: "var(--text2)" }}>No earlier versions saved yet. Changes saved to this flow appear here automatically.</span>
+      )}
+      {versions !== undefined && versions.length > 0 && (
+        <div className="fr-vstack" style={{ gap: 6, maxHeight: 360, overflowY: "auto" }}>
+          {versions.map((v) => (
+            <div key={v.id} className="m-hstack" style={{ gap: 10, padding: "8px 10px", borderRadius: 8, background: "var(--surface)", border: "1px solid var(--line)" }}>
+              <div className="fr-vstack" style={{ gap: 2, minWidth: 0 }}>
+                <span style={{ fontWeight: 500 }}>{v.name || "Untitled flow"}</span>
+                <span className="fe-callout" style={{ color: "var(--text2)" }}>
+                  {`${whenText(v.saved_at) ?? v.saved_at} · ${timeAgo(v.saved_at) ?? ""} · ${plural(v.steps_count, "step")}, ${plural(v.vars_count, "var")}`}
+                </span>
+              </div>
+              <Spacer />
+              <Button
+                small
+                disabled={busyId !== undefined}
+                onClick={() => {
+                  setBusyId(v.id);
+                  setError(undefined);
+                  void flows.restoreVersion(flowId, v.id).catch((e) => {
+                    setError(errorText(e));
+                    setBusyId(undefined);
+                  });
+                }}
+              >
+                {busyId === v.id ? "Restoring…" : "Restore"}
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </SheetLayout>
+  );
+}
+
+/** Deleted flows kept in Trash, with Restore (data + disabled schedules) and permanent delete. */
+function FlowTrashSheet() {
+  useStore();
+  const flows = useApp().flows;
+  const [items, setItems] = useState<TrashedFlowSummary[] | undefined>(undefined);
+  const [busy, setBusy] = useState<string | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const load = async () => {
+    try {
+      const list = await flows.api.listFlowTrash();
+      setItems(list);
+      flows.trashCount = list.length;
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const close = () => {
+    flows.sheet = undefined;
+  };
+  return (
+    <SheetLayout
+      title="Flows Trash"
+      message="Deleted flows sit here with their per-profile data, schedules, and version history. Restored schedules come back turned off."
+      width={560}
+      actions={
+        <>
+          {items !== undefined && items.length > 0 && (
+            <Button
+              destructive
+              disabled={busy !== undefined}
+              onClick={() => {
+                setBusy("empty");
+                setError(undefined);
+                void (async () => {
+                  try {
+                    await flows.api.emptyFlowTrash();
+                    await load();
+                    flows.notify("Flows Trash emptied");
+                  } catch (e) {
+                    setError(errorText(e));
+                  }
+                  setBusy(undefined);
+                })();
+              }}
+            >
+              Empty Trash
+            </Button>
+          )}
+          <Spacer />
+          <Button kind="primary" keyboardShortcut="defaultAction" onClick={close} disabled={busy !== undefined}>
+            Done
+          </Button>
+        </>
+      }
+    >
+      {error && <InlineNotice tone="error" text={error} />}
+      {items === undefined && !error && <ProgressView size={14} label="Loading trash" />}
+      {items !== undefined && items.length === 0 && (
+        <span style={{ color: "var(--text2)" }}>Trash is empty.</span>
+      )}
+      {items !== undefined && items.length > 0 && (
+        <div className="fr-vstack" style={{ gap: 6, maxHeight: 360, overflowY: "auto" }}>
+          {items.map((item) => (
+            <div key={item.id} className="m-hstack" style={{ gap: 8, padding: "8px 10px", borderRadius: 8, background: "var(--surface)", border: "1px solid var(--line)" }}>
+              <div className="fr-vstack" style={{ gap: 2, minWidth: 0 }}>
+                <span style={{ fontWeight: 500 }}>{item.name || "Untitled flow"}</span>
+                <span className="fe-callout" style={{ color: "var(--text2)" }}>
+                  {`Deleted ${timeAgo(item.deleted_at) ?? whenText(item.deleted_at) ?? ""} · ${plural(item.steps_count, "step")}${item.schedules_count > 0 ? `, ${plural(item.schedules_count, "schedule")}` : ""}`}
+                </span>
+              </div>
+              <Spacer />
+              <Button
+                small
+                kind="tinted"
+                disabled={busy !== undefined}
+                onClick={() => {
+                  setBusy(item.id);
+                  setError(undefined);
+                  void (async () => {
+                    try {
+                      await flows.restoreFromTrash(item.id);
+                      await load();
+                    } catch (e) {
+                      setError(errorText(e));
+                    }
+                    setBusy(undefined);
+                  })();
+                }}
+              >
+                Restore
+              </Button>
+              <Button
+                small
+                destructive
+                disabled={busy !== undefined}
+                title="Delete permanently along with its version history"
+                onClick={() => {
+                  setBusy(item.id);
+                  setError(undefined);
+                  void (async () => {
+                    try {
+                      await flows.api.purgeDeletedFlow(item.id);
+                      await load();
+                      flows.notify("Deleted permanently");
+                    } catch (e) {
+                      setError(errorText(e));
+                    }
+                    setBusy(undefined);
+                  })();
+                }}
+              >
+                Delete Forever
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </SheetLayout>
   );
 }

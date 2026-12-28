@@ -208,11 +208,46 @@ async fn update_flow(State(ctx): State<Ctx>, Path(id): Path<String>, b: Bytes) -
     Ok(Json(automation::public_flow(&saved)))
 }
 
-/// Deletes a flow (refuses if it is currently running).
+/// Deletes a flow (moves it to Trash; refuses if it is currently running).
 async fn remove_flow(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     ctx.core.with_db(|c| automation::get_flow(c, &id)).map_err(bad)?;
     ctx.core.delete_flow(&id).map_err(bad)?;
+    Ok(Json(json!({ "id": id, "deleted": true, "trashed": true })))
+}
+
+async fn flow_versions(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let list = ctx.core.flow_versions(&id).map_err(bad)?;
+    Ok(Json(json!(list)))
+}
+
+async fn restore_flow_version(State(ctx): State<Ctx>, Path((id, version_id)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
+    let saved = ctx.core.restore_flow_version(Some(&id), &version_id).map_err(bad)?;
+    Ok(Json(automation::public_flow(&saved)))
+}
+
+async fn flow_trash(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
+    let list = ctx.core.flow_trash().map_err(bad)?;
+    Ok(Json(json!(list)))
+}
+
+async fn restore_deleted_flow(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let restored = ctx.core.restore_deleted_flow(&id).map_err(bad)?;
+    Ok(Json(automation::public_flow(&restored)))
+}
+
+async fn purge_deleted_flow(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    ctx.core.purge_deleted_flow(&id).map_err(bad)?;
     Ok(Json(json!({ "id": id, "deleted": true })))
+}
+
+async fn retry_failed_run(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let run_id = ctx.core.run_retry_failed(&id, Some("api")).await.map_err(bad)?;
+    Ok(Json(json!({ "run_id": run_id })))
+}
+
+async fn profile_traffic(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
+    let map = ctx.core.profile_traffic_map().map_err(bad)?;
+    Ok(Json(map))
 }
 
 /// Checks a flow JSON for problems before saving or running it.
@@ -375,13 +410,20 @@ pub fn router(core: Arc<Core>, token: String) -> Router {
         .route("/v1/profiles/{id}/stop", post(stop))
         .route("/v1/profiles/{id}/check", post(check_profile))
         .route("/v1/proxies", get(list_proxies))
+        .route("/v1/traffic", get(profile_traffic))
         .route("/v1/flows", get(flows).post(create_flow))
         .route("/v1/flows/check", post(check_flow))
+        .route("/v1/flows/trash", get(flow_trash))
+        .route("/v1/flows/trash/{id}", axum::routing::delete(purge_deleted_flow))
+        .route("/v1/flows/trash/{id}/restore", post(restore_deleted_flow))
         .route("/v1/flows/{id}", get(one_flow).put(update_flow).delete(remove_flow))
+        .route("/v1/flows/{id}/versions", get(flow_versions))
+        .route("/v1/flows/{id}/versions/{version_id}/restore", post(restore_flow_version))
         .route("/v1/flows/{id}/run", post(run_flow))
         .route("/v1/runs", get(list_runs).post(start_run))
         .route("/v1/runs/{id}", get(run))
         .route("/v1/runs/{id}/stop", post(stop_run))
+        .route("/v1/runs/{id}/retry-failed", post(retry_failed_run))
         .route("/v1/runs/{run_id}/profiles/{profile_id}/answer", post(answer_question))
         .route("/v1/questions", get(pending_questions))
         .route("/v1/schedules", get(list_schedules).post(create_schedule))
@@ -550,7 +592,7 @@ mod tests {
         let run = crate::automation::Run {
             id: "r1".into(), flow_id: "f1".into(), flow_name: "Check Stock".into(), trigger: "api".into(),
             started_at: chrono::Utc::now(), ended_at: None, concurrency: 1, status: "running".into(),
-            items: vec![item], flow: json!({}), schedule_id: None, groups: None, plan_run_id: None,
+            items: vec![item], flow: json!({}), schedule_id: None, groups: None, plan_run_id: None, inputs: None,
         };
         core.active.lock().unwrap().insert("r1".into(), run);
 
@@ -713,6 +755,52 @@ mod tests {
         // Check Profile while closing -> 409.
         core.begin_quit();
         assert_eq!(call(&app, "POST", &format!("/v1/profiles/{}/check", profile.id), token, None).await.0, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn flow_versions_trash_and_traffic_endpoints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(
+            Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+            Arc::new(|_: &StatusInfo| {}), Arc::new(|_: &str| {}), Arc::new(|_| {}), Arc::new(|_: &str, _: Value| {}),
+        ).unwrap();
+        let token = "t0k3n-for-the-test-only";
+        let app = super::router(core.clone(), token.into());
+
+        let (_, made) = call(&app, "POST", "/v1/flows", token, Some(json!({
+            "name": "F1",
+            "vars": [{ "name": "pw", "type": "secret", "default": "top-secret" }],
+            "steps": []
+        }))).await;
+        let id = made["id"].as_str().unwrap().to_string();
+        call(&app, "PUT", &format!("/v1/flows/{id}"), token, Some(json!({ "name": "F2", "steps": [] }))).await;
+        let (st, vers) = call(&app, "GET", &format!("/v1/flows/{id}/versions"), token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(vers.as_array().unwrap().len(), 1);
+        let vid = vers[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(vers[0]["name"], "F1");
+
+        let (st, back) = call(&app, "POST", &format!("/v1/flows/{id}/versions/{vid}/restore"), token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(back["name"], "F1");
+        assert!(back["vars"][0].get("default").is_none(), "secret default stripped on restore response");
+
+        let (st, del) = call(&app, "DELETE", &format!("/v1/flows/{id}"), token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(del["trashed"], true);
+        let (st, trash) = call(&app, "GET", "/v1/flows/trash", token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(trash.as_array().unwrap().len(), 1);
+        let (st, restored) = call(&app, "POST", &format!("/v1/flows/trash/{id}/restore"), token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(restored["name"], "F1");
+
+        // Traffic meter map.
+        core.add_traffic("p1", 1_500_000, 12);
+        let (st, traffic) = call(&app, "GET", "/v1/traffic", token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(traffic["p1"]["bytes"], 1_500_000);
+        assert_eq!(traffic["p1"]["blocked"], 12);
     }
 
     #[test]

@@ -277,6 +277,13 @@ request ko wahan dikhne wala token chahiye.
 | `POST /v1/runs` | Saved `flow_id` ya inline draft `flow` object ka run shuru karta hai |
 | `GET /v1/runs/{id}` | Har profile ke liye run ki haalat, flow ke outputs ke saath |
 | `POST /v1/runs/{id}/stop` | Run rokta hai |
+| `POST /v1/runs/{id}/retry-failed` | Sirf failed profiles/phones/cloud browsers ko same inputs ke saath dobara chalata hai |
+| `GET /v1/flows/{id}/versions` | Flow ke pichhle 20 saved versions ki list |
+| `POST /v1/flows/{id}/versions/{version_id}/restore` | Purana version restore karta hai (current copy pehle save hoti hai) |
+| `GET /v1/flows/trash` | Trash mein deleted flows ki list |
+| `POST /v1/flows/trash/{id}/restore` | Trash se flow restore karta hai (schedules off wapas aate hain) |
+| `DELETE /v1/flows/trash/{id}` | Trash se flow hamesha ke liye delete karta hai |
+| `GET /v1/traffic` | Har profile ka total network data aur blocked image/video count |
 | `GET /v1/schedules` | Saved schedules ki list, agla run pehle |
 | `POST /v1/schedules` | `flow_id` ya `plan_id` ke liye naya schedule banata hai (`201`) |
 | `GET /v1/schedules/{id}` | Ek saved schedule |

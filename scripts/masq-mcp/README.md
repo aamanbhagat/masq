@@ -46,7 +46,10 @@ Restart **Claude Desktop**. You should see the `masq` tools available in the cha
 | `masq_list_flows` / `masq_get_flow` | Inspect saved flows |
 | `masq_create_flow` / `masq_update_flow` / `masq_delete_flow` | Validate and save/update/delete flows directly in Masq |
 | `masq_run_flow` | Run a saved flow or inline draft flow and wait for outputs, logs, or a pending chat question |
-| `masq_list_runs` / `masq_get_run` / `masq_stop_run` | Inspect history, debug failures, and stop active runs |
+| `masq_list_runs` / `masq_get_run` / `masq_stop_run` / `masq_retry_failed_run` | Inspect history, debug failures, stop active runs, or re-run only failed profiles |
+| `masq_list_flow_versions` / `masq_restore_flow_version` | Browse and restore the last 20 saved versions of a flow |
+| `masq_list_flow_trash` / `masq_restore_deleted_flow` | Inspect and restore deleted flows from Trash |
+| `masq_get_traffic` | Read cumulative proxy/network bytes and blocked media counts per profile |
 | `masq_list_schedules` / `masq_get_schedule` | List or inspect saved schedules |
 | `masq_create_schedule` / `masq_update_schedule` / `masq_delete_schedule` | Create, patch/pause, or delete schedules |
 | `masq_list_warmups` / `masq_get_warmup` | Read warm-up status, goals, IP warnings, and recent logs |

@@ -244,3 +244,12 @@ export function ruleText(rule: Rule): string {
       return `${rule.days.length === 0 || rule.days.length === 7 ? "Every day" : rule.days.map((d) => weekdayNames[((d % 7) + 7) % 7]).join(", ")} at ${rule.time}`;
   }
 }
+
+/** Human-readable network transfer size: `0 B`, `420 KB`, `12.4 MB`, `1.23 GB`. */
+export function formatBytes(bytes: number): string {
+  const n = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(n < 100 * 1024 * 1024 ? 1 : 0)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}

@@ -61,6 +61,8 @@ export interface FlowSettings {
   bot_checks?: string;
   /** Which AI its AI steps use when they don't choose: "local", "online", an AI's id; missing for Settings → AI's. */
   ai?: string;
+  /** Block images and video during this flow run to save proxy bandwidth (off by default). */
+  data_saver?: boolean;
 }
 
 export interface Flow {

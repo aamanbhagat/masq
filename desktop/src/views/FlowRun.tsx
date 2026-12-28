@@ -7,7 +7,7 @@ import {
   Button, Check, Chip, ControlSize, Dropdown, EmptyState, Explained, FormPage, Icon, InlineNotice, Input, Knob, Panel, Paint, Pill,
   ProfilePicker, Row, Segmented, Sheet, SheetLayout, Spacer, Switch, TextArea, numbered,
 } from "../ui";
-import { errorText, isoString, parseDate, parseTable, plural, ruleText, timeAgo, weekdayNames, whenText } from "../kit/format";
+import { errorText, formatBytes, isoString, parseDate, parseTable, plural, ruleText, timeAgo, weekdayNames, whenText } from "../kit/format";
 import { textOf, type JSONValue } from "../kit/json";
 import {
   engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, runTargets, scheduleTargets, scheduleWhen, type ItemStatus,
@@ -468,6 +468,7 @@ export function RunStrip({ run }: { run: RunSummary }) {
   useStore();
   const flows = useApp().flows;
   const done = run.items.filter((i) => itemStatusIsOver(i.status)).length;
+  const failedCount = run.items.filter((i) => i.status === "failed").length;
   const watched = run.items.find((i) => flows.watching?.run === run.id && i.profile_id === flows.watching?.profile) ?? run.items[0];
   // A pause takes hold between steps: until the step going on ends, the button says it was heard.
   const [pausing, setPausing] = useState<string | undefined>(undefined);
@@ -551,6 +552,11 @@ export function RunStrip({ run }: { run: RunSummary }) {
               Stop
             </Button>
           </>
+        )}
+        {run.status !== "running" && failedCount > 0 && (
+          <Button icon="arrow.clockwise" onClick={() => void flows.retryFailed(run.id)} title="Re-run only the failed profiles with the same inputs and per-profile data">
+            {`Run Failed Again (${failedCount})`}
+          </Button>
         )}
         {run.status !== "running" && <Button kind="icon" icon="xmark" title="Hide this" aria-label="Hide this" onClick={() => flows.hideRun()} />}
       </div>
@@ -932,6 +938,20 @@ export function VariablesTab({ flow }: { flow: Flow }) {
           <Explained
             title="Look at each new page first"
             hint="After a page loads, the first click waits as a person reading it would: about 1 to 4 seconds, longer on a page with more text. Time the flow already spent waiting for the page counts."
+          />
+        </Switch>
+        <Switch
+          checked={flow.settings.data_saver === true}
+          onChange={(on) =>
+            flows.edit((f) => {
+              if (on) f.settings.data_saver = true;
+              else delete f.settings.data_saver;
+            })
+          }
+        >
+          <Explained
+            title="Data saver (block images and video)"
+            hint="Aborts image and video requests during runs of this flow to save proxy bandwidth. Off by default because it can break picture steps and some sites."
           />
         </Switch>
       </Panel>
@@ -1558,6 +1578,7 @@ export function RunsTab() {
       <div className="fr-runs-list">
         {runs.map((r) => {
           const good = r.items.filter((i) => i.status === "ok").length, on = r.id === shownID;
+          const totalBytes = r.items.reduce((sum, i) => sum + (i.traffic_bytes ?? 0), 0);
           return (
             <button
               key={r.id}
@@ -1578,7 +1599,7 @@ export function RunsTab() {
                 </span>
               </div>
               <span className="fr-callout fr-oneline" style={{ color: Paint.text2 }}>
-                {`${runTargets(r.items)}${good > 0 ? `, ${good} done` : ""}, ${r.trigger === "schedule" ? "by schedule" : r.trigger === "api" ? "from the API" : r.trigger === "telegram" ? "from Telegram" : r.trigger === "plan" ? "by a run plan" : "started by you"}`}
+                {`${runTargets(r.items)}${good > 0 ? `, ${good} done` : ""}${totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : ""}, ${r.trigger === "schedule" ? "by schedule" : r.trigger === "api" ? "from the API" : r.trigger === "telegram" ? "from Telegram" : r.trigger === "plan" ? "by a run plan" : "started by you"}`}
               </span>
             </button>
           );
@@ -1599,6 +1620,10 @@ function RunDetail({ run, who, setWho, flows }: { run: Run | undefined; who: str
   const scraped = scrapeSummary(item.outputs?.["scrape"]);
   const pairs = Object.entries(item.outputs ?? {}).filter(([k, v]) => k !== "scrape" || scrapeSummary(v as JSONValue) === undefined);
   const error = item.error;
+  const failedCount = run.items.filter((i) => i.status === "failed").length;
+  const totalBytes = run.items.reduce((sum, i) => sum + (i.traffic_bytes ?? 0), 0);
+  const itemBytes = item.traffic_bytes ?? 0;
+  const itemBlocked = item.traffic_blocked ?? 0;
   return (
     <div className="fr-vstack" style={{ gap: 12 }}>
       {run.items.length > 1 && (
@@ -1617,9 +1642,15 @@ function RunDetail({ run, who, setWho, flows }: { run: Run | undefined; who: str
         <div className="m-hstack" style={{ gap: 8 }}>
           <span style={{ fontSize: 15, fontWeight: 600 }}>{item.profile_name}</span>
           <Pill text={itemStatusLabel(item.status)} color={itemStatusColor(item.status)} fill={Paint.hover} symbol={itemStatusSymbol(item.status)} />
+          <Spacer />
+          {run.status !== "running" && failedCount > 0 && (
+            <Button small icon="arrow.clockwise" onClick={() => void flows.retryFailed(run.id)} title="Re-run only the failed profiles with the same inputs and per-profile data">
+              {failedCount === 1 ? "Run Failed Again" : `Run Failed Again (${failedCount})`}
+            </Button>
+          )}
         </div>
         <span className="fr-callout" style={{ color: Paint.text2 }}>
-          {`${plural(item.steps_run, "step")} run${started ? `, started ${started.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : ""}${item.note != null ? `. ${item.note}` : ""}`}
+          {`${plural(item.steps_run, "step")} run${started ? `, started ${started.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : ""}${itemBytes > 0 ? ` · ${formatBytes(itemBytes)} used` : ""}${run.items.length > 1 && totalBytes > 0 ? ` (${formatBytes(totalBytes)} run total)` : ""}${itemBlocked > 0 ? ` · ${plural(itemBlocked, "media")} blocked` : ""}${item.note != null ? `. ${item.note}` : ""}`}
         </span>
       </div>
       {error != null && (
