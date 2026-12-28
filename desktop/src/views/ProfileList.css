@@ -546,3 +546,9 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Quick filters, and a row whose proxy stopped answering. */
+.pl-filters { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 0 24px 12px; }
+.pl-filters-space { flex: 1 1 auto; }
+.pl-deadproxy { flex: none; border: 0; border-radius: 6px; padding: 2px 6px; font: inherit; font-size: 11px; color: var(--bad); background: var(--hover); cursor: pointer; }
+.pl-deadproxy:disabled { cursor: default; opacity: 0.6; }

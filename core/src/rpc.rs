@@ -37,7 +37,7 @@ pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> Result<()> {
 
 /// The names `dispatch` answers, so the app's side can be checked against them.
 pub const METHODS: &[&str] = &[
-    "list_profiles", "create_profile", "update_profile", "clone_profile", "bulk_create", "delete_profiles", "default_profile", "new_seed",
+    "list_profiles", "create_profile", "update_profile", "clone_profile", "bulk_create", "list_templates", "save_template", "delete_template", "create_from_template", "delete_profiles", "default_profile", "new_seed",
     "reseed_profiles", "set_proxies",
     "list_groups", "save_group", "delete_group", "set_group", "statuses", "start_profiles", "stop_profiles", "stop_all", "clear_data",
     "export_cookies", "import_cookies", "test_proxy", "runtime_info", "browser_updates", "setup", "list_engines", "install_engine", "list_extensions", "add_extension", "update_extension", "remove_extension", "check_extensions", "get_preview",
@@ -47,6 +47,7 @@ pub const METHODS: &[&str] = &[
     "list_schedules", "save_schedule", "delete_schedule", "list_plans", "save_plan", "delete_plan", "start_plan", "stop_plan", "list_plan_runs", "record_start", "record_stop", "record_pause", "pick_element", "pick_point", "pick_cancel",
     "test_element", "scrape_pick", "scrape_preview", "scrape_detect",
     "check_profile", "google_status", "google_check", "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "set_proxy_change_url", "set_proxy_phone", "list_android_phones", "check_pool_proxies", "change_proxy_ip",
+    "get_proxy_watch", "set_proxy_watch", "replace_dead_proxies", "run_failures", "adopt_proxies",
     "rustproxy_status", "rustproxy_request", "rustproxy_release",
     "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "backup_app", "restore_backup", "restore_stop",
     "list_phones", "create_phone", "start_phone", "stop_phone", "delete_phone", "phone_stream_token", "phone_details", "phone_countries",
@@ -67,6 +68,10 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "update_profile" => json!(core.update(&arg::<String>(&p, "id")?, arg(&p, "fields")?)?),
         "clone_profile" => json!(core.clone_profile(&arg::<String>(&p, "id")?)?),
         "bulk_create" => json!(core.bulk_create(arg(&p, "spec")?)?),
+        "list_templates" => json!(core.templates()?),
+        "save_template" => json!(core.save_template(arg(&p, "template")?)?),
+        "delete_template" => json!(core.delete_template(&arg::<String>(&p, "id")?)?),
+        "create_from_template" => json!(core.create_from_template(arg(&p, "spec")?)?),
         "delete_profiles" => json!(core.delete(&arg::<Vec<String>>(&p, "ids")?).await?),
         "default_profile" => json!(crate::profiles::ProfileFields::default()),
         "new_seed" => json!(crate::profiles::random_seed()),
@@ -85,6 +90,11 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "list_android_phones" => core.android_phones().await?,
         "check_pool_proxies" => json!(core.proxies_check(arg(&p, "ids")?).await?),
         "change_proxy_ip" => core.proxy_change_ip(&arg::<String>(&p, "id")?).await?,
+        "get_proxy_watch" => json!(core.proxy_watch()?),
+        "set_proxy_watch" => json!(core.set_proxy_watch(arg(&p, "watch")?)?),
+        "replace_dead_proxies" => json!(core.replace_dead_proxies(&arg::<Vec<String>>(&p, "ids")?).await?),
+        "run_failures" => json!(core.run_failures()?),
+        "adopt_proxies" => json!(core.proxies_adopt(&arg::<String>(&p, "name")?, &arg::<Vec<crate::proxies::Tested>>(&p, "items")?)?),
         "rustproxy_status" => json!(core.rustproxy_status().await?),
         "rustproxy_request" => json!(
             core.rustproxy_request(

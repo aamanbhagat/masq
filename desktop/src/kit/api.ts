@@ -6,8 +6,10 @@ import type { Backend } from "../backend.ts";
 import { decodeFlow, type Flow } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, member, asInt, type JSONObject, type JSONValue } from "./json.ts";
 import {
-  decodeSchedule, decodePlan, decodePlanRun, type Plan, type PlanRun, profileFields, type AppSettings, type TelegramState, type BulkSpec, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
-  type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
+  decodeSchedule, decodePlan, decodePlanRun, type Plan, type PlanRun, profileFields, type AppSettings, type TelegramState, type BulkSpec, type FromTemplate, type ProfileTemplate, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
+  type FlowProblem, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy,
+  type ProxyReplaced,
+  type ProxyWatch, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
   withSettingsDefaults, type AccountItem, type AccountSecret, type AiAnswer, type AiConnection, type AiTestResult, type OllamaState, type SignupOptions, type SignupRoute,
   type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup, type Persona,
@@ -84,6 +86,18 @@ export class API {
   bulkCreate(spec: BulkSpec): Promise<Profile[]> {
     return this.get("bulk_create", { spec: wire(spec) });
   }
+  listTemplates(): Promise<ProfileTemplate[]> {
+    return this.get("list_templates");
+  }
+  saveTemplate(template: ProfileTemplate): Promise<ProfileTemplate> {
+    return this.get("save_template", { template: wire(template) });
+  }
+  deleteTemplate(id: string): Promise<void> {
+    return this.run("delete_template", { id });
+  }
+  createFromTemplate(spec: FromTemplate): Promise<Profile[]> {
+    return this.get("create_from_template", { spec: wire(spec) });
+  }
   deleteProfiles(ids: string[]): Promise<void> {
     return this.run("delete_profiles", { ids: wire(ids) });
   }
@@ -155,6 +169,23 @@ export class API {
   }
 
   // The proxy pool
+  getProxyWatch(): Promise<ProxyWatch> {
+    return this.get("get_proxy_watch");
+  }
+  setProxyWatch(watch: ProxyWatch): Promise<ProxyWatch> {
+    return this.get("set_proxy_watch", { watch: wire(watch) });
+  }
+  /** Keeps tested proxies in the pool and puts each named profile on its own, with Match the exit IP on. */
+  adoptProxies(name: string, items: { address: string; check: ProxyCheck; profile_id?: string }[]): Promise<void> {
+    return this.run("adopt_proxies", { name, items: wire(items) });
+  }
+  replaceDeadProxies(ids: string[]): Promise<ProxyReplaced[]> {
+    return this.get("replace_dead_proxies", { ids: wire(ids) });
+  }
+  /** Profiles whose latest part of a flow run failed. */
+  runFailures(): Promise<string[]> {
+    return this.get("run_failures");
+  }
   listProxyPool(): Promise<PoolProxy[]> {
     return this.get("list_proxy_pool");
   }

@@ -1267,8 +1267,8 @@ impl Core {
         let mut library = parts(&app.root);
         library.push("extensions");
         let mut missing: Vec<String> = Vec::new();
-        for p in profiles::list(&tx)? {
-            let paths: Vec<String> = p.fields.extension_paths.iter().filter_map(|e| {
+        let mut moved_here = |theirs_paths: &[String]| -> Vec<String> {
+            theirs_paths.iter().filter_map(|e| {
                 let theirs = parts(e);
                 let inside = theirs.strip_prefix(library.as_slice()).filter(|rest| !rest.is_empty() && rest.iter().all(|s| *s != ".." && *s != "."));
                 let here = inside.map_or_else(|| PathBuf::from(e), |rest| rest.iter().fold(self.paths.extensions(), |at, s| at.join(s)));
@@ -1280,11 +1280,15 @@ impl Core {
                     missing.push(name);
                 }
                 None
-            }).collect();
+            }).collect()
+        };
+        for p in profiles::list(&tx)? {
+            let paths = moved_here(&p.fields.extension_paths);
             if paths != p.fields.extension_paths {
                 profiles::store(&tx, &p.id, &ProfileFields { extension_paths: paths, ..p.fields })?;
             }
         }
+        crate::templates::map_extensions(&tx, &mut moved_here)?;
         // The pictures of failed runs came over with the state folders: the history points at them here.
         let root = parts(&app.root);
         for mut run in automation::list_runs(&tx, None, usize::MAX >> 1)? {

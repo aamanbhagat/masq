@@ -10,6 +10,7 @@ import { commitEditing } from "../app/AppModel";
 import { errorText, plural } from "../kit/format";
 import { countryFlag, engineCases, engineFamily, engineName, freePoolProxies, tagColors, type BulkSpec, type Engine, type ClearCategory, type Profile, type ProfileGroup, type SyncState } from "../kit/models";
 import {
+  Check,
   Button,
   ControlSize,
   Disabled,
@@ -192,8 +193,11 @@ export function ProxySheet({ profiles }: { profiles: Profile[] }) {
   const [busy, setBusy] = useState(false);
   const dismiss = useDismiss();
 
+  const [filled, setFilled] = useState(false);
+  const [checkChoice, setCheckChoice] = useState<boolean | undefined>(undefined);
   const list = lines(text);
   const ids = profiles.map((p) => p.id);
+  const checkAfter = !one && list.length > 0 && (checkChoice ?? filled);
   const free = freePoolProxies(app.proxyPool, ids);
   const countries = [...new Set(free.map((p) => p.check?.country).filter((c): c is string => !!c))].sort();
 
@@ -201,6 +205,7 @@ export function ProxySheet({ profiles }: { profiles: Profile[] }) {
   const fillFromPool = (country?: string) => {
     const got = freePoolProxies(app.proxyPool, ids, country).slice(0, profiles.length).map((p) => p.address);
     setText(got.join("\n"));
+    setFilled(true);
     setShort(
       got.length < profiles.length
         ? `The pool has only ${plural(got.length, "free working proxy", "free working proxies")}${country ? ` in ${country}` : ""}, so some profiles would share one.`
@@ -219,6 +224,7 @@ export function ProxySheet({ profiles }: { profiles: Profile[] }) {
       try {
         await app.setProxies(proxies, done);
         dismiss();
+        if (checkAfter) app.checkProfiles(ids);
       } catch (e) {
         setError(errorText(e));
         setBusy(false);
@@ -264,6 +270,9 @@ export function ProxySheet({ profiles }: { profiles: Profile[] }) {
                 Fill From Pool
               </Menu>
             )}
+            <Button icon="globe" disabled={busy} title="Make sticky sessions for a country and city, test them, and give each profile its own" onClick={() => (app.sheet = { kind: "geoProxy", ids })}>
+              By Location…
+            </Button>
             <Spacer />
             <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
               Cancel
@@ -281,6 +290,11 @@ export function ProxySheet({ profiles }: { profiles: Profile[] }) {
           </StackedField>
         ) : (
           <>
+            {list.length > 0 && (
+              <Check checked={checkAfter} onChange={setCheckChoice}>
+                Check these profiles afterwards (IP, time zone, WebRTC, DNS)
+              </Check>
+            )}
             <Panel footer={footer}>
               <TextArea value={text} onChange={setText} mono height={110} placeholder={proxyPlaceholder} aria-label="Proxy addresses" data-autofocus />
             </Panel>
@@ -346,6 +360,8 @@ export function BulkCreateSheet() {
   const split = engines.map((e) => ({ engine: e, count: mix[e] ?? 0 }));
   const total = browser === "mix" ? split.reduce((n, e) => n + e.count, 0) : count;
   const proxyList = proxyMode === "same" ? (oneProxy.trim() === "" ? [] : [oneProxy.trim()]) : lines(proxies);
+  const [checkChoice, setCheckChoice] = useState<boolean | undefined>(undefined);
+  const checkAfter = checkChoice ?? proxyList.length > 0;
 
   const chooseBrowser = (b: BulkBrowser) => {
     if (b === browser) return;
@@ -372,6 +388,7 @@ export function BulkCreateSheet() {
         void app.attempt(() => app.loadProxyPool()); // which profiles use each proxy
         app.notify(`Created ${plural(made.length, "profile")}`);
         dismiss();
+        if (checkAfter) app.checkProfiles(made.map((p) => p.id));
       } catch (e) {
         setError(errorText(e));
         setBusy(false);
@@ -445,6 +462,9 @@ export function BulkCreateSheet() {
             </Switch>
           )}
         </Panel>
+        <Check checked={checkAfter} onChange={setCheckChoice}>
+          Check the new profiles afterwards (IP, time zone, WebRTC, DNS)
+        </Check>
         <Panel title="Browser" footer={browser === "mix" ? mixFooter : undefined}>
           <Row label={<Explained title="Engine" hint={browser === "mix" ? "Profiles are numbered in this order." : "Every profile runs on this browser."} />}>
             <Dropdown<BulkBrowser>

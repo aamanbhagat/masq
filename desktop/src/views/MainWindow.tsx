@@ -17,8 +17,9 @@ import { ProfileEditor } from "./ProfileEditor";
 import { ProfilesPage } from "./ProfileList";
 import { BackupSheet, RestoreSheet } from "./Backup";
 import { CheckSheet } from "./Check";
+import { BulkCheckSheet } from "./BulkCheck";
 import { LoginSheet } from "./Logins";
-import { AddProxiesSheet, ChangeIpSheet, MobilerunProxiesSheet, NewMobilerunProxySheet, ProxiesPage } from "./Proxies";
+import { AddProxiesSheet, ChangeIpSheet, GeoProxySheet, MobilerunProxiesSheet, NewMobilerunProxySheet, ProxiesPage } from "./Proxies";
 import { NewPhoneSheet, PhonesArea } from "./Phones";
 import { CloudArea, CloudCookiesSheet, CloudLoginSheet, CloudRenameSheet, CloudShareSheet, NewCloudBrowserSheet, NewCloudRunSheet } from "./Cloud";
 import { SettingsView } from "./SettingsView";
@@ -26,6 +27,7 @@ import { CleanupPage } from "./Cleanup";
 import { AccountLoginSheet, AccountsPage, SignupSheet } from "./Accounts";
 import { BulkCreateSheet, ClearDataSheet, GroupSheet, ProxySheet, SyncSheet } from "./Sheets";
 import { BulkWarmupSheet } from "./Warmup";
+import { TemplatesSheet } from "./Templates";
 import "./MainWindow.css";
 
 /** The app's one window: where to go on the left, the page for it on the right. */
@@ -198,6 +200,8 @@ function SheetRouter() {
       return <ClearDataSheet key={key} profiles={model.profilesWith(sheet.ids)} />;
     case "bulkCreate":
       return <BulkCreateSheet key={key} />;
+    case "templates":
+      return <TemplatesSheet key={key} />;
     case "group":
       return <GroupSheet key={key} group={sheet.group} />;
     case "warmup":
@@ -208,6 +212,10 @@ function SheetRouter() {
       return <ProxySheet key={key} profiles={model.profilesWith(sheet.ids)} />;
     case "addProxies":
       return <AddProxiesSheet key={key} />;
+    case "bulkCheck":
+      return <BulkCheckSheet key={key} />;
+    case "geoProxy":
+      return <GeoProxySheet key={key} ids={sheet.ids} />;
     case "newPhone":
       return <NewPhoneSheet key={key} />;
     case "newCloudBrowser":

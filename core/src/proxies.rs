@@ -40,6 +40,8 @@ pub struct PoolProxy {
     /// The Mobilerun phone that goes online through it too, when it was taken for a profile to share that phone's IP;
     /// empty if not.
     pub phone_id: String,
+    /// The country of its last check that answered: a dead proxy's replacement is matched by it.
+    pub last_country: String,
 }
 
 /// An Android phone connected to this computer by adb, and how it gets a new IP.
@@ -181,6 +183,7 @@ pub fn keep(conn: &Connection, address: &str, name: &str, mobilerun_id: &str) ->
     };
     if !same_address(&p.address, address) {
         p.check = None; // another address: what the last check found was about the old one
+        p.last_country.clear();
     }
     p.address = address.to_string();
     p.name = name.to_string();
@@ -242,8 +245,42 @@ pub fn set_phone(conn: &Connection, id: &str, phone: Option<AndroidPhone>) -> Re
 
 pub fn record(conn: &Connection, id: &str, check: Check) -> Result<()> {
     let mut p = get(conn, id)?;
+    // A failed check finds no country, so the one it was last seen in is kept.
+    if let Some(c) = check.country.clone().or_else(|| p.check.as_ref().and_then(|old| old.country.clone())) {
+        p.last_country = c;
+    }
     p.check = Some(check);
     save(conn, &p)
+}
+
+/// A proxy that has just passed its check, and the profile to put on it; none: it stays in the pool as a spare.
+#[derive(Deserialize, Clone, Debug)]
+pub struct Tested {
+    pub address: String,
+    pub check: Check,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+}
+
+/// Keeps tested proxies in the pool with what their check found, and puts each named profile on its own with Match
+/// the exit IP on. All of it happens, or none.
+pub fn adopt(conn: &Connection, name: &str, items: &[Tested]) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for item in items {
+        if !item.check.ok {
+            bail!("Only a proxy that passed its check can be assigned.");
+        }
+        let p = keep(&tx, item.address.trim(), name, "")?;
+        record(&tx, &p.id, item.check.clone())?;
+        if let Some(id) = &item.profile_id {
+            let mut fields = crate::profiles::get(&tx, id)?.fields;
+            fields.proxy = p.address;
+            fields.geoip = true;
+            crate::profiles::update(&tx, id, fields)?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// Takes proxies out of the pool. Profiles that use one keep its address.
@@ -277,6 +314,13 @@ impl Core {
         let added = self.with_db(|c| add(c, lines))?;
         (self.notify)("proxies-changed", Value::Null);
         Ok(added)
+    }
+
+    pub fn proxies_adopt(&self, name: &str, items: &[Tested]) -> Result<()> {
+        self.with_db(|c| adopt(c, name, items))?;
+        (self.notify)("profiles-changed", Value::Null);
+        (self.notify)("proxies-changed", Value::Null);
+        Ok(())
     }
 
     pub fn proxies_delete(&self, ids: &[String]) -> Result<()> {
@@ -322,6 +366,11 @@ impl Core {
 
     /// Checks these pool proxies, a few at a time; the app is told as each one is done. Answers how many answered.
     pub async fn proxies_check(self: &Arc<Self>, ids: Vec<String>) -> Result<usize> {
+        self.proxies_check_with(ids, false).await
+    }
+
+    /// `proxies_check`; with `twice`, a proxy that worked before is asked again before it is called dead.
+    pub(crate) async fn proxies_check_with(self: &Arc<Self>, ids: Vec<String>, twice: bool) -> Result<usize> {
         let pool = self.with_db(list)?;
         let todo: Vec<PoolProxy> = ids.iter().filter_map(|id| pool.iter().find(|p| &p.id == id).cloned()).collect();
         if todo.len() != ids.len() {
@@ -333,7 +382,11 @@ impl Core {
             let (core, gate) = (self.clone(), gate.clone());
             jobs.spawn(async move {
                 let _turn = gate.acquire_owned().await;
-                let check = core.probe(&p.address).await;
+                let mut check = core.probe(&p.address).await;
+                if twice && !check.ok && p.check.as_ref().is_some_and(|c| c.ok) {
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    check = core.probe(&p.address).await;
+                }
                 let ok = check.ok;
                 // Taken out of the pool meanwhile: nothing to record.
                 if core.with_db(|c| record(c, &p.id, check)).is_ok() {
@@ -403,6 +456,23 @@ mod tests {
         let said = add(&conn, &["h3:80".into(), "1.2.3.4:8000:user:secret".into()]).unwrap_err().to_string();
         assert!(said.starts_with("Line 2:") && !said.contains("secret"), "{said}");
         assert_eq!(list(&conn).unwrap().len(), 2, "nothing of a refused paste is kept");
+    }
+
+    #[test]
+    fn tested_proxies_are_assigned_with_match_the_exit_ip_or_not_at_all() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths::new(t.path().join("data"), t.path().join("cache"));
+        let conn = crate::db::memory();
+        let p = profiles::create(&conn, &paths, ProfileFields { geoip: false, ..Default::default() }).unwrap();
+        let ok = Check { ok: true, country: Some("IN".into()), ..Default::default() };
+        let item = |address: &str, profile_id: Option<&str>| Tested { address: address.into(), check: ok.clone(), profile_id: profile_id.map(str::to_string) };
+        assert!(adopt(&conn, "India", &[item("h1:80", Some(&p.id)), item("h2:80", Some("gone"))]).is_err());
+        assert!(list(&conn).unwrap().is_empty() && profiles::get(&conn, &p.id).unwrap().fields.proxy.is_empty());
+        adopt(&conn, "India", &[item("h1:80", Some(&p.id)), item("h2:80", None)]).unwrap();
+        let fields = profiles::get(&conn, &p.id).unwrap().fields;
+        assert_eq!((fields.proxy.as_str(), fields.geoip), ("h1:80", true));
+        assert_eq!(list(&conn).unwrap().len(), 2);
+        assert_eq!(list(&conn).unwrap().iter().filter(|x| x.last_country == "IN").count(), 2);
     }
 
     #[test]

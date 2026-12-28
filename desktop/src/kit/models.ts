@@ -2,6 +2,7 @@
 // wire's own (snake_case), so what the core sends is used as it is. Swift's computed properties are functions next
 // to their type (`engineName(e)`, `browserStateIsActive(s)`). Swift nil is `undefined` (or `null` where the core
 // sends null; check with `== null`).
+import type { GeoProxyConfig } from "./proxyGeo";
 import { decodeStep, type Flow, type FlowVar, type Step } from "./flowTree.ts";
 import { asString, isJSONObject, member, type JSONObject, type JSONValue } from "./json.ts";
 import { parseRescue } from "./accounts.ts";
@@ -132,6 +133,8 @@ export function transparentProxyValid(f: ProfileFields): boolean {
 export interface Profile extends ProfileFields {
   id: string;
   user_data_dir: string;
+  /** When it was made. */
+  created_at?: string;
   last_launched_at?: string | null;
   /** When a flow or a warm-up last started in it, and which ("Warm-up" for a warm-up). */
   last_run_at?: string | null;
@@ -812,6 +815,21 @@ export interface PoolProxy {
   mobilerun_id: string;
   /** The Mobilerun phone that goes online through it too (a profile on it shares that phone's IP); empty if none. */
   phone_id?: string;
+  /** The country of its last check that answered. */
+  last_country?: string;
+}
+
+/** How often the pool is checked (0: never), and whether closed profiles on a dead proxy are moved without asking. */
+export interface ProxyWatch {
+  minutes: number;
+  auto_replace: boolean;
+}
+
+/** What Replace from Pool did for one profile. */
+export interface ProxyReplaced {
+  profile_id: string;
+  replaced: boolean;
+  message: string;
 }
 
 /** Which proxy a Mobilerun phone goes online through, so a profile can share the phone's IP. `name`: what Mobilerun
@@ -974,6 +992,27 @@ export interface BulkSpec {
   template_id?: string;
   /** How many profiles get each engine, in order; the counts add up to `count`. None: the template's engine. */
   engines?: { engine: Engine; count: number }[];
+}
+
+// MARK: Profile templates
+
+export interface ProfileTemplate {
+  /** "" for one not saved yet. */
+  id: string;
+  name: string;
+  fields: ProfileFields;
+  /** The location builder's choices; null: profiles get no proxy. */
+  location: GeoProxyConfig | null;
+  warmup: { pack: string | null; days: number; upkeep: boolean } | null;
+}
+
+export interface FromTemplate {
+  template_id: string;
+  count: number;
+  name_prefix: string;
+  group_id?: string;
+  /** Tested proxies, for a template with a location. */
+  sessions: { address: string; check: ProxyCheck }[];
 }
 
 // MARK: Warm-up

@@ -21,6 +21,23 @@ import {
   type PhoneWay,
   type PoolProxy,
 } from "../kit/models";
+import {
+  buildGeoProxyUrl,
+  carriersFor,
+  citiesFor,
+  GEO_COUNTRIES,
+  geoSummaryLabel,
+  makeSessionId,
+  providerPort,
+  providerSpec,
+  stateIsSent,
+  PROXY_PROVIDERS,
+  SESSION_LIFETIMES,
+  statesFor,
+  type ProxyProviderId,
+  type ProxyScheme,
+  type SessionMode,
+} from "../kit/proxyGeo";
 import { copyText, openUrl } from "../native";
 import { openSettingsAt } from "./SettingsView";
 import {
@@ -49,6 +66,7 @@ import {
 } from "../ui";
 import "./ProfileList.css";
 import "./Proxies.css";
+import { GeoBatch } from "./GeoBatch";
 import "./Sheets.css";
 
 export function ProxiesPage() {
@@ -79,7 +97,11 @@ export function ProxiesPage() {
                 {app.proxiesBusy.size > 0 ? "Checking…" : "Check All"}
               </Button>
             )}
-            <Button icon="globe" onClick={() => (app.sheet = { kind: "mobilerunProxies" })} title="Adds the proxies on your Mobilerun account, or makes a new one">
+            {app.proxyWatch && <WatchMenu />}
+            <Button icon="globe" onClick={() => (app.sheet = { kind: "geoProxy" })} title="Build a SOCKS5/HTTP proxy URL with Country, State, City, Carrier, and Sticky/Static dropdowns">
+              Location Builder
+            </Button>
+            <Button icon="network" onClick={() => (app.sheet = { kind: "mobilerunProxies" })} title="Adds the proxies on your Mobilerun account, or makes a new one">
               Add from Mobilerun
             </Button>
             <Button kind="primary" icon="plus" onClick={() => (app.sheet = { kind: "addProxies" })}>
@@ -98,6 +120,7 @@ export function ProxiesPage() {
             <Button kind="primary" icon="plus" onClick={() => (app.sheet = { kind: "addProxies" })}>
               Add Proxies
             </Button>
+            <Button onClick={() => (app.sheet = { kind: "geoProxy" })}>Location Builder</Button>
             <Button onClick={() => (app.sheet = { kind: "mobilerunProxies" })}>Add from Mobilerun</Button>
           </EmptyState>
         </div>
@@ -692,6 +715,317 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
             : "Masq uses it as a SOCKS5 proxy. Taking it out of the pool later doesn't cancel it at Mobilerun: do that at cloud.mobilerun.ai (Proxies)."}
         </div>
         {error !== undefined && <InlineNotice tone="error" text={error} />}
+      </SheetLayout>
+    </Sheet>
+  );
+}
+
+/** How often the pool is checked on its own, and whether dead proxies are replaced without asking. */
+function WatchMenu() {
+  useStore();
+  const app = useApp();
+  const watch = app.proxyWatch!;
+  const said = (m: number) => (m === 0 ? "Off" : m < 60 ? `${m} min` : `${m / 60} h`);
+  return (
+    <Menu
+      icon="arrow.clockwise"
+      align="end"
+      title="Check the pool again on a timer, so a dead proxy is found before the next launch"
+      items={[
+        ...[0, 15, 30, 60, 180].map((m) => ({
+          label: m === 0 ? "Don't watch" : `Check every ${said(m)}`,
+          checked: watch.minutes === m,
+          action: () => app.setProxyWatch({ ...watch, minutes: m }),
+        })),
+        { divider: true as const },
+        {
+          label: "Replace dead proxies automatically",
+          checked: watch.auto_replace,
+          disabled: watch.minutes === 0,
+          action: () => app.setProxyWatch({ ...watch, auto_replace: !watch.auto_replace }),
+        },
+      ]}
+    >
+      Watch: {said(watch.minutes)}
+    </Menu>
+  );
+}
+
+/** Builds a geo-targeted SOCKS5/HTTP proxy URL using Country → State → City → Carrier → Sticky/Static dropdowns,
+ *  and adds it to the pool (where profiles and Mobilerun phones with smartIp: true can both use it). */
+export function GeoProxySheet({ ids }: { ids?: string[] }) {
+  useStore();
+  const app = useApp();
+  const dismiss = useDismiss();
+  const [provider, setProvider] = useState<ProxyProviderId>("iproyal");
+  const [scheme, setScheme] = useState<ProxyScheme>("socks5");
+  const [host, setHost] = useState(providerSpec("iproyal").defaultHost);
+  const [port, setPort] = useState(String(providerPort("iproyal", "socks5")));
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [zone, setZone] = useState("residential");
+  const [country, setCountry] = useState("in");
+  const [stateCode, setStateCode] = useState("");
+  const [city, setCity] = useState("");
+  const [carrier, setCarrier] = useState("");
+  const [sessionMode, setSessionMode] = useState<SessionMode>("sticky");
+  const [sessionId, setSessionId] = useState(() => makeSessionId(8));
+  const [sessionMinutes, setSessionMinutes] = useState(1440);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  const spec = providerSpec(provider);
+  const countryList = GEO_COUNTRIES.slice().sort((a, b) => a.name.localeCompare(b.name));
+  const stateList = statesFor(country);
+  const cityList = citiesFor(country, stateCode);
+  const carrierList = carriersFor(country);
+
+  const portNum = Number(port.trim());
+  const cfg = {
+    provider,
+    scheme,
+    host,
+    port: Number.isFinite(portNum) ? portNum : 0,
+    username,
+    password,
+    zone,
+    country,
+    state: stateCode,
+    city,
+    carrier,
+    sessionMode,
+    sessionId,
+    sessionMinutes,
+  };
+  const builtUrl = buildGeoProxyUrl(cfg);
+  const summary = geoSummaryLabel(cfg);
+  const canAdd = builtUrl !== "" && username.trim() !== "" && !busy;
+
+  const countryName = countryList.find((c) => c.code === country)?.name ?? "Any country";
+  const stateName = stateList.find((s) => s.code === stateCode)?.name ?? "Any state / region";
+  const carrierObj = carrierList.find((c) => c.slug === carrier);
+  const lifetimeLabel = SESSION_LIFETIMES.find((l) => l.minutes === sessionMinutes)?.label ?? `${sessionMinutes} min`;
+
+  const changeProvider = (next: ProxyProviderId) => {
+    setProvider(next);
+    const s = providerSpec(next);
+    if (s.defaultHost) setHost(s.defaultHost);
+    setPort(String(providerPort(next, scheme)));
+  };
+
+  // A port typed by hand stays; the provider's own one follows the protocol.
+  const changeScheme = (next: ProxyScheme) => {
+    if (port.trim() === String(providerPort(provider, scheme))) setPort(String(providerPort(provider, next)));
+    setScheme(next);
+  };
+
+  const changeCountry = (next: string) => {
+    setCountry(next);
+    setStateCode("");
+    setCity("");
+    setCarrier("");
+  };
+
+  const changeState = (next: string) => {
+    setStateCode(next);
+    setCity("");
+  };
+
+  const addToPool = () => {
+    if (!canAdd) return;
+    setBusy(true);
+    setError(undefined);
+    void (async () => {
+      try {
+        const { added, duplicates } = await app.api.addPoolProxies([builtUrl]);
+        await app.loadProxyPool();
+        dismiss();
+        if (added.length > 0) {
+          app.notify(`${summary || "Geo proxy"} added to the pool and being checked`);
+          app.checkPoolProxies(added);
+        } else if (duplicates > 0) {
+          app.notify("That exact proxy address is already in the pool");
+        }
+      } catch (e) {
+        setError(errorText(e));
+        setBusy(false);
+      }
+    })();
+  };
+
+  return (
+    <Sheet open={true} onCancel={() => !busy && dismiss()}>
+      <SheetLayout
+        title="Proxy location builder"
+        message="Pick the country, state, city, carrier/ISP, and sticky or static session from the menus below. Masq formats the SOCKS5/HTTP proxy URL and adds it to your pool — ready for profiles and Mobilerun phones (with Smart IP enabled)."
+        width={580}
+        actions={
+          <>
+            <Button
+              disabled={builtUrl === "" || busy}
+              onClick={() => void copyText(builtUrl).then(() => app.notify("Proxy address copied"), () => app.notify("Couldn't copy the proxy address.", true))}
+            >
+              Copy URL
+            </Button>
+            <Spacer />
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
+              Cancel
+            </Button>
+            <Button kind={sessionMode === "sticky" ? "secondary" : "primary"} keyboardShortcut={sessionMode === "sticky" ? undefined : "defaultAction"} onClick={addToPool} disabled={!canAdd}>
+              {busy ? "Adding…" : "Add to Pool"}
+            </Button>
+          </>
+        }
+      >
+        <Row label="Provider">
+          <Dropdown<ProxyProviderId>
+            title="Provider"
+            value={provider}
+            onChange={changeProvider}
+            current={spec.name}
+            width={300}
+            options={PROXY_PROVIDERS.map((p) => ({ value: p.id, label: p.name }))}
+          />
+        </Row>
+        <Row label="Protocol">
+          <Dropdown<ProxyScheme>
+            title="Protocol"
+            value={scheme}
+            onChange={changeScheme}
+            current={scheme === "socks5" ? "SOCKS5 (recommended for Mobilerun)" : "HTTP"}
+            width={300}
+            options={[
+              { value: "socks5", label: "SOCKS5 (recommended for Mobilerun)" },
+              { value: "http", label: "HTTP" },
+            ]}
+          />
+        </Row>
+        <Row label="Country">
+          <Dropdown<string>
+            title="Country"
+            value={country}
+            onChange={changeCountry}
+            current={country === "" ? "Any country" : `${countryFlag(country)} ${countryName}`}
+            width={300}
+            options={[
+              { value: "", label: "Any country" },
+              ...countryList.map((c) => ({ value: c.code, label: `${countryFlag(c.code)} ${c.name}` })),
+            ]}
+          />
+        </Row>
+        <Row label="State / Region">
+          <Dropdown<string>
+            title="State / Region"
+            value={stateCode}
+            onChange={changeState}
+            disabled={country === "" || stateList.length === 0}
+            current={stateCode === "" ? "Any state / region" : stateName}
+            width={300}
+            options={[
+              { value: "", label: "Any state / region" },
+              ...stateList.map((s) => ({ value: s.code, label: s.name })),
+            ]}
+          />
+        </Row>
+        {stateCode !== "" && !stateIsSent(provider, country) && (
+          <div className="sheets-callout">{spec.name} targets states in the US only. Here the state just narrows the city list; pick a city to target it.</div>
+        )}
+        <Row label="City">
+          <Dropdown<string>
+            title="City"
+            value={city}
+            onChange={setCity}
+            disabled={country === "" || cityList.length === 0}
+            current={city === "" ? "Any city" : city}
+            width={300}
+            options={[
+              { value: "", label: "Any city" },
+              ...cityList.map((c) => ({ value: c, label: c })),
+            ]}
+          />
+        </Row>
+        <Row label="Carrier / ISP">
+          <Dropdown<string>
+            title="Carrier / ISP"
+            value={carrier}
+            onChange={setCarrier}
+            disabled={country === "" || carrierList.length === 0}
+            current={carrierObj ? (carrierObj.asn ? `${carrierObj.name} (AS${carrierObj.asn})` : carrierObj.name) : "Any carrier / ISP"}
+            width={300}
+            options={[
+              { value: "", label: "Any carrier / ISP" },
+              ...carrierList.map((c) => ({ value: c.slug, label: c.asn ? `${c.name} (AS${c.asn})` : c.name })),
+            ]}
+          />
+        </Row>
+        {carrier !== "" && provider === "iproyal" && (
+          <div className="sheets-callout">IPRoyal offers carrier targeting only to verified accounts that have spent $1,000 or more.</div>
+        )}
+        <Row label="Session">
+          <Dropdown<SessionMode>
+            title="Session"
+            value={sessionMode}
+            onChange={setSessionMode}
+            current={sessionMode === "sticky" ? "Sticky (keep same IP)" : sessionMode === "static" ? "Static / Dedicated (no session param)" : "Rotating (new IP per request)"}
+            width={300}
+            options={[
+              { value: "sticky", label: "Sticky (keep same IP)" },
+              { value: "static", label: "Static / Dedicated (no session param)" },
+              { value: "rotating", label: "Rotating (new IP per request)" },
+            ]}
+          />
+        </Row>
+        {sessionMode === "sticky" && (
+          <>
+            <Row label="Sticky lifetime">
+              <Dropdown<number>
+                title="Sticky lifetime"
+                value={sessionMinutes}
+                onChange={setSessionMinutes}
+                current={lifetimeLabel}
+                width={300}
+                options={SESSION_LIFETIMES.map((l) => ({ value: l.minutes, label: l.label }))}
+              />
+            </Row>
+            <Row label="Session ID">
+              <div className="px-geo-row">
+                <Input value={sessionId} onChange={setSessionId} mono prompt="abc12345" aria-label="Session ID" width={205} />
+                <Button small onClick={() => setSessionId(makeSessionId(8))}>
+                  New ID
+                </Button>
+              </div>
+            </Row>
+          </>
+        )}
+        <Row label="Host & port">
+          <div className="px-geo-row">
+            <Input value={host} onChange={setHost} mono prompt="geo.iproyal.com" aria-label="Proxy host" width={215} />
+            <Input value={port} onChange={setPort} mono inputMode="numeric" prompt="12321" aria-label="Proxy port" width={77} />
+          </div>
+        </Row>
+        {provider === "brightdata" && (
+          <Row label="Zone">
+            <Input value={zone} onChange={setZone} mono prompt="residential" aria-label="Bright Data zone" width={300} />
+          </Row>
+        )}
+        <Row label="Username">
+          <Input value={username} onChange={setUsername} mono prompt={spec.userHint} aria-label="Proxy username" width={300} />
+        </Row>
+        <Row label="Password">
+          <Input value={password} onChange={setPassword} mono prompt={spec.passHint} aria-label="Proxy password" width={300} />
+        </Row>
+        <div className="sheets-callout">{spec.note}</div>
+        {builtUrl !== "" && (
+          <div className="px-geo-preview mono" title={builtUrl}>
+            <span className="px-geo-preview-url selectable">{builtUrl}</span>
+          </div>
+        )}
+        {error !== undefined && <InlineNotice tone="error" text={error} />}
+        {sessionMode === "sticky" ? (
+          <GeoBatch cfg={cfg} name={summary} ready={canAdd} ids={ids} />
+        ) : (
+          <div className="sheets-callout">Choose a sticky session to make one tested proxy for each of several profiles.</div>
+        )}
       </SheetLayout>
     </Sheet>
   );

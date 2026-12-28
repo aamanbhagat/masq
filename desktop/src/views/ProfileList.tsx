@@ -24,6 +24,7 @@ import {
 } from "../ui";
 import { useApp } from "./context";
 import { SyncBar } from "./Sheets";
+import { FilterBar } from "./ProfileFilters";
 import "./ProfileList.css";
 import { ProgressView } from "../ui";
 
@@ -140,6 +141,7 @@ export function ProfilesPage() {
           <SyncBar state={app.sync} />
         </div>
       )}
+      {app.loaded && app.profiles.length > 0 && <FilterBar />}
       {!app.loaded ? (
         <div className="pl-fill pl-center">
           <ProgressView size={16} label="Loading" />
@@ -169,6 +171,13 @@ function Empty() {
       </EmptyState>
     );
   }
+  if (app.filters.size > 0 && app.profiles.length > 0) {
+    return (
+      <EmptyState symbol="magnifyingglass" title="No profile matches these filters" text="A profile has to match every filter that is on.">
+        <Button onClick={() => (app.filters = new Set())}>Clear Filters</Button>
+      </EmptyState>
+    );
+  }
   if (app.loadError !== undefined && app.profiles.length === 0) {
     // Not "Make your first profile": the profiles are there, they couldn't be read.
     return (
@@ -188,6 +197,7 @@ function Empty() {
           New Profile
         </Button>
         <Button onClick={() => (app.sheet = { kind: "bulkCreate" })}>Create Several…</Button>
+        <Button onClick={() => (app.sheet = { kind: "templates" })}>Templates…</Button>
         <Button onClick={() => (app.sheet = { kind: "restore" })}>Restore from Backup…</Button>
       </EmptyState>
     );
@@ -290,6 +300,7 @@ export function NewProfileButton() {
         aria-label="More to make"
         items={[
           { label: "Create Several…", action: () => (app.sheet = { kind: "bulkCreate" }) },
+          { label: "Templates…", action: () => (app.sheet = { kind: "templates" }) },
           { label: "New Group…", action: () => (app.sheet = { kind: "group" }) },
           { divider: true },
           { label: "Back Up Everything…", action: () => (app.sheet = { kind: "backupAll" }) },
@@ -391,6 +402,20 @@ export function ProfileRow({ profile, cols, last }: { profile: Profile; cols: Co
             <>
               <span className="pl-scheme">{proxy.scheme}</span>
               <MiddleText text={proxy.host} className="pl-host" title={proxy.host} />
+              {app.deadProxy(profile.id) && (
+                <button
+                  type="button"
+                  className="pl-deadproxy"
+                  title={`This proxy stopped answering: ${app.deadProxy(profile.id)?.check?.error ?? "no exit IP"}. Replace it with a working, unused one of the same country.`}
+                  disabled={app.replacing.has(profile.id)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    app.replaceDeadProxies([profile.id]);
+                  }}
+                >
+                  {app.replacing.has(profile.id) ? "Replacing…" : "Dead · Replace"}
+                </button>
+              )}
             </>
           ) : (
             <span className="pl-direct">Direct connection</span>
@@ -570,7 +595,10 @@ export function ProfileActions({ app, ids, inMenu = false }: { app: AppModel; id
     { label: "Warm Up…", icon: "flame", action: () => (app.sheet = { kind: "warmup", ids }) },
     { label: "Synchronize…", icon: "link", action: () => app.startSync(ids) },
     { label: "Change Proxy…", icon: "network", action: () => (app.sheet = { kind: "proxy", ids }) },
+    { label: "Proxies by Location…", icon: "globe", action: () => (app.sheet = { kind: "geoProxy", ids }) },
     inMenu && ids.length === 1 && { label: "Check Profile…", icon: "checkmark.shield", action: () => (app.sheet = { kind: "check", id: ids[0] }) },
+    ids.length > 1 && { label: `Check ${ids.length} Profiles…`, icon: "checkmark.shield", action: () => app.checkProfiles(ids) },
+    ids.some((id) => app.deadProxy(id)) && { label: "Replace Dead Proxy from Pool", icon: "arrow.triangle.2.circlepath", action: () => app.replaceDeadProxies(ids) },
     {
       label: ids.length === 1 ? "Check Google Sign-in" : `Check Google Sign-in of ${ids.length}`,
       icon: "person.crop.circle.badge.checkmark",
@@ -668,6 +696,7 @@ function Bar({ ids, layout }: { ids: string[]; layout: BarLayout }) {
       <BarButton iconOnly={iconOnly} title="Stop" icon="stop.fill" help="Stop" onClick={() => app.stop(ids)} />
       {!folded && occasional}
       <BarButton iconOnly={iconOnly} title="Proxy" icon="network" help="Change the proxy" onClick={() => (app.sheet = { kind: "proxy", ids })} />
+      <BarButton iconOnly={iconOnly} title="Check" icon="checkmark.shield" help="Check what sites see for each" disabled={app.bulkCheck.running} onClick={() => app.checkProfiles(ids)} />
       <BarButton
         iconOnly={iconOnly}
         title="Change Session"

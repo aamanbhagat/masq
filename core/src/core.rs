@@ -918,6 +918,7 @@ impl Core {
         let dir = self.paths.extensions();
         // The entry goes first: without it the folder is no longer in the library, whatever happens next.
         std::fs::remove_file(dir.join(format!("{}.json", ext.id))).context("Couldn't remove the extension")?;
+        self.with_db(|c| crate::templates::drop_extension(c, &ext.path))?;
         if !self.with_db(|c| profiles::drop_extension(c, &ext.path))?.is_empty() {
             (self.notify)("profiles-changed", Value::Null);
         }

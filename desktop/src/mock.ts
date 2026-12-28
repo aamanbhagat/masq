@@ -68,7 +68,7 @@ import { newFlow, type Branch, type Flow, type Step } from "./kit/flowTree";
 import { cloneJSON, type JSONObject, type JSONValue } from "./kit/json";
 import {
   countryFlag, emptySignupDetails, newSchedule, sameProxyAddress, tagColors, type AccountItem, type AiConnection, type BulkSpec, type Engine, type Login, type LoginInput, type PoolProxy, type AppSettings, type TelegramState, type TelegramUser, type EngineInfo, type ExtensionInfo, type Group, type Profile, type ProfileFields, type ProfileFlowData, type Run,
-  type RecordedEditBody, type RunSummary, type RuntimeInfo, type Schedule, type Plan, type PlanRun, type StatusInfo, type SyncState, type Warmup, type NewPhone, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy, type Persona,
+  type RecordedEditBody, type RunSummary, type RuntimeInfo, type Schedule, type Plan, type PlanRun, type StatusInfo, type SyncState, type Warmup, type NewPhone, type ProfileTemplate, type FromTemplate, type Phone, type PhoneDetails, type PhoneLink, type PhoneWarmup, type MobilerunProxy, type Persona,
 } from "./kit/models";
 import { flowScraper, newScrapeField, newScraperFlow, setFlowScraper, stepScraperSpec, setStepScraperSpec } from "./kit/scraper";
 import { StepPicture } from "./kit/picture";
@@ -769,6 +769,7 @@ export class MockBackend implements Backend {
   engines: Record<string, EngineInfo> = engines();
   extensions: ExtensionInfo[] = extensionLibrary();
   warmups: Warmup[] = warmups();
+  templates: ProfileTemplate[] = [];
   personas: Persona[] = [cloneJSON(ANGLER), cloneJSON(THESSALONIKI)];
   pool: MockPoolProxy[] = proxyPool();
   mobilerunProxies: MobilerunProxy[] = mobilerunProxies();
@@ -1096,6 +1097,22 @@ export class MockBackend implements Backend {
           ],
           facts: { exit_ip: "203.0.113.24", exit_country: "US", browser_ip: "203.0.113.24", browser_tz: "America/Chicago", browser_langs: ["el-GR", "el"], dns_country: "US" },
         }));
+      case "get_proxy_watch":
+        return { minutes: 30, auto_replace: false };
+      case "set_proxy_watch":
+        return cloneJSON(a.watch);
+      case "replace_dead_proxies":
+        return (a.ids as string[]).map((id) => ({ profile_id: id, replaced: false, message: "No spare proxy in this demo." }));
+      case "adopt_proxies":
+        for (const it of a.items as { address: string; check: object; profile_id?: string }[]) {
+          this.pool.push({ id: `px-${this.pool.length + 1}-${it.address.length}`, address: it.address, change_url: "", created_at: isoString(new Date()), check: it.check, name: String(a.name), mobilerun_id: "" } as never);
+          const p = this.profiles.find((x) => x.id === it.profile_id);
+          if (p) Object.assign(p, { proxy: it.address, geoip: true });
+        }
+        this.emit("profiles-changed", null);
+        return null;
+      case "run_failures":
+        return [];
       case "list_proxy_pool":
         return this.pool.map((x) => ({ ...x, used_by: this.profiles.filter((p) => sameProxyAddress(p.proxy, x.address)).map((p) => p.id) }));
       case "add_pool_proxies": {
@@ -1352,6 +1369,29 @@ export class MockBackend implements Backend {
         // Made-up sites, as a lookup would find them.
         const unknown = p.interests.flatMap((it) => it.sites).filter((s) => s.endsWith(".invalid") || s.includes("doesnotexist"));
         return { persona: p, unknown_sites: unknown };
+      }
+      case "list_templates":
+        return cloneJSON(this.templates);
+      case "save_template": {
+        const t = cloneJSON(a.template as ProfileTemplate);
+        t.id ||= `tpl-${this.templates.length + 1}`;
+        this.templates = [...this.templates.filter((x) => x.id !== t.id), t];
+        return t;
+      }
+      case "delete_template":
+        this.templates = this.templates.filter((x) => x.id !== a.id);
+        return null;
+      case "create_from_template": {
+        const spec = a.spec as FromTemplate;
+        const t = this.templates.find((x) => x.id === spec.template_id);
+        if (!t) throw new Error("That template was deleted");
+        const made = Array.from({ length: spec.count }, (_, i) => {
+          const p = profile(`tpl-p${this.profiles.length + i}`, `${spec.name_prefix || t.name} ${i + 1}`, { seed: 20000 + i });
+          Object.assign(p, cloneJSON(t.fields), { name: p.name, group_id: spec.group_id, proxy: spec.sessions[i]?.address ?? "" });
+          return p;
+        });
+        this.profiles.push(...made);
+        return cloneJSON(made);
       }
       case "delete_persona":
         this.personas = this.personas.filter((x) => x.id !== a.id);

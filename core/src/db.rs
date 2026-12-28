@@ -111,6 +111,11 @@ pub(crate) const MIGRATIONS: &[&str] = &[r#"
         used_at TEXT NOT NULL,
         PRIMARY KEY (profile_id, key)
     );
+"#, r#"
+    CREATE TABLE profile_templates (
+        id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+    );
 "#];
 
 /// Something asked for by id that isn't in the store (a profile, group, flow or run). Its text is what the person

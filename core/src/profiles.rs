@@ -179,7 +179,7 @@ impl ProfileFields {
         self.engine == ENGINE_CLOAK
     }
 
-    fn validate(&mut self) -> Result<()> {
+    pub(crate) fn validate(&mut self) -> Result<()> {
         self.name = self.name.trim().to_string();
         if self.name.is_empty() {
             bail!("Profile name is required");

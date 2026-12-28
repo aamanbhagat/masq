@@ -36,7 +36,9 @@ mod runner;
 mod runs;
 mod rustproxy;
 mod telegram;
+mod templates;
 mod warmup;
+mod watch;
 mod windows;
 
 use serde_json::{json, Value};
@@ -97,6 +99,7 @@ pub async fn serve() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
         }
     });
+    tokio::spawn(core.clone().proxy_watch_loop());
     let ticker = core.clone();
     tokio::spawn(async move {
         loop {

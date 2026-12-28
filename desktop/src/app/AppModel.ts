@@ -13,11 +13,15 @@ import { newQueue, queued, ReadOrder } from "../kit/serial";
 import {
   browserStateIsActive, engineName, engineScreenFromSeed, profileFields, seedValid, transparentProxyValid, warmupIsOpen, withProfiles,
   type AppSettings, type TelegramState, type Engine, type EngineInfo, type ExtensionInfo, type Profile, type ProfileFields, type ProfileGroup, type RuntimeInfo,
-  type Login, type PoolProxy, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout, type Persona,
+  type Login, type PoolProxy,
+  type ProxyWatch,
+  warmupGmailHeld, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout, type Persona,
 } from "../kit/models";
 import { flowIsScraper } from "../kit/scraper";
 import { flowIsSearchBoost } from "../kit/searchBoost";
-import { googleSummary, mergeGoogle, type GoogleInfo, type GoogleState } from "../kit/google";
+import { matchesFilter, type FilterFacts, type ProfileFilter } from "../kit/profileFilters";
+import { runQueue, verdict, type BulkCheckRow } from "../kit/bulkCheck";
+import { googleView, googleSummary, mergeGoogle, type GoogleInfo, type GoogleState } from "../kit/google";
 import { FlowModel } from "./FlowModel";
 import { claudeKeyProblem } from "./claudeKey";
 import { PhonesModel } from "./PhonesModel";
@@ -86,6 +90,7 @@ export function editorTabOf(key: string): EditorTab {
 export type Sheet =
   | { kind: "clear"; ids: string[] }
   | { kind: "bulkCreate" }
+  | { kind: "templates" }
   | { kind: "group"; group?: ProfileGroup }
   | { kind: "warmup"; ids: string[] }
   | { kind: "sync"; ids: string[] }
@@ -95,6 +100,8 @@ export type Sheet =
   | { kind: "backupAll" }
   | { kind: "restore"; file?: string }
   | { kind: "addProxies" }
+  | { kind: "geoProxy"; ids?: string[] }
+  | { kind: "bulkCheck" }
   | { kind: "check"; id: string }
   | { kind: "changeIp"; id: string }
   | { kind: "mobilerunProxies" }
@@ -114,11 +121,14 @@ export function sheetId(s: Sheet): string {
   switch (s.kind) {
     case "clear": return "clear";
     case "bulkCreate": return "bulk";
+    case "templates": return "templates";
     case "group": return `group-${s.group?.id ?? "new"}`;
     case "warmup": return "warmup";
     case "sync": return "sync";
     case "proxy": return "proxy";
     case "addProxies": return "addProxies";
+    case "geoProxy": return "geoProxy";
+    case "bulkCheck": return "bulkCheck";
     case "newPhone": return "newPhone";
     case "newCloudBrowser": return "newCloudBrowser";
     case "newCloudRun": return "newCloudRun";
@@ -264,6 +274,17 @@ export class AppModel {
   /** The rows ticked in the list. Replace it (`app.selection = new Set(...)`); a Set isn't watched in place. */
   selection: Set<string> = new Set();
   search = "";
+  /** The quick filters that are on: a profile must match every one. Replace it; a Set isn't watched in place. */
+  filters: Set<ProfileFilter> = new Set();
+  /** Profiles whose latest flow run failed. */
+  runFailed: Set<string> = new Set();
+  proxyWatch: ProxyWatch | undefined = undefined;
+  /** Profiles being moved off a dead proxy right now. */
+  replacing: Set<string> = new Set();
+  /** The last check of several profiles; it carries on when its sheet is closed. */
+  bulkCheck: { ids: string[]; rows: Record<string, BulkCheckRow>; running: boolean } = { ids: [], rows: {}, running: false };
+  private bulkStop = false;
+  private failuresTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   /** Set to put the cursor in the search field; the field clears it once it has. */
   searching = false;
   sort: ProfileSort | undefined = undefined;
@@ -364,6 +385,8 @@ export class AppModel {
     await this.loadProfiles();
     this.loaded = true;
     void this.loadGoogle();
+    void this.attempt(() => this.loadRunFailures());
+    void this.attempt(async () => void (this.proxyWatch = await this.api.getProxyWatch()));
     void this.loadInfo();
     void this.loadEngines();
     await this.attempt(async () => {
@@ -436,7 +459,8 @@ export class AppModel {
         void this.phones.load(); // a new phone's auto-stop took, after it came up
         break;
       case "captcha-notice": // Solve captchas while I browse
-      case "phone-notice": {
+      case "phone-notice":
+      case "proxy-notice": {
         const text = member(payload, "text");
         if (typeof text === "string" && text !== "") this.notify(text, member(payload, "error") === true);
         break;
@@ -464,6 +488,7 @@ export class AppModel {
         if (typeof payload === "string" && payload !== "") this.coreStoppedWhy = payload;
         break;
       default:
+        if (event.name === "runs-changed") this.runFailuresSoon();
         if (event.name.startsWith("cloud-")) this.cloud.handle(event.name, event.payload);
         else if (!this.accounts.handle(event.name, event.payload)) {
           if (event.name === "plans-changed" || event.name === "schedules-changed") this.plans.handle(event.name);
@@ -914,16 +939,26 @@ export class AppModel {
     }
   }
 
+  /** Whether the sidebar's choice includes this profile, before any search or filter. */
+  inSidebar(p: Profile, running = this.runningIds, warming = this.warmingIds): boolean {
+    const side = this.sidebar;
+    if (side.kind === "running") return running.has(p.id);
+    if (side.kind === "warming") return warming.has(p.id);
+    if (side.kind === "ungrouped") return p.group_id == null;
+    if (side.kind === "group") return p.group_id === side.id;
+    return true;
+  }
+
   /** The profiles the list shows: the sidebar's choice, narrowed by the search, in the chosen order. */
   get visible(): Profile[] {
     const q = this.search.trim().toLowerCase();
     const running = this.runningIds, warming = this.warmingIds;
-    const side = this.sidebar;
     const shown = this.profiles.filter((p) => {
-      if (side.kind === "running" && !running.has(p.id)) return false;
-      if (side.kind === "warming" && !warming.has(p.id)) return false;
-      if (side.kind === "ungrouped" && p.group_id != null) return false;
-      if (side.kind === "group" && p.group_id !== side.id) return false;
+      if (!this.inSidebar(p, running, warming)) return false;
+      if (this.filters.size > 0) {
+        const facts = this.filterFacts(p);
+        for (const f of this.filters) if (!matchesFilter(f, facts)) return false;
+      }
       if (q === "") return true;
       return p.name.toLowerCase().includes(q) || p.proxy.toLowerCase().includes(q) || p.notes.toLowerCase().includes(q) || p.tags.some((t) => t.tag.toLowerCase().includes(q));
     });
@@ -934,6 +969,109 @@ export class AppModel {
       ? [...shown].sort((a, b) => collator.compare(a.name, b.name))
       : [...shown].sort((a, b) => (when(a) < when(b) ? -1 : when(a) > when(b) ? 1 : 0));
     return sort.ascending ? sorted : sorted.reverse();
+  }
+
+  // MARK: Filters, dead proxies, checking many
+
+  filterFacts(p: Profile): FilterFacts {
+    const warmup = this.warmups[p.id];
+    const google = googleView(this.google[p.id]).label;
+    const lastSession = warmup?.sessions.filter((s) => s.state === "done" || s.state === "failed").at(-1);
+    return {
+      proxyFailing: this.deadProxy(p.id) !== undefined,
+      warmed: p.tags.some((t) => t.tag === "Warmed"),
+      gmailHeld: (warmup !== undefined && warmupGmailHeld(warmup)) || google === "Verify" || google === "Disabled",
+      runFailed: p.last_run_name === "Warm-up" ? lastSession?.state === "failed" : this.runFailed.has(p.id),
+      lastUsed: [p.last_launched_at ?? "", p.last_run_at ?? ""].sort()[1] || (p.created_at ?? ""),
+    };
+  }
+
+  toggleFilter(filter: ProfileFilter): void {
+    const next = new Set(this.filters);
+    if (next.has(filter)) next.delete(filter);
+    else next.add(filter);
+    this.filters = next;
+  }
+
+  /** The pool proxy this profile is on, when its last check failed. */
+  deadProxy(id: string): PoolProxy | undefined {
+    return this.proxyPool.find((x) => x.check?.ok === false && x.used_by.includes(id));
+  }
+
+  async loadRunFailures(): Promise<void> {
+    this.runFailed = new Set(await this.api.runFailures());
+  }
+
+  private runFailuresSoon(): void {
+    if (this.failuresTimer !== undefined) return;
+    this.failuresTimer = setTimeout(() => {
+      this.failuresTimer = undefined;
+      void this.attempt(() => this.loadRunFailures());
+    }, 1500);
+  }
+
+  setProxyWatch(watch: ProxyWatch): void {
+    this.run(async () => void (this.proxyWatch = await this.api.setProxyWatch(watch)));
+  }
+
+  replaceDeadProxies(ids: string[]): void {
+    const todo = ids.filter((id) => this.deadProxy(id) !== undefined && !this.replacing.has(id));
+    if (todo.length === 0) return;
+    this.replacing = new Set([...this.replacing, ...todo]);
+    this.run(async () => {
+      try {
+        const got = await this.api.replaceDeadProxies(todo);
+        const failed = got.filter((r) => !r.replaced);
+        const open = got.some((r) => r.replaced && this.isActive(r.profile_id));
+        const lines = [`Replaced the proxy of ${got.length - failed.length} of ${plural(got.length, "profile")}.`];
+        lines.push(...failed.map((r) => `${this.name(r.profile_id)}: ${r.message}`));
+        if (open) lines.push("Open browsers use it from their next launch.");
+        this.notify(lines.join("\n"), failed.length > 0);
+        await this.reload();
+      } finally {
+        this.replacing = new Set([...this.replacing].filter((id) => !todo.includes(id)));
+      }
+    });
+  }
+
+  private checkRow(id: string, row: BulkCheckRow): void {
+    this.bulkCheck = { ...this.bulkCheck, rows: { ...this.bulkCheck.rows, [id]: row } };
+  }
+
+  /** Runs Check Profile over several, showing the table as they come in. */
+  checkProfiles(ids: string[]): void {
+    this.sheet = { kind: "bulkCheck" };
+    if (this.bulkCheck.running) {
+      this.notify("A check is already running. Stop it or wait for it to finish.", true);
+      return;
+    }
+    this.bulkStop = false;
+    this.bulkCheck = { ids, running: true, rows: Object.fromEntries(ids.map((id) => [id, { state: "waiting" } as BulkCheckRow])) };
+    void (async () => {
+      await runQueue(
+        ids,
+        async (id) => {
+          this.checkRow(id, { state: "running" });
+          try {
+            this.checkRow(id, { state: "done", result: await this.api.checkProfile(id) });
+          } catch (e) {
+            this.checkRow(id, { state: "waiting" });
+            throw e;
+          }
+        },
+        (id, e) => this.checkRow(id, { state: "error", error: errorText(e) }),
+        () => this.bulkStop,
+      );
+      const rows = { ...this.bulkCheck.rows };
+      for (const id of ids) if (rows[id].state === "waiting") rows[id] = { state: "stopped" };
+      this.bulkCheck = { ids, rows, running: false };
+      const passed = ids.filter((id) => rows[id].result && verdict(rows[id].result!) === "pass").length;
+      if (this.sheet?.kind !== "bulkCheck") this.notify(`Profile check finished: ${passed} of ${ids.length} passed.`);
+    })();
+  }
+
+  stopBulkCheck(): void {
+    this.bulkStop = true;
   }
 
   /** A click on a column's heading: sort by it, then the other way, then back to the order profiles were made in.
@@ -1384,6 +1522,7 @@ export class AppModel {
         if (k === "running" || k === "warming" || this.awayFromProfiles) this.sidebar = { kind: "all" };
         this.flows.leave();
         this.search = "";
+        this.filters = new Set();
         this.open = p.id;
         this.syncDraft();
         this.tab = "identity";
