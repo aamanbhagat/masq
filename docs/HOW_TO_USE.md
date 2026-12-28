@@ -1029,10 +1029,20 @@ Start and stop profiles and run flows from your own scripts, then drive the brow
 | `DELETE /v1/profiles/{id}` | Closes it if it is open and deletes it; its browser data goes to the Trash. |
 | `POST /v1/profiles/{id}/start` | Launches it; the answer has `cdp_ws` (AliasMode Firefox has no CDP endpoint; run Masq flows in it instead). |
 | `POST /v1/profiles/{id}/stop` | Closes it. |
+| `POST /v1/profiles/{id}/check` | Runs Check Profile in a hidden throwaway copy and returns its leak/IP/DNS report. |
+| `GET /v1/proxies` | Lists the proxy pool with each entry's last check and `used_by` profiles. |
 | `GET /v1/flows` | Lists flows. |
 | `POST /v1/flows/{id}/run` | Runs a saved flow. Body: `{"profile_ids": [...], "vars": {...}, "rows": {"<profile id>": {...}}, "concurrency": 2, "keep_open": false}`. Answers `{"run_id": "..."}`. |
 | `GET /v1/runs/{id}` | A run's state, per profile, with outputs. |
 | `POST /v1/runs/{id}/stop` | Stops a run. |
+| `GET /v1/schedules` | Lists saved schedules, next-due first. |
+| `POST /v1/schedules` | Creates a schedule for a `flow_id` or `plan_id`. Answers `201`. |
+| `GET /v1/schedules/{id}` | One saved schedule. |
+| `PUT /v1/schedules/{id}` | Replaces a saved schedule (keeps `last_run`). |
+| `PATCH /v1/schedules/{id}` | Changes only the schedule settings in the body (e.g. `{"enabled": false}`). |
+| `DELETE /v1/schedules/{id}` | Deletes a saved schedule. |
+| `GET /v1/warmups` | Lists warm-up plans and their status/progress reports. |
+| `GET /v1/warmups/{profile_id}` | Reads one profile's warm-up status and progress report. |
 
 ```sh
 TOKEN=...            # from Settings → Automation API

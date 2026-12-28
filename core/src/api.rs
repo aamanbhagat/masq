@@ -157,6 +157,18 @@ async fn stop(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Val
     Ok(Json(json!({ "id": id, "status": "stopped" })))
 }
 
+/// Runs Check Profile in a hidden throwaway copy and returns its report.
+async fn check_profile(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let report = ctx.core.profile_check(&id).await.map_err(bad)?;
+    Ok(Json(report))
+}
+
+/// Saved proxy pool entries, with each entry's last check and the profiles using it.
+async fn list_proxies(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
+    let pool = ctx.core.proxy_pool().map_err(bad)?;
+    Ok(Json(json!(pool)))
+}
+
 /// Saved flows, without secret values.
 async fn flows(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
     let all = ctx.core.flows().map_err(bad)?;
@@ -268,6 +280,92 @@ async fn answer_question(
     Ok(Json(json!({ "run_id": run_id, "profile_id": profile_id, "answered": true })))
 }
 
+const SCHEDULE_FIELDS: &[&str] = &[
+    "flow_id", "plan_id", "profile_ids", "phone_ids",
+    "rule", "enabled", "concurrency", "spread_minutes", "missed",
+];
+
+fn find_schedule(core: &Core, id: &str) -> Result<automation::Schedule, ApiError> {
+    core.schedules()
+        .map_err(bad)?
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| bad(crate::db::Missing("That schedule no longer exists").into()))
+}
+
+fn with_schedule_changes(base: &automation::Schedule, changes: Value) -> Result<automation::Schedule, ApiError> {
+    let Value::Object(changes) = changes else {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "the body must be a JSON object of schedule settings".into()));
+    };
+    let mut merged = serde_json::to_value(base)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("couldn't read schedule: {e}")))?;
+    for (k, v) in changes {
+        if !SCHEDULE_FIELDS.contains(&k.as_str()) {
+            return Err(ApiError(StatusCode::BAD_REQUEST, format!("{k:?} isn't an editable schedule setting")));
+        }
+        merged[&k] = v;
+    }
+    serde_json::from_value(merged).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("bad schedule setting: {e}")))
+}
+
+async fn list_schedules(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
+    let all = ctx.core.schedules().map_err(bad)?;
+    Ok(Json(json!(all)))
+}
+
+async fn one_schedule(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let s = find_schedule(&ctx.core, &id)?;
+    Ok(Json(json!(s)))
+}
+
+async fn create_schedule(State(ctx): State<Ctx>, b: Bytes) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let mut raw = body(&b)?;
+    let obj = raw.as_object_mut().ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "the body must be a JSON object representing a schedule".into()))?;
+    obj.remove("id"); // always assign a fresh id on create
+    let sched: automation::Schedule = serde_json::from_value(raw)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("bad schedule: {e}")))?;
+    let saved = ctx.core.save_schedule(sched).map_err(bad)?;
+    Ok((StatusCode::CREATED, Json(json!(saved))))
+}
+
+async fn update_schedule(State(ctx): State<Ctx>, Path(id): Path<String>, b: Bytes) -> Result<Json<Value>, ApiError> {
+    let _existing = find_schedule(&ctx.core, &id)?;
+    let mut raw = body(&b)?;
+    let obj = raw.as_object_mut().ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "the body must be a JSON object representing a schedule".into()))?;
+    obj.insert("id".into(), json!(id));
+    let sched: automation::Schedule = serde_json::from_value(raw)
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("bad schedule: {e}")))?;
+    let saved = ctx.core.save_schedule(sched).map_err(bad)?;
+    Ok(Json(json!(saved)))
+}
+
+async fn patch_schedule(State(ctx): State<Ctx>, Path(id): Path<String>, b: Bytes) -> Result<Json<Value>, ApiError> {
+    let existing = find_schedule(&ctx.core, &id)?;
+    let next = with_schedule_changes(&existing, body(&b)?)?;
+    let saved = ctx.core.save_schedule(next).map_err(bad)?;
+    Ok(Json(json!(saved)))
+}
+
+async fn remove_schedule(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let _existing = find_schedule(&ctx.core, &id)?;
+    ctx.core.delete_schedule(&id).map_err(bad)?;
+    Ok(Json(json!({ "id": id, "deleted": true })))
+}
+
+async fn list_warmups(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
+    let all = ctx.core.warmups().map_err(bad)?;
+    Ok(Json(json!(all)))
+}
+
+async fn one_warmup(State(ctx): State<Ctx>, Path(profile_id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let w = ctx
+        .core
+        .with_db(|c| crate::warmup::get(c, &profile_id))
+        .map_err(bad)?
+        .ok_or_else(|| bad(crate::db::Missing("This profile has no warm-up").into()))?;
+    Ok(Json(json!(w)))
+}
+
 pub fn router(core: Arc<Core>, token: String) -> Router {
     let ctx = Ctx { core, token: Arc::new(token) };
     Router::new()
@@ -275,6 +373,8 @@ pub fn router(core: Arc<Core>, token: String) -> Router {
         .route("/v1/profiles/{id}", get(one).patch(change).delete(remove))
         .route("/v1/profiles/{id}/start", post(start))
         .route("/v1/profiles/{id}/stop", post(stop))
+        .route("/v1/profiles/{id}/check", post(check_profile))
+        .route("/v1/proxies", get(list_proxies))
         .route("/v1/flows", get(flows).post(create_flow))
         .route("/v1/flows/check", post(check_flow))
         .route("/v1/flows/{id}", get(one_flow).put(update_flow).delete(remove_flow))
@@ -284,6 +384,10 @@ pub fn router(core: Arc<Core>, token: String) -> Router {
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{run_id}/profiles/{profile_id}/answer", post(answer_question))
         .route("/v1/questions", get(pending_questions))
+        .route("/v1/schedules", get(list_schedules).post(create_schedule))
+        .route("/v1/schedules/{id}", get(one_schedule).put(update_schedule).patch(patch_schedule).delete(remove_schedule))
+        .route("/v1/warmups", get(list_warmups))
+        .route("/v1/warmups/{profile_id}", get(one_warmup))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such endpoint".into()) })
         .method_not_allowed_fallback(|| async { ApiError(StatusCode::METHOD_NOT_ALLOWED, "this endpoint doesn't take that method".into()) })
         .layer(middleware::from_fn_with_state(ctx.clone(), auth))
@@ -462,6 +566,153 @@ mod tests {
         // Valid request reaches runner dispatch (not running in unit test -> 409).
         let (st, err) = call(&app, "POST", "/v1/runs/r1/profiles/p1/answer", token, Some(json!({ "answer": true }))).await;
         assert_eq!(st, StatusCode::CONFLICT, "{err}");
+    }
+
+    #[tokio::test]
+    async fn proxies_check_schedules_and_warmups_endpoints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let told: Arc<Mutex<Vec<String>>> = Default::default();
+        let t = told.clone();
+        let core = Core::open(
+            Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+            Arc::new(|_: &StatusInfo| {}),
+            Arc::new(|_: &str| {}),
+            Arc::new(|_| {}),
+            Arc::new(move |name: &str, _: Value| t.lock().unwrap().push(name.into())),
+        ).unwrap();
+        let token = "t0k3n-for-the-test-only";
+        let app = super::router(core.clone(), token.into());
+
+        // Auth required on all new routes.
+        for (m, uri) in [
+            ("GET", "/v1/proxies"),
+            ("POST", "/v1/profiles/p1/check"),
+            ("GET", "/v1/schedules"),
+            ("GET", "/v1/warmups"),
+        ] {
+            assert_eq!(call(&app, m, uri, "wrong", None).await.0, StatusCode::UNAUTHORIZED, "{m} {uri}");
+        }
+
+        // Proxy pool: empty, then populated and linked to a profile.
+        let (st, pool) = call(&app, "GET", "/v1/proxies", token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(pool, json!([]));
+        let profile = core.create(crate::profiles::ProfileFields {
+            name: "Shop 1".into(),
+            proxy: "http://u:p@1.2.3.4:8080".into(),
+            ..Default::default()
+        }).unwrap();
+        core.proxies_add(&["http://u:p@1.2.3.4:8080".into(), "socks5://5.6.7.8:1080".into()]).unwrap();
+        let (st, pool) = call(&app, "GET", "/v1/proxies", token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let arr = pool.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        let linked = arr.iter().find(|e| e["address"] == "http://u:p@1.2.3.4:8080").unwrap();
+        assert_eq!(linked["used_by"], json!([profile.id]));
+
+        // Check Profile: missing profile -> 404; closing -> 409.
+        assert_eq!(call(&app, "POST", "/v1/profiles/nope/check", token, None).await.0, StatusCode::NOT_FOUND);
+
+        // Schedules: create, list, get, patch, put, validation errors, delete.
+        let flow = core.save_flow(json!({ "name": "Daily Check", "steps": [] })).unwrap();
+        let flow_id = flow["id"].as_str().unwrap().to_string();
+
+        let (st, list) = call(&app, "GET", "/v1/schedules", token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(list, json!([]));
+
+        let (st, made) = call(&app, "POST", "/v1/schedules", token, Some(json!({
+            "flow_id": flow_id,
+            "profile_ids": [profile.id],
+            "rule": { "kind": "every", "minutes": 45 },
+            "spread_minutes": 10,
+            "missed": "skip"
+        }))).await;
+        assert_eq!(st, StatusCode::CREATED, "{made}");
+        let sid = made["id"].as_str().unwrap().to_string();
+        assert_eq!(made["enabled"], true);
+        assert_eq!(made["concurrency"], 3);
+        assert!(made["next"].is_string());
+
+        let (st, one) = call(&app, "GET", &format!("/v1/schedules/{sid}"), token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(one["rule"]["minutes"], 45);
+        assert_eq!(call(&app, "GET", "/v1/schedules/nope", token, None).await.0, StatusCode::NOT_FOUND);
+
+        // PATCH updates only named fields; rejects unknown fields.
+        let (st, patched) = call(&app, "PATCH", &format!("/v1/schedules/{sid}"), token, Some(json!({
+            "enabled": false,
+            "concurrency": 2
+        }))).await;
+        assert_eq!(st, StatusCode::OK, "{patched}");
+        assert_eq!(patched["enabled"], false);
+        assert!(patched["next"].is_null());
+        assert_eq!(patched["concurrency"], 2);
+        assert_eq!(patched["rule"]["minutes"], 45);
+        let (st, err) = call(&app, "PATCH", &format!("/v1/schedules/{sid}"), token, Some(json!({ "enbled": true }))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(err["error"].as_str().unwrap().contains("enbled"));
+
+        // PUT replaces full schedule (and accepts read-only fields like next/last_run/note).
+        let mut full = patched.clone();
+        full["enabled"] = json!(true);
+        full["rule"] = json!({ "kind": "daily", "time": "09:30", "days": [0, 2, 4] });
+        let (st, replaced) = call(&app, "PUT", &format!("/v1/schedules/{sid}"), token, Some(full)).await;
+        assert_eq!(st, StatusCode::OK, "{replaced}");
+        assert_eq!(replaced["enabled"], true);
+        assert_eq!(replaced["rule"]["kind"], "daily");
+        assert!(replaced["next"].is_string());
+
+        // Bad flow_id -> 404; invalid rule -> 409; invalid JSON type -> 400.
+        assert_eq!(call(&app, "POST", "/v1/schedules", token, Some(json!({
+            "flow_id": "missing",
+            "profile_ids": [profile.id],
+            "rule": { "kind": "every", "minutes": 30 }
+        }))).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(call(&app, "POST", "/v1/schedules", token, Some(json!({
+            "flow_id": flow_id,
+            "profile_ids": [profile.id],
+            "rule": { "kind": "every", "minutes": 0 }
+        }))).await.0, StatusCode::CONFLICT);
+        assert_eq!(call(&app, "POST", "/v1/schedules", token, Some(json!({ "rule": "bad" }))).await.0, StatusCode::BAD_REQUEST);
+
+        // Delete.
+        let (st, del) = call(&app, "DELETE", &format!("/v1/schedules/{sid}"), token, None).await;
+        assert_eq!(st, StatusCode::OK, "{del}");
+        assert_eq!(del["deleted"], true);
+        assert_eq!(call(&app, "DELETE", &format!("/v1/schedules/{sid}"), token, None).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(told.lock().unwrap().iter().filter(|n| *n == "schedules-changed").count(), 4);
+
+        // Warm-ups: empty, then one record read via list and by profile_id.
+        let (st, ws) = call(&app, "GET", "/v1/warmups", token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ws, json!([]));
+        assert_eq!(call(&app, "GET", &format!("/v1/warmups/{}", profile.id), token, None).await.0, StatusCode::NOT_FOUND);
+
+        let w = crate::warmup::Warmup::from_plan(
+            &profile.id, 7, true, vec![], &[],
+            &json!({
+                "timezone": "UTC", "locale": "en-US", "lang": "en-US", "country": "US",
+                "persona": {},
+                "sessions": [{ "at": chrono::Utc::now().to_rfc3339(), "minutes": 8.0, "day": 1 }]
+            }),
+        ).unwrap();
+        core.with_db(|c| crate::warmup::save(c, &w)).unwrap();
+
+        let (st, ws) = call(&app, "GET", "/v1/warmups", token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ws.as_array().unwrap().len(), 1);
+        assert_eq!(ws[0]["profile_id"], profile.id);
+        let (st, one_w) = call(&app, "GET", &format!("/v1/warmups/{}", profile.id), token, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(one_w["days"], 7);
+        assert_eq!(one_w["country"], "US");
+        assert!(one_w["report"]["goals"].is_array());
+        assert!(one_w["report"]["warmed_at"].is_null());
+
+        // Check Profile while closing -> 409.
+        core.begin_quit();
+        assert_eq!(call(&app, "POST", &format!("/v1/profiles/{}/check", profile.id), token, None).await.0, StatusCode::CONFLICT);
     }
 
     #[test]

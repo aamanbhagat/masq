@@ -41,10 +41,15 @@ Restart **Claude Desktop**. You should see the `masq` tools available in the cha
 | `masq_get_reference` | Authoring rules, action list, search, or exact schema for one action |
 | `masq_validate_flow` | Validates flow JSON against Masq's official catalog |
 | `masq_list_profiles` / `masq_start_profile` / `masq_stop_profile` | Manage and launch browser profiles (returns `cdp_ws`) |
+| `masq_check_profile` | Run Check Profile in a hidden throwaway copy and return the leak/IP/DNS report |
+| `masq_list_proxies` | List the proxy pool with last health checks and which profiles use each proxy |
 | `masq_list_flows` / `masq_get_flow` | Inspect saved flows |
 | `masq_create_flow` / `masq_update_flow` / `masq_delete_flow` | Validate and save/update/delete flows directly in Masq |
 | `masq_run_flow` | Run a saved flow or inline draft flow and wait for outputs, logs, or a pending chat question |
 | `masq_list_runs` / `masq_get_run` / `masq_stop_run` | Inspect history, debug failures, and stop active runs |
+| `masq_list_schedules` / `masq_get_schedule` | List or inspect saved schedules |
+| `masq_create_schedule` / `masq_update_schedule` / `masq_delete_schedule` | Create, patch/pause, or delete schedules |
+| `masq_list_warmups` / `masq_get_warmup` | Read warm-up status, goals, IP warnings, and recent logs |
 | `masq_get_pending_questions` / `masq_wait_for_question` | List or wait for paused `Ask AI` steps using `"ai": "chat"` |
 | `masq_answer_question` | Send a decision back to resume a paused flow run |
 

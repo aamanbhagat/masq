@@ -164,6 +164,22 @@ const TOOLS = [
     },
   },
   {
+    name: "masq_check_profile",
+    description:
+      "Run Check Profile on a profile in a hidden throwaway copy and return the full report (exit IP, country, timezone, languages, WebRTC leaks, DNS server, and ok/warn/bad findings). The profile's own browser and data are untouched.",
+    inputSchema: {
+      type: "object",
+      properties: { profile_id: { type: "string" } },
+      required: ["profile_id"],
+    },
+  },
+  {
+    name: "masq_list_proxies",
+    description:
+      "List all proxies in the Masq proxy pool, including each proxy's id, address, last health check (ok, IP, country, timezone, latency_ms, error), change_url/phone, and which profiles use it (`used_by`).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "masq_list_flows",
     description: "List all saved Masq flows (ids, names, inputs, outputs, vars, updated_at).",
     inputSchema: { type: "object", properties: {} },
@@ -288,6 +304,74 @@ const TOOLS = [
       required: ["run_id", "profile_id", "answer"],
     },
   },
+  {
+    name: "masq_list_schedules",
+    description: "List all saved Masq schedules (sorted next-due first), including rule, enabled, next, last_run, spread_minutes, missed, and any note.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "masq_get_schedule",
+    description: "Get one saved Masq schedule by schedule_id.",
+    inputSchema: {
+      type: "object",
+      properties: { schedule_id: { type: "string" } },
+      required: ["schedule_id"],
+    },
+  },
+  {
+    name: "masq_create_schedule",
+    description:
+      "Create a new schedule for a saved flow (`flow_id` + `profile_ids`/`phone_ids`) or a run plan (`plan_id`). Rule is `{ kind: 'once', at: ISO8601 }`, `{ kind: 'every', minutes: N }`, or `{ kind: 'daily', time: 'HH:MM', days: [0..6] }` (0 = Monday, empty = every day).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        schedule: {
+          type: "object",
+          description: "Schedule fields: flow_id or plan_id, profile_ids?, phone_ids?, rule, enabled?, concurrency?, spread_minutes?, missed? ('run' | 'skip')",
+        },
+      },
+      required: ["schedule"],
+    },
+  },
+  {
+    name: "masq_update_schedule",
+    description:
+      "Update one or more fields of an existing schedule by schedule_id (for example `{ enabled: false }` to pause it, or a new `rule`, `profile_ids`, `phone_ids`, `concurrency`, `spread_minutes`, or `missed`).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        schedule_id: { type: "string" },
+        changes: {
+          type: "object",
+          description: "Editable schedule fields to change (flow_id, plan_id, profile_ids, phone_ids, rule, enabled, concurrency, spread_minutes, missed)",
+        },
+      },
+      required: ["schedule_id", "changes"],
+    },
+  },
+  {
+    name: "masq_delete_schedule",
+    description: "Delete a saved Masq schedule by schedule_id.",
+    inputSchema: {
+      type: "object",
+      properties: { schedule_id: { type: "string" } },
+      required: ["schedule_id"],
+    },
+  },
+  {
+    name: "masq_list_warmups",
+    description: "List all warm-up plans and their current status, sessions, progress report (goals, warmed_at, IP warning, social account states), and recent log.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "masq_get_warmup",
+    description: "Read the warm-up plan and status for one profile by profile_id.",
+    inputSchema: {
+      type: "object",
+      properties: { profile_id: { type: "string" } },
+      required: ["profile_id"],
+    },
+  },
 ];
 
 async function handleTool(name, args = {}) {
@@ -347,6 +431,12 @@ async function handleTool(name, args = {}) {
 
     case "masq_stop_profile":
       return await api("POST", `/v1/profiles/${encodeURIComponent(args.profile_id)}/stop`);
+
+    case "masq_check_profile":
+      return await api("POST", `/v1/profiles/${encodeURIComponent(args.profile_id)}/check`);
+
+    case "masq_list_proxies":
+      return await api("GET", "/v1/proxies");
 
     case "masq_list_flows":
       return await api("GET", "/v1/flows");
@@ -459,6 +549,27 @@ async function handleTool(name, args = {}) {
         `/v1/runs/${encodeURIComponent(args.run_id)}/profiles/${encodeURIComponent(args.profile_id)}/answer`,
         { answer: args.answer }
       );
+
+    case "masq_list_schedules":
+      return await api("GET", "/v1/schedules");
+
+    case "masq_get_schedule":
+      return await api("GET", `/v1/schedules/${encodeURIComponent(args.schedule_id)}`);
+
+    case "masq_create_schedule":
+      return await api("POST", "/v1/schedules", args.schedule);
+
+    case "masq_update_schedule":
+      return await api("PATCH", `/v1/schedules/${encodeURIComponent(args.schedule_id)}`, args.changes);
+
+    case "masq_delete_schedule":
+      return await api("DELETE", `/v1/schedules/${encodeURIComponent(args.schedule_id)}`);
+
+    case "masq_list_warmups":
+      return await api("GET", "/v1/warmups");
+
+    case "masq_get_warmup":
+      return await api("GET", `/v1/warmups/${encodeURIComponent(args.profile_id)}`);
 
     default:
       throw new Error(`Unknown tool: ${name}`);

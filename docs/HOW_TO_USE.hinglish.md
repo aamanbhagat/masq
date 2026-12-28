@@ -1070,10 +1070,20 @@ Apne scripts se profiles start/stop karo aur flows chalao, phir browsers ko Play
 | `DELETE /v1/profiles/{id}` | Khula ho to band karke delete karta hai; browser data Trash mein jaata hai. |
 | `POST /v1/profiles/{id}/start` | Launch karta hai; jawab mein `cdp_ws` (AliasMode Firefox ka CDP endpoint nahi hota; usme Masq flows chalao). |
 | `POST /v1/profiles/{id}/stop` | Band karta hai. |
+| `POST /v1/profiles/{id}/check` | Profile ki hidden throwaway copy mein Check Profile chalata hai aur leak/IP/DNS report deta hai. |
+| `GET /v1/proxies` | Proxy pool ki list, last check aur `used_by` profiles ke saath. |
 | `GET /v1/flows` | Flows ki list. |
 | `POST /v1/flows/{id}/run` | Saved flow chalata hai. Body: `{"profile_ids": [...], "vars": {...}, "rows": {"<profile id>": {...}}, "concurrency": 2, "keep_open": false}`. Jawab `{"run_id": "..."}`. |
 | `GET /v1/runs/{id}` | Run ki halat, har profile ki, outputs ke saath. |
 | `POST /v1/runs/{id}/stop` | Run rokta hai. |
+| `GET /v1/schedules` | Saved schedules ki list, agla run pehle. |
+| `POST /v1/schedules` | `flow_id` ya `plan_id` ke liye naya schedule banata hai (`201`). |
+| `GET /v1/schedules/{id}` | Ek saved schedule. |
+| `PUT /v1/schedules/{id}` | Saved schedule replace karta hai (`last_run` barkaraar). |
+| `PATCH /v1/schedules/{id}` | Sirf body wali schedule settings badalta hai (jaise `{"enabled": false}`). |
+| `DELETE /v1/schedules/{id}` | Saved schedule delete karta hai. |
+| `GET /v1/warmups` | Warm-up plans aur unke status/progress reports ki list. |
+| `GET /v1/warmups/{profile_id}` | Ek profile ka warm-up status aur progress report. |
 
 ```sh
 TOKEN=...            # Settings → Automation API se

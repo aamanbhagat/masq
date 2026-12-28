@@ -264,6 +264,8 @@ request ko wahan dikhne wala token chahiye.
 | `DELETE /v1/profiles/{id}` | Khula ho to band karta hai; browser data Trash (Recycle Bin) mein jaata hai |
 | `POST /v1/profiles/{id}/start` | Use launch karta hai; jawab mein Playwright ya Puppeteer ke liye `cdp_ws` (AliasMode Firefox mein nahi) |
 | `POST /v1/profiles/{id}/stop` | Use band karta hai |
+| `POST /v1/profiles/{id}/check` | Profile ki hidden throwaway copy mein Check Profile chalata hai aur leak/IP/DNS report deta hai |
+| `GET /v1/proxies` | Proxy pool ki list, last check aur `used_by` profiles ke saath |
 | `GET /v1/flows` | Flows ki list |
 | `POST /v1/flows` | Naya flow banata hai (secret defaults response mein nahi jaate) |
 | `GET /v1/flows/{id}` | Ek saved flow, bina secret defaults ke |
@@ -275,6 +277,14 @@ request ko wahan dikhne wala token chahiye.
 | `POST /v1/runs` | Saved `flow_id` ya inline draft `flow` object ka run shuru karta hai |
 | `GET /v1/runs/{id}` | Har profile ke liye run ki haalat, flow ke outputs ke saath |
 | `POST /v1/runs/{id}/stop` | Run rokta hai |
+| `GET /v1/schedules` | Saved schedules ki list, agla run pehle |
+| `POST /v1/schedules` | `flow_id` ya `plan_id` ke liye naya schedule banata hai (`201`) |
+| `GET /v1/schedules/{id}` | Ek saved schedule |
+| `PUT /v1/schedules/{id}` | Saved schedule replace karta hai (`last_run` barkaraar rehta hai) |
+| `PATCH /v1/schedules/{id}` | Sirf body wali schedule settings badalta hai (jaise `{"enabled": false}`) |
+| `DELETE /v1/schedules/{id}` | Saved schedule delete karta hai |
+| `GET /v1/warmups` | Warm-up plans aur unke status/progress reports ki list |
+| `GET /v1/warmups/{profile_id}` | Ek profile ka warm-up status aur progress report |
 
 ```sh
 TOKEN=...   # Settings → Automation API se

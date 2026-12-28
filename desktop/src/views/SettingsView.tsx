@@ -838,7 +838,11 @@ curl -X DELETE -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles/<id>
 curl -X POST -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles/<id>/start
 # returns {"cdp_ws": "ws://127.0.0.1:…", ...}
 # Playwright: p.chromium.connect_over_cdp(cdp_ws)
-curl -X POST -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles/<id>/stop`}
+curl -X POST -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles/<id>/stop
+curl -X POST -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles/<id>/check
+curl -H "Authorization: Bearer $TOKEN" ${base}/v1/proxies
+curl -H "Authorization: Bearer $TOKEN" ${base}/v1/schedules
+curl -H "Authorization: Bearer $TOKEN" ${base}/v1/warmups`}
           </pre>
         </Panel>
       )}
