@@ -118,6 +118,8 @@ pub struct Core {
     pub(crate) clearing: Mutex<HashSet<String>>,
     /// Profiles a warm-up session is running in right now.
     pub(crate) warming: Mutex<HashSet<String>>,
+    /// Profiles whose active warm-up session was paused temporarily for a flow run (so aborting it isn't recorded as a failure).
+    pub(crate) paused_for_run: Mutex<HashSet<String>>,
     /// Tells the UI a profile's warm-up changed.
     on_warmup: Arc<dyn Fn(&str) + Send + Sync>,
     api: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -228,6 +230,7 @@ impl Core {
             launching: Default::default(),
             clearing: Default::default(),
             warming: Default::default(),
+            paused_for_run: Default::default(),
             on_warmup,
             api: Mutex::new(None),
             api_error: Mutex::new(None),
@@ -1252,6 +1255,62 @@ impl Core {
         })
     }
 
+    /// Reason written on a warm-up when a flow run pauses it temporarily, so only those warm-ups auto-resume.
+    pub(crate) const PAUSED_FOR_RUN_REASON: &'static str = "Paused for a flow run (will resume afterwards)";
+
+    /// Pauses an active warm-up so a flow run can use the profile right away, stopping its running session cleanly
+    /// without marking that session failed. Returns `true` when this call paused an active warm-up that should resume later.
+    pub(crate) async fn warmup_pause_for_run(&self, id: &str) -> Result<bool> {
+        if crate::runner::is_remote(id) {
+            return Ok(false);
+        }
+        let paused = self.with_db(|c| {
+            let Some(mut w) = warmup::get(c, id)? else { return Ok(false) };
+            if w.state != warmup::State::Active {
+                return Ok(false);
+            }
+            w.state = warmup::State::Paused;
+            w.reason = Some(Self::PAUSED_FOR_RUN_REASON.into());
+            w.note("pause", "Paused temporarily for a flow run");
+            warmup::save(c, &w)?;
+            Ok(true)
+        })?;
+        if !paused {
+            return Ok(false);
+        }
+        self.warmup_changed(id);
+        let in_session = self.warming.lock().unwrap().contains(id);
+        if in_session {
+            self.paused_for_run.lock().unwrap().insert(id.to_string());
+            let _ = self.sup.stop(id).await;
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+            while self.warming.lock().unwrap().contains(id) && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            // Clear the flag if the session already exited before consuming it.
+            self.paused_for_run.lock().unwrap().remove(id);
+        }
+        Ok(true)
+    }
+
+    /// Resumes a warm-up that was paused specifically for a flow run, leaving manually paused/stopped warm-ups untouched.
+    pub(crate) fn warmup_resume_after_run(&self, id: &str) -> bool {
+        let resumed = self.with_db(|c| {
+            let Some(mut w) = warmup::get(c, id)? else { return Ok(false) };
+            if w.state != warmup::State::Paused || w.reason.as_deref() != Some(Self::PAUSED_FOR_RUN_REASON) {
+                return Ok(false);
+            }
+            w.resume(chrono::Utc::now());
+            w.note("resume", "Resumed after the flow run finished");
+            warmup::save(c, &w)?;
+            Ok(true)
+        }).unwrap_or(false);
+        if resumed {
+            self.warmup_changed(id);
+        }
+        resumed
+    }
+
     /// Whether a new exit IP in the profile's country is taken on (on) or pauses the warm-up (off).
     pub fn warmup_set_follow_ip(&self, id: &str, on: bool) -> Result<Warmup> {
         self.update_warmup(id, |w| {
@@ -1537,7 +1596,13 @@ impl Core {
         let timeout = std::time::Duration::from_secs_f64(minutes * 60.0 + 300.0);
         let result = self.sup.command_within(id, json!({ "cmd": "warmup_session", "plan": plan }), timeout).await;
         let _ = self.sup.stop(id).await;
+        let paused_by_run = self.paused_for_run.lock().unwrap().remove(id);
         set(&|w| match &result {
+            _ if paused_by_run => {
+                w.sessions[i].state = SessionState::Pending;
+                w.sessions[i].retry_at = None;
+                w.sessions[i].note = Some("paused for a flow run — resumes afterwards".into());
+            }
             Ok(r) if r["aborted"] == "ip_changed" => w.pause_for_ip(i, r),
             Ok(r) => w.record(i, r, chrono::Utc::now()),
             Err(_) if self.quitting() => {

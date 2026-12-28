@@ -14,10 +14,11 @@ import { flowIsScraper } from "../kit/scraper";
 import { flowIsSearchBoost } from "../kit/searchBoost";
 import { isCommandKey, quietMenu, shortcut, swallowSecondClick } from "../native";
 import {
-  Alert, BackButton, Button, ControlSize, EmptyState, Icon, InlineNotice, Input, Menu, Pill, SaveBar, Sheet, SheetLayout, Spacer, TabStrip, TopBar, hexColor,
+  Alert, BackButton, Button, ControlSize, EmptyState, Icon, InlineNotice, Input, Menu, Paint, Pill, SaveBar, Sheet, SheetLayout, Spacer, TabStrip, TopBar, hexColor,
   useContextMenu, type MenuEntry,
 } from "../ui";
 import { FlowAI } from "./FlowAI";
+import { HealthTab } from "./FlowHealth";
 import { FlowInspector } from "./FlowInspector";
 import { FlowDataTab, RecordSheet, RunLog, RunSheet, RunStrip, RunsTab, ScheduleTab, VariablesTab } from "./FlowRun";
 import { PhoneRecordPanel } from "./PhoneLive";
@@ -230,8 +231,9 @@ export function FlowsPage() {
             <div className="fe-table-head">
               <span className="fe-col-name">Name</span>
               <span style={{ width: 90 }}>Steps</span>
-              <span style={{ width: 110 }}>Variables</span>
-              <span style={{ width: 170 }}>Used as an action</span>
+              <span style={{ width: 100 }}>Variables</span>
+              <span style={{ width: 155 }}>Health</span>
+              <span style={{ width: 160 }}>Used as an action</span>
               <span style={{ width: FlowRow.actionsWidth }} />
             </div>
             {list.map((f) => (
@@ -250,6 +252,19 @@ export function FlowRow({ flow, last }: { flow: Flow; last: boolean }) {
   const flows = app.flows;
   const menu = useContextMenu();
   const count = walk(flow.steps).length;
+  const health = flows.healthByFlow[flow.id];
+  const fragileCount = (health?.fragile_steps.length ?? 0) + (health && health.unattributed_backup_warnings > 0 ? 1 : 0);
+  const rate = health?.pass_rate;
+  const rateColor = rate == null ? Paint.text3 : rate >= 80 ? Paint.good : rate >= 50 ? Paint.warn : Paint.bad;
+  const healthTitle = health
+    ? [
+        rate != null ? `${rate.toFixed(rate % 1 === 0 ? 0 : 1)}% pass rate (${health.passed_items}/${health.total_items})` : "No finished runs yet",
+        health.top_failing_step ? `Most failing: ${health.top_failing_step.label} (${health.top_failing_step.failures})` : undefined,
+        fragileCount > 0 ? "Has steps found only by a backup selector — about to break" : undefined,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "No runs yet";
   /** The same in the row's menu and its right-click menu. */
   const actions = (): MenuEntry[] => [
     { label: "Run…", icon: "play", action: () => flows.run(flow.id) },
@@ -269,8 +284,18 @@ export function FlowRow({ flow, last }: { flow: Flow; last: boolean }) {
           </div>
         </div>
         <span style={{ width: 90, color: count === 0 ? "var(--text3)" : undefined }}>{plural(count, "step")}</span>
-        <span style={{ width: 110, color: flow.vars.length === 0 ? "var(--text3)" : undefined }}>{flow.vars.length === 0 ? "None" : String(flow.vars.length)}</span>
-        <span className="fe-oneline" style={{ width: 170 }}>
+        <span style={{ width: 100, color: flow.vars.length === 0 ? "var(--text3)" : undefined }}>{flow.vars.length === 0 ? "None" : String(flow.vars.length)}</span>
+        <span className="m-hstack" style={{ width: 155, gap: 6, flex: "none" }} title={healthTitle}>
+          {rate == null ? (
+            <span style={{ color: "var(--text3)" }}>No runs</span>
+          ) : (
+            <span style={{ color: rateColor, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+              {`${rate.toFixed(rate % 1 === 0 ? 0 : 1)}%`}
+            </span>
+          )}
+          {fragileCount > 0 && <Pill text="About to break" color={Paint.warn} fill="var(--warn-soft)" />}
+        </span>
+        <span className="fe-oneline" style={{ width: 160 }}>
           {flow.inputs.length === 0 && flow.outputs.length === 0 ? (
             <span style={{ color: "var(--text3)" }}>No inputs or outputs</span>
           ) : (
@@ -309,12 +334,15 @@ export function FlowEditor() {
   }, [app, app.focusName]);
   const draft = flows.draft;
   const run = flows.shownRun;
+  const health = flows.health;
+  const fragileCount = (health?.fragile_steps.length ?? 0) + (health && health.unattributed_backup_warnings > 0 ? 1 : 0);
   const tabs: { value: FlowTab; label: string; changed?: boolean }[] = [
     { value: "steps", label: `Steps (${walk(flows.steps).length})`, changed: flows.stepsChanged },
     { value: "variables", label: "Variables", changed: flows.variablesChanged },
     { value: "data", label: "Data" },
     { value: "schedule", label: "Schedule" },
     { value: "runs", label: flows.runs.length === 0 ? "Runs" : `Runs (${flows.runs.length})` },
+    { value: "health", label: fragileCount > 0 ? `Health · ${fragileCount}` : "Health", changed: fragileCount > 0 },
   ];
   return (
     <div className="fe-page">
@@ -408,6 +436,7 @@ export function FlowEditor() {
             {flows.tab === "data" && <FlowDataTab key={draft.id} flow={draft} />}
             {flows.tab === "schedule" && <ScheduleTab key={draft.id} flow={draft} />}
             {flows.tab === "runs" && <RunsTab />}
+            {flows.tab === "health" && <HealthTab flow={draft} />}
           </div>
           {flows.ai.open ? (
             <>
@@ -650,6 +679,7 @@ export function StepList() {
     const spec = flows.catalog.spec(s.type);
     const on = flows.selected.includes(s.id), state = flows.live.states[s.id], shut = flows.collapsed.has(s.id);
     const gaps = flows.catalog.missing(s);
+    const fragile = flows.fragileSteps[s.id];
     const current = flows.live.current === s.id;
     const stop = s.stop_here === true;
     const stoppable = s.type !== "define"; // a block's definition never runs by itself: the steps in it do
@@ -761,6 +791,15 @@ export function StepList() {
             <span className="fe-mark" style={{ color: "var(--warn)" }} title={`Not filled in: ${gaps.join(", ")}`}>
               <Icon name="exclamationmark.circle.fill" />
             </span>
+          )}
+          {state === undefined && fragile !== undefined && (
+            <Pill
+              text="About to break"
+              color={Paint.warn}
+              fill="var(--warn-soft)"
+              symbol="exclamationmark.triangle.fill"
+              title={`This step is about to break: found only by a backup selector (${plural(fragile.backup_warnings, "time")}). ${fragile.last_backup_message ?? ""}`}
+            />
           )}
           {state === undefined && s.on_error?.mode === "retry" && <Pill text="Retries" title="Tries again when it fails" />}
           {state === "running" && <ProgressView size={11} label="Running" />}

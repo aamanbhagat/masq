@@ -19,8 +19,8 @@ import { newQueue, queued } from "../kit/serial";
 import { parseRescue } from "../kit/accounts";
 import { asArray, cloneJSON, jsonText, parseJSON, textOf, type JSONValue } from "../kit/json";
 import {
-  decodeFlowEvent, decodeRecordedEdit, canPick, runRequest, RunWatch, type ElementTest, type FlowEvent, type FlowProblem, type Profile,
-  type ProfileFlowData, type RecordedEdit, type RecordedEditBody, type RunNews, type RunSummary,
+  decodeFlowEvent, decodeRecordedEdit, canPick, runRequest, RunWatch, type ElementTest, type FlowEvent, type FlowHealth, type FlowProblem,
+  type OnBusy, type Profile, type ProfileFlowData, type RecordedEdit, type RecordedEditBody, type RunNews, type RunSummary, type StepHealth,
 } from "../kit/models";
 import {
   flowIsScraper, flowScraper, newScraperFlow, setFlowScraper, setStepScraperSpec, stepScraperSpec, type ScrapeCandidate, type ScrapePicked,
@@ -33,9 +33,9 @@ import { readTextFile, writeTextFile } from "./files";
 
 const PHONE_RECORDING_NOTICE = "Recording. Use the phone on the right, then press Stop Recording.";
 
-export type FlowTab = "steps" | "variables" | "data" | "schedule" | "runs";
+export type FlowTab = "steps" | "variables" | "data" | "schedule" | "runs" | "health";
 /** Swift `FlowTab.allCases`. */
-export const flowTabCases: FlowTab[] = ["steps", "variables", "data", "schedule", "runs"];
+export const flowTabCases: FlowTab[] = ["steps", "variables", "data", "schedule", "runs", "health"];
 
 export type StepState = "running" | "ok" | "failed" | "retry";
 
@@ -148,6 +148,8 @@ export class FlowModel {
   deleting: string | undefined = undefined;
   /** Number of deleted flows currently in Trash. */
   trashCount = 0;
+  /** Aggregated health metrics by flow id (pass rate, top failing step, backup-selector warnings). */
+  healthByFlow: Record<string, FlowHealth> = {};
   /** Bumped when the core says schedules changed, so the Schedule tab loads them again. */
   scheduleTick = 0;
   /** A schedule for the Schedule tab to open in its sheet once it has read the list. */
@@ -248,7 +250,7 @@ export class FlowModel {
         this.selectedID = undefined;
       }
       this.syncDraft();
-      await Promise.all([this.loadRuns(), this.loadTrashCount()]);
+      await Promise.all([this.loadRuns(), this.loadTrashCount(), this.loadHealth()]);
       await this.announce(); // the first look: runs already over are not news
     } catch (e) {
       this.notify(errorText(e), true);
@@ -870,6 +872,28 @@ export class FlowModel {
     }
   }
 
+  async loadHealth(): Promise<void> {
+    try {
+      const list = await this.api.flowsHealth();
+      const map: Record<string, FlowHealth> = {};
+      for (const h of list) map[h.flow_id] = h;
+      this.healthByFlow = map;
+    } catch {
+      // keep previous health snapshot
+    }
+  }
+
+  get health(): FlowHealth | undefined {
+    const id = this.selectedID;
+    return id ? this.healthByFlow[id] : undefined;
+  }
+
+  get fragileSteps(): Record<string, StepHealth> {
+    const out: Record<string, StepHealth> = {};
+    for (const s of this.health?.fragile_steps ?? []) out[s.step_id] = s;
+    return out;
+  }
+
   async restoreVersion(flowId: string, versionId: string): Promise<void> {
     const saved = await this.api.restoreFlowVersion(flowId, versionId);
     const fixed = { ...saved, steps: uniqueIDs(saved.steps) };
@@ -1268,6 +1292,7 @@ export class FlowModel {
       case "runs-changed":
         void (async () => {
           await this.loadRuns();
+          await this.loadHealth();
           await this.announce();
         })();
         break;
@@ -1426,14 +1451,23 @@ export class FlowModel {
   }
 
   /** Swift `startRun(_:in:concurrency:keepOpen:from:stepMode:)`. Throws what the core said. */
-  async startRun(flow: Flow, ids: string[], opts: { concurrency: number; keepOpen: boolean; from?: string; stepMode: boolean; phones?: string[]; clouds?: string[] }): Promise<void> {
+  async startRun(
+    flow: Flow,
+    ids: string[],
+    opts: { concurrency: number; keepOpen: boolean; from?: string; stepMode: boolean; phones?: string[]; clouds?: string[]; onBusy?: OnBusy; proxyRecovery?: boolean },
+  ): Promise<void> {
     const phones = opts.phones ?? [];
     const clouds = opts.clouds ?? [];
     // A phone stands in a run as "phone:<its Mobilerun id>", where a profile's id would (the core's RunItem); a cloud
     // browser as "cloud:<its Clearcote id>".
     const first = ids[0] ?? (phones[0] !== undefined ? `phone:${phones[0]}` : clouds[0] !== undefined ? `cloud:${clouds[0]}` : undefined);
     if (first === undefined) return;
-    const run = await this.api.runFlow(runRequest(flowIsSearchBoost(flow) ? refreshSearchBoostFlow(flow) : flow, ids, opts.concurrency, opts.from, opts.stepMode, opts.keepOpen, phones, clouds));
+    const run = await this.api.runFlow(
+      runRequest(flowIsSearchBoost(flow) ? refreshSearchBoostFlow(flow) : flow, ids, opts.concurrency, opts.from, opts.stepMode, opts.keepOpen, phones, clouds, {
+        onBusy: opts.onBusy,
+        proxyRecovery: opts.proxyRecovery,
+      }),
+    );
     if (this.selectedID !== flow.id) this.show(flow.id); // started from the list: open it, to watch the run
     this.live = newLive();
     this.watching = { run, profile: first };

@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import base64
+import ipaddress
 import json
 import math
 import random
@@ -693,7 +694,7 @@ def _pair2(a: Any, b: Any) -> tuple[Any, Any]:
 # ---------------------------------------------------------------------------
 
 # Fields of a run's events that are about the run itself, never the flow's data: they are not searched for secrets.
-_PLAIN_FIELDS = frozenset({"step", "kind", "status", "level", "reason", "ms", "round", "attempt", "wait", "error_type", "steps_run"})
+_PLAIN_FIELDS = frozenset({"step", "kind", "status", "level", "reason", "ms", "round", "attempt", "wait", "error_type", "steps_run", "warn_kind"})
 
 
 def _clip(v: Any, depth: int = 0, limit: int = 201, secrets: list[str] | tuple = ()) -> Any:
@@ -795,6 +796,7 @@ class Run:
         self.waited = 0.0                       # this step's waiting so far, before the wait going on now
         self.wait_limit: float | None = None    # seconds a step may spend waiting on the page (not doing its own work)
         self.step_starts: list[float] = [0.0, 0.0]   # when the step before this one began, and this one
+        self.current_step: str | None = None    # active step id, attached to log events automatically
 
     @property
     def waiting_for(self) -> str | None:
@@ -829,6 +831,8 @@ class Run:
         return v
 
     def emit(self, t: str, **data: Any) -> None:
+        if t == "log" and data.get("step") is None and self.current_step:
+            data["step"] = self.current_step
         # The event's own fields (its kind, step id, status, timings) are never a secret, even one that looks like them.
         self._emit({"t": t, **{k: v if k in _PLAIN_FIELDS else self.redact(v) for k, v in data.items()}})
 
@@ -1020,39 +1024,44 @@ class Run:
         if not hasattr(self, f"block_{kind}"):     # a block's start isn't an action a Wait for response follows
             self.step_starts = [self.step_starts[1], started]
         self.emit("step_start", step=sid, kind=kind, **({"round": self.loop_stack[-1]["round"]} if self.loop_stack else {}))
-        for attempt in range(1, attempts + 1):
-            try:
-                await self.think(step.get("before"))
-                await self.dispatch(step)
-                await self.think(step.get("after"))
-                self.emit("step_end", step=sid, status="ok", ms=int((time.monotonic() - started) * 1000))
-                break
-            except (_Break, _Continue, _Return):
-                self.emit("step_end", step=sid, status="ok", ms=int((time.monotonic() - started) * 1000))
-                self.stop_point(step)         # a stop point on a Break, Continue or Return ends the run instead
-                raise
-            except Stopped as s:
-                if s.ok or s.by_user:
-                    self.emit("step_end", step=sid, status="ok" if s.ok else "stopped", ms=int((time.monotonic() - started) * 1000))
-                else:
-                    self.emit("step_end", step=sid, status="failed", ms=int((time.monotonic() - started) * 1000),
-                              error=s.message or "The flow stopped as failed.", error_type="failed")
-                raise
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                err = e if isinstance(e, FlowError) else FlowError("script" if not isinstance(e, ExprError) else "value", first_line(e))
-                err.step = err.step or sid
-                if attempt < attempts:
-                    wait = backoff(policy, attempt)
-                    self.emit("step_end", step=sid, status="retry", attempt=attempt, error=err.message, wait=round(wait, 2))
-                    await self.sleep(wait)
-                    continue
-                self.emit("step_end", step=sid, status="failed", ms=int((time.monotonic() - started) * 1000), error=err.message, error_type=err.kind)
-                if policy.get("mode") == "continue":
-                    self.scope.fixed["last_error"] = err.as_value()
+        prev_step = self.current_step
+        self.current_step = sid
+        try:
+            for attempt in range(1, attempts + 1):
+                try:
+                    await self.think(step.get("before"))
+                    await self.dispatch(step)
+                    await self.think(step.get("after"))
+                    self.emit("step_end", step=sid, status="ok", ms=int((time.monotonic() - started) * 1000))
                     break
-                raise err
+                except (_Break, _Continue, _Return):
+                    self.emit("step_end", step=sid, status="ok", ms=int((time.monotonic() - started) * 1000))
+                    self.stop_point(step)         # a stop point on a Break, Continue or Return ends the run instead
+                    raise
+                except Stopped as s:
+                    if s.ok or s.by_user:
+                        self.emit("step_end", step=sid, status="ok" if s.ok else "stopped", ms=int((time.monotonic() - started) * 1000))
+                    else:
+                        self.emit("step_end", step=sid, status="failed", ms=int((time.monotonic() - started) * 1000),
+                                  error=s.message or "The flow stopped as failed.", error_type="failed")
+                    raise
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    err = e if isinstance(e, FlowError) else FlowError("script" if not isinstance(e, ExprError) else "value", first_line(e))
+                    err.step = err.step or sid
+                    if attempt < attempts:
+                        wait = backoff(policy, attempt)
+                        self.emit("step_end", step=sid, status="retry", attempt=attempt, error=err.message, wait=round(wait, 2))
+                        await self.sleep(wait)
+                        continue
+                    self.emit("step_end", step=sid, status="failed", ms=int((time.monotonic() - started) * 1000), error=err.message, error_type=err.kind)
+                    if policy.get("mode") == "continue":
+                        self.scope.fixed["last_error"] = err.as_value()
+                        break
+                    raise err
+        finally:
+            self.current_step = prev_step
         self.stop_point(step)
         if self.step_mode:
             self.pause_reason, self.paused = "step", True
@@ -1670,6 +1679,8 @@ def check(flow: dict, flows: dict | None = None, known: set[str] | None = None) 
                     note(s, message)
             for message in _picture_problems(spec, p):
                 note(s, message)
+            for message in _step_url_problems(s, None):
+                note(s, message)
             if kind in ("break", "continue") and not in_loop:
                 note(s, f"{spec['label']} is only for inside a loop.")
             if kind == "define" and blocks.get(to_text(p.get("name")).strip(), 0) > 1:
@@ -1761,3 +1772,186 @@ def _reaches(flow: dict, target: str | None, flows: dict, seen: set[str]) -> boo
         return out
 
     return any(fid == target or (fid in flows and _reaches(flows[fid], target, flows, seen)) for fid in calls(flow.get("steps") or []))
+
+
+# ---------------------------------------------------------------------------
+# URL validation (shared between static flow_check and per-profile preflight)
+# ---------------------------------------------------------------------------
+
+_SPECIAL_BROWSER_URL = re.compile(r"^(about|data|javascript|blob|mailto|view-source):", re.I)
+_HAS_SCHEME = re.compile(r"^([a-z][a-z0-9+.-]*)://", re.I)
+_ASCII_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", re.I)
+_LOCAL_PREFIX = re.compile(r"^(localhost|127\.|0\.0\.0\.0|\[::1\])", re.I)
+
+
+def url_issue(
+    raw: Any,
+    *,
+    allow_bare_domain: bool = False,
+    allow_browser_special: bool = False,
+    allow_custom_scheme: bool = False,
+) -> str | None:
+    """Returns a plain-language reason when `raw` isn't a valid address, or None when it is valid or templated."""
+    s = to_text(raw).strip()
+    if not s or "{{" in s or "}}" in s:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in s):
+        return f"'{s}' contains invalid control characters."
+    if allow_browser_special and _SPECIAL_BROWSER_URL.match(s):
+        return None
+    has_scheme = _HAS_SCHEME.match(s)
+    if has_scheme:
+        scheme = has_scheme.group(1).lower()
+        if allow_custom_scheme and scheme not in ("http", "https"):
+            return None
+        if scheme not in ("http", "https"):
+            return f"'{s}' uses unsupported scheme '{scheme}://'. Use http:// or https://."
+        candidate = s
+    elif allow_bare_domain:
+        if re.match(r"^[a-z][a-z0-9+.-]*:", s, re.I) and not re.match(r"^(localhost|\[::1\]|[0-9.]+):\d+(?:/|$)", s, re.I):
+            return f"'{s}' isn't a valid web address. Use http:// or https://."
+        candidate = ("http://" if _LOCAL_PREFIX.match(s) else "https://") + s
+    else:
+        return f"'{s}' must start with http:// or https://."
+
+    parsed = urlparse(candidate)
+    if any(ch.isspace() for ch in parsed.netloc):
+        return f"'{s}' has spaces in the domain name."
+    try:
+        _ = parsed.port
+    except ValueError:
+        return f"'{s}' has an invalid port number."
+    host = (parsed.hostname or "").strip()
+    if not host:
+        return f"'{s}' is missing a domain name."
+    if host.lower() == "localhost":
+        return None
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        pass
+    if "." not in host:
+        return f"'{s}' isn't a valid web address (check the domain, like https://example.com)."
+    try:
+        ascii_host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return f"'{s}' has an invalid domain name."
+    labels = ascii_host.split(".")
+    if any(not _ASCII_LABEL.match(lbl) for lbl in labels):
+        return f"'{s}' has an invalid domain name."
+    if labels[-1].isdigit():
+        return f"'{s}' isn't a valid web address or IP address."
+    return None
+
+
+def _split_url_list(raw: Any, *, commas: bool = False) -> list[str]:
+    if isinstance(raw, list):
+        return [to_text(x).strip() for x in raw if to_text(x).strip()]
+    text = to_text(raw)
+    if not text.strip():
+        return []
+    parts = re.split(r"[\r\n,]+", text) if commas else text.splitlines()
+    return [x.strip() for x in parts if x.strip()]
+
+
+def _step_url_problems(step: dict, scope: Scope | None) -> list[str]:
+    """Checks URL fields of one step. When `scope` is provided, renders `{{ expressions }}` first."""
+    kind = step.get("type")
+    p = step.get("p") or {}
+    cat = catalog()
+    label = (cat.get(kind) or {}).get("label") or kind or "Step"
+
+    def resolve(val: Any) -> Any:
+        if scope is None:
+            return val
+        if isinstance(val, str):
+            try:
+                return render(val, scope.lookup)
+            except ExprError:
+                return ""
+        if isinstance(val, list):
+            return [resolve(x) for x in val]
+        return val
+
+    out: list[str] = []
+    if kind in ("goto", "new_tab"):
+        val = resolve(p.get("url"))
+        why = url_issue(val, allow_bare_domain=True, allow_browser_special=True)
+        if why:
+            out.append(f"{label}: {why}")
+    elif kind == "http":
+        val = resolve(p.get("url"))
+        why = url_issue(val, allow_bare_domain=False)
+        if why:
+            out.append(f"{label}: {why}")
+    elif kind in ("signup", "login", "account_check"):
+        val = resolve(p.get("url"))
+        why = url_issue(val, allow_bare_domain=True)
+        if why:
+            out.append(f"{label}: {why}")
+    elif kind == "signup_sites":
+        val = resolve(p.get("sites"))
+        for item in _split_url_list(val, commas=True):
+            why = url_issue(item, allow_bare_domain=True)
+            if why:
+                out.append(f"{label}: {why}")
+    elif kind == "scrape":
+        val = resolve(p.get("urls"))
+        for item in _split_url_list(val, commas=False):
+            why = url_issue(item, allow_bare_domain=True)
+            if why:
+                out.append(f"{label}: {why}")
+    elif kind == "phone_link":
+        val = resolve(p.get("url"))
+        why = url_issue(val, allow_bare_domain=False, allow_custom_scheme=True)
+        if why:
+            out.append(f"{label}: {why}")
+    return out
+
+
+def preflight_urls(flow: dict, flows: dict | None = None, profiles: list[dict] | None = None) -> list[dict]:
+    """Validates URL fields both statically and after rendering per-profile variables (`{{ expr }}`)."""
+    flows = flows or {}
+    out: list[dict] = []
+    seen_keys: set[tuple[str | None, str | None, str]] = set()
+
+    def walk_flow(cur: dict, scope: Scope | None, pid: str | None, pname: str | None, visited: set[str]) -> None:
+        fid = to_text(cur.get("id"))
+        if fid and fid in visited:
+            return
+        if fid:
+            visited = visited | {fid}
+
+        def walk_steps(steps: list[dict]) -> None:
+            for s in steps:
+                if s.get("disabled"):
+                    continue
+                sid = s.get("id")
+                for message in _step_url_problems(s, scope):
+                    key = (sid, pid if scope is not None else None, message)
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        out.append({
+                            "step": sid,
+                            "profile_id": pid if scope is not None else None,
+                            "profile_name": pname if scope is not None else None,
+                            "message": message,
+                        })
+                if s.get("type") == "call":
+                    target_id = to_text((s.get("p") or {}).get("flow"))
+                    if target_id and target_id in flows:
+                        walk_flow(flows[target_id], scope, pid, pname, visited)
+                for b in s.get("branches") or []:
+                    walk_steps(b.get("steps") or [])
+
+        walk_steps(cur.get("steps") or [])
+
+    walk_flow(flow, None, None, None, set())
+    for prof in profiles or []:
+        pid = to_text(prof.get("id")) or None
+        pname = to_text(prof.get("name")) or pid
+        vals = dict(prof.get("vars") or {})
+        fixed = dict(prof.get("fixed") or {})
+        walk_flow(flow, Scope(vals, fixed), pid, pname, set())
+    return out

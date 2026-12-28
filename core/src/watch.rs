@@ -196,12 +196,30 @@ impl Core {
         (self.notify)("proxies-changed", Value::Null);
         Ok(out)
     }
+}
 
-    /// Tries to repair a profile's proxy right after a launch failed because the proxy wouldn't connect:
-    /// 1) if the proxy uses a sticky session ID, rolls a fresh session ID and live-probes it;
-    /// 2) otherwise (or if the new session also fails), takes an unused, live-probed same-country spare from the pool.
-    /// Returns a credential-free sentence describing what changed.
-    pub(crate) async fn fix_dead_proxy_for_launch(self: &Arc<Self>, id: &str, err_msg: &str) -> Result<String> {
+/// Outcome of `fix_dead_proxy_for_launch`, keeping the IP change explicit for logs and UI.
+#[derive(Serialize, Clone, Debug)]
+pub(crate) struct ProxyRecovery {
+    pub way: &'static str,
+    pub old_ip: Option<String>,
+    pub new_ip: Option<String>,
+    pub country: Option<String>,
+    pub message: String,
+}
+
+fn format_ip_change(old_ip: Option<&str>, new_ip: Option<&str>, country: Option<&str>) -> String {
+    let place = country.filter(|c| !c.is_empty()).map(|c| format!(" ({c})")).unwrap_or_default();
+    match (old_ip.filter(|s| !s.is_empty()), new_ip.filter(|s| !s.is_empty())) {
+        (Some(old), Some(new)) => format!("IP changed from {old} to {new}{place}."),
+        (None, Some(new)) => format!("Previous IP unknown → new IP {new}{place}."),
+        (Some(old), None) => format!("Previous IP {old} → new IP unknown{place}."),
+        (None, None) => format!("IP change verified{place}."),
+    }
+}
+
+impl Core {
+    pub(crate) async fn fix_dead_proxy_for_launch(self: &Arc<Self>, id: &str, err_msg: &str) -> Result<ProxyRecovery> {
         let profile = self.get(id)?;
         let current = profile.fields.proxy.trim().to_string();
         if current.is_empty() {
@@ -215,6 +233,11 @@ impl Core {
         if pool_before.iter().any(|e| !e.proxy.phone_id.is_empty() && same_address(&e.proxy.address, &current)) {
             bail!("Skipped auto-fix: this proxy is shared with a Mobilerun phone.");
         }
+        // Capture the previous exit IP before recording the failed check so recovery can log old → new IP.
+        let old_ip = pool_before
+            .iter()
+            .find(|e| same_address(&e.proxy.address, &current) || e.used_by.iter().any(|u| u == id))
+            .and_then(|e| e.proxy.check.as_ref()?.ip.clone());
         // Record the failure on the pool entry if present so watch/UI know it died.
         if let Some(entry) = pool_before.iter().find(|e| same_address(&e.proxy.address, &current)) {
             let failed = proxies::Check {
@@ -231,14 +254,18 @@ impl Core {
         if let Some(next_proxy) = with_new_proxy_session(&current) {
             let check = self.probe(&next_proxy).await;
             if check.ok {
-                let where_note = match (check.ip.as_deref(), check.country.as_deref()) {
-                    (Some(ip), Some(cc)) => format!(" (exit {ip}, {cc})"),
-                    (Some(ip), None) => format!(" (exit {ip})"),
-                    _ => String::new(),
-                };
+                let new_ip = check.ip.clone();
+                let country = check.country.clone();
                 self.set_proxies(&[(id.to_string(), next_proxy)])?;
                 (self.notify)("profiles-changed", json!(id));
-                return Ok(format!("Started a new sticky proxy session{where_note}."));
+                let ip_note = format_ip_change(old_ip.as_deref(), new_ip.as_deref(), country.as_deref());
+                return Ok(ProxyRecovery {
+                    way: "session",
+                    old_ip,
+                    new_ip,
+                    country,
+                    message: format!("Started a new sticky proxy session: {ip_note}"),
+                });
             }
         }
 
@@ -262,7 +289,7 @@ impl Core {
             }
             let check = self.probe(&spare.proxy.address).await;
             let good = check.ok && check.country.as_deref() == Some(country.as_str());
-            let ip = check.ip.clone();
+            let new_ip = check.ip.clone();
             let _ = self.with_db(|c| proxies::record(c, &spare.proxy.id, check));
             if !good {
                 continue;
@@ -276,8 +303,14 @@ impl Core {
             self.set_proxies(&[(id.to_string(), spare.proxy.address.clone())])?;
             (self.notify)("profiles-changed", json!(id));
             (self.notify)("proxies-changed", Value::Null);
-            let exit = ip.map(|i| format!(" (exit {i})")).unwrap_or_default();
-            return Ok(format!("Switched to a working {country} spare proxy from the pool{exit}."));
+            let ip_note = format_ip_change(old_ip.as_deref(), new_ip.as_deref(), Some(&country));
+            return Ok(ProxyRecovery {
+                way: "pool",
+                old_ip,
+                new_ip,
+                country: Some(country.clone()),
+                message: format!("Switched to a working {country} spare proxy from the pool: {ip_note}"),
+            });
         }
         bail!("Couldn't start a working session, and no unused working {country} spare is left in the pool.")
     }
@@ -450,5 +483,7 @@ mod tests {
         assert!(is_proxy_connect_error("Couldn't open the browser: The proxy didn't connect within 60 seconds (timeout)."));
         assert!(is_proxy_connect_error("The proxy at 1.2.3.4:1080 didn't answer within 5 s. The profile wasn't opened."));
         assert!(!is_proxy_connect_error("No license key is free right now."));
+        assert_eq!(format_ip_change(Some("1.2.3.4"), Some("5.6.7.8"), Some("US")), "IP changed from 1.2.3.4 to 5.6.7.8 (US).");
+        assert_eq!(format_ip_change(None, Some("5.6.7.8"), Some("DE")), "Previous IP unknown → new IP 5.6.7.8 (DE).");
     }
 }

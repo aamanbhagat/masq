@@ -245,6 +245,33 @@ async fn retry_failed_run(State(ctx): State<Ctx>, Path(id): Path<String>) -> Res
     Ok(Json(json!({ "run_id": run_id })))
 }
 
+async fn preflight_run(State(ctx): State<Ctx>, b: Bytes) -> Result<Json<Value>, ApiError> {
+    let req: RunRequest = serde_json::from_value(body(&b)?).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("the body isn't a run: {e}")))?;
+    if req.flow_id.is_none() && req.flow.is_none() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "provide either flow_id or an inline flow object".into()));
+    }
+    let report = ctx.core.run_preflight(req).await.map_err(bad)?;
+    Ok(Json(json!(report)))
+}
+
+async fn preflight_flow(State(ctx): State<Ctx>, Path(id): Path<String>, b: Bytes) -> Result<Json<Value>, ApiError> {
+    let mut req: RunRequest = serde_json::from_value(body(&b)?).map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("the body isn't a run: {e}")))?;
+    req.flow_id = Some(id);
+    req.flow = None;
+    let report = ctx.core.run_preflight(req).await.map_err(bad)?;
+    Ok(Json(json!(report)))
+}
+
+async fn all_flows_health(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
+    let list = ctx.core.flows_health().map_err(bad)?;
+    Ok(Json(json!(list)))
+}
+
+async fn one_flow_health(State(ctx): State<Ctx>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let health = ctx.core.flow_health(&id).map_err(bad)?;
+    Ok(Json(json!(health)))
+}
+
 async fn profile_traffic(State(ctx): State<Ctx>) -> Result<Json<Value>, ApiError> {
     let map = ctx.core.profile_traffic_map().map_err(bad)?;
     Ok(Json(map))
@@ -413,14 +440,18 @@ pub fn router(core: Arc<Core>, token: String) -> Router {
         .route("/v1/traffic", get(profile_traffic))
         .route("/v1/flows", get(flows).post(create_flow))
         .route("/v1/flows/check", post(check_flow))
+        .route("/v1/flows/health", get(all_flows_health))
         .route("/v1/flows/trash", get(flow_trash))
         .route("/v1/flows/trash/{id}", axum::routing::delete(purge_deleted_flow))
         .route("/v1/flows/trash/{id}/restore", post(restore_deleted_flow))
         .route("/v1/flows/{id}", get(one_flow).put(update_flow).delete(remove_flow))
+        .route("/v1/flows/{id}/health", get(one_flow_health))
+        .route("/v1/flows/{id}/preflight", post(preflight_flow))
         .route("/v1/flows/{id}/versions", get(flow_versions))
         .route("/v1/flows/{id}/versions/{version_id}/restore", post(restore_flow_version))
         .route("/v1/flows/{id}/run", post(run_flow))
         .route("/v1/runs", get(list_runs).post(start_run))
+        .route("/v1/runs/preflight", post(preflight_run))
         .route("/v1/runs/{id}", get(run))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/retry-failed", post(retry_failed_run))

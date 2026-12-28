@@ -380,7 +380,7 @@ class World:
                     hit = await self.picture(run, spec)
                     if hit:
                         if elements:
-                            run.emit("log", level="warn", message=f"Found {what} by its picture: the other ways of finding it found nothing. The page may have changed.")
+                            run.emit("log", level="warn", warn_kind="backup_selector", message=f"Found {what} by its picture: the other ways of finding it found nothing. The page may have changed.")
                         run.waiting_for = None
                         return hit
                 next_look = time.monotonic() + 0.4
@@ -389,7 +389,7 @@ class World:
                     continue
             if loc is not None and (hidden_ok or not info.get("hidden")):
                 if info.get("fallback"):
-                    run.emit("log", level="warn", message=f"Found {what} by a fallback way of finding it (number {info['used'] + 1}). The page may have changed.")
+                    run.emit("log", level="warn", warn_kind="backup_selector", message=f"Found {what} by a fallback way of finding it (number {info['used'] + 1}). The page may have changed.")
                 if info.get("matches", 1) > 1 and domlib.normalize(target).get("nth") is None:
                     run.emit("log", level="info", message=f"{info['matches']} elements match {what}; using the first.")
                 run.waiting_for = None

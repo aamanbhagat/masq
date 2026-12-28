@@ -824,3 +824,122 @@ async def ask_once(cfg: dict) -> dict:
                   schema=cfg.get("schema") or None, max_tokens=int(cfg.get("max_tokens") or 2000),
                   effort=to_text(cfg.get("effort")) or "low")
     return {"value": a.value, "text": a.text, "provider": a.provider, "model": a.model, "cost": a.cost, "name": a.name, "conn_id": a.conn_id}
+
+
+def _is_credit_message(msg: str, status: int | None) -> bool:
+    low = msg.lower()
+    return status == 402 or any(w in low for w in ("out of credit", "credit balance", "billing", "insufficient_quota", "quota", "insufficient balance", "payment"))
+
+
+async def _probe_connection(conn: dict) -> dict:
+    """Checks that one AI connection authenticates and has credit left, without printing or returning its key."""
+    cid = to_text(conn.get("id"))
+    who = label(conn)
+    model = to_text(conn.get("model")).strip()
+    provider = to_text(conn.get("provider"))
+    if not model:
+        return {"id": cid, "name": who, "model": model, "provider": provider, "status": "fail", "kind": "bad",
+                "message": f"Choose a model for {who} in Settings → AI.", "balance": None}
+    if not to_text(conn.get("key")).strip() and provider not in NO_KEY_NEEDED:
+        return {"id": cid, "name": who, "model": model, "provider": provider, "status": "fail", "kind": "auth",
+                "message": f"{who} has no API key set in Settings → AI.", "balance": None}
+
+    # OpenRouter provides a free key & remaining-credit endpoint.
+    if provider == "openrouter" or base_of(conn).startswith("https://openrouter.ai/api"):
+        headers = {**_extra_headers(conn), "authorization": f"Bearer {to_text(conn.get('key'))}"}
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=10.0)) as client:
+                resp = await client.get(base_of(conn) + "/auth/key", headers=headers)
+        except httpx.TimeoutException:
+            return {"id": cid, "name": who, "model": model, "provider": provider, "status": "fail", "kind": "network",
+                    "message": f"{who} took too long to answer.", "balance": None}
+        except (httpx.HTTPError, OSError):
+            return {"id": cid, "name": who, "model": model, "provider": provider, "status": "fail", "kind": "network",
+                    "message": f"Couldn't reach {who}. Check the internet connection.", "balance": None}
+        if resp.status_code >= 400:
+            err = _status_error(conn, resp)
+            kind = "credit" if _is_credit_message(str(err), err.status) else err.kind
+            return {"id": cid, "name": who, "model": model, "provider": provider, "status": "fail", "kind": kind,
+                    "message": scrub(str(err), conn), "balance": None}
+        try:
+            data = (resp.json() or {}).get("data") or {}
+        except ValueError:
+            data = {}
+        limit = data.get("limit")
+        remaining = data.get("limit_remaining")
+        if limit is not None and remaining is not None:
+            try:
+                rem = float(remaining)
+            except (TypeError, ValueError):
+                rem = None
+            if rem is not None and rem <= 0:
+                return {"id": cid, "name": who, "model": model, "provider": provider, "status": "fail", "kind": "credit",
+                        "message": f"The account behind {who}'s key has no credit remaining.", "balance": 0.0}
+            return {"id": cid, "name": who, "model": model, "provider": provider, "status": "ok", "kind": "",
+                    "message": f"{who} key is valid" + (f" (${rem:.2f} remaining)." if rem is not None else "."), "balance": rem}
+        return {"id": cid, "name": who, "model": model, "provider": provider, "status": "ok", "kind": "",
+                "message": f"{who} key is valid.", "balance": None}
+
+    # Other providers don't expose a universal free balance endpoint, so make a tiny probe call.
+    probe = dict(conn)
+    probe["vision"] = False
+    try:
+        await ask_one(probe, system="", parts=[{"type": "text", "text": "ok"}], max_tokens=16, effort="low")
+        return {"id": cid, "name": who, "model": model, "provider": provider, "status": "ok", "kind": "",
+                "message": f"{who} answered and has credit.", "balance": None}
+    except AiError as e:
+        # Format/refusal means auth succeeded and billing allowed the call to execute (e.g. reasoning model hit 16 tokens).
+        if e.kind in ("format", "refused"):
+            return {"id": cid, "name": who, "model": model, "provider": provider, "status": "ok", "kind": "",
+                    "message": f"{who} accepted the key and has credit.", "balance": None}
+        kind = "credit" if _is_credit_message(str(e), e.status) else e.kind
+        return {"id": cid, "name": who, "model": model, "provider": provider, "status": "fail", "kind": kind,
+                "message": scrub(str(e), conn), "balance": None}
+
+
+async def preflight(cfg: dict) -> dict:
+    """Checks AI keys and credit for each unique `{job, choice}` used by a flow, deduplicating connection probes."""
+    ai = cfg.get("ai")
+    jobs = cfg.get("checks") or []
+    cache: dict[str, dict] = {}
+    results: list[dict] = []
+    seen_chains: set[tuple[str, str]] = set()
+    ok = True
+    has_warnings = False
+
+    for entry in jobs:
+        job = to_text(entry.get("job")) or "ask"
+        choice = to_text(entry.get("choice")).strip()
+        key = (job, choice)
+        if key in seen_chains:
+            continue
+        seen_chains.add(key)
+        conns = for_step(ai, job, choice)
+        if not conns:
+            msg = why_none(ai, choice) or "No AI key is configured for this flow. Add one in Settings → AI."
+            ok = False
+            results.append({"job": job, "choice": choice, "status": "fail", "kind": "none", "name": choice or job,
+                            "message": msg, "balance": None})
+            continue
+        probed: list[dict] = []
+        for c in conns:
+            cid = to_text(c.get("id"))
+            if cid not in cache:
+                cache[cid] = await _probe_connection(c)
+            probed.append(cache[cid])
+        first = probed[0]
+        if first["status"] == "ok":
+            results.append({"job": job, "choice": choice, "status": "ok", "kind": "", "name": first["name"],
+                            "message": first["message"], "balance": first.get("balance")})
+            continue
+        backup = next((p for p in probed[1:] if p["status"] == "ok"), None)
+        if backup is not None:
+            has_warnings = True
+            results.append({"job": job, "choice": choice, "status": "warn", "kind": first["kind"], "name": first["name"],
+                            "message": f"{first['message']} Backup {backup['name']} is ready.", "balance": backup.get("balance")})
+        else:
+            ok = False
+            results.append({"job": job, "choice": choice, "status": "fail", "kind": first["kind"], "name": first["name"],
+                            "message": first["message"], "balance": first.get("balance")})
+
+    return {"ok": ok, "has_warnings": has_warnings, "checks": results}

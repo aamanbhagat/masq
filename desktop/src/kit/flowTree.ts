@@ -63,6 +63,10 @@ export interface FlowSettings {
   ai?: string;
   /** Block images and video during this flow run to save proxy bandwidth (off by default). */
   data_saver?: boolean;
+  /** What a run does when a chosen profile is busy: wait (default), pause_warmup, or fail. */
+  on_busy?: "wait" | "pause_warmup" | "fail";
+  /** Opt-in dead-proxy recovery: start a new sticky session or take a same-country pool spare, retry once, and log IP change. */
+  proxy_recovery?: boolean;
 }
 
 export interface Flow {

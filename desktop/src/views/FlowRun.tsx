@@ -10,8 +10,8 @@ import {
 import { errorText, formatBytes, isoString, parseDate, parseTable, plural, ruleText, timeAgo, weekdayNames, whenText } from "../kit/format";
 import { textOf, type JSONValue } from "../kit/json";
 import {
-  engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, runTargets, scheduleTargets, scheduleWhen, type ItemStatus,
-  type Phone, type Profile, type Run, type RunSummary, type Schedule,
+  engineShort, itemStatusIsOver, itemStatusLabel, newSchedule, phoneCanStop, phoneCantRun, phoneStateLabel, runRequest, runTargets, scheduleTargets,
+  scheduleWhen, type ItemStatus, type OnBusy, type Phone, type PreflightItem, type PreflightReport, type Profile, type Run, type RunSummary, type Schedule,
 } from "../kit/models";
 import { flowIsScraper, scrapeSummary } from "../kit/scraper";
 import { flowIsSearchBoost } from "../kit/searchBoost";
@@ -162,8 +162,14 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
   );
   const [limit, setLimit] = useState(3);
   const [keepOpen, setKeepOpen] = useState(true);
+  const [onBusy, setOnBusy] = useState<OnBusy>(flow.settings.on_busy ?? "wait");
+  const [proxyRecovery, setProxyRecovery] = useState(flow.settings.proxy_recovery === true);
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [preflight, setPreflight] = useState<{ key: string; report: PreflightReport } | undefined>(undefined);
+  const [preflightErr, setPreflightErr] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
+  const checkSeq = useRef(0);
   useEffect(() => {
     if (!phones.loaded) void phones.load();
   }, [phones]);
@@ -182,9 +188,42 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
     return c !== undefined && cloudCantRun(c.session) === null;
   });
   const total = ids.length + usablePhones.length + usableClouds.length;
+  const checkKey = JSON.stringify({ id: flow.id, ids, phones: usablePhones, clouds: usableClouds, onBusy, proxyRecovery });
   const dismiss = () => {
     app.flows.sheet = undefined;
   };
+
+  const runPreflightCheck = async (keyOverride?: string): Promise<PreflightReport | undefined> => {
+    if (total === 0) return undefined;
+    const seq = ++checkSeq.current;
+    const key = keyOverride ?? checkKey;
+    setChecking(true);
+    setPreflightErr(undefined);
+    try {
+      const req = runRequest(flow, ids, limit, from, stepMode, total <= 1 && keepOpen, usablePhones, usableClouds, { onBusy, proxyRecovery });
+      const report = await app.api.preflightRun(req);
+      if (seq === checkSeq.current) setPreflight({ key, report });
+      return report;
+    } catch (e) {
+      if (seq === checkSeq.current) setPreflightErr(errorText(e));
+      return undefined;
+    } finally {
+      if (seq === checkSeq.current) setChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    if (total === 0) {
+      setPreflight(undefined);
+      setPreflightErr(undefined);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void runPreflightCheck(checkKey);
+    }, 250);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [checkKey, total]);
 
   // Stepping goes through one browser or phone: choosing one in any list clears the others.
   const chooseIn = (set: (ids: string[]) => void) => (next: string[]) => {
@@ -197,7 +236,14 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
   const choosePhones = chooseIn(setPhoneIds);
   const chooseClouds = chooseIn(setCloudIds);
 
-  const start = () => {
+  const currentReport = preflight?.key === checkKey ? preflight.report : undefined;
+  const allChecks: PreflightItem[] = currentReport
+    ? [...currentReport.profiles, ...currentReport.proxies, ...currentReport.ai, ...currentReport.urls]
+    : [];
+  const hasBlocking = allChecks.some((item) => item.status === "fail" && item.blocking);
+  const preflightFailed = currentReport !== undefined && !currentReport.ok;
+
+  const launchNow = () => {
     setBusy(true);
     setError(undefined);
     localStorage.setItem(memory, JSON.stringify(ids));
@@ -205,7 +251,16 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
     if (cloud.loaded && cloud.error === undefined) localStorage.setItem(cloudMemory, JSON.stringify(usableClouds));
     void (async () => {
       try {
-        await app.flows.startRun(flow, ids, { concurrency: limit, keepOpen: total <= 1 && keepOpen, from, stepMode, phones: usablePhones, clouds: usableClouds });
+        await app.flows.startRun(flow, ids, {
+          concurrency: limit,
+          keepOpen: total <= 1 && keepOpen,
+          from,
+          stepMode,
+          phones: usablePhones,
+          clouds: usableClouds,
+          onBusy,
+          proxyRecovery,
+        });
         dismiss();
       } catch (e) {
         setError(errorText(e));
@@ -213,6 +268,23 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
       }
     })();
   };
+
+  const start = () => {
+    if (currentReport) {
+      if (!currentReport.ok) return;
+      launchNow();
+      return;
+    }
+    void (async () => {
+      const report = await runPreflightCheck(checkKey);
+      if (report?.ok) launchNow();
+    })();
+  };
+
+  const statusIcon = (s: PreflightItem["status"]) =>
+    s === "ok" ? "checkmark.circle.fill" : s === "warn" ? "exclamationmark.triangle.fill" : s === "fail" ? "xmark.circle.fill" : "clock";
+  const statusColor = (s: PreflightItem["status"]) =>
+    s === "ok" ? Paint.good : s === "warn" ? Paint.warn : s === "fail" ? Paint.bad : Paint.text3;
 
   const name = flow.name;
   const onlyPhones = ids.length === 0 && usableClouds.length === 0 && usablePhones.length > 0;
@@ -228,15 +300,25 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
             ? "Each profile runs it in its own browser."
             : "Each profile runs it in its own browser, with its own row from the Data tab."
       }
-      width={500}
+      width={540}
       actions={
         <>
           <Spacer />
           <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
             Cancel
           </Button>
-          <Button kind="primary" keyboardShortcut="defaultAction" onClick={start} disabled={busy || total === 0}>
-            {busy ? "Starting…" : runLabel(ids.length, usablePhones.length, usableClouds.length)}
+          {preflightFailed && !hasBlocking && (
+            <Button onClick={launchNow} disabled={busy || checking || total === 0}>
+              Run Anyway
+            </Button>
+          )}
+          <Button
+            kind="primary"
+            keyboardShortcut="defaultAction"
+            onClick={start}
+            disabled={busy || checking || total === 0 || preflightFailed}
+          >
+            {busy ? "Starting…" : checking ? "Checking…" : runLabel(ids.length, usablePhones.length, usableClouds.length)}
           </Button>
         </>
       }
@@ -301,6 +383,73 @@ export function RunSheet({ flow, from, stepMode }: { flow: Flow; from?: string; 
         <Switch checked={keepOpen} onChange={setKeepOpen}>
           <Explained title="Leave the browser open afterwards" hint="So you can look at where it ended up. A browser that was already open always stays open." />
         </Switch>
+      )}
+      <Row label={<Explained title="If profile is busy" hint="When a profile is in a warm-up, sync, or another run: queue until free, pause its warm-up and resume afterwards, or fail right away." />}>
+        <Dropdown
+          title="If profile is busy"
+          value={onBusy}
+          onChange={(v) => setOnBusy(v as OnBusy)}
+          current={onBusy === "pause_warmup" ? "Pause warm-up & resume" : onBusy === "fail" ? "Fail immediately" : "Wait in queue"}
+          options={[
+            { value: "wait", label: "Wait in queue" },
+            { value: "pause_warmup", label: "Pause warm-up & resume" },
+            { value: "fail", label: "Fail immediately" },
+          ]}
+          width={210}
+        />
+      </Row>
+      <Switch checked={proxyRecovery} onChange={setProxyRecovery}>
+        <Explained
+          title="Proxy recovery (opt-in)"
+          hint="If a proxy session is dead at launch, start a new sticky session or take a same-country spare from the pool, retry once, and log the IP change."
+        />
+      </Switch>
+      {total > 0 && (
+        <div className="pf-box">
+          <div className="pf-head">
+            <span className="pf-title">Pre-run check</span>
+            {checking ? (
+              <span className="fr-callout" style={{ color: Paint.text2 }}>Checking…</span>
+            ) : currentReport ? (
+              <Pill
+                text={currentReport.ok ? (currentReport.has_warnings ? "Ready with warnings" : "Ready") : "Issues found"}
+                color={currentReport.ok ? (currentReport.has_warnings ? Paint.warn : Paint.good) : Paint.bad}
+                fill={Paint.hover}
+              />
+            ) : null}
+            <Spacer />
+            <Button small icon="arrow.clockwise" disabled={checking} onClick={() => void runPreflightCheck(checkKey)}>
+              Check Again
+            </Button>
+          </div>
+          {preflightErr !== undefined && <InlineNotice tone="error" text={preflightErr} />}
+          {currentReport && (
+            <>
+              {allChecks.map((item, idx) => (
+                <div key={`${item.kind}-${item.target_id ?? idx}-${item.step ?? ""}`} className="pf-row">
+                  <span className="pf-row-icon" style={{ color: statusColor(item.status) }}>
+                    <Icon name={statusIcon(item.status)} size={13} />
+                  </span>
+                  <div className="pf-row-body">
+                    <span style={{ color: item.status === "skip" ? Paint.text2 : Paint.text }}>{item.summary}</span>
+                    {item.detail && <span className="pf-row-detail">{item.detail}</span>}
+                  </div>
+                  {item.step && (
+                    <Button
+                      small
+                      onClick={() => {
+                        dismiss();
+                        app.flows.jump(item.step!);
+                      }}
+                    >
+                      Show Step
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </>
+          )}
+        </div>
       )}
       {error !== undefined && <InlineNotice tone="error" text={error} />}
     </SheetLayout>
@@ -952,6 +1101,52 @@ export function VariablesTab({ flow }: { flow: Flow }) {
           <Explained
             title="Data saver (block images and video)"
             hint="Aborts image and video requests during runs of this flow to save proxy bandwidth. Off by default because it can break picture steps and some sites."
+          />
+        </Switch>
+        <Row
+          label={
+            <Explained
+              title="If a profile is busy"
+              hint="Default behavior for manual and scheduled runs when a profile is in a warm-up session, sync, or another run."
+            />
+          }
+        >
+          <Dropdown
+            title="If a profile is busy"
+            value={flow.settings.on_busy ?? "wait"}
+            onChange={(v) =>
+              flows.edit((f) => {
+                if (v === "wait") delete f.settings.on_busy;
+                else f.settings.on_busy = v as OnBusy;
+              })
+            }
+            current={
+              flow.settings.on_busy === "pause_warmup"
+                ? "Pause warm-up & resume"
+                : flow.settings.on_busy === "fail"
+                  ? "Fail immediately"
+                  : "Wait in queue"
+            }
+            options={[
+              { value: "wait", label: "Wait in queue" },
+              { value: "pause_warmup", label: "Pause warm-up & resume" },
+              { value: "fail", label: "Fail immediately" },
+            ]}
+            width={220}
+          />
+        </Row>
+        <Switch
+          checked={flow.settings.proxy_recovery === true}
+          onChange={(on) =>
+            flows.edit((f) => {
+              if (on) f.settings.proxy_recovery = true;
+              else delete f.settings.proxy_recovery;
+            })
+          }
+        >
+          <Explained
+            title="Proxy recovery (opt-in)"
+            hint="If a dead proxy session fails at launch, try a new sticky session or same-country pool spare, retry once, and log the IP change."
           />
         </Switch>
       </Panel>

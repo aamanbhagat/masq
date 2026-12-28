@@ -709,11 +709,15 @@ impl RunItem {
     }
 
     pub fn add_log(&mut self, level: &str, message: &str) {
-        self.line(level, message, None);
+        self.line(level, message, None, None);
     }
 
-    fn line(&mut self, level: &str, message: &str, step: Option<&str>) {
-        self.log.push(json!({ "at": Utc::now(), "level": level, "message": message, "step": step }));
+    fn line(&mut self, level: &str, message: &str, step: Option<&str>, warn_kind: Option<&str>) {
+        let mut entry = json!({ "at": Utc::now(), "level": level, "message": message, "step": step });
+        if let Some(k) = warn_kind.filter(|s| !s.is_empty()) {
+            entry["kind"] = json!(k);
+        }
+        self.log.push(entry);
         if self.log.len() > LOG_CAP {
             let extra = self.log.len() - LOG_CAP;
             self.log.drain(..extra);
@@ -735,16 +739,16 @@ impl RunItem {
                 }
             }
             Some("step_end") => match ev["status"].as_str() {
-                Some("failed") => self.line("error", ev["error"].as_str().unwrap_or("The step failed."), step),
+                Some("failed") => self.line("error", ev["error"].as_str().unwrap_or("The step failed."), step, None),
                 Some("retry") => {
                     // A Fail step's own message may end without a full stop.
                     let why = ev["error"].as_str().unwrap_or("The step failed.").trim_end();
                     let stop = if why.ends_with(['.', '!', '?', '…', ':']) { "" } else { "." };
-                    self.line("warn", &format!("{why}{stop} Trying again."), step)
+                    self.line("warn", &format!("{why}{stop} Trying again."), step, None)
                 }
                 _ => {}
             },
-            Some("log") => self.line(ev["level"].as_str().unwrap_or("info"), ev["message"].as_str().unwrap_or(""), step),
+            Some("log") => self.line(ev["level"].as_str().unwrap_or("info"), ev["message"].as_str().unwrap_or(""), step, ev["warn_kind"].as_str()),
             Some("paused") if !over && ev["reason"] == "rescue" => {
                 // The message is the question as JSON, sent as an object or as text.
                 let q = match &ev["message"] {
@@ -832,12 +836,26 @@ impl RunItem {
     pub fn fail(&mut self, message: &str) {
         self.status = ItemStatus::Failed;
         self.error = Some(json!({ "type": "launch", "message": message, "step": null }));
-        self.line("error", message, None);
+        self.line("error", message, None, None);
         self.note = None;
         self.rescue = None;
         self.question = None;
         self.ended_at = Some(Utc::now());
     }
+}
+
+/// What a run does when a chosen profile is currently busy (warm-up, sync, another run, recording).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OnBusy {
+    /// Wait in a queue until the profile becomes free (up to 20 min).
+    #[default]
+    Wait,
+    /// If the profile is in a warm-up session, pause the warm-up for the run and resume it afterwards.
+    /// Other busy reasons still queue and wait.
+    PauseWarmup,
+    /// Fail immediately instead of waiting.
+    Fail,
 }
 
 /// The inputs given when a run started, so "Run Failed Again" can replay them on just the failed profiles.
@@ -853,6 +871,10 @@ pub struct RunInputs {
     pub mode: Option<String>,
     #[serde(default)]
     pub keep_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_busy: Option<OnBusy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_recovery: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1007,6 +1029,305 @@ pub fn run_vars(flow: &Value, data: Option<&ProfileData>, given: &Map<String, Va
         vars.extend(row.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
     vars
+}
+
+// ---------------------------------------------------------------------------
+// Flow health
+// ---------------------------------------------------------------------------
+
+/// Whether a warning log line came from a backup selector or picture fallback.
+pub fn is_backup_selector_warning(message: &str) -> bool {
+    let low = message.to_ascii_lowercase();
+    low.contains("by a fallback way of finding it")
+        || low.contains("by its picture: the other ways of finding it found nothing")
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct StepHealth {
+    pub step_id: String,
+    pub label: String,
+    pub step_type: String,
+    pub failures: u64,
+    pub retries: u64,
+    pub backup_warnings: u64,
+    pub about_to_break: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_failed_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_backup_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_backup_message: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RecentOutcome {
+    pub run_id: String,
+    pub profile_id: String,
+    pub profile_name: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FlowHealth {
+    pub flow_id: String,
+    pub flow_name: String,
+    pub total_runs: u64,
+    pub total_items: u64,
+    pub passed_items: u64,
+    pub failed_items: u64,
+    pub stopped_items: u64,
+    pub pass_rate: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_failing_step: Option<StepHealth>,
+    pub fragile_steps: Vec<StepHealth>,
+    pub unattributed_backup_warnings: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_unattributed_backup_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_unattributed_backup_message: Option<String>,
+    pub steps: Vec<StepHealth>,
+    pub recent: Vec<RecentOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<String>,
+}
+
+fn index_flow_steps(flow: &Value, out: &mut HashMap<String, (String, String)>) {
+    fn walk(steps: &Value, out: &mut HashMap<String, (String, String)>) {
+        for s in steps.as_array().into_iter().flatten() {
+            if let Some(id) = s["id"].as_str().filter(|x| !x.is_empty()) {
+                let kind = s["type"].as_str().unwrap_or("step").to_string();
+                let note = s["note"].as_str().unwrap_or("").trim().to_string();
+                let label = if !note.is_empty() {
+                    note
+                } else {
+                    kind.replace('_', " ")
+                };
+                out.entry(id.to_string()).or_insert((kind, label));
+            }
+            for b in s["branches"].as_array().into_iter().flatten() {
+                walk(&b["steps"], out);
+            }
+        }
+    }
+    walk(&flow["steps"], out);
+}
+
+/// Computes health metrics for one flow from stored runs (pass rate, most-failing step, and backup-selector warnings).
+pub fn compute_flow_health(flow_id: &str, current_flow: Option<&Value>, runs: &[Run]) -> FlowHealth {
+    let mut matching: Vec<&Run> = runs.iter().filter(|r| r.flow_id == flow_id).collect();
+    matching.sort_by_key(|r| r.started_at);
+
+    let flow_name = current_flow
+        .and_then(|f| f["name"].as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| matching.last().map(|r| r.flow_name.as_str()))
+        .unwrap_or("Untitled flow")
+        .to_string();
+
+    let mut step_meta: HashMap<String, (String, String)> = HashMap::new();
+    if let Some(f) = current_flow {
+        index_flow_steps(f, &mut step_meta);
+    }
+    for r in matching.iter().rev() {
+        index_flow_steps(&r.flow, &mut step_meta);
+    }
+
+    let mut total_runs = 0u64;
+    let mut passed_items = 0u64;
+    let mut failed_items = 0u64;
+    let mut stopped_items = 0u64;
+    let mut unattributed_backup_warnings = 0u64;
+    let mut last_unattributed_backup_at: Option<String> = None;
+    let mut last_unattributed_backup_message: Option<String> = None;
+    let mut last_run_at: Option<String> = None;
+    let mut recent: Vec<RecentOutcome> = Vec::new();
+    let mut by_step: HashMap<String, StepHealth> = HashMap::new();
+
+    fn get_step<'a>(
+        map: &'a mut HashMap<String, StepHealth>,
+        meta: &HashMap<String, (String, String)>,
+        step_id: &str,
+    ) -> &'a mut StepHealth {
+        map.entry(step_id.to_string()).or_insert_with(|| {
+            let (step_type, label) = meta
+                .get(step_id)
+                .cloned()
+                .unwrap_or_else(|| ("step".to_string(), step_id.to_string()));
+            StepHealth {
+                step_id: step_id.to_string(),
+                label,
+                step_type,
+                failures: 0,
+                retries: 0,
+                backup_warnings: 0,
+                about_to_break: false,
+                last_failed_at: None,
+                last_error: None,
+                last_backup_at: None,
+                last_backup_message: None,
+            }
+        })
+    }
+
+    for run in matching {
+        total_runs += 1;
+        last_run_at = Some(run.started_at.to_rfc3339());
+        for item in &run.items {
+            let item_at = item.ended_at.or(item.started_at).unwrap_or(run.started_at).to_rfc3339();
+            match item.status {
+                ItemStatus::Ok => {
+                    passed_items += 1;
+                    recent.push(RecentOutcome {
+                        run_id: run.id.clone(),
+                        profile_id: item.profile_id.clone(),
+                        profile_name: item.profile_name.clone(),
+                        status: "ok".into(),
+                        at: Some(item_at.clone()),
+                        step: None,
+                        error: None,
+                    });
+                }
+                ItemStatus::Failed => {
+                    failed_items += 1;
+                    recent.push(RecentOutcome {
+                        run_id: run.id.clone(),
+                        profile_id: item.profile_id.clone(),
+                        profile_name: item.profile_name.clone(),
+                        status: "failed".into(),
+                        at: Some(item_at.clone()),
+                        step: item.error.as_ref().and_then(|e| e["step"].as_str()).map(String::from),
+                        error: item.error.as_ref().and_then(|e| e["message"].as_str()).map(String::from),
+                    });
+                }
+                ItemStatus::Stopped => {
+                    stopped_items += 1;
+                }
+                _ => continue,
+            }
+
+            let mut logged_error_steps = std::collections::HashSet::new();
+            for line in &item.log {
+                let level = line["level"].as_str().unwrap_or("");
+                let msg = line["message"].as_str().unwrap_or("");
+                let step = line["step"].as_str().filter(|s| !s.is_empty());
+                let at = line["at"].as_str().map(String::from).unwrap_or_else(|| item_at.clone());
+                let kind = line["kind"].as_str().unwrap_or("");
+
+                if level == "error" {
+                    if let Some(sid) = step {
+                        logged_error_steps.insert(sid.to_string());
+                        let entry = get_step(&mut by_step, &step_meta, sid);
+                        entry.failures += 1;
+                        entry.last_failed_at = Some(at);
+                        entry.last_error = Some(msg.to_string());
+                    }
+                } else if level == "warn" {
+                    if kind == "backup_selector" || is_backup_selector_warning(msg) {
+                        if let Some(sid) = step {
+                            let entry = get_step(&mut by_step, &step_meta, sid);
+                            entry.backup_warnings += 1;
+                            entry.about_to_break = true;
+                            entry.last_backup_at = Some(at);
+                            entry.last_backup_message = Some(msg.to_string());
+                        } else {
+                            unattributed_backup_warnings += 1;
+                            last_unattributed_backup_at = Some(at);
+                            last_unattributed_backup_message = Some(msg.to_string());
+                        }
+                    } else if msg.ends_with("Trying again.") {
+                        if let Some(sid) = step {
+                            let entry = get_step(&mut by_step, &step_meta, sid);
+                            entry.retries += 1;
+                        }
+                    }
+                }
+            }
+
+            if item.status == ItemStatus::Failed {
+                if let Some(err_obj) = item.error.as_ref() {
+                    if let Some(sid) = err_obj["step"].as_str().filter(|s| !s.is_empty()) {
+                        if !logged_error_steps.contains(sid) {
+                            let entry = get_step(&mut by_step, &step_meta, sid);
+                            entry.failures += 1;
+                            entry.last_failed_at = Some(item_at);
+                            entry.last_error = err_obj["message"].as_str().map(String::from);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if recent.len() > 20 {
+        let extra = recent.len() - 20;
+        recent.drain(..extra);
+    }
+
+    let total_items = passed_items + failed_items;
+    let pass_rate = (total_items > 0).then(|| ((passed_items as f64 / total_items as f64) * 1000.0).round() / 10.0);
+
+    let mut steps: Vec<StepHealth> = by_step.into_values().collect();
+    steps.sort_by(|a, b| {
+        b.failures
+            .cmp(&a.failures)
+            .then_with(|| b.backup_warnings.cmp(&a.backup_warnings))
+            .then_with(|| b.retries.cmp(&a.retries))
+            .then_with(|| b.last_failed_at.cmp(&a.last_failed_at))
+    });
+
+    let top_failing_step = steps
+        .iter()
+        .filter(|s| s.failures > 0)
+        .max_by(|a, b| {
+            a.failures
+                .cmp(&b.failures)
+                .then_with(|| a.last_failed_at.cmp(&b.last_failed_at))
+        })
+        .cloned();
+
+    let mut fragile_steps: Vec<StepHealth> = steps.iter().filter(|s| s.about_to_break).cloned().collect();
+    fragile_steps.sort_by(|a, b| {
+        b.backup_warnings
+            .cmp(&a.backup_warnings)
+            .then_with(|| b.last_backup_at.cmp(&a.last_backup_at))
+    });
+
+    FlowHealth {
+        flow_id: flow_id.to_string(),
+        flow_name,
+        total_runs,
+        total_items,
+        passed_items,
+        failed_items,
+        stopped_items,
+        pass_rate,
+        top_failing_step,
+        fragile_steps,
+        unattributed_backup_warnings,
+        last_unattributed_backup_at,
+        last_unattributed_backup_message,
+        steps,
+        recent,
+        last_run_at,
+    }
+}
+
+pub fn compute_all_flows_health(flows: &[Value], runs: &[Run]) -> Vec<FlowHealth> {
+    flows
+        .iter()
+        .filter_map(|f| {
+            let id = f["id"].as_str()?;
+            Some(compute_flow_health(id, Some(f), runs))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1337,5 +1658,85 @@ mod tests {
         assert!(list_flow_trash(&conn).unwrap().is_empty());
         assert!(list_flow_versions(&conn, &id).unwrap().is_empty());
         assert!(purge_deleted_flow(&conn, &id).is_err());
+    }
+
+    #[test]
+    fn flow_health_tracks_pass_rate_top_failing_step_and_backup_selectors() {
+        let f = json!({
+            "id": "f1",
+            "name": "Checkout",
+            "steps": [
+                { "id": "s1", "type": "goto", "p": { "url": "https://example.com" } },
+                { "id": "s2", "type": "click", "note": "Buy button", "p": {} },
+                { "id": "s3", "type": "click", "note": "Submit", "p": {} }
+            ]
+        });
+
+        let mut ok_item = RunItem::new("p1", "One");
+        ok_item.status = ItemStatus::Ok;
+        ok_item.apply(&json!({
+            "t": "log",
+            "level": "warn",
+            "step": "s2",
+            "warn_kind": "backup_selector",
+            "message": "Found Buy button by a fallback way of finding it (number 2). The page may have changed."
+        }));
+
+        let mut fail_item = RunItem::new("p2", "Two");
+        fail_item.status = ItemStatus::Failed;
+        fail_item.error = Some(json!({ "type": "not_found", "message": "Timed out", "step": "s3" }));
+        fail_item.apply(&json!({
+            "t": "step_end",
+            "step": "s3",
+            "status": "retry",
+            "error": "Busy"
+        }));
+        fail_item.apply(&json!({
+            "t": "step_end",
+            "step": "s3",
+            "status": "failed",
+            "error": "Timed out"
+        }));
+        // Older log without step id still gets surfaced as unattributed backup warning.
+        fail_item.apply(&json!({
+            "t": "log",
+            "level": "warn",
+            "message": "Found Submit by its picture: the other ways of finding it found nothing. The page may have changed."
+        }));
+
+        let mut stopped_item = RunItem::new("p3", "Three");
+        stopped_item.status = ItemStatus::Stopped;
+
+        let run = Run {
+            id: "r1".into(),
+            flow_id: "f1".into(),
+            flow_name: "Checkout".into(),
+            trigger: "manual".into(),
+            started_at: Utc::now(),
+            ended_at: Some(Utc::now()),
+            concurrency: 3,
+            status: "done".into(),
+            items: vec![ok_item, fail_item, stopped_item],
+            flow: f.clone(),
+            schedule_id: None,
+            groups: None,
+            plan_run_id: None,
+            inputs: None,
+        };
+
+        let health = compute_flow_health("f1", Some(&f), &[run]);
+        assert_eq!(health.total_items, 2, "stopped item excluded from pass rate");
+        assert_eq!(health.passed_items, 1);
+        assert_eq!(health.failed_items, 1);
+        assert_eq!(health.stopped_items, 1);
+        assert_eq!(health.pass_rate, Some(50.0));
+        assert_eq!(health.top_failing_step.as_ref().unwrap().step_id, "s3");
+        assert_eq!(health.top_failing_step.as_ref().unwrap().failures, 1);
+        assert_eq!(health.top_failing_step.as_ref().unwrap().retries, 1);
+        assert_eq!(health.fragile_steps.len(), 1);
+        assert_eq!(health.fragile_steps[0].step_id, "s2");
+        assert_eq!(health.fragile_steps[0].label, "Buy button");
+        assert!(health.fragile_steps[0].about_to_break);
+        assert_eq!(health.unattributed_backup_warnings, 1);
     }
 }

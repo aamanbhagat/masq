@@ -1616,6 +1616,9 @@ def main() -> int:
             elif cmd == "flow_check":
                 import flow
                 data = flow.check(cfg.get("flow") or {}, cfg.get("flows") or {}, set(cfg.get("known") or []))
+            elif cmd == "flow_preflight_urls":
+                import flow
+                data = flow.preflight_urls(cfg.get("flow") or {}, cfg.get("flows") or {}, cfg.get("profiles") or [])
             elif cmd == "bench":
                 import bench
                 import humanscore
@@ -1628,6 +1631,9 @@ def main() -> int:
             elif cmd == "ai_test":
                 import llm
                 data = asyncio.run(llm.test(cfg.get("connection") or {}))
+            elif cmd == "ai_preflight":
+                import llm
+                data = asyncio.run(llm.preflight(cfg))
             elif cmd == "ai_models":
                 import llm
                 data = {"models": asyncio.run(llm.models(cfg.get("connection") or {}))}

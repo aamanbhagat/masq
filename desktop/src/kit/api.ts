@@ -7,8 +7,8 @@ import { decodeFlow, type Flow } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, member, asInt, type JSONObject, type JSONValue } from "./json.ts";
 import {
   decodeSchedule, decodePlan, decodePlanRun, type Plan, type PlanRun, profileFields, type AppSettings, type TelegramState, type BulkSpec, type FromTemplate, type ProfileTemplate, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
-  type FlowProblem, type FlowVersionSummary, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy,
-  type ProfileTraffic, type ProxyReplaced, type TrashedFlowSummary,
+  type FlowHealth, type FlowProblem, type FlowVersionSummary, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy,
+  type PreflightReport, type ProfileTraffic, type ProxyReplaced, type TrashedFlowSummary,
   type ProxyWatch, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
   withSettingsDefaults, type AccountItem, type AccountSecret, type AiAnswer, type AiConnection, type AiTestResult, type OllamaState, type SignupOptions, type SignupRoute,
@@ -595,6 +595,15 @@ export class API {
   }
   retryFailedRun(id: string): Promise<string> {
     return this.get("retry_failed_run", { id });
+  }
+  preflightRun(request: RunRequest): Promise<PreflightReport> {
+    return this.get("preflight_run", { request: wire(request) });
+  }
+  flowHealth(flowId: string): Promise<FlowHealth> {
+    return this.get("flow_health", { flow_id: flowId });
+  }
+  flowsHealth(): Promise<FlowHealth[]> {
+    return this.get("flows_health");
   }
   /** Problems that would stop a run. `extra`: flows not saved yet that it may run (sub-flows the AI made or changed). */
   checkFlow(flow: Flow, extra: Flow[] = []): Promise<FlowProblem[]> {

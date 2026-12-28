@@ -1760,6 +1760,78 @@ export function decodeRecordedEdit(raw: unknown): RecordedEdit {
   return { profile: r.profile, event: body };
 }
 
+export type OnBusy = "wait" | "pause_warmup" | "fail";
+
+export type PreflightStatus = "ok" | "warn" | "fail" | "skip";
+
+export interface PreflightItem {
+  kind: string;
+  target_id?: string | null;
+  target_name?: string | null;
+  status: PreflightStatus;
+  summary: string;
+  detail?: string | null;
+  step?: string | null;
+  busy_with?: string | null;
+  is_warmup?: boolean;
+  blocking?: boolean;
+}
+
+export interface PreflightReport {
+  ok: boolean;
+  has_warnings: boolean;
+  checked_at: string;
+  on_busy: OnBusy;
+  proxy_recovery: boolean;
+  profiles: PreflightItem[];
+  proxies: PreflightItem[];
+  ai: PreflightItem[];
+  urls: PreflightItem[];
+}
+
+export interface StepHealth {
+  step_id: string;
+  label: string;
+  step_type: string;
+  failures: number;
+  retries: number;
+  backup_warnings: number;
+  about_to_break: boolean;
+  last_failed_at?: string | null;
+  last_error?: string | null;
+  last_backup_at?: string | null;
+  last_backup_message?: string | null;
+}
+
+export interface RecentOutcome {
+  run_id: string;
+  profile_id: string;
+  profile_name: string;
+  status: string;
+  at?: string | null;
+  step?: string | null;
+  error?: string | null;
+}
+
+export interface FlowHealth {
+  flow_id: string;
+  flow_name: string;
+  total_runs: number;
+  total_items: number;
+  passed_items: number;
+  failed_items: number;
+  stopped_items: number;
+  pass_rate?: number | null;
+  top_failing_step?: StepHealth | null;
+  fragile_steps: StepHealth[];
+  unattributed_backup_warnings: number;
+  last_unattributed_backup_at?: string | null;
+  last_unattributed_backup_message?: string | null;
+  steps: StepHealth[];
+  recent: RecentOutcome[];
+  last_run_at?: string | null;
+}
+
 export interface RunRequest {
   flow: Flow;
   profile_ids: string[];
@@ -1775,13 +1847,27 @@ export interface RunRequest {
   trigger?: string;
   /** Flows not saved yet that this one runs (sub-flows the AI made or changed). */
   extra_flows?: Flow[];
+  on_busy?: OnBusy;
+  proxy_recovery?: boolean;
 }
 
 /** Swift `RunRequest(flow:profileIds:concurrency:fromStep:stepMode:keepOpen:)`. */
-export function runRequest(flow: Flow, profileIds: string[], concurrency: number, fromStep: string | undefined, stepMode: boolean, keepOpen: boolean, phoneIds: string[] = [], cloudIds: string[] = []): RunRequest {
+export function runRequest(
+  flow: Flow,
+  profileIds: string[],
+  concurrency: number,
+  fromStep: string | undefined,
+  stepMode: boolean,
+  keepOpen: boolean,
+  phoneIds: string[] = [],
+  cloudIds: string[] = [],
+  opts?: { onBusy?: OnBusy; proxyRecovery?: boolean },
+): RunRequest {
   const r: RunRequest = { flow, profile_ids: profileIds, phone_ids: phoneIds, cloud_ids: cloudIds, concurrency, keep_open: keepOpen };
   if (fromStep !== undefined) r.from_step = fromStep;
   if (stepMode) r.mode = "step";
+  if (opts?.onBusy !== undefined) r.on_busy = opts.onBusy;
+  if (opts?.proxyRecovery !== undefined) r.proxy_recovery = opts.proxyRecovery;
   return r;
 }
 

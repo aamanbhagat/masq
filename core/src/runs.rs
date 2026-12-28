@@ -3,15 +3,15 @@
 //! A run has one item per profile (or phone, or cloud browser). Each item claims its profile, attaches to the open browser (in a
 //! new tab) or opens it, hands the flow to the runner and follows the events it streams back. A
 //! limit keeps only so many going at once; a profile whose license key or seat isn't free waits.
-use crate::automation::{self, ItemStatus, ProfileData, Rule, Run, RunItem, Schedule};
+use crate::automation::{self, ItemStatus, OnBusy, ProfileData, Rule, Run, RunItem, Schedule};
 use crate::core::{Core, Role};
 use crate::plans::{GroupMode, Groups};
 use crate::runner::{self, Purpose};
 use anyhow::{anyhow, bail, Result};
 use chrono::{Local, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -73,6 +73,90 @@ pub struct RunRequest {
     /// The run plan this run is a stage of.
     #[serde(skip)]
     pub plan_run: Option<String>,
+    /// What to do when a chosen profile is busy (defaults to the flow's setting, or `wait`).
+    #[serde(default)]
+    pub on_busy: Option<OnBusy>,
+    /// Opt-in dead-proxy recovery: start a new sticky session or pick a same-country spare, retry once, and log IP change.
+    /// Defaults to the flow's setting, or `false`.
+    #[serde(default)]
+    pub proxy_recovery: Option<bool>,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PreflightStatus {
+    Ok,
+    Warn,
+    Fail,
+    Skip,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct PreflightItem {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    pub status: PreflightStatus,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub busy_with: Option<String>,
+    #[serde(default)]
+    pub is_warmup: bool,
+    /// True when the error would stop `run_start` itself (e.g. static flow_check problem or invalid literal URL).
+    #[serde(default)]
+    pub blocking: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct PreflightReport {
+    pub ok: bool,
+    pub has_warnings: bool,
+    pub checked_at: String,
+    pub on_busy: OnBusy,
+    pub proxy_recovery: bool,
+    pub profiles: Vec<PreflightItem>,
+    pub proxies: Vec<PreflightItem>,
+    pub ai: Vec<PreflightItem>,
+    pub urls: Vec<PreflightItem>,
+}
+
+struct PausedWarmup {
+    core: Arc<Core>,
+    run_id: String,
+    profile_id: String,
+}
+
+impl Drop for PausedWarmup {
+    fn drop(&mut self) {
+        if self.core.warmup_resume_after_run(&self.profile_id) {
+            let name = self.core.get(&self.profile_id).map(|p| p.fields.name).unwrap_or_else(|_| self.profile_id.clone());
+            let line = format!("Resumed warm-up for {name}.");
+            self.core.item(&self.run_id, &self.profile_id, |i| i.add_log("info", &line));
+            (self.core.notify)("flow-event", json!({ "run": self.run_id, "profile": self.profile_id, "event": { "t": "log", "level": "info", "message": line } }));
+        }
+    }
+}
+
+fn effective_on_busy(req: &RunRequest, flow: &Value) -> OnBusy {
+    if let Some(policy) = req.on_busy {
+        return policy;
+    }
+    match flow["settings"]["on_busy"].as_str() {
+        Some("pause_warmup") => OnBusy::PauseWarmup,
+        Some("fail") => OnBusy::Fail,
+        _ => OnBusy::Wait,
+    }
+}
+
+fn effective_proxy_recovery(req: &RunRequest, flow: &Value) -> bool {
+    req.proxy_recovery
+        .unwrap_or_else(|| flow["settings"]["proxy_recovery"].as_bool().unwrap_or(false))
 }
 
 struct Shared {
@@ -88,6 +172,8 @@ struct Shared {
     /// The flow has a sign-up step: each profile is sent its `msg.signup` (accounts.rs), made when its part starts.
     signup: bool,
     settings: crate::profiles::Settings,
+    on_busy: OnBusy,
+    proxy_recovery: bool,
 }
 
 /// Step types that ask an AI: Ask AI, and the account steps (a stuck sign-up asks one for help).
@@ -114,6 +200,70 @@ fn uses_ai(flow: &Value, flows: &Value) -> bool {
 
 fn uses_signup(flow: &Value, flows: &Value) -> bool {
     uses_step(flow, flows, &SIGNUP_STEPS)
+}
+
+/// Unique `(job, choice)` AI requirements across enabled steps reachable from `flow`.
+/// Skips `ai: "chat"` steps (handled over MCP rather than an API key).
+fn reaches_ai_jobs(flow: &Value, flows: &Value) -> Vec<(String, String)> {
+    fn choice_of(step_p: &Value, flow_settings: &Value) -> String {
+        let own = step_p["ai"].as_str().unwrap_or("").trim();
+        if !own.is_empty() && own != "flow" {
+            return own.to_string();
+        }
+        let flow_ai = flow_settings["ai"].as_str().unwrap_or("").trim();
+        if matches!(flow_ai, "" | "flow" | "settings") {
+            String::new()
+        } else {
+            flow_ai.to_string()
+        }
+    }
+    fn walk(cur: &Value, flows: &Value, seen_flows: &mut HashSet<String>, out: &mut Vec<(String, String)>) {
+        let fid = cur["id"].as_str().unwrap_or("");
+        if !fid.is_empty() && !seen_flows.insert(fid.to_string()) {
+            return;
+        }
+        let settings = &cur["settings"];
+        fn walk_steps(steps: &Value, settings: &Value, flows: &Value, seen_flows: &mut HashSet<String>, out: &mut Vec<(String, String)>) {
+            for s in steps.as_array().into_iter().flatten() {
+                if s["disabled"].as_bool() == Some(true) {
+                    continue;
+                }
+                let kind = s["type"].as_str().unwrap_or("");
+                let p = &s["p"];
+                if kind == "ai" {
+                    let choice = choice_of(p, settings);
+                    if choice != "chat" {
+                        let pair = ("ask".to_string(), choice);
+                        if !out.contains(&pair) {
+                            out.push(pair);
+                        }
+                    }
+                } else if SIGNUP_STEPS.contains(&kind) {
+                    let choice = choice_of(p, settings);
+                    if choice != "chat" {
+                        let pair = ("signup".to_string(), choice);
+                        if !out.contains(&pair) {
+                            out.push(pair);
+                        }
+                    }
+                } else if kind == "call" {
+                    if let Some(target_id) = p["flow"].as_str().filter(|id| !id.is_empty()) {
+                        if let Some(sub) = flows.get(target_id) {
+                            walk(sub, flows, seen_flows, out);
+                        }
+                    }
+                }
+                for b in s["branches"].as_array().into_iter().flatten() {
+                    walk_steps(&b["steps"], settings, flows, seen_flows, out);
+                }
+            }
+        }
+        walk_steps(&cur["steps"], settings, flows, seen_flows, out);
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    walk(flow, flows, &mut seen, &mut out);
+    out
 }
 
 /// Does the flow itself, or a flow one of its Run a flow steps calls (and so on), have a Sign up step that is
@@ -355,6 +505,25 @@ impl Core {
 
     pub fn empty_flow_trash(&self) -> Result<usize> {
         self.with_db(automation::empty_flow_trash)
+    }
+
+    pub fn flow_health(&self, flow_id: &str) -> Result<automation::FlowHealth> {
+        self.with_db(|c| {
+            let flow = automation::get_flow(c, flow_id).ok();
+            let runs = automation::list_runs(c, Some(flow_id), automation::RUNS_KEPT)?;
+            if flow.is_none() && runs.is_empty() {
+                return Err(crate::db::Missing("That flow no longer exists").into());
+            }
+            Ok(automation::compute_flow_health(flow_id, flow.as_ref(), &runs))
+        })
+    }
+
+    pub fn flows_health(&self) -> Result<Vec<automation::FlowHealth>> {
+        self.with_db(|c| {
+            let flows = automation::list_flows(c)?;
+            let runs = automation::list_runs(c, None, automation::RUNS_KEPT)?;
+            Ok(automation::compute_all_flows_health(&flows, &runs))
+        })
     }
 
     /// Every saved flow by id, with `extra` (flows not saved yet, such as sub-flows the AI made) in place of the saved ones.
@@ -600,6 +769,8 @@ impl Core {
         if self.quitting() {
             bail!("Masq is closing."); // asked again: the checks above take a moment
         }
+        let on_busy = effective_on_busy(&req, &flow);
+        let proxy_recovery = effective_proxy_recovery(&req, &flow);
         let run = Run {
             id: uuid::Uuid::new_v4().to_string(),
             flow_id: flow_id.clone(),
@@ -620,6 +791,8 @@ impl Core {
                 from_step: req.from_step.clone(),
                 mode: req.mode.clone(),
                 keep_open: req.keep_open,
+                on_busy: Some(on_busy),
+                proxy_recovery: Some(proxy_recovery),
             }),
         };
         // Everything that can fail comes before the run is shown as going, so a failure never leaves one "running".
@@ -635,7 +808,7 @@ impl Core {
         self.active.lock().unwrap().insert(run_id.clone(), run);
         self.runs_changed(&run_id);
 
-        let shared = Arc::new(Shared { flow, flows, req, data, globals, ai, captcha, signup, settings });
+        let shared = Arc::new(Shared { flow, flows, req, data, globals, ai, captcha, signup, settings, on_busy, proxy_recovery });
         let core = self.clone();
         let id = run_id.clone();
         tokio::spawn(async move { core.drive(id, ids, limit, shared).await });
@@ -689,12 +862,357 @@ impl Core {
             keep_open: inputs.keep_open,
             trigger: trigger.map(String::from).or_else(|| Some("manual".into())),
             groups: old.groups,
+            on_busy: inputs.on_busy,
+            proxy_recovery: inputs.proxy_recovery,
             ..Default::default()
         };
         self.run_start(req).await
     }
 
-    /// Waits for a busy profile/phone/cloud browser to become free (up to `limit`), or stops early if the run is cancelled.
+    /// Runs pre-run checks without opening any browser: profile availability, proxy reachability, AI key/credit, and URL validity.
+    pub async fn run_preflight(self: &Arc<Self>, req: RunRequest) -> Result<PreflightReport> {
+        let flow = match (&req.flow, &req.flow_id) {
+            (Some(f), _) => f.clone(),
+            (None, Some(id)) => self.with_db(|c| automation::get_flow(c, id))?,
+            _ => bail!("Choose a flow to check."),
+        };
+        let on_busy = effective_on_busy(&req, &flow);
+        let proxy_recovery = effective_proxy_recovery(&req, &flow);
+        let flow_id = flow["id"].as_str().unwrap_or("").to_string();
+        let mut flows = self.flow_map(&req.extra_flows)?;
+        if !flow_id.is_empty() {
+            flows[flow_id.as_str()] = flow.clone();
+        }
+        let data = if flow_id.is_empty() { HashMap::new() } else { self.flow_inputs(&flow_id).unwrap_or_default() };
+        let settings = self.settings()?;
+        let globals = serde_json::to_value(&settings.global_vars).unwrap_or_default();
+
+        let mut profile_ids = Vec::new();
+        for id in &req.profile_ids {
+            if !profile_ids.contains(id) {
+                profile_ids.push(id.clone());
+            }
+        }
+        let profiles: Vec<_> = profile_ids.iter().filter_map(|id| self.get(id).ok()).collect();
+
+        // Build rendered variable bags for URL preflight (flow defaults + saved row + run vars + per-profile row).
+        let mut url_profiles: Vec<Value> = Vec::new();
+        let mut flow_defaults = Map::new();
+        for v in flow["vars"].as_array().into_iter().flatten() {
+            if let (Some(name), Some(def)) = (v["name"].as_str(), v.get("default")) {
+                if !def.is_null() {
+                    flow_defaults.insert(name.to_string(), def.clone());
+                }
+            }
+        }
+        for p in &profiles {
+            let mut vars = flow_defaults.clone();
+            vars.extend(automation::run_vars(&flow, data.get(&p.id), &req.vars, req.rows.get(&p.id)));
+            url_profiles.push(json!({
+                "id": p.id,
+                "name": p.fields.name,
+                "vars": vars,
+                "fixed": { "globals": globals },
+            }));
+        }
+
+        // 1) Profiles availability (fast, local state + remote state if phones/clouds selected).
+        let mut profile_checks: Vec<PreflightItem> = Vec::new();
+        for id in &profile_ids {
+            let Ok(p) = self.get(id) else {
+                profile_checks.push(PreflightItem {
+                    kind: "profile".into(), target_id: Some(id.clone()), target_name: None,
+                    status: PreflightStatus::Fail, summary: "Profile not found".into(),
+                    detail: None, step: None, busy_with: None, is_warmup: false, blocking: true,
+                });
+                continue;
+            };
+            if let Some(what) = self.busy_with(id) {
+                let is_warmup = what == "a warm-up session";
+                let (status, summary) = match on_busy {
+                    OnBusy::Fail => (PreflightStatus::Fail, format!("{} is busy with {what}", p.fields.name)),
+                    OnBusy::PauseWarmup if is_warmup => (PreflightStatus::Warn, format!("{} is in a warm-up (will pause & resume)", p.fields.name)),
+                    _ => (PreflightStatus::Warn, format!("{} is busy with {what} (will wait in queue)", p.fields.name)),
+                };
+                profile_checks.push(PreflightItem {
+                    kind: "profile".into(), target_id: Some(p.id), target_name: Some(p.fields.name),
+                    status, summary, detail: None, step: None, busy_with: Some(what.into()), is_warmup, blocking: false,
+                });
+            } else {
+                let open_note = self.sup.is_active(id).then(|| "Already open — flow will run in a new tab.".to_string());
+                profile_checks.push(PreflightItem {
+                    kind: "profile".into(), target_id: Some(p.id), target_name: Some(p.fields.name.clone()),
+                    status: PreflightStatus::Ok, summary: format!("{} is free", p.fields.name),
+                    detail: open_note, step: None, busy_with: None, is_warmup: false, blocking: false,
+                });
+            }
+        }
+        if !req.phone_ids.is_empty() {
+            let phones = self.phones().await.unwrap_or_default();
+            for pid in &req.phone_ids {
+                let key = format!("phone:{pid}");
+                let name = phones.iter().find(|x| &x.id == pid).map(|x| x.name.clone()).unwrap_or_else(|| pid.clone());
+                if let Some(what) = self.busy_with(&key) {
+                    let status = if on_busy == OnBusy::Fail { PreflightStatus::Fail } else { PreflightStatus::Warn };
+                    profile_checks.push(PreflightItem {
+                        kind: "profile".into(), target_id: Some(key), target_name: Some(name.clone()),
+                        status, summary: format!("{name} is busy with {what}"),
+                        detail: None, step: None, busy_with: Some(what.into()), is_warmup: false, blocking: false,
+                    });
+                } else {
+                    profile_checks.push(PreflightItem {
+                        kind: "profile".into(), target_id: Some(key), target_name: Some(name.clone()),
+                        status: PreflightStatus::Ok, summary: format!("{name} is free"),
+                        detail: None, step: None, busy_with: None, is_warmup: false, blocking: false,
+                    });
+                }
+            }
+        }
+        if !req.cloud_ids.is_empty() {
+            let sessions = self.cloud_list().await.ok().and_then(|v| v["sessions"].as_array().cloned()).unwrap_or_default();
+            for cid in &req.cloud_ids {
+                let key = format!("cloud:{cid}");
+                let session = sessions.iter().find(|s| s["id"].as_str() == Some(cid.as_str()));
+                let name = session
+                    .and_then(|s| s["note"].as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("Cloud browser {}", cid.chars().take(8).collect::<String>()));
+                if session.is_none() {
+                    profile_checks.push(PreflightItem {
+                        kind: "profile".into(), target_id: Some(key), target_name: Some(name.clone()),
+                        status: PreflightStatus::Fail, summary: format!("{name} has ended"),
+                        detail: Some("Start a new cloud browser before running.".into()), step: None,
+                        busy_with: None, is_warmup: false, blocking: true,
+                    });
+                } else if let Some(what) = self.busy_with(&key) {
+                    let status = if on_busy == OnBusy::Fail { PreflightStatus::Fail } else { PreflightStatus::Warn };
+                    profile_checks.push(PreflightItem {
+                        kind: "profile".into(), target_id: Some(key), target_name: Some(name.clone()),
+                        status, summary: format!("{name} is busy with {what}"),
+                        detail: None, step: None, busy_with: Some(what.into()), is_warmup: false, blocking: false,
+                    });
+                } else {
+                    profile_checks.push(PreflightItem {
+                        kind: "profile".into(), target_id: Some(key), target_name: Some(name.clone()),
+                        status: PreflightStatus::Ok, summary: format!("{name} is ready"),
+                        detail: None, step: None, busy_with: None, is_warmup: false, blocking: false,
+                    });
+                }
+            }
+        }
+
+        // 2) URL checks (static flow_check + rendered per-profile URL validation).
+        let known: Vec<String> = req.vars.keys().cloned().chain(req.rows.values().flat_map(|r| r.keys().cloned())).collect();
+        let url_fut = async {
+            let mut items = Vec::new();
+            match self.flow_check(flow.clone(), known, &req.extra_flows).await {
+                Ok(Value::Array(list)) => {
+                    for p in list {
+                        items.push(PreflightItem {
+                            kind: "urls".into(), target_id: None, target_name: None,
+                            status: PreflightStatus::Fail,
+                            summary: p["message"].as_str().unwrap_or("Flow problem").to_string(),
+                            detail: None,
+                            step: p["step"].as_str().map(String::from),
+                            busy_with: None, is_warmup: false, blocking: true,
+                        });
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => items.push(PreflightItem {
+                    kind: "urls".into(), target_id: None, target_name: None,
+                    status: PreflightStatus::Fail, summary: format!("Couldn't check flow: {e:#}"),
+                    detail: None, step: None, busy_with: None, is_warmup: false, blocking: true,
+                }),
+            }
+            if !url_profiles.is_empty() {
+                if let Ok(Value::Array(list)) = runner::oneshot(
+                    &settings,
+                    &self.paths.engines(),
+                    "flow_preflight_urls",
+                    json!({ "flow": flow, "flows": flows, "profiles": url_profiles }),
+                    &self.paths.state,
+                ).await {
+                    for p in list {
+                        let pid = p["profile_id"].as_str().map(String::from);
+                        let pname = p["profile_name"].as_str().map(String::from);
+                        let msg = p["message"].as_str().unwrap_or("Invalid URL").to_string();
+                        if pid.is_none() && items.iter().any(|x| x.summary == msg && x.step.as_deref() == p["step"].as_str()) {
+                            continue;
+                        }
+                        let summary = match &pname {
+                            Some(n) => format!("{n}: {msg}"),
+                            None => msg,
+                        };
+                        items.push(PreflightItem {
+                            kind: "urls".into(), target_id: pid, target_name: pname,
+                            status: PreflightStatus::Fail, summary, detail: None,
+                            step: p["step"].as_str().map(String::from),
+                            busy_with: None, is_warmup: false, blocking: true,
+                        });
+                    }
+                }
+            }
+            if items.is_empty() {
+                items.push(PreflightItem {
+                    kind: "urls".into(), target_id: None, target_name: None,
+                    status: PreflightStatus::Ok, summary: "All URLs look valid".into(),
+                    detail: None, step: None, busy_with: None, is_warmup: false, blocking: false,
+                });
+            }
+            items
+        };
+
+        // 3) Proxy checks (deduplicated by proxy address, concurrent up to 6).
+        let proxy_fut = async {
+            let mut unique: Vec<String> = Vec::new();
+            for p in &profiles {
+                let addr = p.fields.proxy.trim();
+                if !addr.is_empty() && !unique.iter().any(|x| crate::proxies::same_address(x, addr)) {
+                    unique.push(addr.to_string());
+                }
+            }
+            let pool_snapshot = self.proxy_pool().unwrap_or_default();
+            let gate = Arc::new(tokio::sync::Semaphore::new(6));
+            let mut results: Vec<(String, crate::proxies::Check)> = Vec::new();
+            let mut tasks = tokio::task::JoinSet::new();
+            for addr in unique {
+                let (core, gate) = (self.clone(), gate.clone());
+                tasks.spawn(async move {
+                    let _permit = gate.acquire_owned().await;
+                    let check = core.probe(&addr).await;
+                    (addr, check)
+                });
+            }
+            while let Some(res) = tasks.join_next().await {
+                if let Ok((addr, check)) = res {
+                    if let Some(entry) = pool_snapshot.iter().find(|e| crate::proxies::same_address(&e.proxy.address, &addr)) {
+                        let _ = self.with_db(|c| crate::proxies::record(c, &entry.proxy.id, check.clone()));
+                        (self.notify)("proxies-changed", json!(entry.proxy.id));
+                    }
+                    results.push((addr, check));
+                }
+            }
+            let mut items = Vec::new();
+            for p in &profiles {
+                let addr = p.fields.proxy.trim();
+                if addr.is_empty() {
+                    items.push(PreflightItem {
+                        kind: "proxy".into(), target_id: Some(p.id.clone()), target_name: Some(p.fields.name.clone()),
+                        status: PreflightStatus::Skip, summary: format!("{}: direct connection (no proxy)", p.fields.name),
+                        detail: None, step: None, busy_with: None, is_warmup: false, blocking: false,
+                    });
+                    continue;
+                }
+                let Some((_, check)) = results.iter().find(|(a, _)| crate::proxies::same_address(a, addr)) else { continue };
+                if check.ok {
+                    let ip = check.ip.as_deref().unwrap_or("unknown IP");
+                    let cc = check.country.as_deref().map(|c| format!(" ({c})")).unwrap_or_default();
+                    let ms = check.latency_ms.map(|m| format!(" · {m} ms")).unwrap_or_default();
+                    items.push(PreflightItem {
+                        kind: "proxy".into(), target_id: Some(p.id.clone()), target_name: Some(p.fields.name.clone()),
+                        status: PreflightStatus::Ok, summary: format!("{}: {ip}{cc}{ms}", p.fields.name),
+                        detail: None, step: None, busy_with: None, is_warmup: false, blocking: false,
+                    });
+                } else {
+                    let err = check.error.clone().unwrap_or_else(|| "Proxy did not answer.".into());
+                    let (status, detail) = if proxy_recovery {
+                        (PreflightStatus::Warn, format!("{err} Proxy recovery is on and will try a new session or same-country spare."))
+                    } else {
+                        (PreflightStatus::Fail, format!("{err} Turn on Proxy recovery to try a new session or same-country spare automatically."))
+                    };
+                    items.push(PreflightItem {
+                        kind: "proxy".into(), target_id: Some(p.id.clone()), target_name: Some(p.fields.name.clone()),
+                        status, summary: format!("{}: proxy didn't answer", p.fields.name),
+                        detail: Some(detail), step: None, busy_with: None, is_warmup: false, blocking: false,
+                    });
+                }
+            }
+            items
+        };
+
+        // 4) AI key & credit check (only when the flow has enabled reachable AI steps, skipping ai: "chat").
+        let ai_jobs = reaches_ai_jobs(&flow, &flows);
+        let ai_cfg = ai_config(&settings);
+        let ai_fut = async {
+            if ai_jobs.is_empty() {
+                return vec![PreflightItem {
+                    kind: "ai".into(), target_id: None, target_name: None,
+                    status: PreflightStatus::Skip, summary: "This flow doesn't call an AI API".into(),
+                    detail: None, step: None, busy_with: None, is_warmup: false, blocking: false,
+                }];
+            }
+            let checks_json: Vec<Value> = ai_jobs.iter().map(|(job, choice)| json!({ "job": job, "choice": choice })).collect();
+            match runner::oneshot(
+                &settings,
+                &self.paths.engines(),
+                "ai_preflight",
+                json!({ "ai": ai_cfg, "checks": checks_json }),
+                &self.paths.state,
+            ).await {
+                Ok(res) => {
+                    let mut items = Vec::new();
+                    for c in res["checks"].as_array().into_iter().flatten() {
+                        let status = match c["status"].as_str() {
+                            Some("ok") => PreflightStatus::Ok,
+                            Some("warn") => PreflightStatus::Warn,
+                            _ => PreflightStatus::Fail,
+                        };
+                        let name = c["name"].as_str().unwrap_or("AI").to_string();
+                        let msg = c["message"].as_str().unwrap_or("").to_string();
+                        items.push(PreflightItem {
+                            kind: "ai".into(),
+                            target_id: c["choice"].as_str().filter(|s| !s.is_empty()).map(String::from),
+                            target_name: Some(name),
+                            status,
+                            summary: msg,
+                            detail: None,
+                            step: None,
+                            busy_with: None,
+                            is_warmup: false,
+                            blocking: false,
+                        });
+                    }
+                    if items.is_empty() {
+                        items.push(PreflightItem {
+                            kind: "ai".into(), target_id: None, target_name: None,
+                            status: PreflightStatus::Ok, summary: "AI ready".into(),
+                            detail: None, step: None, busy_with: None, is_warmup: false, blocking: false,
+                        });
+                    }
+                    items
+                }
+                Err(e) => vec![PreflightItem {
+                    kind: "ai".into(), target_id: None, target_name: None,
+                    status: PreflightStatus::Fail, summary: format!("Couldn't verify AI key: {e:#}"),
+                    detail: None, step: None, busy_with: None, is_warmup: false, blocking: false,
+                }],
+            }
+        };
+
+        let (urls, proxies, ai) = tokio::join!(url_fut, proxy_fut, ai_fut);
+        let all = profile_checks.iter().chain(&proxies).chain(&ai).chain(&urls);
+        let ok = all.clone().all(|item| item.status != PreflightStatus::Fail);
+        let has_warnings = all.clone().any(|item| item.status == PreflightStatus::Warn);
+
+        Ok(PreflightReport {
+            ok,
+            has_warnings,
+            checked_at: Utc::now().to_rfc3339(),
+            on_busy,
+            proxy_recovery,
+            profiles: profile_checks,
+            proxies,
+            ai,
+            urls,
+        })
+    }
+
+    /// Waits for a busy profile/phone/cloud browser according to `policy`:
+    /// - `Fail`: returns an error immediately if busy;
+    /// - `PauseWarmup`: pauses an active warm-up session (resumed via the returned `PausedWarmup` guard), queues otherwise;
+    /// - `Wait`: queues until free (up to `limit`).
     /// Returns `None` when stopped/quitting while waiting.
     async fn claim_when_free_within(
         self: &Arc<Self>,
@@ -702,9 +1220,12 @@ impl Core {
         pid: &str,
         limit: Duration,
         poll: Duration,
-    ) -> Option<Result<crate::core::Claim>> {
+        policy: OnBusy,
+    ) -> Option<Result<(crate::core::Claim, Option<PausedWarmup>)>> {
         let started = tokio::time::Instant::now();
         let mut waiting = false;
+        let mut paused_guard: Option<PausedWarmup> = None;
+        let mut logged_wait = false;
         loop {
             if self.stop_asked(run_id) || self.quitting() {
                 return None;
@@ -714,16 +1235,51 @@ impl Core {
                     if waiting {
                         self.item(run_id, pid, |i| i.note = None);
                     }
-                    return Some(Ok(c));
+                    return Some(Ok((c, paused_guard)));
                 }
                 Err(e) => {
                     let Some(busy) = e.downcast_ref::<crate::core::Busy>() else {
                         return Some(Err(e));
                     };
+                    if policy == OnBusy::Fail {
+                        return Some(Err(e));
+                    }
+                    if policy == OnBusy::PauseWarmup && busy.what == "a warm-up session" && paused_guard.is_none() {
+                        let name = self.get(pid).map(|p| p.fields.name).unwrap_or_else(|_| pid.to_string());
+                        let note = format!("Pausing warm-up for {name} (resumes afterwards)");
+                        self.item(run_id, pid, |i| {
+                            i.status = ItemStatus::Queued;
+                            i.note = Some(note.clone());
+                            i.add_log("info", &note);
+                        });
+                        (self.notify)("flow-event", json!({ "run": run_id, "profile": pid, "event": { "t": "log", "level": "info", "message": note } }));
+                        match self.warmup_pause_for_run(pid).await {
+                            Ok(true) => {
+                                paused_guard = Some(PausedWarmup { core: self.clone(), run_id: run_id.to_string(), profile_id: pid.to_string() });
+                                let line = format!("Paused warm-up for {name}; it will resume when this run finishes.");
+                                self.item(run_id, pid, |i| i.add_log("info", &line));
+                                (self.notify)("flow-event", json!({ "run": run_id, "profile": pid, "event": { "t": "log", "level": "info", "message": line } }));
+                                continue;
+                            }
+                            Ok(false) => {}
+                            Err(pe) => {
+                                let line = format!("Couldn't pause warm-up for {name}: {pe:#}. Waiting in queue instead.");
+                                self.item(run_id, pid, |i| i.add_log("warn", &line));
+                                (self.notify)("flow-event", json!({ "run": run_id, "profile": pid, "event": { "t": "log", "level": "warn", "message": line } }));
+                            }
+                        }
+                    }
                     if started.elapsed() >= limit {
                         let mins = (limit.as_secs() / 60).max(1);
                         let name = self.get(pid).map(|p| p.fields.name).unwrap_or_else(|_| pid.to_string());
                         return Some(Err(anyhow!("{name} was still busy with {} after {mins} min.", busy.what)));
+                    }
+                    if !logged_wait {
+                        logged_wait = true;
+                        let name = self.get(pid).map(|p| p.fields.name).unwrap_or_else(|_| pid.to_string());
+                        let line = format!("{name} is busy with {}; waiting in queue…", busy.what);
+                        self.item(run_id, pid, |i| i.add_log("info", &line));
+                        (self.notify)("flow-event", json!({ "run": run_id, "profile": pid, "event": { "t": "log", "level": "info", "message": line } }));
                     }
                     waiting = true;
                     let note = format!("Waiting for {} to finish", busy.what);
@@ -745,8 +1301,13 @@ impl Core {
         }
     }
 
-    async fn claim_when_free(self: &Arc<Self>, run_id: &str, pid: &str) -> Option<Result<crate::core::Claim>> {
-        self.claim_when_free_within(run_id, pid, BUSY_WAIT_LIMIT, BUSY_WAIT).await
+    async fn claim_when_free(
+        self: &Arc<Self>,
+        run_id: &str,
+        pid: &str,
+        policy: OnBusy,
+    ) -> Option<Result<(crate::core::Claim, Option<PausedWarmup>)>> {
+        self.claim_when_free_within(run_id, pid, BUSY_WAIT_LIMIT, BUSY_WAIT, policy).await
     }
 
     async fn drive(self: Arc<Self>, run_id: String, ids: Vec<String>, limit: usize, shared: Arc<Shared>) {
@@ -861,8 +1422,8 @@ impl Core {
         if self.stop_asked(run_id) {
             return self.item(run_id, pid, stopped);
         }
-        let _claim = match self.claim_when_free(run_id, pid).await {
-            Some(Ok(c)) => c,
+        let (_paused_warmup, _claim) = match self.claim_when_free(run_id, pid, sh.on_busy).await {
+            Some(Ok((c, pw))) => (pw, c),
             Some(Err(e)) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
             None => return self.item(run_id, pid, stopped),
         };
@@ -900,10 +1461,10 @@ impl Core {
                     tokio::time::sleep(KEY_WAIT).await;
                     continue;
                 }
-                // Dead proxy at launch: roll a new sticky session or take a same-country spare and retry once.
-                if !proxy_retried && crate::watch::is_proxy_connect_error(&err) && !self.stop_asked(run_id) {
+                // Dead proxy at launch (opt-in): roll a new sticky session or take a same-country spare, retry once, and log IP change.
+                if sh.proxy_recovery && !proxy_retried && crate::watch::is_proxy_connect_error(&err) && !self.stop_asked(run_id) {
                     proxy_retried = true;
-                    let trying = "Proxy didn't connect. Trying a new session or spare from the pool…";
+                    let trying = "Proxy didn't connect. Trying a new session or same-country spare from the pool…";
                     self.item(run_id, pid, |i| {
                         i.status = ItemStatus::Starting;
                         i.note = Some(trying.into());
@@ -911,8 +1472,8 @@ impl Core {
                     });
                     (self.notify)("flow-event", json!({ "run": run_id, "profile": pid, "event": { "t": "log", "level": "warn", "message": trying } }));
                     match self.fix_dead_proxy_for_launch(pid, &err).await {
-                        Ok(what) => {
-                            let line = format!("{what} Retrying launch once.");
+                        Ok(recovery) => {
+                            let line = format!("{} Retrying launch once.", recovery.message);
                             self.item(run_id, pid, |i| {
                                 i.note = Some(line.clone());
                                 i.add_log("info", &line);
@@ -921,7 +1482,7 @@ impl Core {
                             continue;
                         }
                         Err(fix_err) => {
-                            let line = format!("Auto-fix couldn't replace the proxy: {fix_err:#}");
+                            let line = format!("Proxy recovery couldn't replace the proxy: {fix_err:#}");
                             self.item(run_id, pid, |i| i.add_log("warn", &line));
                             (self.notify)("flow-event", json!({ "run": run_id, "profile": pid, "event": { "t": "log", "level": "warn", "message": line } }));
                         }
@@ -930,7 +1491,12 @@ impl Core {
                 if self.stop_asked(run_id) {
                     return self.item(run_id, pid, stopped);
                 }
-                return self.item(run_id, pid, |i| i.fail(&format!("Couldn't open the browser: {err}")));
+                let hint = if !sh.proxy_recovery && crate::watch::is_proxy_connect_error(&err) {
+                    " (Proxy recovery is off for this run.)"
+                } else {
+                    ""
+                };
+                return self.item(run_id, pid, |i| i.fail(&format!("Couldn't open the browser: {err}{hint}")));
             }
         }
         let flow_id = sh.flow["id"].as_str().unwrap_or("");
@@ -994,8 +1560,8 @@ impl Core {
         if self.stop_asked(run_id) {
             return self.item(run_id, pid, item_stopped);
         }
-        let _claim = match self.claim_when_free(run_id, pid).await {
-            Some(Ok(c)) => c,
+        let (_paused_warmup, _claim) = match self.claim_when_free(run_id, pid, sh.on_busy).await {
+            Some(Ok((c, pw))) => (pw, c),
             Some(Err(e)) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
             None => return self.item(run_id, pid, item_stopped),
         };
@@ -1087,8 +1653,8 @@ impl Core {
         if self.stop_asked(run_id) {
             return self.item(run_id, pid, item_stopped);
         }
-        let _claim = match self.claim_when_free(run_id, pid).await {
-            Some(Ok(c)) => c,
+        let (_paused_warmup, _claim) = match self.claim_when_free(run_id, pid, sh.on_busy).await {
+            Some(Ok((c, pw))) => (pw, c),
             Some(Err(e)) => return self.item(run_id, pid, |i| i.fail(&format!("{e:#}"))),
             None => return self.item(run_id, pid, item_stopped),
         };
@@ -1701,7 +2267,7 @@ mod tests {
                                                  "status": "running", "items": [RunItem::new(&p.id, "A")], "flow": {} })).unwrap();
         core.active.lock().unwrap().insert("r".into(), run);
         let shared = Shared { flow: json!({}), flows: json!({}), req: RunRequest::default(), data: HashMap::new(), globals: json!({}), ai: Value::Null,
-                              captcha: Value::Null, signup: false, settings: core.settings().unwrap() };
+                              captcha: Value::Null, signup: false, settings: core.settings().unwrap(), on_busy: OnBusy::Wait, proxy_recovery: false };
         let _held = core.begin_launch(&p.id, "x").unwrap();
         let (c2, pid) = (core.clone(), p.id.clone());
         let turn = tokio::spawn(async move { c2.run_item("r", &pid, (0, 1), &shared).await });
@@ -1815,14 +2381,80 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(60)).await;
             c2.warming.lock().unwrap().remove(&pid);
         });
-        let got = core.claim_when_free_within("r_busy", &p.id, Duration::from_secs(2), Duration::from_millis(20)).await;
+        let got = core.claim_when_free_within("r_busy", &p.id, Duration::from_secs(2), Duration::from_millis(20), OnBusy::Wait).await;
         assert!(matches!(got, Some(Ok(_))), "wait succeeds once warm-up finishes");
 
-        // Keep it busy past the timeout: returns a clear error naming the profile and reason.
+        // OnBusy::Fail returns immediately with a clear error.
         core.warming.lock().unwrap().insert(p.id.clone());
-        let timed = core.claim_when_free_within("r_busy", &p.id, Duration::from_millis(50), Duration::from_millis(15)).await;
+        let failed = core.claim_when_free_within("r_busy", &p.id, Duration::from_secs(2), Duration::from_millis(20), OnBusy::Fail).await;
+        let err = failed.unwrap().err().unwrap().to_string();
+        assert!(err.contains("Shop 2") && err.contains("a warm-up session"), "{err}");
+
+        // Keep it busy past the timeout: returns a clear error naming the profile and reason.
+        let timed = core.claim_when_free_within("r_busy", &p.id, Duration::from_millis(50), Duration::from_millis(15), OnBusy::Wait).await;
         let err = timed.unwrap().err().unwrap().to_string();
         assert!(err.contains("Shop 2") && err.contains("a warm-up session"), "{err}");
+        core.warming.lock().unwrap().remove(&p.id);
+    }
+
+    #[tokio::test]
+    async fn pause_warmup_policy_pauses_before_claim_and_resumes_after_drop() {
+        let t = tempfile::tempdir().unwrap();
+        let core = core(t.path());
+        let p = core.create(ProfileFields { name: "Shop 2".into(), ..Default::default() }).unwrap();
+        let w = crate::warmup::Warmup::from_plan(
+            &p.id,
+            2,
+            false,
+            vec![],
+            &[],
+            &json!({
+                "timezone": "UTC", "locale": "en-US", "lang": "en", "country": "US", "ip": "1.2.3.4",
+                "persona": {},
+                "sessions": [{ "at": (Utc::now() + chrono::Duration::hours(2)).to_rfc3339(), "minutes": 5.0, "day": 1 }]
+            }),
+        ).unwrap();
+        core.with_db(|c| crate::warmup::save(c, &w)).unwrap();
+
+        let run = Run {
+            id: "r_pw".into(), flow_id: "f1".into(), flow_name: "Pause test".into(), trigger: "manual".into(),
+            started_at: Utc::now(), ended_at: None, concurrency: 1, status: "running".into(),
+            items: vec![RunItem::new(&p.id, &p.fields.name)], flow: json!({}), schedule_id: None, groups: None, plan_run_id: None, inputs: None,
+        };
+        core.active.lock().unwrap().insert("r_pw".into(), run);
+
+        // Mark warming so `busy_with` sees a warm-up session, then clear shortly after pause is requested.
+        core.warming.lock().unwrap().insert(p.id.clone());
+        let c2 = core.clone();
+        let pid = p.id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            c2.warming.lock().unwrap().remove(&pid);
+        });
+        let (claim, guard) = core.claim_when_free_within("r_pw", &p.id, Duration::from_secs(2), Duration::from_millis(20), OnBusy::PauseWarmup).await.unwrap().unwrap();
+        assert!(guard.is_some(), "paused warm-up guard returned");
+        let mid = core.with_db(|c| crate::warmup::get(c, &p.id)).unwrap().unwrap();
+        assert_eq!(mid.state, crate::warmup::State::Paused);
+        drop(claim);
+        drop(guard);
+        let after = core.with_db(|c| crate::warmup::get(c, &p.id)).unwrap().unwrap();
+        assert_eq!(after.state, crate::warmup::State::Active, "warm-up resumed automatically after run ended");
+    }
+
+    #[test]
+    fn reaches_ai_jobs_skips_chat_and_disabled_steps() {
+        let flow = json!({
+            "id": "f1",
+            "settings": { "ai": "openai-1" },
+            "steps": [
+                { "id": "s1", "type": "ai", "p": { "ai": "chat" } },
+                { "id": "s2", "type": "ai", "disabled": true, "p": { "ai": "claude" } },
+                { "id": "s3", "type": "ai", "p": {} },
+                { "id": "s4", "type": "login", "p": { "url": "https://example.com" } }
+            ]
+        });
+        let jobs = reaches_ai_jobs(&flow, &json!({}));
+        assert_eq!(jobs, vec![("ask".into(), "openai-1".into()), ("signup".into(), "openai-1".into())]);
     }
 
     #[tokio::test]
@@ -1847,7 +2479,7 @@ mod tests {
                     (p1.id.clone(), json!({ "city": "LA" }).as_object().unwrap().clone()),
                     (p2.id.clone(), json!({ "city": "NYC" }).as_object().unwrap().clone()),
                 ]),
-                from_step: None, mode: None, keep_open: true,
+                from_step: None, mode: None, keep_open: true, on_busy: Some(OnBusy::PauseWarmup), proxy_recovery: Some(true),
             }),
         };
         core.with_db(|c| automation::save_run(c, &old)).unwrap();
@@ -1860,6 +2492,8 @@ mod tests {
         assert_eq!(ins.rows.len(), 1);
         assert_eq!(ins.rows[&p2.id]["city"], "NYC");
         assert!(ins.keep_open);
+        assert_eq!(ins.on_busy, Some(OnBusy::PauseWarmup));
+        assert_eq!(ins.proxy_recovery, Some(true));
         core.run_stop(&new_id).await.ok();
         core.runs_ended().await;
     }
