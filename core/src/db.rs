@@ -139,6 +139,17 @@ pub(crate) const MIGRATIONS: &[&str] = &[r#"
         blocked INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
     );
+"#, r#"
+    CREATE TABLE passkeys (
+        id TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        rp_id TEXT NOT NULL,
+        credential_id TEXT NOT NULL,
+        data TEXT NOT NULL,
+        secret BLOB NOT NULL
+    );
+    CREATE INDEX passkeys_by_profile ON passkeys (profile_id);
+    CREATE UNIQUE INDEX passkeys_unique ON passkeys (profile_id, rp_id, credential_id);
 "#];
 
 /// Something asked for by id that isn't in the store (a profile, group, flow or run). Its text is what the person

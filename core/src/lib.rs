@@ -24,6 +24,7 @@ mod identity;
 mod keys;
 mod logins;
 mod ollama;
+mod passkeys;
 mod paths;
 mod personas;
 mod phone_warmup;

@@ -115,7 +115,7 @@ function profile(
     name, engine: o.engine ?? "cloak", group_id: o.group ?? null, fingerprint_seed: o.seed, proxy: o.proxy ?? "", timezone: "",
     locale: "", geoip: true, screen_w: 1512, screen_h: 982, gpu_mode: "auto", gpu_vendor: "", gpu_renderer: "", humanize: true,
     human_preset: "default", auto_launch: false, capture_preview: true, restore_tabs: true, allow_3p_cookies: true,
-    transparent_proxy: false, portable_cookies: false, data_saver: false, search_engine: "google",
+    transparent_proxy: false, portable_cookies: false, data_saver: false, passkeys: false, search_engine: "google",
     tags: (o.tags ?? []).map(([tag, c]) => ({ tag, color: tagColors[c] })), extension_paths: [], launch_args: [],
     start_urls: ["https://example.com"], notes: o.notes ?? "",
   };
@@ -299,7 +299,7 @@ function settings(): AppSettings {
     license_keys: ["cb_demo0000000000000000a1b2", "cb_demo0000000000000000c3d4", "cb_demo0000000000000000e5f6"], release_channel: "stable",
     clearcote_keys: ["cc_lic_demo00000000000009xk2"], python_path: "python3", api_enabled: true, api_port: 35100,
     api_token: "demo-token-7f3a9c1e5b2d4f6a8c0e", global_vars: { site: "https://shop.example.com", team: "growth" },
-    mobilerun_key: "dr_sk_demo000000000000000000m7q2", clearcote_api_key: "cc_live_demo0000000000000000k4v8",
+    mobilerun_keys: ["dr_sk_demo000000000000000000m7q2"], mobilerun_key: "dr_sk_demo000000000000000000m7q2", clearcote_api_key: "cc_live_demo0000000000000000k4v8",
     brightdata_username: "", brightdata_password: "", brightdata_host: "",
     rustproxy_worker_url: "", rustproxy_api_key: "",
     claude_api_key: "", ai_model: "claude-opus-5-5", ai_effort: "high", ai_budget: 5, ai_ask_first: true,
@@ -1246,6 +1246,32 @@ export class MockBackend implements Backend {
         const n = (Math.floor(t / 30) * 7919 + [...String(a.id)].reduce((x, c) => x * 31 + c.charCodeAt(0), 0) * 104729) % 1000000;
         return { code: String(n).padStart(6, "0"), left: 30 - (t % 30), period: 30 };
       }
+      case "import_logins_csv": {
+        const raw = String(a.csv ?? "").trim();
+        const lines = raw.split(/\r?\n/).filter((l) => l.trim() !== "");
+        if (lines.length === 0) throw new Error("That CSV is empty.");
+        const header = lines[0].toLowerCase();
+        const format = header.includes("otpauth") ? "apple" : header.includes("login_uri") ? "bitwarden" : header.includes("note") ? "chrome" : "csv";
+        const preview = lines.slice(1, 51).map((line) => {
+          const cols = line.split(",");
+          const site = (cols[1] || cols[0] || "example.com").replace(/^[a-z]+:\/\//i, "").replace(/[/?#].*$/, "").replace(/^www\./i, "").trim();
+          return { site, username: (cols[2] || "").trim(), has_password: Boolean(cols[3]), has_totp: Boolean(cols[5]), status: "add" as const };
+        });
+        return { format, added: preview.length, updated: 0, skipped: 0, failed: 0, warnings: [], preview };
+      }
+      case "export_logins_csv": {
+        const items = this.logins.filter((l) => l.profile_id === a.profile_id);
+        const fmt = a.format === "chrome" ? "chrome" : "apple";
+        const header = fmt === "chrome" ? "name,url,username,password,note" : "Title,URL,Username,Password,Notes,OTPAuth";
+        const body = items.map((l) => fmt === "chrome"
+          ? `${l.site},https://${l.site},${l.username},${l.password},${l.note}`
+          : `${l.site},https://${l.site},${l.username},${l.password},${l.note},${l.totp ? `otpauth://totp/${l.site}?secret=${l.totp}` : ""}`);
+        return { csv: [header, ...body].join("\n") + "\n", count: items.length, format: fmt, filename: `masq-passwords-demo-${fmt}.csv` };
+      }
+      case "list_passkeys":
+        return [];
+      case "delete_passkey":
+        return null;
       case "get_preview":
         return null;
 
@@ -1419,7 +1445,7 @@ export class MockBackend implements Backend {
 
       // Phones (Mobilerun)
       case "list_phones": {
-        if (this.settings.mobilerun_key === "") throw new Error("Add your Mobilerun API key in Settings → Licenses to use phones.");
+        if ((this.settings.mobilerun_keys?.length ?? 0) === 0 && this.settings.mobilerun_key === "") throw new Error("Add a Mobilerun API key in Settings → Licenses to use phones.");
         // As Mobilerun does: a deleted phone stays in the list, as it was, for the next few reads.
         const fading = [...this.fadingPhones.entries()].filter(([, n]) => n > 0);
         for (const [id, n] of fading) this.fadingPhones.set(id, n - 1);
@@ -1479,7 +1505,7 @@ export class MockBackend implements Backend {
           proxy_connected: net !== "", proxy_name: net } satisfies PhoneDetails;
       }
       case "mobilerun_proxies":
-        if (this.settings.mobilerun_key === "") throw new Error("Add your Mobilerun API key in Settings → Licenses to use Mobilerun proxies.");
+        if ((this.settings.mobilerun_keys?.length ?? 0) === 0 && this.settings.mobilerun_key === "") throw new Error("Add a Mobilerun API key in Settings → Licenses to use Mobilerun proxies.");
         return this.mobilerunProxies.map((m) => ({ ...m, pool_id: this.pool.find((x) => x.mobilerun_id === m.id)?.id ?? null }));
       case "mobilerun_proxy_create": {
         const kind = a.kind as string;
@@ -2087,6 +2113,7 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
     if (name.startsWith("proxies-phone")) app.sheet = { kind: "changeIp", id: name === "proxies-phone" ? "x8" : "x7" };
     if (name === "proxies-mobilerun") app.sheet = { kind: "mobilerunProxies" };
     if (name === "proxies-mobilerun-nokey") {
+      backend.settings.mobilerun_keys = [];
       backend.settings.mobilerun_key = "";
       app.sheet = { kind: "mobilerunProxies" };
     }
@@ -2371,6 +2398,7 @@ export async function applyScreen(app: AppModel, name: string): Promise<void> {
       app.phones.open = "4d3c2b1a-9e8f-4a7b-8c6d-5e4f3a2b1c0d";
       return;
     case "phones-nokey":
+      backend.settings.mobilerun_keys = [];
       backend.settings.mobilerun_key = "";
       app.show({ kind: "phones" });
       return;

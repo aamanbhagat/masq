@@ -401,6 +401,7 @@ class Session:
         self.asks: dict[int, asyncio.Future] = {}
         self._asked = 0
         self.meter: Any = None              # meter.DataMeter attached to self.ctx
+        self.passkeys: Any = None           # passkeys.PasskeyBridge attached to self.ctx
 
     async def ask(self, what: str, payload: dict, timeout: float = 600) -> dict:
         """Asks Masq's core something (an `ask` event) and waits for its answer, which comes in as an `answer` line."""
@@ -441,6 +442,8 @@ class Session:
         try:
             if self.meter is not None:
                 await self.meter.detach()
+            if self.passkeys is not None:
+                await self.passkeys.detach()
             try:
                 if save_tabs:
                     self.save_tabs_now()
@@ -490,6 +493,10 @@ class Session:
                 self.meter.engine = engine_of(profile)
                 self.meter.block_media = bool(profile.get("data_saver"))
                 await self.meter.attach(ctx)
+            if self.passkeys is not None:
+                self.passkeys.engine = engine_of(profile)
+                self.passkeys.enabled = bool(profile.get("passkeys"))
+                await self.passkeys.attach(ctx)
             ctx.on("close", self.on_close)
             ctx.on("page", self.track)
             for page in ctx.pages:
@@ -955,6 +962,10 @@ async def read_stdin_lines(session: Session) -> None:
             if isinstance(session, Session):
                 session.answered(msg)
             continue
+        if cmd == "passkey_remove":
+            if isinstance(session, Session) and session.passkeys is not None:
+                spawn(session.passkeys.remove(str(msg.get("rp_id") or ""), str(msg.get("credential_id") or "")))
+            continue
         if cmd == "sync_apply":  # high-volume, ordered, no reply
             follower().push(msg.get("action") or {})
             continue
@@ -1156,6 +1167,14 @@ async def run_launch(cfg: dict) -> None:
     import meter as meterlib
     session.meter = meterlib.DataMeter(engine_of(profile), emit=emit, block_media=bool(profile.get("data_saver")))
     await session.meter.attach(ctx)
+    import passkeys as passkeyslib
+    session.passkeys = passkeyslib.PasskeyBridge(
+        engine_of(profile),
+        cfg.get("passkeys") or [],
+        session.ask,
+        enabled=bool(profile.get("passkeys")),
+    )
+    await session.passkeys.attach(ctx)
     session.launch = {"cfg": cfg, "settings": settings, "cdp": cdp}
     # Opened by the person (not for a warm-up or a flow): Solve captchas while I browse may act in it.
     session.opened_by_person = not (cfg.get("warmup") or cfg.get("automation"))

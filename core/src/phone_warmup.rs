@@ -625,7 +625,7 @@ impl Core {
 
     async fn phone_warmup_run(&self, phone: &crate::phones::Phone, day: u32, upkeep: bool) -> Result<Value> {
         let settings = self.settings()?;
-        let key = self.mobilerun_key()?;
+        let key = self.mobilerun_key_for_phone(&phone.id).await?;
         let dir = self.paths.state.join("phones").join(&phone.id);
         std::fs::create_dir_all(&dir)?;
         let payload = json!({

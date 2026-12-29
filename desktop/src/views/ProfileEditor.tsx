@@ -204,7 +204,7 @@ export function ProfileEditor({ profile, fields: given }: { profile: Profile; fi
           {app.tab === "logins" && (
             <>
               <SignupDetailsPanel profileId={profile.id} fields={fields} />
-              <LoginsTab profileId={profile.id} name={fields.name || "this profile"} />
+              <LoginsTab profileId={profile.id} name={fields.name || "this profile"} fields={fields} active={browserStateIsActive(state)} />
             </>
           )}
           {app.tab === "data" && <DataTab profile={profile} fields={fields} active={browserStateIsActive(state)} />}

@@ -81,7 +81,7 @@ export function editorTabOf(key: string): EditorTab {
     case "humanize": case "human_preset": case "auto_launch": case "capture_preview": case "restore_tabs": case "start_urls": return "behavior";
     case "allow_3p_cookies": case "transparent_proxy": case "portable_cookies": case "search_engine": return "compatibility";
     case "extension_paths": case "launch_args": return "extensions";
-    case "signup": return "logins";
+    case "signup": case "passkeys": return "logins";
     default: return "identity";
   }
 }
@@ -96,6 +96,7 @@ export type Sheet =
   | { kind: "sync"; ids: string[] }
   | { kind: "proxy"; ids: string[] }
   | { kind: "login"; profileId: string; login?: Login }
+  | { kind: "importLogins"; profileId: string; name: string }
   | { kind: "backup"; ids: string[] }
   | { kind: "backupAll" }
   | { kind: "restore"; file?: string }
@@ -143,6 +144,7 @@ export function sheetId(s: Sheet): string {
     case "mobilerunProxies": return "mobilerunProxies";
     case "newMobilerunProxy": return `newMobilerunProxy-${s.profileId ?? "pool"}`;
     case "login": return `login-${s.login?.id ?? "new"}`;
+    case "importLogins": return `importLogins-${s.profileId}`;
     case "backup": return "backup";
     case "backupAll": return "backupAll";
     case "restore": return "restore";
@@ -236,6 +238,8 @@ export class AppModel {
   proxyPool: PoolProxy[] = [];
   /** Cumulative proxy/network bytes and blocked image/video counts per profile. */
   traffic: Record<string, ProfileTraffic> = {};
+  /** Bumped whenever the core reports a passkey added, updated or removed. */
+  passkeysVersion = 0;
   /** Pool proxies being checked or given a new IP right now. Replace it; a Set isn't watched in place. */
   proxiesBusy: Set<string> = new Set();
   /** Each profile's Google sign-in, by id: from its cookies, with the last live check. */
@@ -456,6 +460,9 @@ export class AppModel {
         break;
       case "traffic-changed":
         void this.attempt(() => this.loadTraffic());
+        break;
+      case "passkeys-changed":
+        this.passkeysVersion += 1;
         break;
       case "phone-warmup-changed":
         void this.phones.loadWarmups();
@@ -1234,9 +1241,12 @@ export class AppModel {
       if (newKey(kept.license_keys, before?.license_keys) || newKey(kept.clearcote_keys, before?.clearcote_keys)) {
         void this.prepare(); // a new key: its browser downloads now, not at its first launch
       }
-      if (kept.mobilerun_key !== before?.mobilerun_key) {
-        this.phones.reset(); // another key may be another account
-        if (kept.mobilerun_key !== "") void this.phones.load();
+      const mrChanged =
+        kept.mobilerun_key !== before?.mobilerun_key ||
+        !deepEqual(kept.mobilerun_keys ?? [], before?.mobilerun_keys ?? []);
+      if (mrChanged) {
+        this.phones.reset(); // keys changed: reload phones across all configured accounts
+        if ((kept.mobilerun_keys?.length ?? 0) > 0 || kept.mobilerun_key !== "") void this.phones.load();
       }
       if (
         kept.clearcote_api_key !== before?.clearcote_api_key ||

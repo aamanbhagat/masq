@@ -58,6 +58,8 @@ pub struct ProfileFields {
     pub portable_cookies: bool,
     /// Block images and video to save proxy bandwidth (off by default: can break picture steps and some sites).
     pub data_saver: bool,
+    /// Enable Masq's built-in per-profile WebAuthn passkeys authenticator (Chromium engines only).
+    pub passkeys: bool,
     pub search_engine: String,
     pub tags: Vec<Tag>,
     pub extension_paths: Vec<String>,
@@ -166,6 +168,7 @@ impl Default for ProfileFields {
             transparent_proxy: false,
             portable_cookies: false,
             data_saver: false,
+            passkeys: false,
             search_engine: "google".into(),
             tags: vec![],
             extension_paths: vec![],
@@ -585,7 +588,9 @@ pub struct Settings {
     pub api_token: String,
     /// Values every flow can read as `globals.name`.
     pub global_vars: std::collections::BTreeMap<String, String>,
-    /// The person's own Mobilerun API key (`dr_sk_…`), for cloud phones. Empty: no phones.
+    /// The person's Mobilerun API keys (`dr_sk_…`), for cloud phones and Connect proxies across multiple accounts.
+    pub mobilerun_keys: Vec<String>,
+    /// Single Mobilerun key from older versions; read once and moved into `mobilerun_keys`, and mirrored to the first key.
     pub mobilerun_key: String,
     /// The person's own Clearcote API key (`cc_live_…`), for cloud browsers. Not a license key. Empty: none.
     pub clearcote_api_key: String,
@@ -741,6 +746,7 @@ impl Default for Settings {
             api_port: 35100,
             api_token: new_token(),
             global_vars: Default::default(),
+            mobilerun_keys: Vec::new(),
             mobilerun_key: String::new(),
             clearcote_api_key: String::new(),
             brightdata_username: String::new(),
@@ -969,6 +975,10 @@ pub fn load_settings(conn: &Connection) -> Result<Settings> {
             if !legacy.trim().is_empty() && !s.clearcote_keys.iter().any(|k| k == legacy.trim()) {
                 s.clearcote_keys.insert(0, legacy.trim().to_string());
             }
+            if !s.mobilerun_key.trim().is_empty() && !s.mobilerun_keys.iter().any(|k| k == s.mobilerun_key.trim()) {
+                s.mobilerun_keys.insert(0, s.mobilerun_key.trim().to_string());
+            }
+            s.mobilerun_key = s.mobilerun_keys.first().cloned().unwrap_or_default();
             Ok(s)
         }
         None => {

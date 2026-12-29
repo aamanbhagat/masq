@@ -205,24 +205,30 @@ fn unix_now() -> u64 {
 
 pub type Key = [u8; 32];
 
-pub fn seal(key: &Key, id: &str, secret: &Secret) -> Result<Vec<u8>> {
+pub(crate) fn seal_bytes(key: &Key, id: &str, plain: &[u8]) -> Result<Vec<u8>> {
     let cipher = XChaCha20Poly1305::new(key.into());
     let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
-    let plain = serde_json::to_vec(secret)?;
-    // Bound to the login's id: a locked password can't be moved onto another login.
-    let sealed = cipher.encrypt(&nonce, Payload { msg: &plain, aad: id.as_bytes() }).map_err(|_| anyhow!("The password couldn't be locked."))?;
+    // Bound to the entry's id: a locked secret can't be moved onto another row.
+    let sealed = cipher.encrypt(&nonce, Payload { msg: plain, aad: id.as_bytes() }).map_err(|_| anyhow!("The secret couldn't be locked."))?;
     Ok([nonce.as_slice(), &sealed].concat())
 }
 
-pub fn open(key: &Key, id: &str, blob: &[u8]) -> Result<Secret> {
+pub(crate) fn open_bytes(key: &Key, id: &str, blob: &[u8]) -> Result<Vec<u8>> {
     if blob.len() < 24 {
-        bail!("A saved login is damaged.");
+        bail!("A saved login or passkey is damaged.");
     }
     let cipher = XChaCha20Poly1305::new(key.into());
-    let plain = cipher
+    cipher
         .decrypt(blob[..24].into(), Payload { msg: &blob[24..], aad: id.as_bytes() })
-        .map_err(|_| anyhow!("A saved login can't be unlocked with this computer's key. It was saved by another Masq, or the key was replaced."))?;
-    Ok(serde_json::from_slice(&plain)?)
+        .map_err(|_| anyhow!("A saved login or passkey can't be unlocked with this computer's key. It was saved by another Masq, or the key was replaced."))
+}
+
+pub fn seal(key: &Key, id: &str, secret: &Secret) -> Result<Vec<u8>> {
+    seal_bytes(key, id, &serde_json::to_vec(secret)?)
+}
+
+pub fn open(key: &Key, id: &str, blob: &[u8]) -> Result<Secret> {
+    Ok(serde_json::from_slice(&open_bytes(key, id, blob)?)?)
 }
 
 /// Where the key lives, as recorded in the settings table when it was made.
@@ -519,6 +525,329 @@ impl Core {
         })?;
         Ok(n)
     }
+
+    /// Imports logins from an Apple Passwords / iCloud Keychain, Chrome, Bitwarden, or generic CSV.
+    /// When `dry_run` is true, returns the parsed preview without saving anything or touching the keychain.
+    pub fn logins_import_csv(&self, profile_id: &str, csv_text: &str, on_exists: &str, dry_run: bool) -> Result<Value> {
+        self.get(profile_id)?;
+        let update_existing = match on_exists {
+            "skip" | "" => false,
+            "update" => true,
+            other => bail!("Unknown import option: {other}"),
+        };
+        let parsed = parse_logins_csv(csv_text)?;
+        let existing = self.logins(profile_id)?;
+        let by_site: std::collections::HashMap<String, Login> = existing.into_iter().map(|l| (l.site.clone(), l)).collect();
+
+        let (mut added, mut updated, mut skipped, mut failed) = (0usize, 0usize, parsed.skipped, parsed.failed);
+        let mut warnings = parsed.warnings;
+        let mut preview = Vec::new();
+        let mut seen_in_file = std::collections::HashSet::new();
+
+        for row in parsed.rows {
+            let site_already_in_file = !seen_in_file.insert(row.site.clone());
+            let exists = by_site.get(&row.site);
+            let status = if site_already_in_file {
+                "duplicate_in_file"
+            } else if exists.is_some() {
+                if update_existing { "update" } else { "skip" }
+            } else {
+                "add"
+            };
+            if preview.len() < 100 {
+                preview.push(json!({
+                    "site": row.site,
+                    "username": row.username,
+                    "has_password": !row.password.is_empty(),
+                    "has_totp": row.totp.is_some(),
+                    "status": status,
+                }));
+            }
+            if site_already_in_file || (exists.is_some() && !update_existing) {
+                skipped += 1;
+                continue;
+            }
+            if dry_run {
+                if exists.is_some() { updated += 1; } else { added += 1; }
+                continue;
+            }
+            let input = if let Some(old) = exists {
+                LoginInput {
+                    id: Some(old.id.clone()),
+                    profile_id: profile_id.to_string(),
+                    site: row.site.clone(),
+                    username: if row.username.is_empty() { old.username.clone() } else { row.username.clone() },
+                    note: if row.note.is_empty() { old.note.clone() } else { row.note.clone() },
+                    password: if row.password.is_empty() { None } else { Some(row.password) },
+                    totp: row.totp_raw,
+                }
+            } else {
+                LoginInput {
+                    id: None,
+                    profile_id: profile_id.to_string(),
+                    site: row.site.clone(),
+                    username: row.username,
+                    note: row.note,
+                    password: Some(row.password),
+                    totp: row.totp_raw,
+                }
+            };
+            match self.login_save(input) {
+                Ok(_) => {
+                    if exists.is_some() { updated += 1; } else { added += 1; }
+                }
+                Err(e) => {
+                    failed += 1;
+                    if warnings.len() < 50 {
+                        warnings.push(format!("{}: {e:#}", row.site));
+                    }
+                }
+            }
+        }
+        Ok(json!({
+            "format": parsed.format,
+            "added": added,
+            "updated": updated,
+            "skipped": skipped,
+            "failed": failed,
+            "warnings": warnings,
+            "preview": preview,
+        }))
+    }
+
+    /// Exports a profile's saved logins as CSV in Apple Passwords / iCloud format (default) or Chrome format.
+    pub fn logins_export_csv(&self, profile_id: &str, format: &str) -> Result<Value> {
+        let profile = self.get(profile_id)?;
+        let items = self.logins_with_secrets(profile_id)?;
+        let (csv, fmt_name) = format_logins_csv(&items, format);
+        let safe: String = profile.fields.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+        let safe = safe.trim_matches('-');
+        let filename = format!("masq-passwords-{}-{fmt_name}.csv", if safe.is_empty() { "profile" } else { safe });
+        Ok(json!({ "csv": csv, "count": items.len(), "format": fmt_name, "filename": filename }))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CSV import / export (Apple / iCloud Passwords, Chrome, Bitwarden, generic)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct CsvLoginRow {
+    site: String,
+    username: String,
+    password: String,
+    note: String,
+    totp: Option<Totp>,
+    totp_raw: Option<String>,
+}
+
+struct ParsedCsvLogins {
+    format: &'static str,
+    rows: Vec<CsvLoginRow>,
+    skipped: usize,
+    failed: usize,
+    warnings: Vec<String>,
+}
+
+/// Minimal RFC 4180 CSV parser handling BOM, CRLF/LF, quoted fields, doubled quotes, and multiline values.
+fn parse_csv_records(input: &str) -> Vec<Vec<String>> {
+    let text = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut records = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut chars = text.chars().peekable();
+    let mut in_quotes = false;
+    let mut started_field = false;
+
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            match c {
+                '"' => {
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                        field.push('"');
+                    } else {
+                        in_quotes = false;
+                    }
+                }
+                _ => field.push(c),
+            }
+        } else {
+            match c {
+                '"' if field.is_empty() && !started_field => {
+                    in_quotes = true;
+                    started_field = true;
+                }
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                    started_field = false;
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    row.push(std::mem::take(&mut field));
+                    if row.iter().any(|f| !f.is_empty()) {
+                        records.push(std::mem::take(&mut row));
+                    } else {
+                        row.clear();
+                    }
+                    started_field = false;
+                }
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    if row.iter().any(|f| !f.is_empty()) {
+                        records.push(std::mem::take(&mut row));
+                    } else {
+                        row.clear();
+                    }
+                    started_field = false;
+                }
+                _ => {
+                    field.push(c);
+                    started_field = true;
+                }
+            }
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        if row.iter().any(|f| !f.is_empty()) {
+            records.push(row);
+        }
+    }
+    records
+}
+
+fn find_col(headers: &[String], names: &[&str]) -> Option<usize> {
+    headers.iter().position(|h| names.contains(&h.as_str()))
+}
+
+fn cell(row: &[String], idx: Option<usize>) -> &str {
+    idx.and_then(|i| row.get(i)).map(|s| s.as_str()).unwrap_or("")
+}
+
+fn parse_logins_csv(csv_text: &str) -> Result<ParsedCsvLogins> {
+    let records = parse_csv_records(csv_text);
+    if records.is_empty() {
+        bail!("That CSV is empty.");
+    }
+    let headers: Vec<String> = records[0].iter().map(|h| h.trim().to_ascii_lowercase()).collect();
+
+    let url_col = find_col(&headers, &["url", "login_uri", "website", "uri", "origin", "site"]);
+    let user_col = find_col(&headers, &["username", "login_username", "user", "email", "account"]);
+    let pass_col = find_col(&headers, &["password", "login_password", "pass"]);
+    let note_col = find_col(&headers, &["notes", "note", "comments", "comment"]);
+    let totp_col = find_col(&headers, &["otpauth", "login_totp", "totp", "otp", "2fa"]);
+    let type_col = find_col(&headers, &["type"]);
+    let title_col = find_col(&headers, &["title", "name"]);
+
+    if url_col.is_none() || (user_col.is_none() && pass_col.is_none()) {
+        bail!("Couldn't recognize this CSV's columns. Export from Apple Passwords (Title,URL,Username,Password,Notes,OTPAuth), Chrome, or Bitwarden.");
+    }
+
+    let format = if headers.iter().any(|h| h == "otpauth") && headers.iter().any(|h| h == "title") {
+        "apple"
+    } else if headers.iter().any(|h| h == "login_uri" || h == "login_username") {
+        "bitwarden"
+    } else if headers.iter().any(|h| h == "url") && headers.iter().any(|h| h == "name") && headers.iter().any(|h| h == "note") {
+        "chrome"
+    } else {
+        "csv"
+    };
+
+    let mut rows = Vec::new();
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut warnings = Vec::new();
+
+    for (i, rec) in records.iter().enumerate().skip(1) {
+        let line_no = i + 1;
+        if let Some(tc) = type_col {
+            let kind = cell(rec, Some(tc)).trim().to_ascii_lowercase();
+            if !kind.is_empty() && kind != "login" {
+                skipped += 1;
+                continue;
+            }
+        }
+        let raw_url = cell(rec, url_col).trim();
+        let fallback_title = cell(rec, title_col).trim();
+        let site = match site_key(if raw_url.is_empty() { fallback_title } else { raw_url }) {
+            Ok(s) => s,
+            Err(_) => {
+                failed += 1;
+                if warnings.len() < 50 {
+                    warnings.push(format!("Line {line_no}: skipped (missing or invalid site address)."));
+                }
+                continue;
+            }
+        };
+        let username = cell(rec, user_col).trim().to_string();
+        let password = cell(rec, pass_col).to_string();
+        let note = cell(rec, note_col).trim().to_string();
+        let totp_text = cell(rec, totp_col).trim();
+        let (totp, totp_raw) = if totp_text.is_empty() {
+            (None, None)
+        } else {
+            match parse_totp(totp_text) {
+                Ok(t) => (t, Some(totp_text.to_string())),
+                Err(e) => {
+                    if warnings.len() < 50 {
+                        warnings.push(format!("Line {line_no} ({site}): 2FA secret skipped — {e:#}"));
+                    }
+                    (None, None)
+                }
+            }
+        };
+        if username.is_empty() && password.is_empty() && totp.is_none() {
+            skipped += 1;
+            continue;
+        }
+        rows.push(CsvLoginRow { site, username, password, note, totp, totp_raw });
+    }
+    Ok(ParsedCsvLogins { format, rows, skipped, failed, warnings })
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn totp_uri(site: &str, username: &str, t: &Totp) -> String {
+    let label = if username.is_empty() { site.to_string() } else { format!("{site}:{username}") };
+    let enc_label: String = label.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b':' => (b as char).to_string(),
+        _ => format!("%{b:02X}"),
+    }).collect();
+    format!("otpauth://totp/{enc_label}?secret={}&algorithm={}&digits={}&period={}", t.secret, t.algorithm, t.digits, t.period)
+}
+
+fn format_logins_csv(items: &[(Login, Secret)], format: &str) -> (String, &'static str) {
+    let mut sorted: Vec<&(Login, Secret)> = items.iter().collect();
+    sorted.sort_by(|a, b| a.0.site.cmp(&b.0.site).then_with(|| a.0.username.cmp(&b.0.username)));
+    if format.eq_ignore_ascii_case("chrome") {
+        let mut out = String::from("name,url,username,password,note\n");
+        for (login, secret) in sorted {
+            let url = format!("https://{}", login.site);
+            let cols = [login.site.as_str(), url.as_str(), login.username.as_str(), secret.password.as_str(), login.note.as_str()];
+            out.push_str(&cols.into_iter().map(csv_escape).collect::<Vec<_>>().join(","));
+            out.push('\n');
+        }
+        (out, "chrome")
+    } else {
+        let mut out = String::from("Title,URL,Username,Password,Notes,OTPAuth\n");
+        for (login, secret) in sorted {
+            let url = format!("https://{}", login.site);
+            let otp = secret.totp.as_ref().map(|t| totp_uri(&login.site, &login.username, t)).unwrap_or_default();
+            let cols = [login.site.as_str(), url.as_str(), login.username.as_str(), secret.password.as_str(), login.note.as_str(), otp.as_str()];
+            out.push_str(&cols.into_iter().map(csv_escape).collect::<Vec<_>>().join(","));
+            out.push('\n');
+        }
+        (out, "apple")
+    }
 }
 
 #[cfg(test)]
@@ -656,5 +985,77 @@ mod tests {
         assert_eq!(open(&key, "a", &sealed).unwrap(), s);
         assert!(open(&key, "b", &sealed).is_err(), "moved onto another login");
         assert!(open(&[8u8; 32], "a", &sealed).is_err(), "another key");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn csv_import_handles_apple_icloud_chrome_bitwarden_and_exports_apple_format() {
+        use crate::paths::Paths;
+        use crate::profiles::ProfileFields;
+        use crate::runner::StatusInfo;
+        use std::sync::Arc;
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(
+            Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+            Arc::new(|_: &StatusInfo| {}),
+            Arc::new(|_: &str| {}),
+            Arc::new(|_| {}),
+            Arc::new(|_: &str, _: Value| {}),
+        )
+        .unwrap();
+        let p = core.create(ProfileFields { name: "Import Test".into(), ..Default::default() }).unwrap();
+
+        // Apple Passwords / iCloud CSV with UTF-8 BOM, CRLF, quoted multiline note, and otpauth URI.
+        let apple_csv = "\u{feff}Title,URL,Username,Password,Notes,OTPAuth\r\n\
+GitHub,https://www.github.com/login,alice@example.com,\"p@ss,word\"\"1\",\"line 1\nline 2\",otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP&algorithm=SHA1&digits=6&period=30\r\n\
+Example,https://example.com/,bob,secret123,,\r\n";
+
+        // Dry run doesn't save or create keychain key.
+        let dry = core.logins_import_csv(&p.id, apple_csv, "skip", true).unwrap();
+        assert_eq!(dry["format"], "apple");
+        assert_eq!(dry["added"], 2);
+        assert!(core.logins(&p.id).unwrap().is_empty());
+        assert!(core.logins_key(false).unwrap().is_none());
+
+        let res = core.logins_import_csv(&p.id, apple_csv, "skip", false).unwrap();
+        assert_eq!((res["added"].as_u64(), res["updated"].as_u64(), res["skipped"].as_u64()), (Some(2), Some(0), Some(0)));
+        let list = core.logins(&p.id).unwrap();
+        assert_eq!(list.len(), 2);
+        let gh = list.iter().find(|l| l.site == "github.com").unwrap();
+        assert_eq!(gh.username, "alice@example.com");
+        assert_eq!(gh.note, "line 1\nline 2");
+        assert!(gh.has_password && gh.has_totp);
+        assert_eq!(core.login_reveal(&gh.id).unwrap()["password"], "p@ss,word\"1");
+
+        // Re-importing in skip mode skips both; in update mode updates password.
+        let skipped = core.logins_import_csv(&p.id, apple_csv, "skip", false).unwrap();
+        assert_eq!((skipped["added"].as_u64(), skipped["skipped"].as_u64()), (Some(0), Some(2)));
+        let update_csv = "name,url,username,password,note\nExample,https://example.com,bob,new-pass,updated note\n";
+        let upd = core.logins_import_csv(&p.id, update_csv, "update", false).unwrap();
+        assert_eq!(upd["format"], "chrome");
+        assert_eq!(upd["updated"], 1);
+        let ex = core.logins(&p.id).unwrap().into_iter().find(|l| l.site == "example.com").unwrap();
+        assert_eq!(core.login_reveal(&ex.id).unwrap()["password"], "new-pass");
+        assert_eq!(ex.note, "updated note");
+
+        // Bitwarden CSV skips non-login entries.
+        let bw_csv = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n\
+,0,note,Secret Note,hi,,,,,,\n\
+,0,login,Mail,my mail,,,https://mail.example.org/,carol,mailpass,JBSWY3DPEHPK3PXP\n";
+        let bw = core.logins_import_csv(&p.id, bw_csv, "skip", false).unwrap();
+        assert_eq!(bw["format"], "bitwarden");
+        assert_eq!((bw["added"].as_u64(), bw["skipped"].as_u64()), (Some(1), Some(1)));
+
+        // Export Apple format round-trips cleanly.
+        let exp = core.logins_export_csv(&p.id, "apple").unwrap();
+        assert_eq!(exp["count"], 3);
+        let csv_out = exp["csv"].as_str().unwrap();
+        assert!(csv_out.starts_with("Title,URL,Username,Password,Notes,OTPAuth\n"));
+        assert!(csv_out.contains("otpauth://totp/"));
+        let p2 = core.create(ProfileFields { name: "Roundtrip".into(), ..Default::default() }).unwrap();
+        let rt = core.logins_import_csv(&p2.id, csv_out, "skip", false).unwrap();
+        assert_eq!(rt["added"], 3);
+        let gh2 = core.logins(&p2.id).unwrap().into_iter().find(|l| l.site == "github.com").unwrap();
+        assert_eq!(core.login_reveal(&gh2.id).unwrap()["password"], "p@ss,word\"1");
+        assert!(gh2.has_totp);
     }
 }

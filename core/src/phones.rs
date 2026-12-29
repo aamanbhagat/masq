@@ -64,6 +64,9 @@ pub struct Phone {
     pub idle_timeout_source: Option<String>,
     /// The auto-stop this phone would have without its own setting; None when that would be none.
     pub idle_timeout_default_minutes: Option<u32>,
+    /// Masked label of the Mobilerun API key that owns this phone (e.g. "Key 1 · …m7q2").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_label: Option<String>,
 }
 
 /// A field Mobilerun sends as `null` (a stopped phone's stream, a proxy not set up yet) reads as its empty value,
@@ -118,6 +121,7 @@ impl From<DeviceInfo> for Phone {
             stop_reason: d.stop_reason,
             idle_timeout_source: d.idle_timeout_source,
             idle_timeout_default_minutes: d.idle_timeout_default_minutes,
+            key_label: None,
         }
     }
 }
@@ -137,6 +141,8 @@ pub struct NewPhone {
     /// Its auto-stop, set once it is made (Mobilerun's create doesn't take one): minutes unused, 0 for off.
     /// None: Mobilerun's default, so nothing is sent.
     pub idle_timeout: Option<u32>,
+    /// Optional 0-based index into `Settings.mobilerun_keys`. None picks automatically with failover.
+    pub account_index: Option<usize>,
 }
 
 /// What the phone's page shows beside the screen: what apps on it see, and its proxy.
@@ -438,6 +444,10 @@ pub(crate) fn failure(status: u16, body: &str) -> anyhow::Error {
 }
 
 /// A pool proxy as Mobilerun takes it: SOCKS5 with a login, at creation.
+pub(crate) fn socks5_of_pub(address: &str) -> Result<Value> {
+    socks5_of(address)
+}
+
 fn socks5_of(address: &str) -> Result<Value> {
     let label = label(address);
     let (scheme, rest) = address.split_once("://").unwrap_or(("http", address));
@@ -520,19 +530,178 @@ pub(crate) fn check_key(key: &str) -> Result<String> {
     Ok(key.to_string())
 }
 
+#[derive(Default)]
+pub(crate) struct MobilerunOwners {
+    pub phones: std::collections::HashMap<String, String>,
+    pub proxies: std::collections::HashMap<String, String>,
+}
+
+/// Masked human-readable label for a Mobilerun API key (never reveals the full secret).
+pub(crate) fn key_label(index: usize, key: &str) -> String {
+    let tail: String = key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    if tail.is_empty() {
+        format!("Key {}", index + 1)
+    } else {
+        format!("Key {} · …{tail}", index + 1)
+    }
+}
+
+/// Whether an error means *this* Mobilerun account is out of credits/quota, unauthorized, or rate-limited,
+/// so an auto-routed create call can safely try the next configured key.
+pub(crate) fn is_account_exhausted(err: &anyhow::Error) -> bool {
+    let s = format!("{err:#}").to_ascii_lowercase();
+    [
+        "didn't accept the api key",
+        "isn't allowed",
+        "no phone minutes left",
+        "subscription",
+        "wants payment",
+        "doesn't offer this kind of phone",
+        "too many requests",
+        "quota",
+        "balance",
+        "credit",
+        "insufficient",
+        "allowance",
+        "limit reached",
+        "limit exceeded",
+        "expired",
+    ]
+    .iter()
+    .any(|needle| s.contains(needle))
+}
+
+/// Whether an error on an existing device/proxy ID means another configured key may own it.
+pub(crate) fn is_wrong_account(err: &anyhow::Error) -> bool {
+    let s = format!("{err:#}").to_ascii_lowercase();
+    s.contains("didn't accept the api key")
+        || s.contains("isn't allowed")
+        || s.contains("doesn't have that phone")
+        || s.contains("doesn't have that proxy")
+        || s.contains("not found")
+        || s.contains("404")
+}
+
 impl Core {
-    /// The person's Mobilerun key; a phone's flow runner gets it too, as it talks to Mobilerun itself.
-    pub(crate) fn mobilerun_key(&self) -> Result<String> {
-        let key = self.settings()?.mobilerun_key;
-        if key.trim().is_empty() {
-            bail!("Add your Mobilerun API key in Settings → Licenses to use phones.");
+    /// All configured Mobilerun API keys, in order (migrated from legacy `mobilerun_key` when loaded).
+    pub(crate) fn mobilerun_keys(&self) -> Result<Vec<String>> {
+        let s = self.settings()?;
+        let mut keys: Vec<String> = s.mobilerun_keys.into_iter().map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
+        if keys.is_empty() && !s.mobilerun_key.trim().is_empty() {
+            keys.push(s.mobilerun_key.trim().to_string());
         }
-        Ok(key)
+        if keys.is_empty() {
+            bail!("Add a Mobilerun API key in Settings → Licenses to use phones.");
+        }
+        Ok(keys)
+    }
+
+    /// Selected key (when `account_index` is Some), or all keys in order (when None).
+    pub(crate) fn mobilerun_key_candidates(&self, account_index: Option<usize>) -> Result<Vec<(usize, String)>> {
+        let keys = self.mobilerun_keys()?;
+        match account_index {
+            Some(i) => match keys.get(i) {
+                Some(k) => Ok(vec![(i, k.clone())]),
+                None => bail!("Mobilerun key #{} doesn't exist. Choose an account from the list.", i + 1),
+            },
+            None => Ok(keys.into_iter().enumerate().collect()),
+        }
+    }
+
+    pub(crate) fn remember_phone_key(&self, phone_id: &str, key: &str) {
+        self.mobilerun_owners.lock().unwrap().phones.insert(phone_id.to_string(), key.to_string());
+    }
+
+    pub(crate) fn remember_proxy_key(&self, proxy_id: &str, key: &str) {
+        self.mobilerun_owners.lock().unwrap().proxies.insert(proxy_id.to_string(), key.to_string());
+    }
+
+    /// Keys ordered with the cached owner of `phone_id` first, followed by the rest.
+    pub(crate) fn ordered_phone_keys(&self, phone_id: &str) -> Result<Vec<(usize, String)>> {
+        let keys = self.mobilerun_keys()?;
+        let cached = self.mobilerun_owners.lock().unwrap().phones.get(phone_id).cloned();
+        let mut out: Vec<(usize, String)> = keys.into_iter().enumerate().collect();
+        if let Some(c) = cached {
+            out.sort_by_key(|(_, k)| if *k == c { 0 } else { 1 });
+        }
+        Ok(out)
+    }
+
+    /// Keys ordered with the cached owner of `proxy_id` first, followed by the rest.
+    pub(crate) fn ordered_proxy_keys(&self, proxy_id: &str) -> Result<Vec<(usize, String)>> {
+        let keys = self.mobilerun_keys()?;
+        let cached = self.mobilerun_owners.lock().unwrap().proxies.get(proxy_id).cloned();
+        let mut out: Vec<(usize, String)> = keys.into_iter().enumerate().collect();
+        if let Some(c) = cached {
+            out.sort_by_key(|(_, k)| if *k == c { 0 } else { 1 });
+        }
+        Ok(out)
+    }
+
+    /// Resolves the API key that owns `phone_id` (using cache when valid, otherwise probing all keys).
+    pub(crate) async fn mobilerun_key_for_phone(&self, phone_id: &str) -> Result<String> {
+        let candidates = self.ordered_phone_keys(phone_id)?;
+        if candidates.len() == 1 {
+            return Ok(candidates[0].1.clone());
+        }
+        if let Some(cached) = self.mobilerun_owners.lock().unwrap().phones.get(phone_id).cloned() {
+            if candidates.iter().any(|(_, k)| k == &cached) {
+                return Ok(cached);
+            }
+        }
+        let mut last_err = None;
+        for (_, key) in candidates {
+            match (Client { http: &self.http, base: api_base(), key: &key }).get(phone_id).await {
+                Ok(_) => {
+                    self.remember_phone_key(phone_id, &key);
+                    return Ok(key);
+                }
+                Err(e) if is_wrong_account(&e) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Mobilerun doesn't have that phone on any configured API key.")))
     }
 
     pub async fn phones(&self) -> Result<Vec<Phone>> {
-        let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.list().await
+        let keys = self.mobilerun_keys()?;
+        let futs = keys.iter().enumerate().map(|(idx, key)| {
+            let http = self.http.clone();
+            let key = key.clone();
+            async move {
+                let res = Client { http: &http, base: api_base(), key: &key }.list().await;
+                (idx, key, res)
+            }
+        });
+        let results = futures_util::future::join_all(futs).await;
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut first_err: Option<anyhow::Error> = None;
+        let mut ok_count = 0usize;
+        for (idx, key, res) in results {
+            match res {
+                Ok(list) => {
+                    ok_count += 1;
+                    let label = key_label(idx, &key);
+                    for mut phone in list {
+                        if seen.insert(phone.id.clone()) {
+                            self.remember_phone_key(&phone.id, &key);
+                            phone.key_label = Some(label.clone());
+                            out.push(phone);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if ok_count == 0 {
+            return Err(first_err.unwrap_or_else(|| anyhow!("Couldn't reach Mobilerun.")));
+        }
+        Ok(out)
     }
 
     /// A phone's country and pool proxy as asked for, checked: the country in lower case, and the pool proxy as
@@ -554,7 +723,7 @@ impl Core {
     }
 
     pub async fn phone_create(&self, new: NewPhone) -> Result<Phone> {
-        let key = self.mobilerun_key()?;
+        let candidates = self.mobilerun_key_candidates(new.account_index)?;
         let (country, proxy) = self.phone_network(&new.country, new.proxy_id.as_deref())?;
         let device_type = match new.platform.as_str() {
             "" | "android" => "android_cloud_phone",
@@ -566,15 +735,36 @@ impl Core {
             bail!("Mobilerun can't stop an iPhone, so it has no auto-stop.");
         }
         let idle = new.idle_timeout;
+        let auto = new.account_index.is_none();
         let spec = spec_of(&NewPhone { country, ..new }, proxy);
         let once = uuid::Uuid::new_v4().to_string();
+        let mut last_err: Option<anyhow::Error> = None;
+        let (chosen_idx, key, mut phone) = {
+            let mut found = None;
+            for (idx, key) in candidates {
+                let client = Client { http: &self.http, base: api_base(), key: &key };
+                match client.create(&spec, device_type, &once).await {
+                    Ok(p) => {
+                        found = Some((idx, key, p));
+                        break;
+                    }
+                    Err(e) if auto && is_account_exhausted(&e) => {
+                        last_err = Some(e);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            found.ok_or_else(|| last_err.unwrap_or_else(|| anyhow!("No Mobilerun API key could create this phone.")))?
+        };
+        self.remember_phone_key(&phone.id, &key);
+        let label = key_label(chosen_idx, &key);
+        phone.key_label = Some(label.clone());
         let client = Client { http: &self.http, base: api_base(), key: &key };
-        let phone = client.create(&spec, device_type, &once).await?;
         let Some(minutes) = idle else { return Ok(phone) };
         // The phone is made (and paid for) by now, so a refused auto-stop doesn't undo it: it is tried again while
         // the phone comes up, and the person is told if it never takes.
         if let Ok(set) = client.set_idle_timeout(&phone.id, Some(minutes)).await {
-            return Ok(Phone { state: phone.state, state_message: phone.state_message, ..set });
+            return Ok(Phone { state: phone.state, state_message: phone.state_message, key_label: Some(label), ..set });
         }
         let (http, id, name) = (self.http.clone(), phone.id.clone(), phone.name.clone());
         let notify = self.notify.clone();
@@ -599,36 +789,102 @@ impl Core {
 
     /// Sets a phone's auto-stop (see Client::set_idle_timeout); answers the phone as Mobilerun has it then.
     pub async fn phone_set_idle_timeout(&self, id: &str, minutes: Option<u32>) -> Result<Phone> {
-        let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.set_idle_timeout(id, minutes).await
+        let mut last_err = None;
+        for (idx, key) in self.ordered_phone_keys(id)? {
+            match (Client { http: &self.http, base: api_base(), key: &key }).set_idle_timeout(id, minutes).await {
+                Ok(mut p) => {
+                    self.remember_phone_key(id, &key);
+                    p.key_label = Some(key_label(idx, &key));
+                    return Ok(p);
+                }
+                Err(e) if is_wrong_account(&e) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Mobilerun doesn't have that phone any more.")))
     }
 
     pub async fn phone_get(&self, id: &str) -> Result<Phone> {
-        let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.get(id).await
+        let mut last_err = None;
+        for (idx, key) in self.ordered_phone_keys(id)? {
+            match (Client { http: &self.http, base: api_base(), key: &key }).get(id).await {
+                Ok(mut p) => {
+                    self.remember_phone_key(id, &key);
+                    p.key_label = Some(key_label(idx, &key));
+                    return Ok(p);
+                }
+                Err(e) if is_wrong_account(&e) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Mobilerun doesn't have that phone any more.")))
     }
 
     /// Asks Mobilerun to start a stopped phone, and answers at once: for a run, which waits for the phone itself
     /// (and stops waiting when the run is stopped), and then uses it.
     pub(crate) async fn phone_resume(&self, id: &str) -> Result<()> {
-        let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.resume(id).await
+        let mut last_err = None;
+        for (_, key) in self.ordered_phone_keys(id)? {
+            match (Client { http: &self.http, base: api_base(), key: &key }).resume(id).await {
+                Ok(()) => {
+                    self.remember_phone_key(id, &key);
+                    return Ok(());
+                }
+                Err(e) if is_wrong_account(&e) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Mobilerun doesn't have that phone any more.")))
     }
 
     /// Starts a stopped phone; answers once it is up (or still on its way after WAKE_WAIT).
     pub async fn phone_start(&self, id: &str) -> Result<()> {
-        let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.wake(id, WAKE_LOOK, WAKE_WAIT).await
+        let mut last_err = None;
+        for (_, key) in self.ordered_phone_keys(id)? {
+            match (Client { http: &self.http, base: api_base(), key: &key }).wake(id, WAKE_LOOK, WAKE_WAIT).await {
+                Ok(()) => {
+                    self.remember_phone_key(id, &key);
+                    return Ok(());
+                }
+                Err(e) if is_wrong_account(&e) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Mobilerun doesn't have that phone any more.")))
     }
 
     pub async fn phone_stop(&self, id: &str) -> Result<()> {
-        let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.stop(id).await
+        let mut last_err = None;
+        for (_, key) in self.ordered_phone_keys(id)? {
+            match (Client { http: &self.http, base: api_base(), key: &key }).stop(id).await {
+                Ok(()) => {
+                    self.remember_phone_key(id, &key);
+                    return Ok(());
+                }
+                Err(e) if is_wrong_account(&e) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Mobilerun doesn't have that phone any more.")))
     }
 
     pub async fn phone_delete(&self, id: &str) -> Result<()> {
-        let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.delete(id).await?;
+        let mut last_err = None;
+        let mut deleted = false;
+        for (_, key) in self.ordered_phone_keys(id)? {
+            match (Client { http: &self.http, base: api_base(), key: &key }).delete(id).await {
+                Ok(()) => {
+                    self.mobilerun_owners.lock().unwrap().phones.remove(id);
+                    deleted = true;
+                    break;
+                }
+                Err(e) if is_wrong_account(&e) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        if !deleted {
+            return Err(last_err.unwrap_or_else(|| anyhow!("Mobilerun doesn't have that phone any more.")));
+        }
         // Its Gmail warm-up has nothing left to warm, and its schedules nothing to run on.
         self.phone_warmup_forget(id);
         if self.with_db(|c| crate::automation::forget_phone(c, id)).unwrap_or(false) {
@@ -645,9 +901,9 @@ impl Core {
     /// IP in `country`, or a pool proxy. Its time zone and language then follow the new IP (smartIp), and a browser
     /// profile can share that IP (New Profile on This IP).
     pub async fn phone_set_network(&self, id: &str, country: &str, proxy_id: Option<&str>) -> Result<()> {
-        let key = self.mobilerun_key()?;
         let (country, proxy) = self.phone_network(country, proxy_id)?;
         let network = network_of(&country, proxy).ok_or_else(|| anyhow!("Choose a country or a proxy"))?;
+        let key = self.mobilerun_key_for_phone(id).await?;
         let client = Client { http: &self.http, base: api_base(), key: &key };
         if client.get(id).await?.state != "ready" {
             bail!("Start the phone first: Mobilerun changes a phone's network only while it runs.");
@@ -667,23 +923,59 @@ impl Core {
 
     /// The phone's screen as its accessibility tree, for the phone recorder.
     pub async fn phone_screen(&self, id: &str) -> Result<Value> {
-        let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.screen(id).await
+        let mut last_err = None;
+        for (_, key) in self.ordered_phone_keys(id)? {
+            match (Client { http: &self.http, base: api_base(), key: &key }).screen(id).await {
+                Ok(v) => {
+                    self.remember_phone_key(id, &key);
+                    return Ok(v);
+                }
+                Err(e) if is_wrong_account(&e) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Mobilerun doesn't have that phone any more.")))
     }
 
     pub async fn phone_stream_token(&self, id: &str) -> Result<String> {
-        let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.stream_token(id).await
+        let mut last_err = None;
+        for (_, key) in self.ordered_phone_keys(id)? {
+            match (Client { http: &self.http, base: api_base(), key: &key }).stream_token(id).await {
+                Ok(t) => {
+                    self.remember_phone_key(id, &key);
+                    return Ok(t);
+                }
+                Err(e) if is_wrong_account(&e) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Mobilerun doesn't have that phone any more.")))
     }
 
     pub async fn phone_details(&self, id: &str) -> Result<PhoneDetails> {
-        let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.details(id).await
+        let mut last_err = None;
+        for (_, key) in self.ordered_phone_keys(id)? {
+            match (Client { http: &self.http, base: api_base(), key: &key }).details(id).await {
+                Ok(d) => {
+                    self.remember_phone_key(id, &key);
+                    return Ok(d);
+                }
+                Err(e) if is_wrong_account(&e) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Mobilerun doesn't have that phone any more.")))
     }
 
     pub async fn phone_countries(&self) -> Result<Vec<Country>> {
-        let key = self.mobilerun_key()?;
-        Client { http: &self.http, base: api_base(), key: &key }.countries().await
+        let mut last_err = None;
+        for key in self.mobilerun_keys()? {
+            match (Client { http: &self.http, base: api_base(), key: &key }).countries().await {
+                Ok(c) => return Ok(c),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Couldn't reach Mobilerun.")))
     }
 }
 
@@ -1115,5 +1407,61 @@ mod tests {
         let w = core.with_db(|c| pw::get(c, "p1")).unwrap().unwrap();
         assert!(!w.woke && w.note.as_deref().unwrap_or("").contains("cut short"), "{w:?}");
         assert_eq!(states.lock().unwrap()["p1"], "stopped");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn multiple_mobilerun_keys_are_migrated_labeled_ordered_and_classified() {
+        use crate::paths::Paths;
+        use crate::profiles::Settings;
+        use crate::runner::StatusInfo;
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(
+            Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+            Arc::new(|_: &StatusInfo| {}),
+            Arc::new(|_: &str| {}),
+            Arc::new(|_| {}),
+            Arc::new(|_: &str, _: Value| {}),
+        )
+        .unwrap();
+
+        assert_eq!(key_label(0, "dr_sk_aaaa1111"), "Key 1 · …1111");
+        assert_eq!(key_label(1, "dr_sk_bbbb2222"), "Key 2 · …2222");
+        assert!(is_account_exhausted(&anyhow!("Your Mobilerun account has no phone minutes left.")));
+        assert!(is_account_exhausted(&anyhow!("Mobilerun is getting too many requests. Try again in a moment.")));
+        assert!(!is_account_exhausted(&anyhow!("Choose a country from the list")));
+        assert!(is_wrong_account(&anyhow!("Mobilerun doesn't have that phone any more.")));
+
+        // Saving legacy single key migrates cleanly into mobilerun_keys.
+        core.save_settings(Settings { mobilerun_key: "dr_sk_first111".into(), ..core.settings().unwrap() }).await.unwrap();
+        let s = core.settings().unwrap();
+        assert_eq!(s.mobilerun_keys, vec!["dr_sk_first111"]);
+        assert_eq!(s.mobilerun_key, "dr_sk_first111");
+
+        // Saving multiple keys deduplicates and mirrors the first key to mobilerun_key.
+        core.save_settings(Settings {
+            mobilerun_keys: vec![" dr_sk_aaaa1111 ".into(), "dr_sk_bbbb2222".into(), "dr_sk_aaaa1111".into()],
+            ..core.settings().unwrap()
+        }).await.unwrap();
+        let s = core.settings().unwrap();
+        assert_eq!(s.mobilerun_keys, vec!["dr_sk_aaaa1111", "dr_sk_bbbb2222"]);
+        assert_eq!(s.mobilerun_key, "dr_sk_aaaa1111");
+
+        // Explicit account index vs auto candidates.
+        assert_eq!(core.mobilerun_key_candidates(Some(1)).unwrap(), vec![(1, "dr_sk_bbbb2222".into())]);
+        assert!(core.mobilerun_key_candidates(Some(2)).is_err());
+        assert_eq!(core.mobilerun_key_candidates(None).unwrap().len(), 2);
+
+        // Cached owner moves to front of ordered keys.
+        core.remember_phone_key("dev-2", "dr_sk_bbbb2222");
+        assert_eq!(core.ordered_phone_keys("dev-2").unwrap()[0].1, "dr_sk_bbbb2222");
+        core.remember_proxy_key("px-2", "dr_sk_bbbb2222");
+        assert_eq!(core.ordered_proxy_keys("px-2").unwrap()[0].1, "dr_sk_bbbb2222");
+
+        // Rejects invalid key prefix in mobilerun_keys.
+        let err = core.save_settings(Settings {
+            mobilerun_keys: vec!["dr_sk_aaaa1111".into(), "bad_prefix_123".into()],
+            ..core.settings().unwrap()
+        }).await.unwrap_err();
+        assert!(err.to_string().contains("dr_sk_"), "{err}");
     }
 }

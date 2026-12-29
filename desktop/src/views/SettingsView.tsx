@@ -110,7 +110,7 @@ export function SettingsView() {
 
 function LicenseSettings({ settings, saved }: { settings: AppSettings; saved?: AppSettings }) {
   const model = useApp();
-  const n = settings.license_keys.length, cc = settings.clearcote_keys.length;
+  const n = settings.license_keys.length, cc = settings.clearcote_keys.length, mr = settings.mobilerun_keys.length;
   return (
     <>
       <Panel
@@ -146,10 +146,22 @@ function LicenseSettings({ settings, saved }: { settings: AppSettings; saved?: A
         />
       </Panel>
       <Panel
-        title="Mobilerun key"
-        note="For Phones: Android cloud phones on your own Mobilerun account. Make a key at cloud.mobilerun.ai under API Keys. Masq keeps it on this computer; Mobilerun bills your account for the minutes your phones run."
+        title="Mobilerun keys"
+        note={
+          mr > 0
+            ? `${plural(mr, "key")}. Phones and Connect proxies are combined across all configured Mobilerun accounts; each action routes to the owning account, and new creations fail over automatically when Auto is selected.`
+            : "Add one or more Mobilerun API keys (dr_sk_…) for Android cloud phones and Connect proxies. Make keys at cloud.mobilerun.ai under API Keys. Masq keeps them on this computer."
+        }
       >
-        <ApiKey value={settings.mobilerun_key} onChange={(v) => (settings.mobilerun_key = v)} prompt="Paste a dr_sk_ key" name="Mobilerun API key" />
+        <KeyList
+          keys={settings.mobilerun_keys}
+          onChange={(keys) => {
+            settings.mobilerun_keys = keys;
+            settings.mobilerun_key = keys[0] ?? "";
+          }}
+          savedKeys={saved?.mobilerun_keys ?? []}
+          prompt="Paste a dr_sk_ key, or several at once"
+        />
       </Panel>
       <Panel
         title="Clearcote API key"

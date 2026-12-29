@@ -18,7 +18,7 @@ import { ProfilesPage } from "./ProfileList";
 import { BackupSheet, RestoreSheet } from "./Backup";
 import { CheckSheet } from "./Check";
 import { BulkCheckSheet } from "./BulkCheck";
-import { LoginSheet } from "./Logins";
+import { ImportLoginsSheet, LoginSheet } from "./Logins";
 import { AddProxiesSheet, ChangeIpSheet, GeoProxySheet, MobilerunProxiesSheet, NewMobilerunProxySheet, ProxiesPage } from "./Proxies";
 import { NewPhoneSheet, PhonesArea } from "./Phones";
 import { CloudArea, CloudCookiesSheet, CloudLoginSheet, CloudRenameSheet, CloudShareSheet, NewCloudBrowserSheet, NewCloudRunSheet } from "./Cloud";
@@ -240,6 +240,8 @@ function SheetRouter() {
       return <NewMobilerunProxySheet key={key} profileId={sheet.profileId} />;
     case "login":
       return <LoginSheet key={key} profileId={sheet.profileId} login={sheet.login} />;
+    case "importLogins":
+      return <ImportLoginsSheet key={key} profileId={sheet.profileId} name={sheet.name} />;
     case "backup":
       return <BackupSheet key={key} profiles={model.profilesWith(sheet.ids)} />;
     case "backupAll":

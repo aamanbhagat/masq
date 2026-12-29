@@ -306,7 +306,7 @@ impl Supervisor {
     }
 
     /// Launches the profile and waits until the browser is up.
-    pub async fn start(&self, profile: &Profile, settings: &Settings, lease: Option<Lease>, state_dir: PathBuf, cdp: bool, purpose: Purpose) -> Result<StatusInfo> {
+    pub async fn start(&self, profile: &Profile, settings: &Settings, lease: Option<Lease>, state_dir: PathBuf, cdp: bool, purpose: Purpose, passkeys: Value) -> Result<StatusInfo> {
         if let Some(info) = self.open_or_busy(&profile.id)? {
             return Ok(info);
         }
@@ -319,6 +319,7 @@ impl Supervisor {
             "automation": purpose == Purpose::Flow,
             // Only in a browser the person opened: warm-up never solves, and a flow has its own setting.
             "captcha_watch": if purpose == Purpose::User { crate::captcha::watch(settings) } else { Value::Null },
+            "passkeys": passkeys,
             "engines_dir": self.engines_dir,
         });
         self.spawn(&profile.id, "launch", config, settings, lease, state_dir).await

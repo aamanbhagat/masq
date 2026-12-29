@@ -19,6 +19,7 @@
 //! file), as `carried-cookies.json` in each one's state folder: the runner puts them back at its next launch.
 use crate::core::Core;
 use crate::logins::{Login, Secret};
+use crate::passkeys::{Passkey, PasskeySecret};
 use crate::paths::Paths;
 use crate::profiles::{self, Profile, ProfileFields};
 use crate::{automation, warmup};
@@ -218,6 +219,9 @@ struct AppPart {
     root: String,
     /// Every saved login, unlocked: the key that locked them stays on the computer they came from.
     logins: Vec<(Login, Secret)>,
+    /// Every saved passkey, unlocked (empty in backups made before passkeys existed).
+    #[serde(default)]
+    passkeys: Vec<(Passkey, PasskeySecret)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -230,6 +234,9 @@ struct Entry {
     extensions: Vec<Ext>,
     warmup: Option<Value>,
     logins: Vec<(Login, Secret)>,
+    /// Its saved passkeys, unlocked (empty in backups made before passkeys existed).
+    #[serde(default)]
+    passkeys: Vec<(Passkey, PasskeySecret)>,
     /// Its sign-up accounts, used mails and the routes of their sites (none in a backup from before them).
     #[serde(default)]
     signup: crate::accounts::Carried,
@@ -580,6 +587,7 @@ fn undo_profile_rows(c: &Connection, j: &Journal) -> Result<()> {
         profiles::delete(&tx, id)?;
         warmup::delete(&tx, id)?;
         crate::logins::delete_profile(&tx, id)?;
+        crate::passkeys::delete_profile(&tx, id)?;
         crate::accounts::delete_profile(&tx, id)?;
     }
     let all = profiles::list(&tx)?;
@@ -823,6 +831,7 @@ impl Core {
                 group: p.fields.group_id.as_ref().and_then(|g| groups.iter().find(|x| &x.id == g)).map(|g| (g.name.clone(), g.color.clone())),
                 warmup: self.with_db(|c| warmup::get(c, id))?.map(serde_json::to_value).transpose()?,
                 logins: self.logins_with_secrets(id)?,
+                passkeys: self.passkeys_with_secrets(id)?,
                 signup: self.with_db(|c| crate::accounts::carry(c, id))?,
                 created_at: p.created_at.clone(),
                 fields: p.fields,
@@ -884,6 +893,7 @@ impl Core {
         let mut held = Vec::new();
         let mut dirs = Vec::new();
         let mut logins = Vec::new();
+        let mut passkeys = Vec::new();
         let mut locked_cookies = Vec::new();
         for p in &all {
             // Held first, then asked whether it is open (as in `backup`).
@@ -896,16 +906,17 @@ impl Core {
                 locked_cookies.push(p.fields.name.clone());
             }
             logins.extend(self.logins_with_secrets(&p.id)?);
+            passkeys.extend(self.passkeys_with_secrets(&p.id)?);
             dirs.push((&p.id, udd));
         }
-        // A copy of the database as it is now, without the saved logins: those are locked with this computer's key
-        // and go in the manifest unlocked instead.
+        // A copy of the database as it is now, without the saved logins or passkeys: those are locked with this
+        // computer's key and go in the manifest unlocked instead.
         let copy = self.paths.root.join(format!(".backup-{}.db", uuid::Uuid::new_v4()));
         let _copy_gone = Cleanup(copy.clone());
         self.with_db(|c| Ok(c.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?))?;
-        Connection::open(&copy)?.execute_batch("DELETE FROM logins; DELETE FROM settings WHERE key = 'logins_key';")?;
+        Connection::open(&copy)?.execute_batch("DELETE FROM logins; DELETE FROM passkeys; DELETE FROM settings WHERE key = 'logins_key';")?;
 
-        let app = AppPart { root: self.paths.root.to_string_lossy().into_owned(), logins };
+        let app = AppPart { root: self.paths.root.to_string_lossy().into_owned(), logins, passkeys };
         let manifest = serde_json::to_vec(&Manifest { version: 2, made_at: chrono::Utc::now().to_rfc3339(), masq: env!("CARGO_PKG_VERSION").into(), profiles: Vec::new(), app: Some(app) })?;
         let go_on = || self.backup_goes_on();
         let bytes = write_sealed(path, password, &manifest, |tar| {
@@ -1026,6 +1037,7 @@ impl Core {
                     p = self.with_db(|c| profiles::store(c, &p.id, &ProfileFields { proxy, ..p.fields.clone() }))?;
                 }
                 self.logins_import(&p.id, entry.logins.clone())?;
+                self.passkeys_import(&p.id, entry.passkeys.clone())?;
                 self.with_db(|c| crate::accounts::adopt(c, &p.id, &entry.signup))?;
                 if let Some(w) = &entry.warmup {
                     let mut w: warmup::Warmup = serde_json::from_value(w.clone())?;
@@ -1172,7 +1184,7 @@ impl Core {
             profiles::load_settings(&conn)?
         };
         // Made (in the keychain) before the database is changed: the keychain may ask the person first.
-        let key = if app.logins.is_empty() { None } else { self.logins_key(true)? };
+        let key = if app.logins.is_empty() && app.passkeys.is_empty() { None } else { self.logins_key(true)? };
         // The last moment to stop: from here it is renames and one transaction, seconds even for many profiles.
         self.restore.check()?;
         journal.moves = plan_moves(staging, &self.paths)?;
@@ -1196,7 +1208,7 @@ impl Core {
     fn adopt(&self, c: &Connection, theirs: profiles::Settings, app: &AppPart, key: Option<&crate::logins::Key>, token: &str) -> Result<Value> {
         let tx = c.unchecked_transaction()?;
         let tables: Vec<String> = tx
-            .prepare("SELECT name FROM backup.sqlite_master WHERE type = 'table' AND name NOT IN ('settings', 'logins') AND name NOT LIKE 'sqlite_%'")?
+            .prepare("SELECT name FROM backup.sqlite_master WHERE type = 'table' AND name NOT IN ('settings', 'logins', 'passkeys') AND name NOT LIKE 'sqlite_%'")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for t in &tables {
@@ -1222,9 +1234,15 @@ impl Core {
                 s.clearcote_keys.push(k);
             }
         }
-        if s.mobilerun_key.is_empty() {
-            s.mobilerun_key = ours.mobilerun_key;
+        for k in ours.mobilerun_keys {
+            if !s.mobilerun_keys.contains(&k) {
+                s.mobilerun_keys.push(k);
+            }
         }
+        if s.mobilerun_keys.is_empty() && !ours.mobilerun_key.is_empty() {
+            s.mobilerun_keys.push(ours.mobilerun_key);
+        }
+        s.mobilerun_key = s.mobilerun_keys.first().cloned().unwrap_or_default();
         if s.clearcote_api_key.is_empty() {
             s.clearcote_api_key = ours.clearcote_api_key;
         }
@@ -1329,6 +1347,7 @@ impl Core {
         crate::plans::interrupt_stale(&tx)?;
         if let Some(key) = key {
             crate::logins::import(&tx, key, app.logins.clone(), None)?;
+            crate::passkeys::import(&tx, key, app.passkeys.clone(), None)?;
         }
         crate::accounts::cut_off(&tx, None, "Masq closed during the sign-up.")?; // after the logins: it asks which have a password
         let profiles: i64 = tx.query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))?;

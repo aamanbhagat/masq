@@ -81,6 +81,8 @@ export interface ProfileFields {
   portable_cookies: boolean;
   /** Block images and video to save proxy bandwidth (off by default). */
   data_saver?: boolean;
+  /** Enable Masq's built-in per-profile WebAuthn passkeys authenticator (Chromium engines only). */
+  passkeys?: boolean;
   search_engine: string;
   tags: Tag[];
   extension_paths: string[];
@@ -119,7 +121,7 @@ export function emptySignupDetails(): SignupDetails {
 export const profileFieldKeys: (keyof ProfileFields)[] = [
   "name", "engine", "group_id", "fingerprint_seed", "proxy", "timezone", "locale", "geoip", "screen_w", "screen_h", "gpu_mode",
   "gpu_vendor", "gpu_renderer", "humanize", "human_preset", "auto_launch", "capture_preview", "restore_tabs", "allow_3p_cookies",
-  "transparent_proxy", "portable_cookies", "data_saver", "search_engine", "tags", "extension_paths", "launch_args", "start_urls", "notes", "signup",
+  "transparent_proxy", "portable_cookies", "data_saver", "passkeys", "search_engine", "tags", "extension_paths", "launch_args", "start_urls", "notes", "signup",
 ];
 
 export function seedValid(f: ProfileFields): boolean {
@@ -167,6 +169,22 @@ export interface Phone {
   idle_timeout_source?: string | null;
   /** The auto-stop the phone would have without its own setting. */
   idle_timeout_default_minutes?: number | null;
+  /** Masked label of the Mobilerun API key that owns this phone. */
+  key_label?: string | null;
+}
+
+/** Masked account options for Mobilerun dropdowns (never exposes full API keys). */
+export function mobilerunKeyOptions(settings?: Pick<AppSettings, "mobilerun_keys" | "mobilerun_key">): { index: number; label: string }[] {
+  const keys = settings?.mobilerun_keys?.length
+    ? settings.mobilerun_keys
+    : settings?.mobilerun_key?.trim()
+      ? [settings.mobilerun_key.trim()]
+      : [];
+  return keys.map((k, index) => {
+    const t = k.trim();
+    const tail = t.slice(-4);
+    return { index, label: tail ? `Key ${index + 1} · …${tail}` : `Key ${index + 1}` };
+  });
 }
 
 /** A phone's auto-stop as the person chooses it: never, Mobilerun's default (or the account's), or after some
@@ -203,6 +221,8 @@ export interface NewPhone {
   proxy_id: string | null;
   /** Its auto-stop, set once it is made: minutes unused, 0 for off; null leaves Mobilerun's default. */
   idle_timeout?: number | null;
+  /** Optional 0-based index into `Settings.mobilerun_keys`. */
+  account_index?: number | null;
 }
 
 /** What apps on a phone see, and its proxy. Empty strings are what Mobilerun didn't say. */
@@ -369,6 +389,9 @@ export interface AppSettings {
   /** Values every flow can read as `globals.name`. */
   global_vars: Record<string, string>;
   /** The person's own Mobilerun API key (`dr_sk_…`), for cloud phones. Empty: no phones. */
+  /** Mobilerun API keys (`dr_sk_…`) for cloud phones and Connect proxies across multiple accounts. */
+  mobilerun_keys: string[];
+  /** Legacy single Mobilerun key (mirrored to the first key in `mobilerun_keys`). */
   mobilerun_key: string;
   /** The person's own Clearcote API key (`cc_live_…`), for cloud browsers. Not a license key. Empty: none. */
   clearcote_api_key: string;
@@ -516,6 +539,14 @@ export function withSettingsDefaults(s: AppSettings): AppSettings {
     })),
     ai_jobs: { signup: jobs.signup ?? "", ask: jobs.ask ?? "", persona: jobs.persona ?? "", flow: jobs.flow ?? "" },
     ai_backup: list(raw.ai_backup),
+    mobilerun_keys: list(raw.mobilerun_keys).length > 0
+      ? list(raw.mobilerun_keys)
+      : typeof raw.mobilerun_key === "string" && raw.mobilerun_key.trim() !== ""
+        ? [raw.mobilerun_key.trim()]
+        : [],
+    mobilerun_key: typeof raw.mobilerun_key === "string" && raw.mobilerun_key.trim() !== ""
+      ? raw.mobilerun_key.trim()
+      : (list(raw.mobilerun_keys)[0] ?? ""),
     clear_cache_on_close: raw.clear_cache_on_close === true,
     rustproxy_worker_url: typeof raw.rustproxy_worker_url === "string" ? raw.rustproxy_worker_url : "",
     rustproxy_api_key: typeof raw.rustproxy_api_key === "string" ? raw.rustproxy_api_key : "",
@@ -800,6 +831,44 @@ export interface LoginCode {
   period: number;
 }
 
+/** A built-in per-profile passkey (never carries the private key). */
+export interface Passkey {
+  id: string;
+  profile_id: string;
+  rp_id: string;
+  credential_id: string;
+  user_name: string;
+  sign_count: number;
+  is_resident: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LoginCsvPreviewRow {
+  site: string;
+  username: string;
+  has_password: boolean;
+  has_totp: boolean;
+  status: "add" | "update" | "skip" | "duplicate_in_file";
+}
+
+export interface LoginCsvImportResult {
+  format: "apple" | "chrome" | "bitwarden" | "csv";
+  added: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  warnings: string[];
+  preview: LoginCsvPreviewRow[];
+}
+
+export interface LoginCsvExportResult {
+  csv: string;
+  count: number;
+  format: "apple" | "chrome";
+  filename: string;
+}
+
 /** A proxy in the pool, with the profiles whose address is its own. */
 export interface PoolProxy {
   id: string;
@@ -897,6 +966,8 @@ export interface MobilerunProxy {
   payment_url?: string | null;
   /** The pool proxy it is, once it is in the pool. */
   pool_id?: string | null;
+  /** Masked label of the Mobilerun API key that owns this proxy. */
+  key_label?: string | null;
 }
 
 /** The kinds of proxy Masq asks Mobilerun for. */

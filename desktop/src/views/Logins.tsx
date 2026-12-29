@@ -5,10 +5,11 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { useDismiss } from "./Sheets";
-import { errorText } from "../kit/format";
-import type { Login, LoginCode, LoginInput } from "../kit/models";
-import { copyText, platform } from "../native";
-import { Alert, Button, Icon, InlineNotice, Input, Menu, Panel, ProgressView, Sheet, SheetLayout, Spacer, StackedField, TextArea } from "../ui";
+import { readTextFile, writeTextFile } from "../app/files";
+import { errorText, plural } from "../kit/format";
+import type { Login, LoginCode, LoginCsvImportResult, LoginInput, Passkey, ProfileFields } from "../kit/models";
+import { chooseFile, chooseSaveFile, copyText, platform } from "../native";
+import { Alert, Button, Icon, InlineNotice, Input, Menu, Panel, ProgressView, Segmented, Sheet, SheetLayout, Spacer, StackedField, Switch, TextArea } from "../ui";
 import "./Logins.css";
 
 /** Where the key that locks saved logins is kept: as core's logins.rs keeps it on each system. */
@@ -19,15 +20,16 @@ const KEY_PLACE =
       ? "the key is kept in Windows Credential Manager."
       : "the key is kept in a file beside Masq's data that only your account can read.";
 
-export function LoginsTab({ profileId, name }: { profileId: string; name: string }) {
+export function LoginsTab({ profileId, name, fields, active }: { profileId: string; name: string; fields: ProfileFields; active: boolean }) {
   useStore();
   const app = useApp();
   const [logins, setLogins] = useState<Login[] | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [removing, setRemoving] = useState<Login | undefined>(undefined);
+  const [exporting, setExporting] = useState(false);
   const noSheet = app.sheet === undefined;
 
-  // Again when a sheet closes: it may have saved one.
+  // Again when a sheet closes: it may have saved or imported one.
   useEffect(() => {
     let gone = false;
     app.api
@@ -46,7 +48,49 @@ export function LoginsTab({ profileId, name }: { profileId: string; name: string
       app.notify(`Login for ${l.site} deleted`);
     });
 
+  const exportCsv = (format: "apple" | "chrome") => {
+    setExporting(true);
+    void (async () => {
+      try {
+        const res = await app.api.exportLoginsCsv(profileId, format);
+        const path = await chooseSaveFile({
+          title: format === "apple" ? "Export for Apple Passwords / iCloud" : "Export CSV for Chrome",
+          defaultPath: res.filename,
+          filters: [{ name: "CSV", extensions: ["csv"] }],
+        });
+        if (!path) return;
+        await writeTextFile(path, res.csv);
+        app.notify(`Exported ${plural(res.count, "login")} to CSV`);
+      } catch (e) {
+        app.notify(errorText(e), true);
+      } finally {
+        setExporting(false);
+      }
+    })();
+  };
+
   const add = () => (app.sheet = { kind: "login", profileId });
+  const importCsv = () => (app.sheet = { kind: "importLogins", profileId, name });
+  const csvActions = (
+    <>
+      <Button icon="square.and.arrow.down" onClick={importCsv}>
+        Import CSV…
+      </Button>
+      <Menu
+        kind="secondary"
+        icon="square.and.arrow.up"
+        disabled={exporting || !logins || logins.length === 0}
+        align="end"
+        items={[
+          { label: "Apple Passwords / iCloud (.csv)", icon: "key", action: () => exportCsv("apple") },
+          { label: "Chrome / Chromium (.csv)", icon: "doc.text", action: () => exportCsv("chrome") },
+        ]}
+      >
+        {exporting ? "Exporting…" : "Export"}
+      </Menu>
+    </>
+  );
+
   return (
     <>
       <Panel
@@ -54,7 +98,7 @@ export function LoginsTab({ profileId, name }: { profileId: string; name: string
         note={
           <>
             Flows type them in with <code className="lg-code">{'{{ logins["example.com"].password }}'}</code> and <code className="lg-code">.code</code> for the 2FA
-            code. They are stored locked; {KEY_PLACE}
+            code. You can import from Apple Passwords / iCloud Keychain, Chrome, or Bitwarden CSV. They are stored locked; {KEY_PLACE}
           </>
         }
       >
@@ -66,9 +110,12 @@ export function LoginsTab({ profileId, name }: { profileId: string; name: string
             <span className="lg-emptyicon" aria-hidden="true">
               <Icon name="key" size={16} />
             </span>
-            <span className="lg-emptytext">No saved logins yet. Keep the accounts {name} signs in to here, with their 2FA secrets, so the code is always at hand.</span>
+            <span className="lg-emptytext">No saved logins yet. Add them manually or import a CSV from Apple Passwords / iCloud Keychain, Chrome, or Bitwarden.</span>
             <Button icon="plus" onClick={add}>
               Add Login
+            </Button>
+            <Button icon="square.and.arrow.down" onClick={importCsv}>
+              Import CSV…
             </Button>
           </div>
         ) : (
@@ -80,10 +127,12 @@ export function LoginsTab({ profileId, name }: { profileId: string; name: string
               <Button icon="plus" onClick={add}>
                 Add Login
               </Button>
+              {csvActions}
             </div>
           </>
         )}
       </Panel>
+      <PasskeysPanel profileId={profileId} name={name} fields={fields} active={active} />
       <Alert
         open={removing !== undefined}
         title={`Delete the login for ${removing?.site ?? "this site"}?`}
@@ -91,6 +140,136 @@ export function LoginsTab({ profileId, name }: { profileId: string; name: string
         buttons={[
           { label: "Cancel", role: "cancel" },
           { label: "Delete Login", role: "destructive", action: () => removing && remove(removing) },
+        ]}
+        onClose={() => setRemoving(undefined)}
+      />
+    </>
+  );
+}
+
+function PasskeysPanel({ profileId, name, fields, active }: { profileId: string; name: string; fields: ProfileFields; active: boolean }) {
+  useStore();
+  const app = useApp();
+  const isFirefox = fields.engine === "aliasmode-firefox";
+  const enabled = fields.passkeys === true;
+  const savedProfile = app.profiles.find((p) => p.id === profileId);
+  const toggleDirty = savedProfile !== undefined && Boolean(savedProfile.passkeys) !== enabled;
+  const [passkeys, setPasskeys] = useState<Passkey[] | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [removing, setRemoving] = useState<Passkey | undefined>(undefined);
+  const version = app.passkeysVersion;
+
+  useEffect(() => {
+    let gone = false;
+    app.api
+      .listPasskeys(profileId)
+      .then((items) => !gone && (setPasskeys(items), setError(undefined)))
+      .catch((e) => !gone && setError(errorText(e)));
+    return () => {
+      gone = true;
+    };
+  }, [app, profileId, version]);
+
+  const remove = (pk: Passkey) =>
+    void app.attempt(async () => {
+      await app.api.deletePasskey(pk.id);
+      setPasskeys((all) => all?.filter((x) => x.id !== pk.id));
+      app.notify(`Passkey for ${pk.rp_id} deleted`);
+    });
+
+  const copy = (what: string, text: string) => void copyText(text).then(() => app.notify(`${what} copied`), () => app.notify(`${what} couldn't be copied.`, true));
+
+  return (
+    <>
+      <Panel
+        title="Passkeys"
+        note={
+          <>
+            Built-in per-profile WebAuthn passkeys stored encrypted with the same key as Saved logins.{" "}
+            {isFirefox
+              ? "Requires a Chromium engine (AliasMode Chromium, CloakBrowser, or Clearcote)."
+              : "Custom builds cannot trigger macOS iCloud Keychain / Touch ID directly, so Masq provides its own per-profile authenticator."}
+          </>
+        }
+      >
+        <div className="m-vstack" style={{ gap: 10 }}>
+          <Switch checked={enabled} disabled={isFirefox && !enabled} onChange={(v) => app.setField("passkeys", v)}>
+            Use built-in passkeys in {name}
+          </Switch>
+          {isFirefox && (
+            <InlineNotice
+              tone="info"
+              text="AliasMode Firefox does not support CDP WebAuthn virtual authenticators. Switch this profile to AliasMode Chromium, CloakBrowser, or Clearcote to use passkeys."
+            />
+          )}
+          {!isFirefox && active && toggleDirty && (
+            <InlineNotice tone="info" text="Save changes and restart this profile for the passkeys switch to take effect." />
+          )}
+          {error !== undefined && <InlineNotice tone="error" text={error} title="Couldn't read saved passkeys." />}
+          {passkeys === undefined && error === undefined ? (
+            <ProgressView size={14} label="Loading" />
+          ) : passkeys?.length === 0 ? (
+            <div className="lg-empty">
+              <span className="lg-emptyicon" aria-hidden="true">
+                <Icon name="person.badge.shield.checkmark" size={16} />
+              </span>
+              <span className="lg-emptytext">
+                {enabled
+                  ? "No passkeys saved yet. Open this profile and register a passkey on any site — it will be encrypted and listed here automatically."
+                  : "Turn on built-in passkeys above (and save) to let sites create and verify passkeys inside this profile."}
+              </span>
+            </div>
+          ) : (
+            <div className="lg-list" role="list" aria-label="Saved passkeys">
+              {passkeys?.map((pk) => {
+                const shortId = pk.credential_id.length > 14 ? `${pk.credential_id.slice(0, 6)}…${pk.credential_id.slice(-6)}` : pk.credential_id;
+                return (
+                  <div className="lg-pk-row" role="listitem" key={pk.id}>
+                    <div className="lg-site">
+                      <span className="lg-mark" aria-hidden="true">
+                        <Icon name="person.badge.shield.checkmark" size={14} />
+                      </span>
+                      <div className="lg-lines">
+                        <span className="lg-sitename" title={pk.rp_id}>{pk.rp_id}</span>
+                        <span className="lg-user selectable" title={pk.user_name || undefined}>
+                          {pk.user_name || <span className="lg-none">No username</span>}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="mono lg-pk-id" title={pk.credential_id}>
+                      {shortId}
+                    </span>
+                    <span className="lg-pk-meta" title={`Sign count: ${pk.sign_count}`}>
+                      {plural(pk.sign_count, "use")} · {pk.is_resident ? "Passkey" : "Non-res."}
+                    </span>
+                    <Menu
+                      kind="icon"
+                      icon="ellipsis"
+                      small
+                      align="end"
+                      title="More"
+                      aria-label={`More for ${pk.rp_id} passkey`}
+                      items={[
+                        { label: "Copy Site (RP ID)", icon: "doc.on.doc", action: () => copy("Site", pk.rp_id) },
+                        { label: "Copy Credential ID", icon: "key", action: () => copy("Credential ID", pk.credential_id) },
+                        { divider: true },
+                        { label: "Delete…", icon: "trash", destructive: true, action: () => setRemoving(pk) },
+                      ]}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </Panel>
+      <Alert
+        open={removing !== undefined}
+        title={`Delete the passkey for ${removing?.rp_id ?? "this site"}?`}
+        message="It will be removed from Masq and from the open browser if running. You won't be able to sign in with it unless you have another login method on that site."
+        buttons={[
+          { label: "Cancel", role: "cancel" },
+          { label: "Delete Passkey", role: "destructive", action: () => removing && remove(removing) },
         ]}
         onClose={() => setRemoving(undefined)}
       />
@@ -345,6 +524,168 @@ export function LoginSheet({ profileId, login }: { profileId: string; login?: Lo
           <TextArea value={note} onChange={setNote} height={52} aria-label="Note" placeholder="Recovery email, security answers' hint…" />
         </StackedField>
         {error !== undefined && <InlineNotice tone="error" text={error} />}
+      </SheetLayout>
+    </Sheet>
+  );
+}
+
+const FORMAT_LABELS: Record<LoginCsvImportResult["format"], string> = {
+  apple: "Apple Passwords / iCloud",
+  chrome: "Chrome / Chromium",
+  bitwarden: "Bitwarden",
+  csv: "CSV",
+};
+
+/** Imports saved logins from Apple Passwords / iCloud Keychain, Chrome, or Bitwarden CSV. */
+export function ImportLoginsSheet({ profileId, name }: { profileId: string; name: string }) {
+  useStore();
+  const app = useApp();
+  const dismiss = useDismiss();
+  const [csv, setCsv] = useState("");
+  const [fileName, setFileName] = useState<string | undefined>(undefined);
+  const [onExists, setOnExists] = useState<"skip" | "update">("skip");
+  const [preview, setPreview] = useState<LoginCsvImportResult | undefined>(undefined);
+  const [parseError, setParseError] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const trimmed = csv.trim();
+    if (trimmed === "") {
+      setPreview(undefined);
+      setParseError(undefined);
+      return;
+    }
+    let gone = false;
+    const timer = setTimeout(() => {
+      app.api
+        .importLoginsCsv(profileId, csv, onExists, true)
+        .then((res) => !gone && (setPreview(res), setParseError(undefined)))
+        .catch((e) => !gone && (setPreview(undefined), setParseError(errorText(e))));
+    }, 180);
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+    };
+  }, [app, profileId, csv, onExists]);
+
+  const pickFile = () => {
+    void (async () => {
+      try {
+        const path = await chooseFile({
+          title: "Choose a passwords CSV file",
+          filters: [{ name: "CSV", extensions: ["csv"] }],
+        });
+        if (!path) return;
+        const text = await readTextFile(path);
+        setCsv(text);
+        setFileName(path.split(/[\\/]/).pop());
+      } catch (e) {
+        setParseError(errorText(e));
+      }
+    })();
+  };
+
+  const runImport = () => {
+    setBusy(true);
+    setParseError(undefined);
+    void (async () => {
+      try {
+        const res = await app.api.importLoginsCsv(profileId, csv, onExists, false);
+        dismiss();
+        const parts: string[] = [];
+        if (res.added > 0) parts.push(`${res.added} added`);
+        if (res.updated > 0) parts.push(`${res.updated} updated`);
+        if (res.skipped > 0) parts.push(`${res.skipped} skipped`);
+        if (res.failed > 0) parts.push(`${res.failed} failed`);
+        app.notify(`Imported into ${name}: ${parts.join(", ") || "no changes"}`, res.failed > 0 && res.added === 0 && res.updated === 0);
+      } catch (e) {
+        setParseError(errorText(e));
+        setBusy(false);
+      }
+    })();
+  };
+
+  const willChange = preview ? preview.added + preview.updated : 0;
+
+  return (
+    <Sheet open={true} onCancel={dismiss}>
+      <SheetLayout
+        title={`Import logins into ${name}`}
+        message="On macOS, export from the Passwords app (File → Export Passwords…) or Safari, or use a Chrome or Bitwarden CSV. Passwords and 2FA codes are stored encrypted in Masq."
+        width={580}
+        actions={
+          <>
+            <Spacer />
+            <Button keyboardShortcut="cancelAction" onClick={dismiss} disabled={busy}>
+              Cancel
+            </Button>
+            <Button kind="primary" keyboardShortcut="defaultAction" onClick={runImport} disabled={busy || !preview || willChange === 0}>
+              {busy ? "Importing…" : willChange > 0 ? `Import ${plural(willChange, "Login")}` : "Import"}
+            </Button>
+          </>
+        }
+      >
+        <div className="m-hstack" style={{ justifyContent: "space-between", alignItems: "center" }}>
+          <div className="m-hstack">
+            <Button icon="doc.text" onClick={pickFile} disabled={busy}>
+              Choose CSV File…
+            </Button>
+            {fileName && <span className="lg-note">{fileName}</span>}
+          </div>
+          <Segmented
+            value={onExists}
+            onChange={(v) => setOnExists(v as "skip" | "update")}
+            options={[
+              { value: "skip", label: "Skip existing" },
+              { value: "update", label: "Update existing" },
+            ]}
+          />
+        </div>
+        <StackedField title="Or paste CSV text" hint="Supports Apple Passwords (Title,URL,Username,Password,Notes,OTPAuth), Chrome, and Bitwarden formats.">
+          <TextArea
+            value={csv}
+            onChange={(v) => {
+              setCsv(v);
+              setFileName(undefined);
+            }}
+            height={110}
+            aria-label="Passwords CSV text"
+            placeholder="Title,URL,Username,Password,Notes,OTPAuth"
+          />
+        </StackedField>
+        {parseError !== undefined && <InlineNotice tone="error" text={parseError} />}
+        {preview !== undefined && (
+          <div className="m-vstack" style={{ gap: 8 }}>
+            <div className="lg-imp-summary">
+              <strong>{FORMAT_LABELS[preview.format]}</strong>
+              <span>{preview.added} new</span>
+              {preview.updated > 0 && <span>{preview.updated} to update</span>}
+              {preview.skipped > 0 && <span>{preview.skipped} skipped</span>}
+              {preview.failed > 0 && <span>{preview.failed} invalid</span>}
+            </div>
+            {preview.preview.length > 0 && (
+              <div className="lg-imp-preview" role="list" aria-label="Import preview">
+                {preview.preview.map((row, idx) => (
+                  <div className="lg-imp-row" role="listitem" key={`${row.site}-${idx}`}>
+                    <span className="lg-sitename" title={row.site}>{row.site}</span>
+                    <span className="lg-user" title={row.username}>{row.username || "No username"}</span>
+                    <span className="lg-note">{row.has_totp ? "PW + 2FA" : row.has_password ? "PW" : "No PW"}</span>
+                    <span className={`lg-imp-tag${row.status === "add" ? " lg-imp-tag-add" : row.status === "update" ? " lg-imp-tag-update" : ""}`}>
+                      {row.status === "add" ? "Add" : row.status === "update" ? "Update" : row.status === "duplicate_in_file" ? "Duplicate" : "Skip"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {preview.warnings.length > 0 && (
+              <div className="lg-imp-warnings">
+                {preview.warnings.map((w, idx) => (
+                  <span key={idx}>{w}</span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </SheetLayout>
     </Sheet>
   );

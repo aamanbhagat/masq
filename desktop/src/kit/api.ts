@@ -7,7 +7,7 @@ import { decodeFlow, type Flow } from "./flowTree.ts";
 import { cloneJSON, isJSONObject, member, asInt, type JSONObject, type JSONValue } from "./json.ts";
 import {
   decodeSchedule, decodePlan, decodePlanRun, type Plan, type PlanRun, profileFields, type AppSettings, type TelegramState, type BulkSpec, type FromTemplate, type ProfileTemplate, type ClearCategory, type ElementTest, type Engine, type EngineInfo, type ExtensionInfo,
-  type FlowHealth, type FlowProblem, type FlowVersionSummary, type Group, type Login, type LoginCode, type LoginInput, type AdbPhone, type AndroidPhone, type PoolProxy,
+  type FlowHealth, type FlowProblem, type FlowVersionSummary, type Group, type Login, type LoginCode, type LoginCsvExportResult, type LoginCsvImportResult, type LoginInput, type Passkey, type AdbPhone, type AndroidPhone, type PoolProxy,
   type PreflightReport, type ProfileTraffic, type ProxyReplaced, type TrashedFlowSummary,
   type ProxyWatch, type ProfileCheck, type ProxyCheck, type Profile, type ProfileFields, type ProfileFlowData, type ProxyResult, type Run, type RunRequest,
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
@@ -266,6 +266,18 @@ export class API {
   loginCode(id: string): Promise<LoginCode> {
     return this.get("login_code", { id });
   }
+  importLoginsCsv(profileId: string, csv: string, onExists: "skip" | "update" = "skip", dryRun = false): Promise<LoginCsvImportResult> {
+    return this.get("import_logins_csv", { profile_id: profileId, csv, on_exists: onExists, dry_run: dryRun });
+  }
+  exportLoginsCsv(profileId: string, format: "apple" | "chrome" = "apple"): Promise<LoginCsvExportResult> {
+    return this.get("export_logins_csv", { profile_id: profileId, format });
+  }
+  listPasskeys(profileId: string): Promise<Passkey[]> {
+    return this.get("list_passkeys", { profile_id: profileId });
+  }
+  deletePasskey(id: string): Promise<void> {
+    return this.run("delete_passkey", { id });
+  }
   /** The last preview screenshot, as a `data:` address. */
   async preview(id: string): Promise<string | undefined> {
     return (await this.get<string | null>("get_preview", { id })) ?? undefined;
@@ -515,8 +527,8 @@ export class API {
     return this.get("mobilerun_proxies");
   }
   /** Asks Mobilerun for a new proxy; a dedicated one comes back waiting for its payment, with the page that takes it. */
-  createMobilerunProxy(country: string, kind: MobilerunProxyKind): Promise<MobilerunProxy> {
-    return this.get("mobilerun_proxy_create", { country, kind });
+  createMobilerunProxy(country: string, kind: MobilerunProxyKind, accountIndex?: number | null): Promise<MobilerunProxy> {
+    return this.get("mobilerun_proxy_create", { country, kind, account_index: accountIndex ?? null });
   }
   /** Puts it into the pool once it is usable, waiting up to `waitSeconds` for Mobilerun to set it up or be paid. */
   takeMobilerunProxy(id: string, waitSeconds = 0): Promise<Omit<PoolProxy, "used_by">> {
@@ -556,8 +568,8 @@ export class API {
   }
   /** For a running phone on Mobilerun's own connection: a new Mobilerun proxy in `country`, the phone put on it, and
    *  the proxy in the pool marked as the phone's, for a profile to share the phone's IP. */
-  phoneProfileIp(id: string, country: string): Promise<Omit<PoolProxy, "used_by">> {
-    return this.get("phone_profile_ip", { id, country });
+  phoneProfileIp(id: string, country: string, accountIndex?: number | null): Promise<Omit<PoolProxy, "used_by">> {
+    return this.get("phone_profile_ip", { id, country, account_index: accountIndex ?? null });
   }
 
   /** Lays out the open windows of `ids` (in that order) in `area` of the screen; the ones it couldn't move, and why. */

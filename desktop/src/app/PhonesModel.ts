@@ -434,12 +434,12 @@ export class PhonesModel {
   /** For a running phone on Mobilerun's own connection, in one go: a new Mobilerun proxy in `country`, the phone
    *  put on it, and a browser profile on the same proxy, so the phone and the profile share one IP. Throws for the
    *  sheet to show. */
-  async profileOnNewIp(id: string, country: string): Promise<void> {
+  async profileOnNewIp(id: string, country: string, accountIndex?: number | null): Promise<void> {
     const app = this.appRef?.();
     if (!app || this.linking.has(id)) return;
     this.linking = new Set([...this.linking, id]);
     try {
-      const proxy = await this.api.phoneProfileIp(id, country);
+      const proxy = await this.api.phoneProfileIp(id, country, accountIndex);
       const name = this.phones.find((p) => p.id === id)?.name.trim() || "Phone";
       // What the phone goes online through now: read again.
       const links = { ...this.links };

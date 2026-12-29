@@ -12,6 +12,7 @@ import {
   canChangeIp,
   countryFlag,
   freePoolProxies,
+  mobilerunKeyOptions,
   mobilerunKindLabel,
   mobilerunProxyUsable,
   mobilerunStatusLabel,
@@ -470,10 +471,13 @@ export function MobilerunProxiesSheet() {
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
-  const noKey = error?.includes("Add your Mobilerun API key") === true && all === undefined;
+  const [keyFilter, setKeyFilter] = useState<string>("all");
+  const noKey = error?.includes("Mobilerun API key") === true && all === undefined;
+  const keyOptions = mobilerunKeyOptions(app.settingsSaved ?? app.settingsDraft);
 
   useEffect(() => {
     let live = true;
+    if (!app.settingsSaved) void app.loadSettings();
     void (async () => {
       try {
         const got = await app.api.mobilerunProxies();
@@ -561,24 +565,42 @@ export function MobilerunProxiesSheet() {
           <div className="px-mr-loading">Your Mobilerun account has no proxies yet. Make one with New Proxy.</div>
         ) : (
           all !== undefined && (
-            <div className="px-mr-list" role="group" aria-label="Mobilerun proxies">
-              {all.map((p) => {
-                const inPool = !!p.pool_id;
-                const can = mobilerunProxyUsable(p) && !inPool;
-                return (
-                  <button key={p.id} type="button" role="checkbox" className="px-mr-row" disabled={!can || busy} aria-checked={ticked.has(p.id) || inPool} onClick={() => toggle(p.id)}>
-                    <Tick on={ticked.has(p.id) || inPool} />
-                    <span className="px-mr-lines">
-                      <span>{mobilerunPlace(p)}</span>
-                      <span className="px-mr-sub mono">
-                        {p.username} · {p.host}:{p.port}
+            <>
+              {keyOptions.length > 0 && (
+                <Row label="Filter by key">
+                  <Dropdown<string>
+                    title="Filter by Mobilerun key"
+                    value={keyFilter}
+                    onChange={setKeyFilter}
+                    current={keyFilter === "all" ? "All keys" : keyFilter}
+                    width={260}
+                    options={[
+                      { value: "all", label: "All keys" },
+                      ...keyOptions.map((o) => ({ value: o.label, label: o.label })),
+                    ]}
+                  />
+                </Row>
+              )}
+              <div className="px-mr-list" role="group" aria-label="Mobilerun proxies">
+                {(keyFilter === "all" ? all : all.filter((p) => p.key_label === keyFilter)).map((p) => {
+                  const inPool = !!p.pool_id;
+                  const can = mobilerunProxyUsable(p) && !inPool;
+                  return (
+                    <button key={p.id} type="button" role="checkbox" className="px-mr-row" disabled={!can || busy} aria-checked={ticked.has(p.id) || inPool} onClick={() => toggle(p.id)}>
+                      <Tick on={ticked.has(p.id) || inPool} />
+                      <span className="px-mr-lines">
+                        <span>{mobilerunPlace(p)}</span>
+                        <span className="px-mr-sub mono">
+                          {p.username} · {p.host}:{p.port}
+                          {p.key_label ? ` · ${p.key_label}` : ""}
+                        </span>
                       </span>
-                    </span>
-                    <span className="px-mr-state">{inPool ? "In the pool" : mobilerunStatusLabel(p.status)}</span>
-                  </button>
-                );
-              })}
-            </div>
+                      <span className="px-mr-state">{inPool ? "In the pool" : mobilerunStatusLabel(p.status)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
           )
         )}
         {error !== undefined && !noKey && <InlineNotice tone="error" text={error} />}
@@ -600,6 +622,8 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
   const dismiss = useDismiss();
   const [country, setCountry] = useState("");
   const [kind, setKind] = useState<MobilerunProxyKind>("residential");
+  const [accountIndex, setAccountIndex] = useState<number | null>(null);
+  const keyOptions = mobilerunKeyOptions(app.settingsSaved ?? app.settingsDraft);
   const [phase, setPhase] = useState<"idle" | "making" | "setting up" | "paying">("idle");
   const [error, setError] = useState<string | undefined>(undefined);
   // Made at Mobilerun but not taken into the pool yet (it wasn't ready in time): trying again takes this one rather
@@ -612,10 +636,11 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
   useEffect(() => {
     shown.current = true;
     void phones.loadCountries();
+    if (!app.settingsSaved) void app.loadSettings();
     return () => {
       shown.current = false;
     };
-  }, [phones]);
+  }, [app, phones]);
 
   const countries = phones.countries ?? [];
   const countryName = (code: string) => countries.find((c) => c.code === code)?.name ?? code.toUpperCase();
@@ -629,7 +654,7 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
       try {
         let id = made;
         if (id === undefined) {
-          const created = await app.api.createMobilerunProxy(country, kind);
+          const created = await app.api.createMobilerunProxy(country, kind, accountIndex);
           id = created.id;
           setMade(id);
           if (created.payment_url) {
@@ -679,6 +704,22 @@ export function NewMobilerunProxySheet({ profileId }: { profileId?: string }) {
           </>
         }
       >
+        {keyOptions.length > 0 && (
+          <Row label="Mobilerun key">
+            <Dropdown<number | null>
+              title="Mobilerun key"
+              value={accountIndex}
+              onChange={setAccountIndex}
+              disabled={fixed}
+              current={accountIndex === null ? "Auto (next available key)" : (keyOptions.find((o) => o.index === accountIndex)?.label ?? `Key ${accountIndex + 1}`)}
+              width={280}
+              options={[
+                { value: null, label: "Auto (next available key)" },
+                ...keyOptions.map((o) => ({ value: o.index, label: o.label })),
+              ]}
+            />
+          </Row>
+        )}
         <Row label="Country">
           <Dropdown<string>
             title="Country"

@@ -5,7 +5,7 @@
 //! Mobilerun keeps the proxies; the pool keeps their address (with the password Mobilerun gives for one proxy at a
 //! time) and which Mobilerun proxy each is. Taking one out of the pool doesn't cancel it at Mobilerun.
 use crate::core::Core;
-use crate::phones::{api_base, failure, label, null_default, path_id, Client, MAX_PAGES};
+use crate::phones::{api_base, failure, is_account_exhausted, is_wrong_account, key_label, label, null_default, path_id, Client, MAX_PAGES};
 use crate::proxies::{self, PoolProxy};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,9 @@ pub struct ConnectProxy {
     pub payment_url: Option<String>,
     /// The pool proxy it is, once it is in the pool.
     pub pool_id: Option<String>,
+    /// Masked label of the Mobilerun API key that owns this proxy (e.g. "Key 1 · …m7q2").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_label: Option<String>,
 }
 
 /// Mobilerun's Proxy (and ProxyWithSecret), as much of it as Masq reads.
@@ -86,6 +89,7 @@ impl From<Info> for ConnectProxy {
             username: i.username,
             payment_url: i.payment_url.filter(|u| u.starts_with("https://")),
             pool_id: None,
+            key_label: None,
         }
     }
 }
@@ -291,42 +295,100 @@ fn country_of(country: &str) -> Result<String> {
 }
 
 impl Core {
-    fn mobilerun(&self) -> Result<String> {
-        self.mobilerun_key().map_err(|_| anyhow!("Add your Mobilerun API key in Settings → Licenses to use Mobilerun proxies."))
+    fn mobilerun_all(&self) -> Result<Vec<String>> {
+        self.mobilerun_keys().map_err(|_| anyhow!("Add a Mobilerun API key in Settings → Licenses to use Mobilerun proxies."))
     }
 
-    /// The proxies on the person's Mobilerun account, each with the pool proxy it is, if it is in the pool.
+    /// The proxies across all configured Mobilerun accounts, each with the pool proxy it is, if it is in the pool.
     pub async fn mobilerun_proxies(&self) -> Result<Vec<ConnectProxy>> {
-        let key = self.mobilerun()?;
-        let mut all = Client { http: &self.http, base: api_base(), key: &key }.connect_proxies().await?;
+        let keys = self.mobilerun_all()?;
         let pool = self.with_db(proxies::list)?;
-        for p in &mut all {
-            p.pool_id = pool.iter().find(|x| x.mobilerun_id == p.id).map(|x| x.id.clone());
+        let futs = keys.iter().enumerate().map(|(idx, key)| {
+            let http = self.http.clone();
+            let key = key.clone();
+            async move {
+                let res = Client { http: &http, base: api_base(), key: &key }.connect_proxies().await;
+                (idx, key, res)
+            }
+        });
+        let results = futures_util::future::join_all(futs).await;
+        let mut all = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut first_err: Option<anyhow::Error> = None;
+        let mut ok_count = 0usize;
+        for (idx, key, res) in results {
+            match res {
+                Ok(list) => {
+                    ok_count += 1;
+                    let label = key_label(idx, &key);
+                    for mut p in list {
+                        if seen.insert(p.id.clone()) {
+                            self.remember_proxy_key(&p.id, &key);
+                            p.pool_id = pool.iter().find(|x| x.mobilerun_id == p.id).map(|x| x.id.clone());
+                            p.key_label = Some(label.clone());
+                            all.push(p);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
+            }
+        }
+        if ok_count == 0 {
+            return Err(first_err.unwrap_or_else(|| anyhow!("Couldn't reach Mobilerun.")));
         }
         Ok(all)
     }
 
     /// Asks Mobilerun for a new proxy in `country` (two letters). A dedicated one comes back waiting for its payment,
-    /// with the page that takes it.
-    pub async fn mobilerun_proxy_create(&self, country: &str, kind: &str) -> Result<ConnectProxy> {
-        let key = self.mobilerun()?;
+    /// with the page that takes it. When `account_index` is None, tries keys in order with failover on quota/auth errors.
+    pub async fn mobilerun_proxy_create(&self, country: &str, kind: &str, account_index: Option<usize>) -> Result<ConnectProxy> {
         let country = country_of(country)?;
         if !KINDS.contains(&kind) {
             bail!("Masq doesn't make Mobilerun proxies of the kind “{kind}”");
         }
+        let candidates = self.mobilerun_key_candidates(account_index)
+            .map_err(|e| if account_index.is_some() { e } else { anyhow!("Add a Mobilerun API key in Settings → Licenses to use Mobilerun proxies.") })?;
+        let auto = account_index.is_none();
         let once = uuid::Uuid::new_v4().to_string();
-        Client { http: &self.http, base: api_base(), key: &key }.connect_create(&country, kind, &once).await
+        let mut last_err: Option<anyhow::Error> = None;
+        for (idx, key) in candidates {
+            match (Client { http: &self.http, base: api_base(), key: &key }).connect_create(&country, kind, &once).await {
+                Ok(mut p) => {
+                    self.remember_proxy_key(&p.id, &key);
+                    p.key_label = Some(key_label(idx, &key));
+                    return Ok(p);
+                }
+                Err(e) if auto && is_account_exhausted(&e) => {
+                    last_err = Some(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("No Mobilerun API key could create this proxy.")))
     }
 
     /// Puts a Mobilerun proxy into the pool once it is usable, waiting up to `wait_seconds` for Mobilerun to set it
     /// up or for its payment. Answers the pool proxy, which a profile can then use by its address.
     pub async fn mobilerun_proxy_take(&self, id: &str, wait_seconds: u64) -> Result<PoolProxy> {
-        let key = self.mobilerun()?;
         let wait = Duration::from_secs(wait_seconds.min(MOST_WAIT));
-        let info = Client { http: &self.http, base: api_base(), key: &key }.connect_ready(id, READY_LOOK, wait).await?;
-        let p = self.keep_connect(&info)?;
-        (self.notify)("proxies-changed", Value::Null);
-        Ok(p)
+        let mut last_err = None;
+        for (_, key) in self.ordered_proxy_keys(id).map_err(|_| anyhow!("Add a Mobilerun API key in Settings → Licenses to use Mobilerun proxies."))? {
+            match (Client { http: &self.http, base: api_base(), key: &key }).connect_ready(id, READY_LOOK, wait).await {
+                Ok(info) => {
+                    self.remember_proxy_key(id, &key);
+                    let p = self.keep_connect(&info)?;
+                    (self.notify)("proxies-changed", Value::Null);
+                    return Ok(p);
+                }
+                Err(e) if is_wrong_account(&e) => last_err = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("Mobilerun doesn't have that proxy on any configured API key.")))
     }
 
     /// A usable Mobilerun proxy into the pool (or the pool proxy it already is, brought up to date).
@@ -339,16 +401,39 @@ impl Core {
     /// For a running phone on Mobilerun's own connection, in one go: a new Mobilerun residential proxy in `country`,
     /// the phone put on it, and the proxy in the pool marked as the phone's. A profile on that pool proxy then shares
     /// the phone's IP: both use the one login, and Mobilerun keeps one sticky IP per login. Answers the pool proxy.
-    pub async fn phone_profile_ip(&self, phone_id: &str, country: &str) -> Result<PoolProxy> {
-        let key = self.mobilerun()?;
+    /// When `proxy_account_index` is given, creates the proxy on that Mobilerun key instead of the phone's own key.
+    pub async fn phone_profile_ip(&self, phone_id: &str, country: &str, proxy_account_index: Option<usize>) -> Result<PoolProxy> {
         path_id(phone_id)?;
         let country = country_of(country)?;
-        let client = Client { http: &self.http, base: api_base(), key: &key };
-        let once = uuid::Uuid::new_v4().to_string();
-        let info = client.phone_new_connect(phone_id, &country, &once, READY_LOOK, PHONE_WAIT).await?;
+        let phone_key = self.mobilerun_key_for_phone(phone_id).await?;
+        let (proxy_key, info) = match proxy_account_index {
+            Some(idx) => {
+                let candidates = self.mobilerun_key_candidates(Some(idx))?;
+                let key = candidates[0].1.clone();
+                let proxy_client = Client { http: &self.http, base: api_base(), key: &key };
+                let once = uuid::Uuid::new_v4().to_string();
+                let made = proxy_client.connect_create(&country, "residential", &once).await?;
+                let ready = proxy_client.connect_ready(&made.id, READY_LOOK, PHONE_WAIT).await?;
+                (key, ready)
+            }
+            None => {
+                let client = Client { http: &self.http, base: api_base(), key: &phone_key };
+                let once = uuid::Uuid::new_v4().to_string();
+                let info = client.phone_new_connect(phone_id, &country, &once, READY_LOOK, PHONE_WAIT).await?;
+                (phone_key.clone(), info)
+            }
+        };
+        self.remember_proxy_key(&info.id, &proxy_key);
         let p = self.keep_connect(&info)?;
         (self.notify)("proxies-changed", Value::Null);
-        client.set_proxy(phone_id, &json!({ "connect": { "id": info.id }, "name": p.name, "smartIp": true })).await.map_err(|e| {
+        let phone_client = Client { http: &self.http, base: api_base(), key: &phone_key };
+        let set_spec = if proxy_key == phone_key {
+            json!({ "connect": { "id": info.id }, "name": p.name, "smartIp": true })
+        } else {
+            let addr = address_of(&info)?;
+            json!({ "socks5": crate::phones::socks5_of_pub(&addr)?, "name": p.name, "smartIp": true })
+        };
+        phone_client.set_proxy(phone_id, &set_spec).await.map_err(|e| {
             anyhow!("Masq made the Mobilerun proxy “{}” and put it in your proxy pool, but Mobilerun didn't put the phone on it: {e:#} Try Put This Phone on a Proxy with that proxy.", p.name)
         })?;
         let p = self.with_db(|c| proxies::link_phone(c, &p.id, phone_id))?;
@@ -358,10 +443,23 @@ impl Core {
 
     /// Which proxy phone `id` goes online through, as far as Masq can tell (`PhoneLink`).
     pub async fn phone_link(&self, id: &str) -> Result<PhoneLink> {
-        let key = self.mobilerun()?;
+        let key = self.mobilerun_key_for_phone(id).await?;
         let client = Client { http: &self.http, base: api_base(), key: &key };
         let (name, connected) = client.device_proxy(id).await?;
-        let all = if name.trim().is_empty() { Vec::new() } else { client.connect_proxies().await? };
+        let all = if name.trim().is_empty() {
+            Vec::new()
+        } else {
+            let mut list = client.connect_proxies().await.unwrap_or_default();
+            for p in &list {
+                self.remember_proxy_key(&p.id, &key);
+            }
+            if list.iter().all(|p| p.name != name) {
+                if let Ok(others) = self.mobilerun_proxies().await {
+                    list = others;
+                }
+            }
+            list
+        };
         let pool = self.with_db(proxies::list)?;
         Ok(link_of(id, &name, connected, all, &pool))
     }

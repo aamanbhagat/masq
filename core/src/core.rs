@@ -144,6 +144,8 @@ pub struct Core {
     pub(crate) logins_key: Mutex<Option<crate::logins::Key>>,
     /// For Mobilerun's phone API and Clearcote's cloud one: one client, so its connections are reused.
     pub(crate) http: reqwest::Client,
+    /// Maps Mobilerun device IDs and Connect proxy IDs to the API key that owns them.
+    pub(crate) mobilerun_owners: Mutex<crate::phones::MobilerunOwners>,
     /// Cloud browsers Masq is connected to, and their live screens.
     pub(crate) cloud: crate::cloud::CloudState,
     /// The restore going on, if any: one at a time, stopped and undone when Masq quits early enough.
@@ -248,6 +250,7 @@ impl Core {
                 .connect_timeout(std::time::Duration::from_secs(10))
                 .timeout(std::time::Duration::from_secs(60))
                 .build()?,
+            mobilerun_owners: Default::default(),
             cloud: Default::default(),
             restore,
             telegram: Default::default(),
@@ -472,6 +475,7 @@ impl Core {
         self.with_db(|c| warmup::delete(c, id))?;
         self.with_db(|c| automation::forget_profile(c, id))?;
         self.with_db(|c| crate::logins::delete_profile(c, id))?;
+        self.with_db(|c| crate::passkeys::delete_profile(c, id))?;
         self.with_db(|c| crate::accounts::delete_profile(c, id))?;
         (self.notify)("accounts-changed", json!({ "profile": id }));
         self.warmup_changed(id);
@@ -513,7 +517,19 @@ impl Core {
     pub async fn save_settings(self: &Arc<Self>, mut s: Settings) -> Result<Settings> {
         s.license_keys = profiles::normalize_keys(&s.license_keys)?;
         s.clearcote_keys = profiles::normalize_keys(&s.clearcote_keys)?;
-        s.mobilerun_key = crate::phones::check_key(&s.mobilerun_key)?;
+        let before = self.settings()?;
+        // Backwards compatibility: if a caller sent only `mobilerun_key` without updating `mobilerun_keys`.
+        if s.mobilerun_keys.is_empty() && !s.mobilerun_key.trim().is_empty() {
+            s.mobilerun_keys = vec![s.mobilerun_key.clone()];
+        } else if s.mobilerun_keys == before.mobilerun_keys && s.mobilerun_key != before.mobilerun_key {
+            let trimmed = s.mobilerun_key.trim().to_string();
+            s.mobilerun_keys = if trimmed.is_empty() { Vec::new() } else { vec![trimmed] };
+        }
+        s.mobilerun_keys = profiles::normalize_keys(&s.mobilerun_keys)?;
+        for k in &s.mobilerun_keys {
+            crate::phones::check_key(k)?;
+        }
+        s.mobilerun_key = s.mobilerun_keys.first().cloned().unwrap_or_default();
         s.clearcote_api_key = crate::cloud::check_key(&s.clearcote_api_key)?;
         crate::cloud::check_brightdata(&mut s.brightdata_username, &mut s.brightdata_password, &mut s.brightdata_host)?;
         crate::rustproxy::check_worker_url(&mut s.rustproxy_worker_url)?;
@@ -524,11 +540,13 @@ impl Core {
         if s.telegram_enabled && s.telegram_token.is_empty() {
             bail!("Paste your bot's token from @BotFather to turn on Telegram.");
         }
-        let before = self.settings()?;
         if !s.captcha_provider.is_empty() && (before.captcha_provider != s.captcha_provider || before.captcha_key != s.captcha_key) {
             crate::captcha::balance(&s.captcha_provider, &s.captcha_key).await?;   // a new key is checked once: the call is free
         }
         self.with_db(|c| profiles::save_settings(c, &s))?;
+        if s.mobilerun_keys != before.mobilerun_keys {
+            *self.mobilerun_owners.lock().unwrap() = Default::default();
+        }
         if let Err(e) = self.restart_api().await {
             // The port is taken: nothing was saved, and the API goes on as it was, rather than stored settings
             // that say it is on while nothing listens.
@@ -675,7 +693,8 @@ impl Core {
             // One key per running CloakBrowser; refused when every key is taken. AliasMode engines need none.
             let lease = if p.fields.needs_license() { self.keys.lease(&s.license_keys, id)? } else { None };
             // CDP is only exposed while the Automation API is on.
-            self.sup.start(p, s, lease, self.paths.state_dir(id), s.api_enabled, warmup).await?
+            let passkeys = self.passkeys_for_runner(id);
+            self.sup.start(p, s, lease, self.paths.state_dir(id), s.api_enabled, warmup, passkeys).await?
         };
         self.with_db(|c| profiles::mark_launched(c, id))?;
         Ok(info)
@@ -704,7 +723,8 @@ impl Core {
                 Err(e) => return Err(last.unwrap_or(e)),
             };
             let key = lease.key().to_string();
-            match self.sup.start(p, s, Some(lease), self.paths.state_dir(&p.id), s.api_enabled, warmup).await {
+            let passkeys = self.passkeys_for_runner(&p.id);
+            match self.sup.start(p, s, Some(lease), self.paths.state_dir(&p.id), s.api_enabled, warmup, passkeys).await {
                 Ok(info) => return Ok(info),
                 Err(e) => {
                     let code = e.downcast_ref::<runner::LaunchFailure>().and_then(|f| f.code.clone());
@@ -1780,7 +1800,7 @@ mod e2e {
             let p = core.create(ProfileFields { name: "Shop".into(), engine: profiles::ENGINE_CHROMIUM.into(), ..Default::default() }).unwrap();
             let s = core.settings().unwrap();
             for _ in 0..2 {
-                let up = sup.start(&p, &s, None, tmp.path().join("state"), false, Purpose::User).await;
+                let up = sup.start(&p, &s, None, tmp.path().join("state"), false, Purpose::User, json!([])).await;
                 if last == runner::Status::Stopped {
                     up.unwrap();
                     sup.stop(&p.id).await.unwrap();

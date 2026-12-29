@@ -51,7 +51,7 @@ pub const METHODS: &[&str] = &[
     "list_profile_traffic", "reset_profile_traffic",
     "list_flow_versions", "get_flow_version", "restore_flow_version", "list_flow_trash", "restore_deleted_flow", "purge_deleted_flow", "empty_flow_trash", "retry_failed_run", "preflight_run", "flow_health", "flows_health",
     "rustproxy_status", "rustproxy_request", "rustproxy_release",
-    "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "backup_profiles", "backup_app", "restore_backup", "restore_stop",
+    "list_logins", "save_login", "delete_login", "reveal_login", "login_code", "import_logins_csv", "export_logins_csv", "list_passkeys", "delete_passkey", "backup_profiles", "backup_app", "restore_backup", "restore_stop",
     "list_phones", "create_phone", "start_phone", "stop_phone", "delete_phone", "phone_stream_token", "phone_details", "phone_countries",
     "mobilerun_proxies", "mobilerun_proxy_create", "mobilerun_proxy_take", "phone_link", "phone_link_take", "phone_profile_ip", "phone_set_network", "phone_set_idle_timeout", "phone_screen", "phone_warmups", "phone_warmup_start", "phone_warmup_op",
     "cloud_list", "cloud_get", "cloud_create", "cloud_stop", "cloud_label", "cloud_attach", "cloud_inspect_url", "cloud_live_start", "cloud_live_send", "cloud_live_stop",
@@ -155,6 +155,19 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
             let (core, id) = (core.clone(), arg::<String>(&p, "id")?);
             tokio::task::spawn_blocking(move || core.login_code(&id)).await??
         }
+        "import_logins_csv" => {
+            let (core, pid, csv) = (core.clone(), arg::<String>(&p, "profile_id")?, arg::<String>(&p, "csv")?);
+            let on_exists = arg::<Option<String>>(&p, "on_exists")?.unwrap_or_else(|| "skip".into());
+            let dry_run = arg::<Option<bool>>(&p, "dry_run")?.unwrap_or(false);
+            tokio::task::spawn_blocking(move || core.logins_import_csv(&pid, &csv, &on_exists, dry_run)).await??
+        }
+        "export_logins_csv" => {
+            let (core, pid) = (core.clone(), arg::<String>(&p, "profile_id")?);
+            let format = arg::<Option<String>>(&p, "format")?.unwrap_or_else(|| "apple".into());
+            tokio::task::spawn_blocking(move || core.logins_export_csv(&pid, &format)).await??
+        }
+        "list_passkeys" => json!(core.passkeys(&arg::<String>(&p, "profile_id")?)?),
+        "delete_passkey" => json!(core.passkey_delete(&arg::<String>(&p, "id")?)?),
         // ----- browsers -----
         "statuses" => json!(core.sup.statuses()),
         "start_profiles" => json!(core.start_many(arg(&p, "ids")?).await),
@@ -273,11 +286,11 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "phone_details" => json!(core.phone_details(&arg::<String>(&p, "id")?).await?),
         "phone_countries" => json!(core.phone_countries().await?),
         "mobilerun_proxies" => json!(core.mobilerun_proxies().await?),
-        "mobilerun_proxy_create" => json!(core.mobilerun_proxy_create(&arg::<String>(&p, "country")?, &arg::<String>(&p, "kind")?).await?),
+        "mobilerun_proxy_create" => json!(core.mobilerun_proxy_create(&arg::<String>(&p, "country")?, &arg::<String>(&p, "kind")?, arg::<Option<usize>>(&p, "account_index")?).await?),
         "mobilerun_proxy_take" => json!(core.mobilerun_proxy_take(&arg::<String>(&p, "id")?, arg::<Option<u64>>(&p, "wait_seconds")?.unwrap_or(0)).await?),
         "phone_link" => json!(core.phone_link(&arg::<String>(&p, "id")?).await?),
         "phone_link_take" => json!(core.phone_link_take(&arg::<String>(&p, "id")?, arg::<Option<String>>(&p, "proxy_id")?.as_deref(), arg::<Option<String>>(&p, "pool_id")?.as_deref()).await?),
-        "phone_profile_ip" => json!(core.phone_profile_ip(&arg::<String>(&p, "id")?, &arg::<String>(&p, "country")?).await?),
+        "phone_profile_ip" => json!(core.phone_profile_ip(&arg::<String>(&p, "id")?, &arg::<String>(&p, "country")?, arg::<Option<usize>>(&p, "account_index")?).await?),
         "phone_set_network" => json!(core.phone_set_network(&arg::<String>(&p, "id")?, &arg::<Option<String>>(&p, "country")?.unwrap_or_default(), arg::<Option<String>>(&p, "proxy_id")?.as_deref()).await?),
         "phone_set_idle_timeout" => {
             // Asked for in so many words: a missing `minutes` mustn't quietly put the phone back on the default.

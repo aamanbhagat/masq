@@ -153,8 +153,11 @@ def _model(folder: Path) -> tuple[Any, Any]:
             except Exception:
                 pass
             threads = max(1, min(4, (os.cpu_count() or 2) // 2))
-            _loaded[str(folder)] = (ctranslate2.models.Whisper(str(folder), device="cpu", compute_type="int8", intra_threads=threads),
-                                    tokenizers.Tokenizer.from_file(str(folder / "tokenizer.json")))
+            tok = tokenizers.Tokenizer.from_file(str(folder / "tokenizer.json"))
+            # tokenizers 1.x moved token_to_id/decode onto the compiled tokenizer.
+            if not hasattr(tok, "token_to_id") and hasattr(tok, "compile"):
+                tok = tok.compile()
+            _loaded[str(folder)] = (ctranslate2.models.Whisper(str(folder), device="cpu", compute_type="int8", intra_threads=threads), tok)
         return _loaded[str(folder)]
 
 

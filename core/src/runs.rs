@@ -1589,7 +1589,7 @@ impl Core {
                 return;
             }
         };
-        let result = match (self.settings(), self.mobilerun_key()) {
+        let result = match (self.settings(), self.mobilerun_key_for_phone(device).await) {
             (Ok(settings), Ok(key)) => {
                 let state_dir = self.paths.state.join("phones").join(&phone.id);
                 let config = json!({

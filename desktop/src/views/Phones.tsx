@@ -8,7 +8,7 @@ import { openSettingsAt } from "./SettingsView";
 import { errorText, plural, proxyLabel, timeAgo, whenText } from "../kit/format";
 import { openUrl, swallowSecondClick } from "../native";
 import {
-  autoStopMinutes, autoStopProblem, countryFlag, minutesText, phoneAutoStop, phoneCanStop, type AutoStop, phoneIsChanging, phoneProxies, phoneStateLabel, phoneTimeLeft, phoneWarmupDay, type Phone, type PhoneLink,
+  autoStopMinutes, autoStopProblem, countryFlag, minutesText, mobilerunKeyOptions, phoneAutoStop, phoneCanStop, type AutoStop, phoneIsChanging, phoneProxies, phoneStateLabel, phoneTimeLeft, phoneWarmupDay, type Phone, type PhoneLink,
   type PhoneWarmup,
 } from "../kit/models";
 import {
@@ -136,7 +136,8 @@ function AutoStopFields({ value, onChange, defaultMinutes, width = 280 }: { valu
 /** Changes how long a phone may sit unused before Mobilerun stops it. Nothing changes until Save. */
 function AutoStopSheet({ id }: { id: string }) {
   useStore();
-  const phones = useApp().phones;
+  const app = useApp();
+  const phones = app.phones;
   const phone = phones.phones.find((p) => p.id === id);
   const now = phone ? phoneAutoStop(phone) : { choice: { kind: "default" } as AutoStop, defaultMinutes: null };
   const [choice, setChoice] = useState<AutoStop>(now.choice);
@@ -222,10 +223,16 @@ function PhonesPage() {
   useStore();
   const app = useApp();
   const phones = app.phones;
-  const list = phones.phones;
-  const noKey = phones.error?.includes("Add your Mobilerun API key") === true;
+  const [keyFilter, setKeyFilter] = useState<string>("all");
+  useEffect(() => {
+    if (!app.settingsSaved) void app.loadSettings();
+  }, [app]);
+  const keyOptions = mobilerunKeyOptions(app.settingsSaved ?? app.settingsDraft);
+  const allPhones = phones.phones;
+  const list = keyFilter === "all" ? allPhones : allPhones.filter((p) => p.key_label === keyFilter);
+  const noKey = phones.error?.includes("Mobilerun API key") === true;
   const ticked = list.filter((p) => phones.selection.has(p.id)).map((p) => p.id);
-  const all = ticked.length === list.length;
+  const all = list.length > 0 && ticked.length === list.length;
 
   return (
     <div className="pl-page">
@@ -237,6 +244,18 @@ function PhonesPage() {
               <span className="pl-count" aria-label={plural(list.length, "phone")}>
                 {list.length}
               </span>
+            )}
+            {keyOptions.length > 0 && !noKey && (
+              <Dropdown<string>
+                title="Filter by Mobilerun key"
+                value={keyFilter}
+                onChange={setKeyFilter}
+                current={keyFilter === "all" ? "All keys" : keyFilter}
+                options={[
+                  { value: "all", label: "All keys" },
+                  ...keyOptions.map((o) => ({ value: o.label, label: o.label })),
+                ]}
+              />
             )}
           </>
         }
@@ -332,7 +351,8 @@ function PhonesPage() {
 /** The bar that floats over the list while rows are ticked: what to do with all of them. */
 function PhonesBar({ ids }: { ids: string[] }) {
   useStore();
-  const phones = useApp().phones;
+  const app = useApp();
+  const phones = app.phones;
   const chosen = phones.phones.filter((p) => ids.includes(p.id) && !phones.busy.has(p.id));
   const stopped = chosen.filter((p) => phoneCanStop(p) && p.state === "stopped").length;
   const running = chosen.filter((p) => phoneCanStop(p) && p.state === "ready").length;
@@ -393,7 +413,10 @@ function PhoneRow({ phone, last }: { phone: Phone; last: boolean }) {
         <PhoneGlyph />
         <div className="ph-lines">
           <span className="ph-name">{phone.name || "Unnamed phone"}</span>
-          <span className="ph-sub">{phone.platform === "ios" ? "iPhone" : "Android cloud phone"}</span>
+          <span className="ph-sub">
+            {phone.platform === "ios" ? "iPhone" : "Android cloud phone"}
+            {phone.key_label ? ` · ${phone.key_label}` : ""}
+          </span>
         </div>
       </div>
       <div className="ph-col-state" role="cell" title={phone.state_message || undefined}>
@@ -632,6 +655,7 @@ function PhonePage({ phone }: { phone: Phone }) {
                 })()}
               />
             )}
+            {phone.key_label && <Fact label="Mobilerun key" value={phone.key_label} />}
             <div className="pe-fact">
               <span className="pe-fact-label">Mobilerun id</span>
               <Spacer />
@@ -823,15 +847,19 @@ function GmailWarmup({ phone, warmup }: { phone: Phone; warmup: PhoneWarmup | un
  *  browser profile on the same proxy, so both share one IP. */
 function SameIpSheet({ id }: { id: string }) {
   useStore();
-  const phones = useApp().phones;
+  const app = useApp();
+  const phones = app.phones;
   const [country, setCountry] = useState(() => localStorage.getItem(SAME_IP_COUNTRY) ?? "");
+  const [accountIndex, setAccountIndex] = useState<number | null>(null);
   const [error, setError] = useState<string | undefined>(undefined);
   const busy = phones.linking.has(id);
   const close = () => (phones.sameIpFor = undefined);
+  const keyOptions = mobilerunKeyOptions(app.settingsSaved ?? app.settingsDraft);
 
   useEffect(() => {
     void phones.loadCountries();
-  }, [phones]);
+    if (!app.settingsSaved) void app.loadSettings();
+  }, [app, phones]);
 
   const countries = phones.countries ?? [];
   const countryName = (code: string) => countries.find((c) => c.code === code)?.name ?? code.toUpperCase();
@@ -841,7 +869,7 @@ function SameIpSheet({ id }: { id: string }) {
     localStorage.setItem(SAME_IP_COUNTRY, country);
     void (async () => {
       try {
-        await phones.profileOnNewIp(id, country);
+        await phones.profileOnNewIp(id, country, accountIndex);
         close();
       } catch (e) {
         setError(errorText(e));
@@ -867,6 +895,26 @@ function SameIpSheet({ id }: { id: string }) {
           </>
         }
       >
+        {keyOptions.length > 0 && (
+          <Row label="Mobilerun key">
+            <Dropdown<number | null>
+              title="Mobilerun key"
+              value={accountIndex}
+              onChange={setAccountIndex}
+              disabled={busy}
+              current={
+                accountIndex === null
+                  ? "Same key as this phone"
+                  : (keyOptions.find((o) => o.index === accountIndex)?.label ?? `Key ${accountIndex + 1}`)
+              }
+              width={300}
+              options={[
+                { value: null, label: "Same key as this phone" },
+                ...keyOptions.map((o) => ({ value: o.index, label: o.label })),
+              ]}
+            />
+          </Row>
+        )}
         <Row label="Country">
           <Dropdown<string>
             title="Country"
@@ -912,6 +960,7 @@ function PhoneNetworkSheet({ id }: { id: string }) {
   useEffect(() => {
     void phones.loadCountries();
     void app.attempt(() => app.loadProxyPool());
+    if (!app.settingsSaved) void app.loadSettings();
   }, [app, phones]);
 
   const usable = phoneProxies(app.proxyPool).filter((p) => !p.phone_id || p.phone_id === id);
@@ -1121,13 +1170,16 @@ export function NewPhoneSheet() {
   const [platform, setPlatform] = useState<"android" | "ios">("android");
   const [country, setCountry] = useState("");
   const [proxyId, setProxyId] = useState<string | null>(null);
+  const [accountIndex, setAccountIndex] = useState<number | null>(null);
   const [autoStop, setAutoStop] = useState<AutoStop>({ kind: "default" });
+  const keyOptions = mobilerunKeyOptions(app.settingsSaved ?? app.settingsDraft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     void phones.loadCountries();
     void app.attempt(() => app.loadProxyPool());
+    if (!app.settingsSaved) void app.loadSettings();
   }, [app, phones]);
 
   const usable = phoneProxies(app.proxyPool);
@@ -1151,7 +1203,7 @@ export function NewPhoneSheet() {
     setError(undefined);
     void (async () => {
       try {
-        await phones.create({ name: name.trim(), platform, country, proxy_id: proxyId, idle_timeout: stops ? autoStopMinutes(autoStop) : null });
+        await phones.create({ name: name.trim(), platform, country, proxy_id: proxyId, idle_timeout: stops ? autoStopMinutes(autoStop) : null, account_index: accountIndex });
         dismiss();
       } catch (e) {
         setError(errorText(e));
@@ -1182,6 +1234,21 @@ export function NewPhoneSheet() {
         <Row label="Name">
           <Input value={name} onChange={setName} onCommit={create} prompt="Shop A phone" aria-label="Name" width={280} />
         </Row>
+        {keyOptions.length > 0 && (
+          <Row label="Mobilerun key">
+            <Dropdown<number | null>
+              title="Mobilerun key"
+              value={accountIndex}
+              onChange={setAccountIndex}
+              current={accountIndex === null ? "Auto (next available key)" : (keyOptions.find((o) => o.index === accountIndex)?.label ?? `Key ${accountIndex + 1}`)}
+              width={280}
+              options={[
+                { value: null, label: "Auto (next available key)" },
+                ...keyOptions.map((o) => ({ value: o.index, label: o.label })),
+              ]}
+            />
+          </Row>
+        )}
         <Row label="Kind">
           <Dropdown<"android" | "ios">
             title="Kind"

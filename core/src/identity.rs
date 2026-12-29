@@ -56,6 +56,18 @@ impl Core {
         let result = match ev["what"].as_str() {
             Some("profile_change") => self.profile_change(profile_id, &ev["change"]).await,
             Some("profile_clear") => self.profile_clear(profile_id, &ev["categories"]).await,
+            Some("passkeys_load") => Ok(json!({ "credentials": self.passkeys_for_runner(profile_id) })),
+            Some("passkey_save") => {
+                let (core, pid, cred) = (self.clone(), profile_id.to_string(), ev["credential"].clone());
+                tokio::task::spawn_blocking(move || core.passkey_save(&pid, &cred).map(|p| json!(p))).await.unwrap_or_else(|_| Err(anyhow!("Couldn't save the passkey.")))
+            }
+            Some("passkey_asserted") => {
+                let (core, pid) = (self.clone(), profile_id.to_string());
+                let rp_id = ev["rp_id"].as_str().unwrap_or("").to_string();
+                let cred_id = ev["credential_id"].as_str().unwrap_or("").to_string();
+                let sign_count = ev["sign_count"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
+                tokio::task::spawn_blocking(move || core.passkey_asserted(&pid, &rp_id, &cred_id, sign_count).map(|_| json!({}))).await.unwrap_or_else(|_| Err(anyhow!("Couldn't update the passkey.")))
+            }
             _ => Err(anyhow!("Masq doesn't know that question.")),
         };
         let line = match result {
@@ -148,7 +160,8 @@ impl Core {
                 if country.is_empty() {
                     bail!("Choose the country for the Mobilerun proxy.");
                 }
-                let made = self.mobilerun_proxy_create(country, "residential").await?;
+                let acct = change["account_index"].as_u64().map(|n| n as usize);
+                let made = self.mobilerun_proxy_create(country, "residential", acct).await?;
                 let wait = change["wait"].as_u64().unwrap_or(120).clamp(10, MOBILERUN_WAIT);
                 let p = self.mobilerun_proxy_take(&made.id, wait).await?;
                 said["proxy"] = json!(shown(&p));
