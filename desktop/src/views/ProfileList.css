@@ -246,6 +246,21 @@
   text-overflow: ellipsis;
   max-width: 100%;
 }
+.pl-download-track {
+  display: block;
+  width: 100%;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line);
+}
+.pl-download-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 180ms linear;
+}
 
 .pl-proxycell {
   display: flex;

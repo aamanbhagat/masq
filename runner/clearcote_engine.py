@@ -8,8 +8,11 @@ the hardware, screen and GPU.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import time
+import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -19,6 +22,8 @@ from engines import NO_CODE_SIGN_CLONE, NO_RESTORE_BUBBLE, Download, folder_size
 ENGINE = "clearcote"
 NO_KEY = "Add your Clearcote license key in Settings to launch Clearcote profiles."
 PROXY_WAIT = 20.0  # seconds a launch waits for a proxy that is refusing connections
+GEOIP_LAUNCH_TIMEOUT = "120"  # the first launch may need to download Clearcote's ~52 MB location database
+GEOIP_TIMEOUT_ENV = "CLEARCOTE_GEOIP_TIMEOUT_SECONDS"
 
 # Clearcote's licensed macOS build (r73, 159.0.8154.59) is a non-official build: Chromium's developer checks are in it
 # and kill the tab where a normal Chrome has none ("Aw, Snap!"). The "dangling pointer" report (error code 5, SIGTRAP,
@@ -105,12 +110,16 @@ async def _report(cache: Path, progress: Any) -> None:
     import asyncio
 
     widevine = Path.home() / ".clearcote" / "WidevineCdm"
-    last = {"browser": folder_size(cache), "widevine": folder_size(widevine)}
+    geoip = cache / "geoip"
+    last = {"browser": folder_size(cache) - folder_size(geoip), "widevine": folder_size(widevine)}
     progress("Checking your Clearcote license")
     still = 0
     while True:
         await asyncio.sleep(1.0)
-        now = {"browser": await asyncio.to_thread(folder_size, cache), "widevine": await asyncio.to_thread(folder_size, widevine)}
+        cache_size, geoip_size, widevine_size = await asyncio.gather(
+            asyncio.to_thread(folder_size, cache), asyncio.to_thread(folder_size, geoip),
+            asyncio.to_thread(folder_size, widevine))
+        now = {"browser": cache_size - geoip_size, "widevine": widevine_size}
         if now["browser"] > last["browser"]:
             progress(f"Downloading Clearcote, {now['browser'] // 1_000_000} of about 800 MB (first launch only)")
             still = 0
@@ -147,6 +156,117 @@ async def _wait_for_proxy(proxy: dict, progress: Any, budget: float = PROXY_WAIT
         if progress:
             progress(f"The proxy didn't answer, trying again ({attempt})")
         await asyncio.sleep(pause)
+
+
+def _install_resumable_geoip(geoip: Any, notify: Any) -> None:
+    """Replace the SDK's first-use DB fetch with a persistent Range download.
+
+    Clearcote currently downloads to a temporary zip and removes it after a failed transfer. Masq
+    keeps the partial archive beside the cached DB so quitting/restarting can continue at its byte
+    offset. The SDK still owns lookup, cache age and database parsing.
+    """
+    if getattr(geoip, "_masq_resumable_installed", False):
+        geoip._masq_geoip_progress = notify
+        return
+    original = geoip._ensure_mmdb
+    geoip._masq_original_ensure_mmdb = original
+
+    def ensure(quiet: bool) -> str | None:
+        def emit(message: str) -> None:
+            callback = getattr(geoip, "_masq_geoip_progress", None)
+            if callback:
+                callback(message)
+
+        if not geoip._HAVE_MAXMINDDB:
+            return None
+        root = Path(geoip._geo_cache_root())
+        db = root / "geoip-aio-all.mmdb"
+        if db.is_file() and (time.time() - db.stat().st_mtime) / 86400.0 < geoip.MMDB_MAX_AGE_DAYS:
+            return str(db)
+        root.mkdir(parents=True, exist_ok=True)
+        part = root / "geoip-aio-all.mmdb.zip.part"
+        etag_file = root / "geoip-aio-all.mmdb.zip.etag"
+        url = geoip.MMDB_URL
+        last_error: Exception | None = None
+        for _attempt in range(5):
+            have = part.stat().st_size if part.exists() else 0
+            headers = {"User-Agent": "clearcote-sdk"}
+            saved_etag = etag_file.read_text("utf-8").strip() if etag_file.exists() else ""
+            if have:
+                headers["Range"] = f"bytes={have}-"
+                if saved_etag:
+                    headers["If-Range"] = saved_etag
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=120) as response:
+                    status = getattr(response, "status", response.getcode())
+                    resumed = bool(have and status == 206)
+                    if status not in (200, 206):
+                        raise RuntimeError(f"GeoIP download answered HTTP {status}")
+                    if status == 206:
+                        match = re.match(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+                        if not match or int(match.group(1)) != (have if resumed else 0):
+                            raise RuntimeError("GeoIP download returned an invalid byte range")
+                        total = int(match.group(3))
+                    else:
+                        have = 0
+                        total = int(response.headers.get("Content-Length") or 0)
+                    etag = response.headers.get("ETag") or response.headers.get("Last-Modified") or ""
+                    if etag:
+                        etag_file.write_text(etag, "utf-8")
+                    mode = "ab" if resumed else "wb"
+                    done = have if resumed else 0
+                    shown = -1
+                    if total > 0:
+                        emit(f"Downloading GeoIP database, {done * 100 // total}%")
+                    with part.open(mode) as out:
+                        while True:
+                            chunk = response.read(512 * 1024)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                            done += len(chunk)
+                            pct = min(100, done * 100 // total) if total else 0
+                            if pct != shown:
+                                shown = pct
+                                emit(f"Downloading GeoIP database, {pct}%")
+                if total and part.stat().st_size != total:
+                    raise RuntimeError("GeoIP download ended before all bytes arrived")
+                if not total:
+                    raise RuntimeError("GeoIP server did not report the archive size")
+                with zipfile.ZipFile(part) as archive:
+                    member = next((name for name in archive.namelist() if name.lower().endswith(".mmdb")), None)
+                    if not member:
+                        raise RuntimeError("GeoIP archive did not contain a database")
+                    db_part = db.with_name(db.name + ".part")
+                    with archive.open(member) as source, db_part.open("wb") as target:
+                        while chunk := source.read(1024 * 1024):
+                            target.write(chunk)
+                    os.replace(db_part, db)
+                part.unlink(missing_ok=True)
+                etag_file.unlink(missing_ok=True)
+                emit("GeoIP database ready")
+                return str(db)
+            except Exception as error:
+                last_error = error
+                if getattr(error, "code", None) == 416:
+                    part.unlink(missing_ok=True)
+                    etag_file.unlink(missing_ok=True)
+                    continue
+                # A server that ignores Range responds 200 and our next attempt starts a fresh file.
+                try:
+                    geoip._log(quiet, f"geoip: resumable database fetch failed ({type(error).__name__}: {error})")
+                except Exception:
+                    pass
+        try:
+            geoip._log(quiet, f"geoip: database fetch failed ({type(last_error).__name__}: {last_error})")
+        except Exception:
+            pass
+        return None
+
+    geoip._ensure_mmdb = ensure
+    geoip._masq_geoip_progress = notify
+    geoip._masq_resumable_installed = True
 
 
 PERSONA_TRIES = 3
@@ -192,11 +312,23 @@ async def launch(profile: dict, settings: dict, engines_dir: str, *, headless: b
     if not key:
         raise RuntimeError(NO_KEY)
     configure(engines_dir)
+    # Regular launches can encounter the SDK's first-use GeoIP database download. The SDK's error
+    # message names this variable; the similarly named CLOAKBROWSER variable is for the other engine.
+    if not offline and profile.get("geoip"):
+        timeout = os.environ.get(GEOIP_TIMEOUT_ENV, "")
+        try:
+            enough_time = float(timeout) >= float(GEOIP_LAUNCH_TIMEOUT)
+        except ValueError:
+            enough_time = False
+        if not enough_time:
+            os.environ[GEOIP_TIMEOUT_ENV] = GEOIP_LAUNCH_TIMEOUT
     from clearcote.async_api import launch_persistent_context
+    from clearcote import geoip
     from clearcote.geoip import GeoipError
 
     loop = asyncio.get_running_loop()  # the SDK fetches the persona on a worker thread; progress belongs to the loop
     patient_persona((lambda m: loop.call_soon_threadsafe(progress, m)) if progress else None)
+    _install_resumable_geoip(geoip, (lambda m: loop.call_soon_threadsafe(progress, m)) if progress else None)
 
     opts = launch_options(profile, key, headless=headless, cdp=cdp, offline=offline)
     for attempt in (1, 2):  # the exit can drop again between the two lookups

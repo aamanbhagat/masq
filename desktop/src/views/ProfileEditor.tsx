@@ -165,6 +165,12 @@ export function ProfileEditor({ profile, fields: given }: { profile: Profile; fi
             <span className="pe-title">{fields.name === "" ? "Untitled profile" : fields.name}</span>
             <StatePill state={state} />
             {state === "starting" && status?.progress && <span className="pe-progress">{status.progress}</span>}
+            {state === "starting" && status?.progress && geoDownloadPercent(status.progress) !== null && (
+              <span className="pe-download-track" role="progressbar" aria-label="GeoIP database download"
+                aria-valuemin={0} aria-valuemax={100} aria-valuenow={geoDownloadPercent(status.progress) ?? 0}>
+                <span className="pe-download-fill" style={{ width: `${geoDownloadPercent(status.progress)}%` }} />
+              </span>
+            )}
           </>
         }
         trailing={
@@ -225,6 +231,11 @@ export function ProfileEditor({ profile, fields: given }: { profile: Profile; fi
       )}
     </div>
   );
+}
+
+function geoDownloadPercent(message: string): number | null {
+  const match = /^Downloading GeoIP database, (\d+)%$/.exec(message);
+  return match ? Math.min(100, Number(match[1])) : null;
 }
 
 /** What needs saying about this profile right now, above whichever tab is showing. */

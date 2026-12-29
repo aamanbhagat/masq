@@ -393,6 +393,12 @@ export function ProfileRow({ profile, cols, last }: { profile: Profile; cols: Co
             )}
           </div>
           {state === "starting" && status?.progress && <span className="pl-progress">{status.progress}</span>}
+          {state === "starting" && status?.progress && geoDownloadPercent(status.progress) !== null && (
+            <span className="pl-download-track" role="progressbar" aria-label="GeoIP database download"
+              aria-valuemin={0} aria-valuemax={100} aria-valuenow={geoDownloadPercent(status.progress) ?? 0}>
+              <span className="pl-download-fill" style={{ width: `${geoDownloadPercent(status.progress)}%` }} />
+            </span>
+          )}
         </div>
 
         {cols.showGoogle && <GoogleCell profile={profile} state={state} />}
@@ -467,6 +473,11 @@ export function ProfileRow({ profile, cols, last }: { profile: Profile; cols: Co
       {menu.element}
     </>
   );
+}
+
+function geoDownloadPercent(message: string): number | null {
+  const match = /^Downloading GeoIP database, (\d+)%$/.exec(message);
+  return match ? Math.min(100, Number(match[1])) : null;
 }
 
 
