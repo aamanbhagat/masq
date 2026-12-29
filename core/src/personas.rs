@@ -146,14 +146,22 @@ pub async fn unknown_sites(sites: &[String]) -> Vec<String> {
         async move {
             let host = s.split(':').next().unwrap_or("").to_string();
             let found = tokio::time::timeout(Duration::from_secs(6), tokio::net::lookup_host((host.as_str(), 443))).await;
-            match found {
-                Ok(Ok(addrs)) => (addrs.count() == 0).then_some(s),
-                Ok(Err(_)) => Some(s),
-                Err(_) => None,
-            }
+            unknown_lookup_result(s, found)
         }
     });
     futures_util::future::join_all(checks).await.into_iter().flatten().collect()
+}
+
+fn unknown_lookup_result<I: Iterator>(
+    site: String,
+    result: Result<std::io::Result<I>, tokio::time::error::Elapsed>,
+) -> Option<String> {
+    match result {
+        Ok(Ok(addrs)) => (addrs.count() == 0).then_some(site),
+        Ok(Err(_)) => Some(site),
+        // A slow DNS response is inconclusive; the warm-up checks it when it visits.
+        Err(_) => None,
+    }
 }
 
 // ----- storage -------------------------------------------------------------
@@ -258,9 +266,16 @@ mod tests {
         assert!(save(&conn, b).unwrap_err().to_string().contains("deleted"));
     }
 
-    #[tokio::test]
-    async fn a_made_up_site_is_found_out() {
-        let bad = unknown_sites(&words(&["this-site-does-not-exist-masq-test.invalid", "localhost.invalid"])).await;
-        assert_eq!(bad.len(), 2, "{bad:?}");
+    #[test]
+    fn unknown_site_lookup_results_are_classified_without_network_access() {
+        use std::net::SocketAddr;
+        let no_addresses: std::iter::Empty<SocketAddr> = std::iter::empty();
+        assert_eq!(unknown_lookup_result("gone.example".into(), Ok(Ok(no_addresses))), Some("gone.example".into()));
+
+        let addresses: [SocketAddr; 1] = ["127.0.0.1:443".parse().unwrap()];
+        assert_eq!(unknown_lookup_result("live.example".into(), Ok(Ok(addresses.into_iter()))), None);
+
+        let failed: std::io::Result<std::iter::Empty<SocketAddr>> = Err(std::io::Error::other("NXDOMAIN"));
+        assert_eq!(unknown_lookup_result("missing.example".into(), Ok(failed)), Some("missing.example".into()));
     }
 }
