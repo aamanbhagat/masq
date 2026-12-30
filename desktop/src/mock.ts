@@ -1339,7 +1339,9 @@ export class MockBackend implements Backend {
         return {
           state: "stopped", mode: this.settings.mcp_tunnel_mode, public_url: "", local_url: "",
           cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
-          node_version: "v22.24.0", server_script_found: true, installing_deps: false, install_note: "", install_error: "",
+          node_version: "v22.24.0", server_script_found: true, mcp_version: "0.4.49", mcp_source: "bundled",
+          mcp_updating: false, mcp_update_note: "", mcp_update_error: "",
+          installing_deps: false, install_note: "", install_error: "",
           cloudflare_logged_in: false, login_running: false, login_url: "",
           read_only: this.settings.mcp_read_only, note: "", error: "",
         };
@@ -1347,8 +1349,35 @@ export class MockBackend implements Backend {
         return {
           state: "stopped", mode: this.settings.mcp_tunnel_mode, public_url: "", local_url: "",
           cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
-          node_version: "v22.24.0", server_script_found: true, installing_deps: false,
-          install_note: "Remote MCP requirements installed.", install_error: "",
+          node_version: "v22.24.0", server_script_found: true, mcp_version: "0.4.49", mcp_source: "bundled",
+          mcp_updating: false, mcp_update_note: "", mcp_update_error: "",
+          installing_deps: false, install_note: "Remote MCP requirements installed.", install_error: "",
+          cloudflare_logged_in: false, login_running: false, login_url: "",
+          read_only: this.settings.mcp_read_only, note: "", error: "",
+        };
+      case "mcp_update_check":
+        return {
+          configured: false, available: false, current_version: "0.4.49", latest_version: "",
+          source: "bundled", notes: "", url: "", sha256: "",
+          note: "Signed live MCP updates aren't enabled yet: add your minisign public key to tauri.conf.json and core/src/mcp_tunnel.rs.",
+        };
+      case "mcp_update_install":
+        return {
+          state: "stopped", mode: this.settings.mcp_tunnel_mode, public_url: "", local_url: "",
+          cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
+          node_version: "v22.24.0", server_script_found: true, mcp_version: "0.4.49", mcp_source: "bundled",
+          mcp_updating: false, mcp_update_note: "", mcp_update_error: "",
+          installing_deps: false, install_note: "", install_error: "",
+          cloudflare_logged_in: false, login_running: false, login_url: "",
+          read_only: this.settings.mcp_read_only, note: "", error: "",
+        };
+      case "mcp_update_reset":
+        return {
+          state: "stopped", mode: this.settings.mcp_tunnel_mode, public_url: "", local_url: "",
+          cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
+          node_version: "v22.24.0", server_script_found: true, mcp_version: "0.4.49", mcp_source: "bundled",
+          mcp_updating: false, mcp_update_note: "Reverted to the bundled Remote MCP server.", mcp_update_error: "",
+          installing_deps: false, install_note: "", install_error: "",
           cloudflare_logged_in: false, login_running: false, login_url: "",
           read_only: this.settings.mcp_read_only, note: "", error: "",
         };
@@ -1360,7 +1389,9 @@ export class MockBackend implements Backend {
         return {
           state: "live", mode, public_url: url, local_url: `http://127.0.0.1:${this.settings.mcp_port}/mcp`,
           cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
-          node_version: "v22.24.0", server_script_found: true, installing_deps: false, install_note: "", install_error: "",
+          node_version: "v22.24.0", server_script_found: true, mcp_version: "0.4.49", mcp_source: "bundled",
+          mcp_updating: false, mcp_update_note: "", mcp_update_error: "",
+          installing_deps: false, install_note: "", install_error: "",
           cloudflare_logged_in: mode === "named", login_running: false, login_url: "",
           read_only: this.settings.mcp_read_only,
           note: mode === "quick" ? "Temporary URL active (no login)." : "Permanent Cloudflare Tunnel connected.",
@@ -1371,7 +1402,9 @@ export class MockBackend implements Backend {
         return {
           state: "stopped", mode: this.settings.mcp_tunnel_mode, public_url: "", local_url: "",
           cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
-          node_version: "v22.24.0", server_script_found: true, installing_deps: false, install_note: "", install_error: "",
+          node_version: "v22.24.0", server_script_found: true, mcp_version: "0.4.49", mcp_source: "bundled",
+          mcp_updating: false, mcp_update_note: "", mcp_update_error: "",
+          installing_deps: false, install_note: "", install_error: "",
           cloudflare_logged_in: false, login_running: false, login_url: "",
           read_only: this.settings.mcp_read_only, note: "", error: "",
         };
@@ -1379,7 +1412,9 @@ export class MockBackend implements Backend {
         return {
           state: "stopped", mode: "named", public_url: "", local_url: "",
           cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
-          node_version: "v22.24.0", server_script_found: true, installing_deps: false, install_note: "", install_error: "",
+          node_version: "v22.24.0", server_script_found: true, mcp_version: "0.4.49", mcp_source: "bundled",
+          mcp_updating: false, mcp_update_note: "", mcp_update_error: "",
+          installing_deps: false, install_note: "", install_error: "",
           cloudflare_logged_in: false, login_running: true,
           login_url: "https://dash.cloudflare.com/argotunnel", read_only: this.settings.mcp_read_only,
           note: "Complete login in your browser.", error: "",

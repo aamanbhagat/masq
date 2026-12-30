@@ -671,6 +671,26 @@ impl Core {
         self.mcp_tunnel.start_login(&self.paths.tools())
     }
 
+    pub async fn mcp_update_check(&self) -> Result<crate::mcp_tunnel::McpUpdateInfo> {
+        self.mcp_tunnel.check_mcp_update(&self.paths.tools()).await
+    }
+
+    pub async fn mcp_update_install(&self) -> Result<crate::mcp_tunnel::McpTunnelStatus> {
+        if self.quitting() {
+            bail!("Masq is closing.");
+        }
+        let s = self.settings()?;
+        self.mcp_tunnel.install_mcp_update(&s, &self.paths.tools()).await
+    }
+
+    pub async fn mcp_update_reset(&self) -> Result<crate::mcp_tunnel::McpTunnelStatus> {
+        if self.quitting() {
+            bail!("Masq is closing.");
+        }
+        let s = self.settings()?;
+        self.mcp_tunnel.reset_mcp_update(&s, &self.paths.tools()).await
+    }
+
     pub fn mcp_regenerate_token(&self) -> Result<String> {
         let mut s = self.settings()?;
         s.mcp_token = profiles::new_token();

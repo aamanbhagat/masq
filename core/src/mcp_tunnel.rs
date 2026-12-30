@@ -12,8 +12,10 @@
 //! to 127.0.0.1 and enforces a dedicated Bearer `mcp_token` (constant-time comparison, rate limiting, optional
 //! read-only tool filtering). Secrets are never written into status messages or logs.
 use anyhow::{anyhow, bail, Context, Result};
+use base64::Engine;
 use flate2::read::GzDecoder;
-use serde::Serialize;
+use minisign_verify::{PublicKey, Signature};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -32,6 +34,22 @@ const CLOUDFLARED_DOWNLOAD_PREFIX: &str = "https://github.com/cloudflare/cloudfl
 const NODE_DIST_BASE: &str = "https://nodejs.org/dist/latest-v22.x";
 const MIN_NODE_MAJOR: u32 = 22;
 
+const MCP_UPDATE_MANIFEST_URL: &str = "https://github.com/aamanbhagat/masq/releases/latest/download/mcp-latest.json";
+const MCP_UPDATE_DOWNLOAD_PREFIX: &str = "https://github.com/aamanbhagat/masq/releases/download/";
+const MCP_UPDATE_MAX_BYTES: usize = 10 * 1024 * 1024;
+const MCP_UPDATE_MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+/// Base64 minisign public key produced by `npx tauri signer generate` (same key as `desktop/src-tauri/tauri.conf.json`).
+/// Leave empty until the release signing keypair is configured; live MCP updates fail closed while empty.
+const MCP_UPDATE_PUBKEY: &str = "";
+const MCP_ALLOWED_FILES: &[&str] = &[
+    "server.mjs",
+    "helpers.mjs",
+    "catalog.json",
+    "PROJECT_INSTRUCTIONS.md",
+    "MASQ_FLOW_REFERENCE.md",
+];
+const MCP_VERSION_FILE: &str = ".version.json";
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct McpTunnelStatus {
     /// "stopped" | "starting" | "live" | "error"
@@ -47,6 +65,12 @@ pub struct McpTunnelStatus {
     pub node_installed: bool,
     pub node_version: String,
     pub server_script_found: bool,
+    pub mcp_version: String,
+    /// "live" | "bundled" | "missing"
+    pub mcp_source: String,
+    pub mcp_updating: bool,
+    pub mcp_update_note: String,
+    pub mcp_update_error: String,
     pub installing_deps: bool,
     pub install_note: String,
     pub install_error: String,
@@ -56,6 +80,40 @@ pub struct McpTunnelStatus {
     pub read_only: bool,
     pub note: String,
     pub error: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct McpUpdateInfo {
+    pub configured: bool,
+    pub available: bool,
+    pub current_version: String,
+    pub latest_version: String,
+    pub source: String,
+    pub notes: String,
+    pub url: String,
+    pub sha256: String,
+    pub note: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct McpUpdateManifest {
+    version: String,
+    url: String,
+    signature: String,
+    sha256: String,
+    #[serde(default)]
+    notes: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct McpLiveVersion {
+    version: String,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    source: String,
 }
 
 struct Running {
@@ -228,6 +286,35 @@ fn find_node(tools_dir: &Path) -> (Option<PathBuf>, String) {
     (None, oldest_seen)
 }
 
+fn live_mcp_dir(tools_dir: &Path) -> PathBuf {
+    tools_dir.join("masq-mcp")
+}
+
+fn read_live_mcp_meta(tools_dir: &Path) -> Option<(PathBuf, String)> {
+    let dir = live_mcp_dir(tools_dir);
+    let script = dir.join("server.mjs");
+    let meta_path = dir.join(MCP_VERSION_FILE);
+    if !script.is_file() || !meta_path.is_file() {
+        return None;
+    }
+    let raw = std::fs::read_to_string(meta_path).ok()?;
+    let meta: McpLiveVersion = serde_json::from_str(&raw).ok()?;
+    let version = meta.version.trim().to_string();
+    if version.is_empty() {
+        return None;
+    }
+    Some((script, version))
+}
+
+fn find_server_script_with_tools(tools_dir: Option<&Path>) -> Option<(PathBuf, &'static str, String)> {
+    if let Some(dir) = tools_dir {
+        if let Some((live_script, version)) = read_live_mcp_meta(dir) {
+            return Some((live_script, "live", version));
+        }
+    }
+    find_server_script().map(|p| (p, "bundled", env!("CARGO_PKG_VERSION").to_string()))
+}
+
 fn find_server_script() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("MASQ_MCP_SERVER") {
         let path = PathBuf::from(p);
@@ -335,6 +422,225 @@ fn verify_sha256(bytes: &[u8], expected_hex: &str, label: &str) -> Result<()> {
         bail!("SHA-256 verification failed for {label} (expected {expected_hex}, got {actual}).");
     }
     Ok(())
+}
+
+fn parse_semver_triple(raw: &str) -> Option<(u64, u64, u64)> {
+    let s = raw.trim().trim_start_matches('v').trim_start_matches('V');
+    let core = s.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    match (parse_semver_triple(latest), parse_semver_triple(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => {
+            let l = latest.trim();
+            let c = current.trim();
+            !l.is_empty() && l != c
+        }
+    }
+}
+
+fn decode_minisign_pubkey(raw: &str) -> Result<PublicKey> {
+    let s = raw.trim();
+    if s.is_empty() {
+        bail!("Release signing public key is not configured.");
+    }
+    if s.contains('\n') || s.starts_with("untrusted comment:") {
+        return PublicKey::decode(s).context("Invalid minisign public key");
+    }
+    if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(s) {
+        if let Ok(text) = std::str::from_utf8(&decoded) {
+            if text.contains('\n') || text.starts_with("untrusted comment:") {
+                if let Ok(pk) = PublicKey::decode(text) {
+                    return Ok(pk);
+                }
+            }
+        }
+    }
+    PublicKey::from_base64(s).context("Invalid base64 minisign public key")
+}
+
+fn decode_minisign_signature(raw: &str) -> Result<Signature> {
+    let s = raw.trim();
+    if s.is_empty() {
+        bail!("Update signature is missing.");
+    }
+    if s.contains('\n') || s.starts_with("untrusted comment:") {
+        return Signature::decode(s).context("Invalid minisign signature");
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(s)
+        .context("Invalid base64 minisign signature")?;
+    let text = std::str::from_utf8(&decoded).context("Minisign signature is not valid UTF-8")?;
+    Signature::decode(text).context("Invalid decoded minisign signature")
+}
+
+fn verify_minisign_sig(bytes: &[u8], sig_raw: &str, pubkey_raw: &str, expected_version: &str) -> Result<()> {
+    let pk = decode_minisign_pubkey(pubkey_raw)?;
+    let sig = decode_minisign_signature(sig_raw)?;
+    pk.verify(bytes, &sig, false)
+        .context("Cryptographic signature verification failed for MCP update bundle")?;
+    // If the signature embeds Tauri's `--app-version` trusted comment, require it to match the manifest version.
+    if let Some(signed_ver) = sig
+        .trusted_comment()
+        .split('\t')
+        .find_map(|field| field.strip_prefix("version:"))
+    {
+        if signed_ver.trim() != expected_version.trim().trim_start_matches('v') {
+            bail!(
+                "MCP update version mismatch (manifest says {}, signature is bound to {}).",
+                expected_version,
+                signed_ver
+            );
+        }
+    }
+    Ok(())
+}
+
+fn normalize_mcp_entry_name(path: &Path) -> Result<Option<String>> {
+    let mut parts: Vec<&OsStr> = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => continue,
+            Component::Normal(s) => parts.push(s),
+            _ => bail!("Refusing unsafe path inside MCP update archive: {}", path.display()),
+        }
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    if parts.len() == 2 && parts[0] == OsStr::new("masq-mcp") {
+        parts.remove(0);
+    }
+    if parts.len() != 1 {
+        bail!("Unexpected nested path inside MCP update archive: {}", path.display());
+    }
+    let name = parts[0]
+        .to_str()
+        .ok_or_else(|| anyhow!("Non-UTF-8 filename in MCP update archive"))?;
+    if !MCP_ALLOWED_FILES.contains(&name) {
+        bail!("Unexpected file inside MCP update archive: {name}");
+    }
+    Ok(Some(name.to_string()))
+}
+
+fn extract_mcp_bundle(tar_gz_bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    if tar_gz_bytes.len() > MCP_UPDATE_MAX_BYTES {
+        bail!("MCP update archive exceeds maximum allowed size ({MCP_UPDATE_MAX_BYTES} bytes).");
+    }
+    let gz = GzDecoder::new(tar_gz_bytes);
+    let mut archive = Archive::new(gz);
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut total_bytes: usize = 0;
+
+    for entry in archive.entries().context("Could not read MCP update archive")? {
+        let mut entry = entry.context("Corrupt entry in MCP update archive")?;
+        let etype = entry.header().entry_type();
+        if etype.is_dir() {
+            continue;
+        }
+        if !etype.is_file() {
+            bail!("Refusing non-regular file inside MCP update archive.");
+        }
+        let path = entry.path().context("Invalid path in MCP update archive")?;
+        let Some(name) = normalize_mcp_entry_name(&path)? else { continue };
+        if !seen.insert(name.clone()) {
+            bail!("Duplicate entry {name} in MCP update archive.");
+        }
+        let mut data = Vec::new();
+        entry
+            .by_ref()
+            .take((MCP_UPDATE_MAX_FILE_BYTES as u64) + 1)
+            .read_to_end(&mut data)
+            .with_context(|| format!("Could not extract {name} from MCP update archive"))?;
+        if data.len() > MCP_UPDATE_MAX_FILE_BYTES {
+            bail!("Extracted file {name} exceeds maximum allowed size.");
+        }
+        total_bytes = total_bytes.saturating_add(data.len());
+        if total_bytes > MCP_UPDATE_MAX_BYTES * 2 {
+            bail!("MCP update archive expands beyond safe size limit.");
+        }
+        files.push((name, data));
+    }
+
+    if !seen.contains("server.mjs") {
+        bail!("MCP update archive is missing server.mjs.");
+    }
+    Ok(files)
+}
+
+fn install_mcp_bundle_atomic(tools_dir: &Path, files: &[(String, Vec<u8>)], version: &str, sha256: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(tools_dir).with_context(|| format!("Could not create {}", tools_dir.display()))?;
+    let dest = live_mcp_dir(tools_dir);
+    let tmp = tools_dir.join(".masq-mcp.tmp");
+    let bak = tools_dir.join(".masq-mcp.bak");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = std::fs::remove_dir_all(&bak);
+
+    let stage_res: Result<()> = (|| {
+        std::fs::create_dir_all(&tmp).with_context(|| format!("Could not create {}", tmp.display()))?;
+        for (name, data) in files {
+            std::fs::write(tmp.join(name), data).with_context(|| format!("Could not write {name}"))?;
+        }
+        let meta = McpLiveVersion {
+            version: version.trim().to_string(),
+            sha256: sha256.trim().to_lowercase(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+            source: "live".into(),
+        };
+        std::fs::write(tmp.join(MCP_VERSION_FILE), serde_json::to_vec_pretty(&meta)?)
+            .context("Could not write MCP update version metadata")?;
+        Ok(())
+    })();
+    if let Err(e) = stage_res {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+
+    let had_prev = dest.exists();
+    if had_prev {
+        std::fs::rename(&dest, &bak).context("Could not move previous live MCP bundle aside")?;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        if had_prev {
+            let _ = std::fs::rename(&bak, &dest);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(anyhow!("Could not activate updated MCP bundle: {e}"));
+    }
+    if had_prev {
+        let _ = std::fs::remove_dir_all(&bak);
+    }
+    Ok(dest.join("server.mjs"))
+}
+
+fn verify_and_install_mcp_bundle(
+    tools_dir: &Path,
+    tar_gz_bytes: &[u8],
+    version: &str,
+    expected_sha256: &str,
+    signature: &str,
+    pubkey: &str,
+) -> Result<PathBuf> {
+    if version.trim().is_empty() {
+        bail!("MCP update manifest is missing a version.");
+    }
+    if !expected_sha256.trim().is_empty() {
+        verify_sha256(tar_gz_bytes, expected_sha256.trim(), "masq-mcp.tar.gz")?;
+    }
+    verify_minisign_sig(tar_gz_bytes, signature, pubkey, version)?;
+    let files = extract_mcp_bundle(tar_gz_bytes)?;
+    let actual_sha = sha256_hex(tar_gz_bytes);
+    install_mcp_bundle_atomic(tools_dir, &files, version, &actual_sha)
 }
 
 fn extract_tar_gz_entry<F>(tar_gz_bytes: &[u8], matcher: F, label: &str) -> Result<Vec<u8>>
@@ -624,7 +930,7 @@ impl McpTunnel {
     pub fn status(&self, tools_dir: &Path) -> McpTunnelStatus {
         let cf = find_cloudflared(tools_dir);
         let (node, node_version) = find_node(tools_dir);
-        let script = find_server_script();
+        let script_info = find_server_script_with_tools(Some(tools_dir));
         let logged_in = is_cloudflare_logged_in();
 
         let mut st = self.inner.lock().unwrap();
@@ -655,9 +961,171 @@ impl McpTunnel {
         st.status.cloudflared_path = cf.map(|p| p.display().to_string()).unwrap_or_default();
         st.status.node_installed = node.is_some();
         st.status.node_version = node_version;
-        st.status.server_script_found = script.is_some();
+        st.status.server_script_found = script_info.is_some();
+        if let Some((_, source, version)) = script_info {
+            st.status.mcp_source = source.into();
+            st.status.mcp_version = version;
+        } else {
+            st.status.mcp_source = "missing".into();
+            st.status.mcp_version.clear();
+        }
         st.status.cloudflare_logged_in = logged_in;
         st.status.clone()
+    }
+
+    pub async fn check_mcp_update(&self, tools_dir: &Path) -> Result<McpUpdateInfo> {
+        let (_, source, current_version) = find_server_script_with_tools(Some(tools_dir))
+            .map(|(p, s, v)| (p, s.to_string(), v))
+            .unwrap_or_else(|| (PathBuf::new(), "missing".into(), env!("CARGO_PKG_VERSION").to_string()));
+        if MCP_UPDATE_PUBKEY.trim().is_empty() {
+            return Ok(McpUpdateInfo {
+                configured: false,
+                available: false,
+                current_version,
+                source,
+                note: "Signed live MCP updates aren't enabled yet: add your minisign public key to tauri.conf.json and core/src/mcp_tunnel.rs, plus TAURI_SIGNING_PRIVATE_KEY in GitHub Secrets.".into(),
+                ..Default::default()
+            });
+        }
+        let http = download_client()?;
+        let manifest: McpUpdateManifest = http
+            .get(MCP_UPDATE_MANIFEST_URL)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .context("Could not reach GitHub Releases for MCP updates")?
+            .error_for_status()
+            .context("No published MCP update manifest found yet")?
+            .json()
+            .await
+            .context("Could not parse mcp-latest.json")?;
+        if !manifest.url.starts_with(MCP_UPDATE_DOWNLOAD_PREFIX) {
+            bail!("Unexpected MCP update download URL.");
+        }
+        let available = is_newer_version(&manifest.version, &current_version);
+        Ok(McpUpdateInfo {
+            configured: true,
+            available,
+            current_version,
+            latest_version: manifest.version,
+            source,
+            notes: manifest.notes,
+            url: manifest.url,
+            sha256: manifest.sha256,
+            note: if available { "A signed Remote MCP update is ready to install.".into() } else { "Remote MCP server is up to date.".into() },
+        })
+    }
+
+    pub async fn install_mcp_update(&self, settings: &crate::profiles::Settings, tools_dir: &Path) -> Result<McpTunnelStatus> {
+        let _guard = self.install_lock.lock().await;
+        if MCP_UPDATE_PUBKEY.trim().is_empty() {
+            bail!("Live MCP updates are disabled until a release signing public key is configured.");
+        }
+        let prev_running = {
+            let mut st = self.inner.lock().unwrap();
+            st.status.mcp_updating = true;
+            st.status.mcp_update_error.clear();
+            st.status.mcp_update_note = "Checking signed Remote MCP update…".into();
+            matches!(st.status.state.as_str(), "starting" | "live").then(|| st.status.mode.clone())
+        };
+
+        let res: Result<String> = async {
+            let http = download_client()?;
+            let manifest: McpUpdateManifest = http
+                .get(MCP_UPDATE_MANIFEST_URL)
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .context("Could not reach GitHub Releases for MCP updates")?
+                .error_for_status()
+                .context("No published MCP update manifest found yet")?
+                .json()
+                .await
+                .context("Could not parse mcp-latest.json")?;
+            if !manifest.url.starts_with(MCP_UPDATE_DOWNLOAD_PREFIX) {
+                bail!("Unexpected MCP update download URL.");
+            }
+            {
+                let mut st = self.inner.lock().unwrap();
+                st.status.mcp_update_note = format!("Downloading Remote MCP v{}…", manifest.version);
+            }
+            let bytes = http
+                .get(&manifest.url)
+                .send()
+                .await
+                .context("Could not download masq-mcp.tar.gz")?
+                .error_for_status()
+                .context("Download failed for masq-mcp.tar.gz")?
+                .bytes()
+                .await
+                .context("Interrupted while downloading masq-mcp.tar.gz")?;
+            if bytes.len() > MCP_UPDATE_MAX_BYTES {
+                bail!("MCP update archive exceeds maximum allowed size.");
+            }
+            {
+                let mut st = self.inner.lock().unwrap();
+                st.status.mcp_update_note = format!("Verifying signature & installing v{}…", manifest.version);
+            }
+            let dir = tools_dir.to_path_buf();
+            let ver = manifest.version.clone();
+            let sha = manifest.sha256.clone();
+            let sig = manifest.signature.clone();
+            let raw = bytes.to_vec();
+            tokio::task::spawn_blocking(move || {
+                verify_and_install_mcp_bundle(&dir, &raw, &ver, &sha, &sig, MCP_UPDATE_PUBKEY)
+            })
+            .await
+            .context("MCP update install task failed")??;
+            Ok(manifest.version)
+        }
+        .await;
+
+        {
+            let mut st = self.inner.lock().unwrap();
+            st.status.mcp_updating = false;
+            match &res {
+                Ok(ver) => {
+                    st.status.mcp_update_error.clear();
+                    st.status.mcp_update_note = if prev_running.is_some() {
+                        format!("Installed Remote MCP v{ver} and restarted tunnel.")
+                    } else {
+                        format!("Installed Remote MCP v{ver}.")
+                    };
+                }
+                Err(e) => {
+                    st.status.mcp_update_note.clear();
+                    st.status.mcp_update_error = format!("{e:#}");
+                }
+            }
+        }
+        res?;
+        if let Some(mode) = prev_running {
+            let m = if mode == "named" { "named" } else { "quick" };
+            return self.start(settings, tools_dir, Some(m)).await;
+        }
+        Ok(self.status(tools_dir))
+    }
+
+    pub async fn reset_mcp_update(&self, settings: &crate::profiles::Settings, tools_dir: &Path) -> Result<McpTunnelStatus> {
+        let _guard = self.install_lock.lock().await;
+        let prev_running = {
+            let st = self.inner.lock().unwrap();
+            matches!(st.status.state.as_str(), "starting" | "live").then(|| st.status.mode.clone())
+        };
+        let dir = live_mcp_dir(tools_dir);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).with_context(|| format!("Could not remove {}", dir.display()))?;
+        }
+        {
+            let mut st = self.inner.lock().unwrap();
+            st.status.mcp_update_error.clear();
+            st.status.mcp_update_note = "Reverted to the bundled Remote MCP server.".into();
+        }
+        if let Some(mode) = prev_running {
+            let m = if mode == "named" { "named" } else { "quick" };
+            return self.start(settings, tools_dir, Some(m)).await;
+        }
+        Ok(self.status(tools_dir))
     }
 
     pub fn spawn_ensure_deps(&self, tools_dir: PathBuf) {
@@ -800,7 +1268,7 @@ impl McpTunnel {
             bail!("MCP access token is too short (minimum 16 characters). Regenerate it first.");
         }
 
-        let script = find_server_script().ok_or_else(|| anyhow!("Could not locate the bundled MCP server (`masq-mcp/server.mjs`). Reinstall Masq or run from the source repo."))?;
+        let (script, _, _) = find_server_script_with_tools(Some(tools_dir)).ok_or_else(|| anyhow!("Could not locate the bundled MCP server (`masq-mcp/server.mjs`). Reinstall Masq or run from the source repo."))?;
         let hostname = clean_hostname(&settings.mcp_tunnel_hostname);
         let tunnel_name = settings.mcp_tunnel_name.trim().to_string();
         let tunnel_token = settings.mcp_tunnel_token.trim().to_string();
@@ -1078,5 +1546,61 @@ f691be7921d1e32d13307f3ed4ef16958d2ea36b69586c5a51043cbd220ca825  win-x64/node.e
     #[test]
     fn locates_repo_server_script() {
         assert!(find_server_script().is_some());
+    }
+
+    #[test]
+    fn validates_semver_and_safe_mcp_bundle_entries() {
+        assert!(is_newer_version("0.4.50", "0.4.49"));
+        assert!(is_newer_version("v1.0.0", "0.9.9"));
+        assert!(!is_newer_version("0.4.49", "0.4.49"));
+        assert!(!is_newer_version("0.4.48", "0.4.49"));
+
+        assert_eq!(normalize_mcp_entry_name(Path::new("server.mjs")).unwrap().as_deref(), Some("server.mjs"));
+        assert_eq!(normalize_mcp_entry_name(Path::new("./masq-mcp/helpers.mjs")).unwrap().as_deref(), Some("helpers.mjs"));
+        assert!(normalize_mcp_entry_name(Path::new("../server.mjs")).is_err());
+        assert!(normalize_mcp_entry_name(Path::new("/etc/passwd")).is_err());
+        assert!(normalize_mcp_entry_name(Path::new("sub/server.mjs")).is_err());
+        assert!(normalize_mcp_entry_name(Path::new("evil.sh")).is_err());
+
+        let make_mcp_tgz = |entries: &[(&str, &[u8])]| -> Vec<u8> {
+            let enc = GzEncoder::new(Vec::new(), Compression::default());
+            let mut tar = Builder::new(enc);
+            for (name, data) in entries {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                tar.append_data(&mut header, name, *data).unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap()
+        };
+
+        let ok_tgz = make_mcp_tgz(&[("server.mjs", b"console.log('ok')"), ("catalog.json", b"{}")]);
+        let files = extract_mcp_bundle(&ok_tgz).unwrap();
+        assert_eq!(files.len(), 2);
+
+        let missing_server = make_mcp_tgz(&[("catalog.json", b"{}")]);
+        assert!(extract_mcp_bundle(&missing_server).is_err());
+
+        let bad_file = make_mcp_tgz(&[("server.mjs", b"x"), ("evil.sh", b"rm")]);
+        assert!(extract_mcp_bundle(&bad_file).is_err());
+
+        // Atomic install + live override + empty pubkey fail-closed check.
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(verify_and_install_mcp_bundle(tmp.path(), &ok_tgz, "0.4.50", &sha256_hex(&ok_tgz), "sig", "").is_err());
+        let installed = install_mcp_bundle_atomic(tmp.path(), &files, "0.4.50", &sha256_hex(&ok_tgz)).unwrap();
+        assert!(installed.is_file());
+        let (_, source, ver) = find_server_script_with_tools(Some(tmp.path())).unwrap();
+        assert_eq!(source, "live");
+        assert_eq!(ver, "0.4.50");
+        // Wrong sha256 fails closed before signature check.
+        assert!(verify_and_install_mcp_bundle(tmp.path(), &ok_tgz, "0.4.51", "deadbeef", "sig", "key").is_err());
+
+        // Real Tauri-generated minisign signature round-trip (disposable test key deleted immediately after generation).
+        let test_pub = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc5NUM5QjAyRTQyMTk5N0EKUldSNm1TSGtBcHRjZVdEc1ZFRFR6ODE4VlJZZDUvZlc0Q1VrVzJvaWhRbzZUa29ob2VpZkhWYkgK";
+        let test_sig = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSNm1TSGtBcHRjZVQxSTZSTkFvQms5S2x3VUxGSlZJcHRUWG5KVTRveVdYZmwvK3pnZktGWXFmTVZWT1VwYWtXZTNCL2l5M1c1NGhicjF2NEdYM1J4bzV0QzBrZmxHaEFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjY4MDQ2CWZpbGU6cGF5bG9hZC5iaW4JdmVyc2lvbjowLjQuNTAKalcyUlZsalhCWDdDeGtJUUFDcTB5Uk90eS92MjhQSDI2Vk4zeG5pc0lqZjI3c3RKdW5zVnIyemNLL0NOR0ZoM080S0NjbDFlUFdCczg0bWxkMFBrQ1E9PQo=";
+        verify_minisign_sig(b"test\n", test_sig, test_pub, "0.4.50").unwrap();
+        assert!(verify_minisign_sig(b"tampered\n", test_sig, test_pub, "0.4.50").is_err());
+        assert!(verify_minisign_sig(b"test\n", test_sig, test_pub, "0.4.51").is_err());
     }
 }

@@ -30,7 +30,13 @@
     }
   },
   "plugins": {
-    "opener": { "requireLiteralLeadingDot": false }
+    "opener": { "requireLiteralLeadingDot": false },
+    "updater": {
+      "endpoints": [
+        "https://github.com/aamanbhagat/masq/releases/latest/download/latest.json"
+      ],
+      "pubkey": ""
+    }
   },
   "bundle": {
     "active": true,

@@ -829,6 +829,11 @@ export interface McpTunnelStatus {
   node_installed: boolean;
   node_version: string;
   server_script_found: boolean;
+  mcp_version: string;
+  mcp_source: "live" | "bundled" | "missing" | string;
+  mcp_updating: boolean;
+  mcp_update_note: string;
+  mcp_update_error: string;
   installing_deps: boolean;
   install_note: string;
   install_error: string;
@@ -838,6 +843,19 @@ export interface McpTunnelStatus {
   read_only: boolean;
   note: string;
   error: string;
+}
+
+/** What `mcp_update_check` answers. */
+export interface McpUpdateInfo {
+  configured: boolean;
+  available: boolean;
+  current_version: string;
+  latest_version: string;
+  source: string;
+  notes: string;
+  url: string;
+  sha256: string;
+  note: string;
 }
 
 /** What `ai_ask` answers. */

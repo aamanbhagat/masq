@@ -3,9 +3,9 @@
 // The edits live in the app's model, so the Save shortcut and Revert reach them, and leaving the page, closing the
 // window or quitting asks (MainWindow shows that question).
 import { useEffect, useState } from "react";
-import { aiEfforts, aiModels, browserStateIsActive, captchaServices, engineName, type AppSettings, type Engine, type KeyStatus, type McpTunnelStatus, type TelegramUser } from "../kit/models";
+import { aiEfforts, aiModels, browserStateIsActive, captchaServices, engineName, type AppSettings, type Engine, type KeyStatus, type McpTunnelStatus, type McpUpdateInfo, type TelegramUser } from "../kit/models";
 import { maskKey, plural, errorText } from "../kit/format";
-import { openUrl, platform } from "../native";
+import { checkAppUpdate, openUrl, platform, type AppUpdateInfo } from "../native";
 import { useStore } from "../store";
 import {
   Alert, Button, CopyButton, Disabled, Dropdown, Explained, FormPage, InlineNotice, Input, InputBox, Panel, PanelRow, Paint, Pill, Row, SaveBar,
@@ -16,7 +16,7 @@ import "./SettingsView.css";
 import { ProgressView } from "../ui";
 import { OtherAISettings, SignupSettingsTab } from "./SettingsAI";
 
-export type SettingsTab = "licenses" | "browsers" | "ai" | "signup" | "captcha" | "telegram" | "api" | "backup";
+export type SettingsTab = "licenses" | "browsers" | "ai" | "signup" | "captcha" | "telegram" | "api" | "backup" | "updates";
 
 /** Where CloakBrowser's own tools keep a license key, as this system writes the path. */
 const keyFile = platform === "windows" ? "%USERPROFILE%\\.cloakbrowser\\license.key" : "~/.cloakbrowser/license.key";
@@ -51,7 +51,7 @@ export function SettingsView() {
             <Segmented
               value={tab}
               onChange={setTab}
-              width={760}
+              width={860}
               aria-label="Settings"
               options={[
                 { value: "licenses", label: "Licenses" },
@@ -62,6 +62,7 @@ export function SettingsView() {
                 { value: "telegram", label: "Telegram" },
                 { value: "api", label: "Automation API" },
                 { value: "backup", label: "Backup" },
+                { value: "updates", label: "Updates" },
               ]}
             />
           </div>
@@ -81,6 +82,8 @@ export function SettingsView() {
                 <APISettings settings={s} saved={model.settingsSaved} />
               ) : tab === "backup" ? (
                 <BackupSettings />
+              ) : tab === "updates" ? (
+                <UpdatesSettings />
               ) : (
                 <LicenseSettings settings={s} saved={model.settingsSaved} />
               )}
@@ -867,6 +870,9 @@ function RemoteMcpSettings({ settings, saved }: { settings: AppSettings; saved?:
   const model = useApp();
   const [st, setSt] = useState<McpTunnelStatus | undefined>();
   const [busy, setBusy] = useState(false);
+  const [upd, setUpd] = useState<McpUpdateInfo | undefined>();
+  const [updBusy, setUpdBusy] = useState(false);
+  const [updErr, setUpdErr] = useState("");
 
   const refresh = () =>
     model.api.mcpTunnelStatus().then(setSt).catch(() => undefined);
@@ -934,6 +940,50 @@ function RemoteMcpSettings({ settings, saved }: { settings: AppSettings; saved?:
         clearInterval(t);
         setBusy(false);
         void refresh();
+      }
+    });
+  };
+  const checkMcpUpdate = () => {
+    setUpdBusy(true);
+    setUpdErr("");
+    model.run(async () => {
+      try {
+        setUpd(await model.api.mcpUpdateCheck());
+      } catch (e) {
+        setUpdErr(errorText(e));
+      } finally {
+        setUpdBusy(false);
+      }
+    });
+  };
+  const installMcpUpdate = () => {
+    setUpdBusy(true);
+    setUpdErr("");
+    model.run(async () => {
+      try {
+        const next = await model.api.mcpUpdateInstall();
+        setSt(next);
+        setUpd(undefined);
+      } catch (e) {
+        setUpdErr(errorText(e));
+        void refresh();
+      } finally {
+        setUpdBusy(false);
+      }
+    });
+  };
+  const resetMcpUpdate = () => {
+    setUpdBusy(true);
+    setUpdErr("");
+    model.run(async () => {
+      try {
+        const next = await model.api.mcpUpdateReset();
+        setSt(next);
+        setUpd(undefined);
+      } catch (e) {
+        setUpdErr(errorText(e));
+      } finally {
+        setUpdBusy(false);
       }
     });
   };
@@ -1106,6 +1156,30 @@ function RemoteMcpSettings({ settings, saved }: { settings: AppSettings; saved?:
         )}
         {st?.note && <InlineNotice tone={st.state === "live" ? "success" : "info"} text={st.note} />}
         {st?.error && <InlineNotice tone="error" text={st.error} />}
+        {st?.server_script_found && (
+          <Row label="MCP server">
+            <span className="m-caption">
+              v{st.mcp_version || "—"} ({st.mcp_source === "live" ? "live update" : "bundled"})
+            </span>
+            <Spacer min={8} />
+            <Button small disabled={updBusy || st.mcp_updating} onClick={checkMcpUpdate}>
+              {updBusy ? "Checking…" : "Check MCP Update"}
+            </Button>
+            {upd?.available && (
+              <Button kind="primary" small disabled={updBusy || st.mcp_updating} onClick={installMcpUpdate}>
+                Install v{upd.latest_version}
+              </Button>
+            )}
+            {st.mcp_source === "live" && (
+              <Button kind="ghost" small disabled={updBusy || st.mcp_updating} onClick={resetMcpUpdate}>
+                Reset to bundled
+              </Button>
+            )}
+          </Row>
+        )}
+        {upd?.note && !updErr && <InlineNotice tone={upd.available ? "info" : upd.configured ? "success" : "info"} text={upd.note} />}
+        {st?.mcp_update_note && <InlineNotice tone="success" text={st.mcp_update_note} />}
+        {(updErr || st?.mcp_update_error) && <InlineNotice tone="error" text={updErr || st?.mcp_update_error || ""} />}
         {st?.public_url && (
           <Row label="Remote MCP URL">
             <span className="m-api-token mono selectable">{st.public_url}</span>
@@ -1140,6 +1214,164 @@ curl -X POST "${shownUrl}" \\
           </pre>
         </Panel>
       )}
+    </>
+  );
+}
+
+function UpdatesSettings() {
+  const model = useApp();
+  const [appInfo, setAppInfo] = useState<AppUpdateInfo | undefined>();
+  const [appBusy, setAppBusy] = useState(false);
+  const [progress, setProgress] = useState<string>("");
+  const [mcpSt, setMcpSt] = useState<McpTunnelStatus | undefined>();
+  const [mcpInfo, setMcpInfo] = useState<McpUpdateInfo | undefined>();
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const [mcpErr, setMcpErr] = useState("");
+
+  useEffect(() => {
+    void model.api.mcpTunnelStatus().then(setMcpSt).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const checkApp = () => {
+    setAppBusy(true);
+    setProgress("");
+    void (async () => {
+      try {
+        setAppInfo(await checkAppUpdate());
+      } finally {
+        setAppBusy(false);
+      }
+    })();
+  };
+
+  const installApp = () => {
+    if (!appInfo?.install) return;
+    setAppBusy(true);
+    setProgress("Starting download…");
+    void (async () => {
+      try {
+        await appInfo.install!((got, total) => {
+          const mb = (n: number) => `${(n / (1024 * 1024)).toFixed(1)} MB`;
+          setProgress(total ? `Downloading ${mb(got)} / ${mb(total)}…` : `Downloading ${mb(got)}…`);
+        });
+        setProgress("Installed. Restarting…");
+      } catch (e) {
+        setAppInfo({ ...appInfo, error: errorText(e) });
+        setProgress("");
+      } finally {
+        setAppBusy(false);
+      }
+    })();
+  };
+
+  const checkMcp = () => {
+    setMcpBusy(true);
+    setMcpErr("");
+    model.run(async () => {
+      try {
+        setMcpInfo(await model.api.mcpUpdateCheck());
+      } catch (e) {
+        setMcpErr(errorText(e));
+      } finally {
+        setMcpBusy(false);
+      }
+    });
+  };
+
+  const installMcp = () => {
+    setMcpBusy(true);
+    setMcpErr("");
+    model.run(async () => {
+      try {
+        setMcpSt(await model.api.mcpUpdateInstall());
+        setMcpInfo(undefined);
+      } catch (e) {
+        setMcpErr(errorText(e));
+      } finally {
+        setMcpBusy(false);
+      }
+    });
+  };
+
+  const resetMcp = () => {
+    setMcpBusy(true);
+    setMcpErr("");
+    model.run(async () => {
+      try {
+        setMcpSt(await model.api.mcpUpdateReset());
+        setMcpInfo(undefined);
+      } catch (e) {
+        setMcpErr(errorText(e));
+      } finally {
+        setMcpBusy(false);
+      }
+    });
+  };
+
+  return (
+    <>
+      <Panel
+        title="App updates"
+        note="Install signed full-app updates (UI, Rust core, Python runner, and bundled MCP server) from GitHub Releases and relaunch in one click."
+      >
+        <Row label="Current version">
+          <span className="m-caption">{appInfo?.currentVersion || "—"}</span>
+          <Spacer min={8} />
+          <Button small disabled={appBusy} onClick={checkApp}>
+            {appBusy ? "Working…" : "Check for App Updates"}
+          </Button>
+          {appInfo?.available && appInfo.install && (
+            <Button kind="primary" small disabled={appBusy} onClick={installApp}>
+              Update to v{appInfo.version} &amp; Restart
+            </Button>
+          )}
+        </Row>
+        {progress && <InlineNotice tone="info" text={progress} />}
+        {appInfo && !appInfo.error && !appInfo.available && (
+          <InlineNotice tone="success" text="You're running the latest published version." />
+        )}
+        {appInfo?.available && (
+          <InlineNotice
+            tone="info"
+            title={`Version ${appInfo.version} is available.`}
+            text={appInfo.body || "Signed installer ready to download and install."}
+          />
+        )}
+        {appInfo?.error && <InlineNotice tone="info" text={appInfo.error} />}
+      </Panel>
+
+      <Panel
+        title="Live Remote MCP updates"
+        note="Hot-update just the signed Remote MCP bundle (server.mjs, helpers.mjs, catalog.json) without rebuilding or reinstalling the whole app. If a tunnel is running, Masq restarts it automatically."
+      >
+        <Row label="Active MCP bundle">
+          <span className="m-caption">
+            {mcpSt?.server_script_found
+              ? `v${mcpSt.mcp_version || "—"} (${mcpSt.mcp_source === "live" ? "live update" : "bundled"})`
+              : "Not found"}
+          </span>
+          <Spacer min={8} />
+          <Button small disabled={mcpBusy} onClick={checkMcp}>
+            {mcpBusy ? "Checking…" : "Check MCP Update"}
+          </Button>
+          {mcpInfo?.available && (
+            <Button kind="primary" small disabled={mcpBusy} onClick={installMcp}>
+              Install v{mcpInfo.latest_version}
+            </Button>
+          )}
+          {mcpSt?.mcp_source === "live" && (
+            <Button kind="ghost" small disabled={mcpBusy} onClick={resetMcp}>
+              Reset to bundled
+            </Button>
+          )}
+        </Row>
+        {mcpInfo?.note && !mcpErr && (
+          <InlineNotice tone={mcpInfo.available ? "info" : mcpInfo.configured ? "success" : "info"} text={mcpInfo.note} />
+        )}
+        {mcpSt?.mcp_update_note && <InlineNotice tone="success" text={mcpSt.mcp_update_note} />}
+        {(mcpErr || mcpSt?.mcp_update_error) && <InlineNotice tone="error" text={mcpErr || mcpSt?.mcp_update_error || ""} />}
+      </Panel>
     </>
   );
 }

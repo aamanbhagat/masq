@@ -197,3 +197,71 @@ export async function quitApp(): Promise<void> {
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().destroy();
 }
+
+export interface AppUpdateInfo {
+  supported: boolean;
+  available: boolean;
+  currentVersion: string;
+  version?: string;
+  date?: string;
+  body?: string;
+  error?: string;
+  install?: (onProgress: (downloaded: number, total?: number) => void) => Promise<void>;
+}
+
+/** Checks GitHub Releases via tauri-plugin-updater. Safe to call in plain browsers or before pubkey setup. */
+export async function checkAppUpdate(): Promise<AppUpdateInfo> {
+  if (!inTauri) {
+    return {
+      supported: false,
+      available: false,
+      currentVersion: "dev",
+      error: "In-app updates work in installed desktop builds.",
+    };
+  }
+  const { getVersion } = await import("@tauri-apps/api/app");
+  const currentVersion = await getVersion().catch(() => "");
+  try {
+    const { check } = await import("@tauri-apps/plugin-updater");
+    const update = await check();
+    if (!update) {
+      return { supported: true, available: false, currentVersion };
+    }
+    return {
+      supported: true,
+      available: true,
+      currentVersion: update.currentVersion,
+      version: update.version,
+      date: update.date,
+      body: update.body,
+      install: async (onProgress) => {
+        let downloaded = 0;
+        let total: number | undefined;
+        await update.downloadAndInstall((ev) => {
+          if (ev.event === "Started") {
+            total = ev.data.contentLength;
+            onProgress(0, total);
+          } else if (ev.event === "Progress") {
+            downloaded += ev.data.chunkLength;
+            onProgress(downloaded, total);
+          } else if (ev.event === "Finished") {
+            onProgress(downloaded, total ?? downloaded);
+          }
+        });
+        const { relaunch } = await import("@tauri-apps/plugin-process");
+        await relaunch();
+      },
+    };
+  } catch (e) {
+    const msg = String(e ?? "");
+    const unconfigured = /pubkey|public key|signature|missing|empty/i.test(msg);
+    return {
+      supported: !unconfigured,
+      available: false,
+      currentVersion,
+      error: unconfigured
+        ? "App auto-updater isn't enabled yet: add your minisign public key to tauri.conf.json and TAURI_SIGNING_PRIVATE_KEY in GitHub Secrets."
+        : msg,
+    };
+  }
+}

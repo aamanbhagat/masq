@@ -355,6 +355,15 @@ export class API {
   mcpTunnelInstallDeps(): Promise<McpTunnelStatus> {
     return this.get("mcp_tunnel_install_deps");
   }
+  mcpUpdateCheck(): Promise<import("./models").McpUpdateInfo> {
+    return this.get("mcp_update_check");
+  }
+  mcpUpdateInstall(): Promise<McpTunnelStatus> {
+    return this.get("mcp_update_install");
+  }
+  mcpUpdateReset(): Promise<McpTunnelStatus> {
+    return this.get("mcp_update_reset");
+  }
   mcpRegenerateToken(): Promise<string> {
     return this.get("mcp_regenerate_token");
   }

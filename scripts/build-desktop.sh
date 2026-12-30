@@ -45,7 +45,12 @@ esac
 
 cd desktop
 [ -d node_modules ] || npm ci --no-audit --no-fund
-# The app's version is the core's.
-npx tauri build --config "{\"version\":\"$VERSION\"}"
+# The app's version is the core's. Enable updater artifacts only when a signing key is configured.
+if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+  TAURI_CONFIG="{\"version\":\"$VERSION\",\"bundle\":{\"createUpdaterArtifacts\":true}}"
+else
+  TAURI_CONFIG="{\"version\":\"$VERSION\"}"
+fi
+npx tauri build --config "$TAURI_CONFIG"
 echo "built Masq $VERSION for $TRIPLE:"
 find src-tauri/target/release/bundle -maxdepth 2 \( -name '*.dmg' -o -name '*.app' -o -name '*.exe' -o -name '*.msi' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) -print
