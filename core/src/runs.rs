@@ -2124,8 +2124,23 @@ impl Core {
             Some("flow") => {
                 let Some((run_id, pid)) = ev["run"].as_str().and_then(|r| r.split_once(':')) else { return };
                 let turned = matches!(ev["t"].as_str(), Some("paused") | Some("resumed"));
-                if let Some(i) = self.active.lock().unwrap().get_mut(run_id).and_then(|r| r.item_mut(pid)) {
-                    i.apply(&ev);
+                let mut flow_id = String::new();
+                let mut profile_name = pid.to_string();
+                if let Some(run) = self.active.lock().unwrap().get_mut(run_id) {
+                    flow_id = run.flow_id.clone();
+                    if let Some(i) = run.item_mut(pid) {
+                        profile_name = i.profile_name.clone();
+                        i.apply(&ev);
+                    }
+                }
+                if ev["t"].as_str() == Some("log") {
+                    if let Some(msg) = ev["message"].as_str() {
+                        if let Some(raw_json) = msg.strip_prefix("[search_event] ") {
+                            self.record_search_event(&flow_id, run_id, pid, raw_json);
+                        } else if let Some(alert) = msg.strip_prefix("[telegram_alert] ") {
+                            self.telegram_search_alert(Some(run_id), &profile_name, alert);
+                        }
+                    }
                 }
                 (self.notify)("flow-event", json!({ "run": run_id, "profile": pid, "event": ev }));
                 if turned {

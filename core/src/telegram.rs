@@ -95,6 +95,13 @@ pub struct Telegram {
     notices: Mutex<Vec<(Option<String>, View)>>,
 }
 
+#[cfg(test)]
+impl Telegram {
+    pub(crate) fn queued_notice_texts(&self) -> Vec<String> {
+        self.notices.lock().unwrap().iter().map(|(_, v)| v.text.clone()).collect()
+    }
+}
+
 /// The most needs-you notices kept for the bot to send; more are dropped (the app shows them all).
 const NOTICES_KEPT: usize = 20;
 
@@ -276,6 +283,23 @@ impl Core {
         let mut q = self.telegram.notices.lock().unwrap();
         if q.len() < NOTICES_KEPT {
             q.push((run.map(String::from), view(t, kb)));
+        }
+    }
+
+    /// Sends a Search Traffic alert emitted by a flow (`[telegram_alert] ...`) via the linked Telegram bot.
+    pub(crate) fn telegram_search_alert(&self, run: Option<&str>, profile: &str, message: &str) {
+        if !self.settings().is_ok_and(|s| s.telegram_enabled) {
+            return;
+        }
+        let body = message.trim();
+        if body.is_empty() {
+            return;
+        }
+        let text = format!("🔎 <b>Search Traffic</b> ({})\n{}", esc(profile), esc(&clip(body, 600)));
+        let kb = run.map(|r| vec![vec![b("Run details", format!("r:{r}"))]]).unwrap_or_default();
+        let mut q = self.telegram.notices.lock().unwrap();
+        if q.len() < NOTICES_KEPT {
+            q.push((run.map(String::from), view(text, kb)));
         }
     }
 }

@@ -36,6 +36,7 @@ mod rpc;
 mod runner;
 mod runs;
 mod rustproxy;
+mod search_ledger;
 mod telegram;
 mod templates;
 mod warmup;

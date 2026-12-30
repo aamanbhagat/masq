@@ -163,4 +163,26 @@ async def do_clear_data(run: Run, _step: dict, p: dict) -> None:
         raise Stopped(True, f"Cleared {removed} item(s) ({label})", close=True)
 
 
-HANDLERS = {"new_seed": do_new_seed, "set_proxy": do_set_proxy, "mobilerun_proxy": do_mobilerun_proxy, "clear_data": do_clear_data}
+async def do_search_db(run: Run, _step: dict, p: dict) -> None:
+    """Queries Masq's SQLite search ledger (parallel lease queue, daily click caps, proxy cooldowns).
+    Returns {"available": False} gracefully when running standalone outside Masq."""
+    w = run.world
+    op = to_text(p.get("op")).strip()
+    into = to_text(p.get("into")).strip()
+    if w is None or getattr(w, "ask", None) is None or not op:
+        if into:
+            run.set_var(into, {"available": False})
+        return
+    req: dict[str, Any] = {"op": op}
+    for key in ("flow_id", "round", "keyword", "keywords", "owner", "lease_sec", "done", "date", "proxy", "cooldown_min", "reason"):
+        if key in p and p.get(key) not in (None, ""):
+            req[key] = p.get(key)
+    try:
+        answer = await w.ask("search_ledger", req)
+    except Exception:
+        answer = {"available": False}
+    if into:
+        run.set_var(into, answer if isinstance(answer, dict) else {"available": False})
+
+
+HANDLERS = {"new_seed": do_new_seed, "set_proxy": do_set_proxy, "mobilerun_proxy": do_mobilerun_proxy, "clear_data": do_clear_data, "search_db": do_search_db}

@@ -240,6 +240,7 @@ export class AppModel {
   traffic: Record<string, ProfileTraffic> = {};
   /** Bumped whenever the core reports a passkey added, updated or removed. */
   passkeysVersion = 0;
+  searchEventsVersion = 0;
   /** Pool proxies being checked or given a new IP right now. Replace it; a Set isn't watched in place. */
   proxiesBusy: Set<string> = new Set();
   /** Each profile's Google sign-in, by id: from its cookies, with the last live check. */
@@ -463,6 +464,9 @@ export class AppModel {
         break;
       case "passkeys-changed":
         this.passkeysVersion += 1;
+        break;
+      case "search-event":
+        this.searchEventsVersion += 1;
         break;
       case "phone-warmup-changed":
         void this.phones.loadWarmups();

@@ -348,6 +348,20 @@ def _get(o: Any, key: Any, default: Any = None) -> Any:
     return default
 
 
+def _tz_now_minute(tz: Any = "") -> int:
+    name = to_text(tz).strip()
+    if name:
+        try:
+            from zoneinfo import ZoneInfo
+
+            now_dt = datetime.now(ZoneInfo(name))
+            return now_dt.hour * 60 + now_dt.minute
+        except Exception:
+            pass
+    now_dt = datetime.now()
+    return now_dt.hour * 60 + now_dt.minute
+
+
 FUNCTIONS: dict[str, Callable[..., Any]] = {
     # text
     "len": lambda v: len(v) if isinstance(v, (str, list, dict)) else len(to_text(v)),
@@ -386,6 +400,7 @@ FUNCTIONS: dict[str, Callable[..., Any]] = {
     "json_parse": lambda v: json.loads(to_text(v)), "json_text": lambda v, pretty=False: json.dumps(v, ensure_ascii=False, indent=2 if truthy(pretty) else None),
     # dates
     "now": lambda fmt=None: datetime.now().isoformat(timespec="seconds") if fmt is None else datetime.now().strftime(to_text(fmt)),
+    "tz_now_minute": _tz_now_minute,
     "today": lambda: datetime.now().strftime("%Y-%m-%d"), "timestamp": lambda: int(time.time()),
     "format_date": lambda d, fmt="%Y-%m-%d %H:%M": _date(d).strftime(to_text(fmt)),
     "parse_date": lambda v, fmt=None: (_date(v) if fmt is None else datetime.strptime(to_text(v).strip(), to_text(fmt))).isoformat(timespec="seconds"),

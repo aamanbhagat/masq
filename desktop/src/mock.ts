@@ -1832,6 +1832,22 @@ export class MockBackend implements Backend {
         return null;
       case "list_runs":
         return this.runs.filter((r) => a.flow_id == null || r.flowId === a.flow_id).map((r) => r.summary);
+      case "list_search_events":
+        return [];
+      case "clear_search_events":
+        return 0;
+      case "list_search_proxy_health":
+        return [];
+      case "search_queue_seed":
+        return { total: 0, pending: 0, leased: 0, done: 0, added: 0 };
+      case "search_queue_claim":
+        return null;
+      case "search_queue_complete":
+        return false;
+      case "search_queue_status":
+        return { total: 0, pending: 0, leased: 0, done: 0 };
+      case "search_queue_reset":
+        return 0;
       case "get_run": {
         const r = this.runs.find((x) => x.summary.id === a.id);
         if (!r?.run) throw new Error("No such run.");

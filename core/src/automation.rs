@@ -333,6 +333,9 @@ pub fn purge_deleted_flow(conn: &Connection, id: &str) -> Result<()> {
         return Err(crate::db::Missing("That flow isn't in the Trash").into());
     }
     tx.execute("DELETE FROM flow_versions WHERE flow_id = ?1", [id])?;
+    tx.execute("DELETE FROM search_events WHERE flow_id = ?1", [id])?;
+    let lease_prefix = format!("{id}:%");
+    tx.execute("DELETE FROM search_leases WHERE flow_id = ?1 OR flow_id LIKE ?2", rusqlite::params![id, lease_prefix])?;
     tx.commit()?;
     Ok(())
 }
@@ -347,6 +350,9 @@ pub fn empty_flow_trash(conn: &Connection) -> Result<usize> {
         .collect();
     for id in &ids {
         tx.execute("DELETE FROM flow_versions WHERE flow_id = ?1", [id])?;
+        tx.execute("DELETE FROM search_events WHERE flow_id = ?1", [id])?;
+        let lease_prefix = format!("{id}:%");
+        tx.execute("DELETE FROM search_leases WHERE flow_id = ?1 OR flow_id LIKE ?2", rusqlite::params![id, lease_prefix])?;
     }
     tx.execute("DELETE FROM flow_trash", [])?;
     tx.commit()?;

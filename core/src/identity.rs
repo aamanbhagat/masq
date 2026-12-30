@@ -68,6 +68,12 @@ impl Core {
                 let sign_count = ev["sign_count"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
                 tokio::task::spawn_blocking(move || core.passkey_asserted(&pid, &rp_id, &cred_id, sign_count).map(|_| json!({}))).await.unwrap_or_else(|_| Err(anyhow!("Couldn't update the passkey.")))
             }
+            Some("search_ledger") => {
+                let (core, pid, req) = (self.clone(), profile_id.to_string(), ev.clone());
+                tokio::task::spawn_blocking(move || core.handle_search_ledger_ask(&pid, &req))
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow!("Couldn't update the search ledger.")))
+            }
             _ => Err(anyhow!("Masq doesn't know that question.")),
         };
         let line = match result {

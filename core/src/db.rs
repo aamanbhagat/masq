@@ -150,6 +150,38 @@ pub(crate) const MIGRATIONS: &[&str] = &[r#"
     );
     CREATE INDEX passkeys_by_profile ON passkeys (profile_id);
     CREATE UNIQUE INDEX passkeys_unique ON passkeys (profile_id, rp_id, credential_id);
+"#, r#"
+    CREATE TABLE search_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        flow_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX search_events_by_flow ON search_events (flow_id, id DESC);
+    CREATE INDEX search_events_by_run ON search_events (run_id);
+"#, r#"
+    CREATE TABLE search_leases (
+        flow_id TEXT NOT NULL,
+        keyword_key TEXT NOT NULL,
+        keyword TEXT NOT NULL,
+        owner TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending',
+        leased_until INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (flow_id, keyword_key)
+    );
+    CREATE INDEX search_leases_by_state ON search_leases (flow_id, status, leased_until);
+"#, r#"
+    CREATE TABLE search_proxy_cooldowns (
+        proxy TEXT PRIMARY KEY,
+        until_ts INTEGER NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        blocks INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL DEFAULT 0
+    );
 "#];
 
 /// Something asked for by id that isn't in the store (a profile, group, flow or run). Its text is what the person

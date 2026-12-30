@@ -640,6 +640,30 @@ export class API {
   listRuns(flowId?: string): Promise<RunSummary[]> {
     return this.get("list_runs", { flow_id: flowId ?? null });
   }
+  listSearchEvents(flowId?: string, limit = 2000): Promise<Record<string, unknown>[]> {
+    return this.get("list_search_events", { flow_id: flowId ?? null, limit });
+  }
+  clearSearchEvents(flowId?: string): Promise<number> {
+    return this.get("clear_search_events", { flow_id: flowId ?? null });
+  }
+  listSearchProxyHealth(): Promise<{ proxy: string; until_ts: number; cooling: boolean; reason: string; blocks: number; updated_at: number }[]> {
+    return this.get("list_search_proxy_health");
+  }
+  searchQueueSeed(flowId: string, keywords: string[]): Promise<{ total: number; pending: number; leased: number; done: number; added: number }> {
+    return this.get("search_queue_seed", { flow_id: flowId, keywords });
+  }
+  searchQueueClaim(flowId: string, owner: string, leaseSec = 300): Promise<{ keyword: string; owner: string; leased_until: number; attempts: number } | null> {
+    return this.get("search_queue_claim", { flow_id: flowId, owner, lease_sec: leaseSec });
+  }
+  searchQueueComplete(flowId: string, keyword: string, done = true): Promise<boolean> {
+    return this.get("search_queue_complete", { flow_id: flowId, keyword, done });
+  }
+  searchQueueStatus(flowId: string): Promise<{ total: number; pending: number; leased: number; done: number }> {
+    return this.get("search_queue_status", { flow_id: flowId });
+  }
+  searchQueueReset(flowId: string): Promise<number> {
+    return this.get("search_queue_reset", { flow_id: flowId });
+  }
   getRun(id: string): Promise<Run> {
     return this.get("get_run", { id });
   }

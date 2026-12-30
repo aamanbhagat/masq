@@ -1,7 +1,7 @@
-// Automations → Search Traffic: campaign list and two-column setup workbench.
+// Automations → Search Traffic: campaign list, two-column setup workbench (v2), and built-in Analytics tab.
 // Each campaign is a Masq Flow (kind "search_boost"; see kit/searchBoost.ts), so runs, schedules,
 // live logs, Run Plans, MCP and .masqflow.json export/import all work natively.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../store";
 import { useApp } from "./context";
 import { readTextFile } from "../app/files";
@@ -10,11 +10,17 @@ import { shortcut } from "../native";
 import type { Flow } from "../kit/flowTree";
 import type { FlowTab } from "../app/FlowModel";
 import {
-  actionModeLabel, afterRunSummary, canRunSearchBoost, checkSearchBoost, clearDataChoices, dedupeKeywordsText,
-  estimateRunMinutes, flowSearchBoost, isValidDomain, normalizeDomain, normalizeTargetPattern, parseKeywordsText, proxyModeLabel,
-  searchBoostPresets, searchEngineLabel, setFlowSearchBoost, type KeywordSourceMode, type OtherSitesMode, type ProxyRotationMode,
-  type ResultPickMode, type SearchActionMode, type SearchBoostSpec, type SearchEngineMode,
+  actionModeLabel, afterRunSummary, canRunSearchBoost, checkSearchBoost, clearDataChoices, clickPolicyLabel,
+  dedupeKeywordsText, estimateRunMinutes, flowSearchBoost, isValidDomain, normalizeDomain, normalizeTargetPattern,
+  parseKeywordsText, proxyFailPolicyLabel, proxyModeLabel, searchBoostPresets, searchEngineLabel,
+  serpFeatureChoices, setFlowSearchBoost, type ClickPolicy, type EngineStickiness, type KeywordSourceMode,
+  type LogFormat, type OtherSitesMode, type ProxyFailPolicy, type ProxyRotationMode, type ResultPickMode,
+  type SearchActionMode, type SearchBoostSpec, type SearchEngineMode, type SerpFeature,
 } from "../kit/searchBoost";
+import {
+  exportRowsToCsv, importGscQueriesCsv, parseKeywordsFile, parseSearchLogText, summarizeSearchLog,
+  type SearchLogRow,
+} from "../kit/searchBoostKeywords";
 import type { ClearCategory } from "../kit/models";
 import {
   BackButton, Button, EmptyState, Explained, Icon, Input, Knob, Menu, Paint, Panel, Pill, ProgressView, Row, SaveBar,
@@ -62,7 +68,7 @@ export function SearchBoostPage() {
         <EmptyState
           symbol="magnifyingglass"
           title="Grow search impressions and clicks"
-          text="Give Masq a target website and a list of keywords (typed or from a .txt / .csv file). It rotates proxies, searches Google and Bing like a person, scrolls results, optionally clicks through and browses, and logs every run to CSV."
+          text="Give Masq a target website and a list of keywords (typed, CSV/TSV, or imported from Google Search Console). It handles regional routing, strict organic click verification, proxy health gating, multi-locale bot checks, and locked CSV/JSONL analytics."
         >
           <div className="sb-empty-actions">
             <Button kind="primary" icon="plus" onClick={() => flows.createSearchBoost()}>
@@ -119,9 +125,13 @@ function SearchBoostRow({ flow, last }: { flow: Flow; last: boolean }) {
     spec.keyword_source === "file"
       ? spec.keywords_file.trim()
         ? spec.keywords_file.split(/[\\/]/).pop() ?? "From file"
-        : "No file"
+        : spec.keyword_sync_url.trim()
+          ? "Sync URL"
+          : "No file"
       : kwCount === 0
-        ? "None yet"
+        ? spec.keyword_sync_url.trim()
+          ? "Sync URL"
+          : "None yet"
         : plural(kwCount, "keyword");
   const actions = (): MenuEntry[] => [
     { label: "Run…", icon: "play", action: () => flows.run(flow.id) },
@@ -203,7 +213,10 @@ export function SearchBoostEditor() {
   }, [focusName]);
 
   const draft = flows.draft;
-  const tab: FlowTab = flows.tab === "steps" || flows.tab === "schedule" || flows.tab === "runs" ? flows.tab : "steps";
+  const tab: FlowTab =
+    flows.tab === "steps" || flows.tab === "schedule" || flows.tab === "runs" || flows.tab === "health"
+      ? flows.tab
+      : "steps";
   const run = flows.shownRun;
   const spec = draft ? flowSearchBoost(draft) : undefined;
   const ready = spec ? canRunSearchBoost(spec) : false;
@@ -259,6 +272,7 @@ export function SearchBoostEditor() {
           }}
           items={[
             { value: "steps", label: "Setup", changed: flows.stepsChanged },
+            { value: "health", label: "Analytics" },
             { value: "schedule", label: "Schedule" },
             { value: "runs", label: flows.runs.length === 0 ? "Runs" : `Runs (${flows.runs.length})` },
           ]}
@@ -272,10 +286,12 @@ export function SearchBoostEditor() {
       )}
       {draft && spec && (
         <div className="sb-body">
-          {flows.tab === "schedule" ? (
+          {tab === "schedule" ? (
             <ScheduleTab key={draft.id} flow={draft} />
-          ) : flows.tab === "runs" ? (
+          ) : tab === "runs" ? (
             <RunsTab />
+          ) : tab === "health" ? (
+            <SearchBoostAnalytics flowId={draft.id} spec={spec} campaignName={draft.name || "campaign"} />
           ) : (
             <SearchBoostSetup spec={spec} onRun={() => flows.openRun()} busy={busy} />
           )}
@@ -295,25 +311,29 @@ export function SearchBoostEditor() {
   );
 }
 
-// MARK: Setup split workbench
+// MARK: Browser file download helper
 
-function parseFileKeywords(path: string, contents: string): string[] {
-  const isCsv = path.trim().toLowerCase().endsWith(".csv");
-  const lines = contents.split(/\r\n|\n|\r/).map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
-  if (!isCsv || lines.length === 0) return lines;
-  const header = lines[0].split(",").map((c) => c.replace(/^"|"$/g, "").trim().toLowerCase());
-  const idx = ["keyword", "keywords", "query", "term"].map((k) => header.indexOf(k)).find((i) => i >= 0) ?? 0;
-  return lines
-    .slice(1)
-    .map((row) => (row.split(",")[idx] ?? "").replace(/^"|"$/g, "").trim())
-    .filter((x) => x !== "");
+function downloadText(filename: string, contents: string, mime = "text/plain;charset=utf-8"): void {
+  const blob = new Blob([contents], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+// MARK: Setup split workbench
 
 function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun: () => void; busy: boolean }) {
   useStore();
   const app = useApp();
   const flows = app.flows;
+  const gscInputRef = useRef<HTMLInputElement>(null);
   const [filePreview, setFilePreview] = useState<{ path: string; words: string[]; error?: string }>();
+  const [gscStatus, setGscStatus] = useState<string>("");
 
   useEffect(() => {
     const path = spec.keywords_file.trim();
@@ -324,7 +344,7 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
     let alive = true;
     readTextFile(path).then(
       (txt) => {
-        if (alive) setFilePreview({ path, words: parseFileKeywords(path, txt) });
+        if (alive) setFilePreview({ path, words: parseKeywordsFile(path, txt) });
       },
       (e) => {
         if (alive) setFilePreview({ path, words: [], error: e instanceof Error ? e.message : String(e) });
@@ -342,8 +362,31 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
   };
 
   const pickFile = async () => {
-    const paths = await askOpenPaths({ types: ["txt", "csv"] });
+    const paths = await askOpenPaths({ types: ["txt", "csv", "tsv"] });
     if (paths[0]) update({ keywords_file: paths[0], keyword_source: "file" });
+  };
+
+  const pickNaturalFile = async () => {
+    const paths = await askOpenPaths({ types: ["txt"] });
+    if (paths[0]) update({ natural_queries_file: paths[0] });
+  };
+
+  const handleGscFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const txt = await file.text();
+      const opps = importGscQueriesCsv(txt, { minImpressions: 10, maxCtr: 0.1, maxPosition: 40, limit: 100 });
+      if (opps.length === 0) {
+        setGscStatus("No matching queries found (need Query + Impressions columns).");
+        return;
+      }
+      const existing = parseKeywordsText(spec.keywords);
+      const merged = dedupeKeywordsText([...existing, ...opps.map((o) => o.query)].join("\n"));
+      update({ keyword_source: "inline", keywords: merged });
+      setGscStatus(`Imported ${opps.length} high-impression, low-CTR quer${opps.length === 1 ? "y" : "ies"} from ${file.name}.`);
+    } catch (e) {
+      setGscStatus(`Could not parse GSC CSV: ${e instanceof Error ? e.message : String(e)}`);
+    }
   };
 
   const cleanTarget = normalizeTargetPattern(spec.target_domain);
@@ -353,6 +396,13 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
   const estimate = estimateRunMinutes(spec, spec.keyword_source === "file" ? filePreview?.words.length : undefined);
   const checks = checkSearchBoost(spec, app.proxyPool.length);
   const ready = canRunSearchBoost(spec);
+
+  const toggleFeature = (key: SerpFeature) => {
+    const has = spec.serp_features.includes(key);
+    if (has && spec.serp_features.length === 1) return;
+    const next = has ? spec.serp_features.filter((f) => f !== key) : [...spec.serp_features, key];
+    update({ serp_features: next });
+  };
 
   return (
     <div className="sb-split">
@@ -394,29 +444,55 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                   onChange={(v) => update({ target_domain: v }, "target_domain")}
                 />
               </Row>
-              {spec.action_mode === "click_and_browse" && (
-                <Row label={<Explained title="When multiple pages match" hint="Randomly selects any matching page from your target site on that result page." />}>
-                  <Segmented<ResultPickMode>
-                    aria-label="When multiple pages match"
-                    value={spec.result_pick}
-                    onChange={(v) => update({ result_pick: v })}
-                    options={[
-                      { value: "random", label: "Random page" },
-                      { value: "first", label: "First match" },
-                    ]}
-                  />
-                </Row>
-              )}
-              <Row label={<Explained title="Search engine" hint="Both picks Google or Bing at random per keyword." />}>
+              <Row label={<Explained title="Search engine" hint="Choose Google & Bing, a single engine, or all 5 supported engines." />}>
                 <Segmented<SearchEngineMode>
                   aria-label="Search engine"
                   value={spec.search_engine}
                   onChange={(v) => update({ search_engine: v })}
                   options={[
-                    { value: "both", label: "Both" },
+                    { value: "both", label: "G + Bing" },
                     { value: "google", label: "Google" },
                     { value: "bing", label: "Bing" },
+                    { value: "duckduckgo", label: "DDG" },
+                    { value: "yahoo", label: "Yahoo" },
+                    { value: "brave", label: "Brave" },
+                    { value: "all", label: "All 5" },
                   ]}
+                />
+              </Row>
+              {(spec.search_engine === "both" || spec.search_engine === "all") && (
+                <Row label={<Explained title="Engine stickiness" hint="Session keeps one engine per round instead of switching mid-session." />}>
+                  <Segmented<EngineStickiness>
+                    aria-label="Engine stickiness"
+                    value={spec.engine_stickiness}
+                    onChange={(v) => update({ engine_stickiness: v })}
+                    options={[
+                      { value: "session", label: "Per session" },
+                      { value: "per_keyword", label: "Per keyword" },
+                    ]}
+                  />
+                </Row>
+              )}
+              {spec.search_engine === "both" && (
+                <Row label={<Explained title="Google share (%)" hint="Remainder goes to Bing (e.g. 80 = 80% Google / 20% Bing)." />}>
+                  <span className="sb-inline">
+                    <NumberField
+                      value={spec.engine_google_pct}
+                      min={0}
+                      max={100}
+                      width={64}
+                      label="Google share percentage"
+                      onChange={(n) => update({ engine_google_pct: n })}
+                    />
+                    <span className="sb-unit">% Google / {100 - spec.engine_google_pct}% Bing</span>
+                  </span>
+                </Row>
+              )}
+              <Row label={<Explained title="Regional engine domain" hint="Routes Google/Bing to the matching country domain & gl/hl params for your proxy country." />}>
+                <Knob
+                  checked={spec.localize_engine}
+                  aria-label="Regional engine domain"
+                  onChange={(on) => update({ localize_engine: on })}
                 />
               </Row>
               <Row label={<Explained title="After finding target" hint="Click & browse opens the result and acts like a visitor." />}>
@@ -430,7 +506,63 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                   ]}
                 />
               </Row>
-              <Row label={<Explained title="Result pages to check" hint="Scrolls each page; handles Google Next & More results." />}>
+              {spec.action_mode === "click_and_browse" && (
+                <>
+                  <Row label={<Explained title="Click integrity policy" hint="Strict human uses only real pointer clicks and never strips Referer with direct URL fallbacks." />}>
+                    <Segmented<ClickPolicy>
+                      aria-label="Click integrity policy"
+                      value={spec.click_policy}
+                      onChange={(v) => update({ click_policy: v })}
+                      options={[
+                        { value: "strict_human", label: "Strict human" },
+                        { value: "allow_js_fallback", label: "Allow JS" },
+                        { value: "allow_direct_fallback", label: "Allow direct" },
+                      ]}
+                    />
+                  </Row>
+                  <Row label={<Explained title="Verify Referer header" hint="Checks document.referrer after landing and records referer_ok in logs." />}>
+                    <Knob
+                      checked={spec.verify_referrer}
+                      aria-label="Verify Referer header"
+                      onChange={(on) => update({ verify_referrer: on })}
+                    />
+                  </Row>
+                  <Row label={<Explained title="When multiple pages match" hint="Randomly selects any matching page from your target site on that result page." />}>
+                    <Segmented<ResultPickMode>
+                      aria-label="When multiple pages match"
+                      value={spec.result_pick}
+                      onChange={(v) => update({ result_pick: v })}
+                      options={[
+                        { value: "random", label: "Random page" },
+                        { value: "first", label: "First match" },
+                      ]}
+                    />
+                  </Row>
+                </>
+              )}
+              <div className="sb-clear-block">
+                <div className="sb-clear-head">
+                  <Explained title="Target SERP features" hint="Select which search result types are eligible to be matched and clicked." />
+                </div>
+                <div className="sb-clear-chips" role="group" aria-label="Target SERP features">
+                  {serpFeatureChoices.map((feat) => {
+                    const active = spec.serp_features.includes(feat.key);
+                    return (
+                      <button
+                        key={feat.key}
+                        type="button"
+                        aria-pressed={active}
+                        className={`sb-clear-chip${active ? " sb-clear-chip-on" : ""}`}
+                        onClick={() => toggleFeature(feat.key)}
+                      >
+                        {active && <Icon name="checkmark.circle.fill" size={12} />}
+                        <span>{feat.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <Row label={<Explained title="Result pages to check" hint="Scrolls each page; handles pagination across all supported engines." />}>
                 <span className="sb-inline">
                   <NumberField
                     value={spec.max_pages}
@@ -466,26 +598,42 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                     value={spec.keywords}
                     height={118}
                     aria-label="Keywords"
-                    placeholder={"One keyword per line, or separated by commas\n# Lines starting with # are skipped"}
+                    placeholder={"One keyword per line (commas preserved in multi-line lists)\n# Lines starting with # are skipped"}
                     onChange={(v) => update({ keywords: v }, "keywords")}
                   />
                   <div className="sb-kw-foot">
                     <span>{inlineWords.length === 0 ? "No keywords entered yet" : plural(inlineWords.length, "keyword")}</span>
-                    <Button
-                      small
-                      disabled={inlineWords.length < 2}
-                      onClick={() => update({ keywords: dedupeKeywordsText(spec.keywords) })}
-                    >
-                      Remove duplicates
-                    </Button>
+                    <div className="sb-gsc-bar">
+                      <input
+                        ref={gscInputRef}
+                        type="file"
+                        accept=".csv,.tsv"
+                        style={{ display: "none" }}
+                        onChange={(e) => {
+                          void handleGscFile(e.target.files?.[0]);
+                          e.target.value = "";
+                        }}
+                      />
+                      <Button small icon="square.and.arrow.down" onClick={() => gscInputRef.current?.click()}>
+                        Import GSC CSV
+                      </Button>
+                      <Button
+                        small
+                        disabled={inlineWords.length < 2}
+                        onClick={() => update({ keywords: dedupeKeywordsText(spec.keywords) })}
+                      >
+                        Remove duplicates
+                      </Button>
+                    </div>
                   </div>
+                  {gscStatus && <div className="sb-estimate-sub">{gscStatus}</div>}
                 </div>
               ) : (
                 <div className="sb-kw-block">
                   <div className="sb-file-row">
                     <Input
                       value={spec.keywords_file}
-                      prompt="~/Downloads/keywords.txt or .csv"
+                      prompt="~/Downloads/keywords.txt, .csv or .tsv"
                       mono
                       aria-label="Keywords file path"
                       style={{ flex: 1 }}
@@ -499,13 +647,23 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                     {filePreview?.error ? (
                       <span style={{ color: Paint.warn }}>Preview unavailable: {filePreview.error}</span>
                     ) : filePreview && filePreview.path === spec.keywords_file.trim() ? (
-                      <span>{plural(filePreview.words.length, "keyword")} found in file</span>
+                      <span>{plural(filePreview.words.length, "keyword")} found in file (RFC 4180 parsed)</span>
                     ) : (
-                      <span>Supports .txt (one per line) or .csv (keyword/query/term column or column 1).</span>
+                      <span>Supports .txt, .csv, or .tsv with quoted commas & rich columns (keyword, target_url, weight, enabled).</span>
                     )}
                   </div>
                 </div>
               )}
+              <Row label={<Explained title="Live keyword sync URL" hint="Optional HTTPS CSV endpoint to keep keyword lists up to date between rounds." />}>
+                <Input
+                  value={spec.keyword_sync_url}
+                  prompt="https://.../keywords.csv"
+                  width={260}
+                  mono
+                  aria-label="Live keyword sync URL"
+                  onChange={(v) => update({ keyword_sync_url: v }, "keyword_sync_url")}
+                />
+              </Row>
               <Row label={<Explained title="Shuffle keywords" hint="Randomizes order on each profile run." />}>
                 <Knob
                   checked={spec.shuffle_keywords}
@@ -525,6 +683,54 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                   />
                   <span className="sb-unit">{spec.max_keywords === 0 ? "(all)" : "keywords"}</span>
                 </span>
+              </Row>
+              <Row label={<Explained title="Max clicks per keyword" hint="Optional daily click cap per keyword (0 = unlimited). Enforced via SQLite across all profiles." />}>
+                <span className="sb-inline">
+                  <NumberField
+                    value={spec.max_clicks_per_keyword}
+                    min={0}
+                    max={1000}
+                    width={74}
+                    label="Max clicks per keyword"
+                    onChange={(n) => update({ max_clicks_per_keyword: n })}
+                  />
+                  <span className="sb-unit">{spec.max_clicks_per_keyword === 0 ? "(unlimited)" : "clicks"}</span>
+                </span>
+              </Row>
+              <Row label={<Explained title="Daily click budget" hint="Campaign-wide verified click limit per day across all profiles (0 = unlimited). Switches to impressions once hit." />}>
+                <span className="sb-inline">
+                  <NumberField
+                    value={spec.daily_click_budget}
+                    min={0}
+                    max={50000}
+                    width={74}
+                    label="Daily click budget"
+                    onChange={(n) => update({ daily_click_budget: n })}
+                  />
+                  <span className="sb-unit">{spec.daily_click_budget === 0 ? "(unlimited)" : "clicks / day"}</span>
+                </span>
+              </Row>
+              {spec.daily_click_budget > 0 && (
+                <Row label={<Explained title="Daily volume ramp (%)" hint="Optional ramp step per campaign day (e.g. 25 = 25% Day 1 → 50% Day 2 → 100% Day 4; 0 = full budget immediately)." />}>
+                  <span className="sb-inline">
+                    <NumberField
+                      value={spec.ramp_daily_pct}
+                      min={0}
+                      max={100}
+                      width={74}
+                      label="Daily volume ramp percent"
+                      onChange={(n) => update({ ramp_daily_pct: n })}
+                    />
+                    <span className="sb-unit">{spec.ramp_daily_pct === 0 ? "(off)" : "% / day"}</span>
+                  </span>
+                </Row>
+              )}
+              <Row label={<Explained title="Shared parallel queue" hint="Uses Masq's SQLite claim/lease queue so parallel profiles split keywords with zero duplicates and recover automatically after crashes." />}>
+                <Knob
+                  checked={spec.use_shared_queue}
+                  aria-label="Shared parallel queue"
+                  onChange={(on) => update({ use_shared_queue: on })}
+                />
               </Row>
             </Panel>
           </section>
@@ -550,6 +756,19 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
               </Row>
               {spec.proxy_mode !== "keep" && spec.proxy_mode !== "direct" && (
                 <>
+                  <Row label={<Explained title="If both rotations fail" hint="Pause & alert or Stop prevents searching on a dead or flagged proxy." />}>
+                    <Segmented<ProxyFailPolicy>
+                      aria-label="If both rotations fail"
+                      value={spec.proxy_fail_policy}
+                      onChange={(v) => update({ proxy_fail_policy: v })}
+                      options={[
+                        { value: "pause_and_alert", label: "Pause" },
+                        { value: "stop", label: "Stop" },
+                        { value: "skip_keyword", label: "Skip kw" },
+                        { value: "allow_fallback", label: "Continue" },
+                      ]}
+                    />
+                  </Row>
                   <Row label={<Explained title="Rotate before first keyword" hint="Off: starts searching immediately in the opened browser without closing and relaunching it first." />}>
                     <Knob
                       checked={spec.rotate_on_start}
@@ -564,6 +783,13 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                       onChange={(on) => update({ rotate_per_keyword: on })}
                     />
                   </Row>
+                  <Row label={<Explained title="Verify exit IP changed" hint="Check exit IP after rotation before sending the next query." />}>
+                    <Knob
+                      checked={spec.verify_ip_change}
+                      aria-label="Verify exit IP changed"
+                      onChange={(on) => update({ verify_ip_change: on })}
+                    />
+                  </Row>
                   <Row label={<Explained title="New fingerprint on rotate" hint="Queues a fresh fingerprint seed before the browser reopens." />}>
                     <Knob
                       checked={spec.rotate_fingerprint}
@@ -571,7 +797,16 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                       onChange={(on) => update({ rotate_fingerprint: on })}
                     />
                   </Row>
-                  <Row label={<Explained title="Country filter" hint="Optional 2-letter code for pool picks (e.g. US, IN, GB)." />}>
+                  {spec.rotate_fingerprint && (
+                    <Row label={<Explained title="Clear cookies on seed rotate" hint="Prevents sending existing Google/Bing cookies with a brand-new hardware fingerprint." />}>
+                      <Knob
+                        checked={spec.clear_on_seed_rotate}
+                        aria-label="Clear cookies on seed rotate"
+                        onChange={(on) => update({ clear_on_seed_rotate: on })}
+                      />
+                    </Row>
+                  )}
+                  <Row label={<Explained title="Country filter" hint="Optional 2-letter code for pool picks & regional search routing (e.g. US, IN, GB, DE)." />}>
                     <Input
                       value={spec.proxy_country}
                       prompt="Any"
@@ -580,6 +815,19 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                       aria-label="Proxy country filter"
                       onChange={(v) => update({ proxy_country: v.toUpperCase().slice(0, 2) }, "proxy_country")}
                     />
+                  </Row>
+                  <Row label={<Explained title="Cooldown after block" hint="Minutes to quarantine a proxy after hitting a bot check." />}>
+                    <span className="sb-inline">
+                      <NumberField
+                        value={spec.proxy_cooldown_min}
+                        min={0}
+                        max={1440}
+                        width={74}
+                        label="Proxy cooldown minutes"
+                        onChange={(n) => update({ proxy_cooldown_min: n })}
+                      />
+                      <span className="sb-unit">min</span>
+                    </span>
                   </Row>
                   <Row label={<Explained title="Unused pool proxies only" hint="Leave off for small pools or when reusing proxies across profiles." />}>
                     <Knob
@@ -603,12 +851,12 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
           <section className="sb-section">
             <div className="sb-section-head">
               <span className="sb-section-title">Human behavior</span>
-              <span className="sb-section-hint">Makes each session look organic</span>
+              <span className="sb-section-hint">Uses 60+ locale-aware everyday queries</span>
             </div>
             <Panel>
               {spec.action_mode === "click_and_browse" && (
                 <>
-                  <Row label={<Explained title="Click other sites too" hint="Visits non-target, non-ad organic results so Google sees realistic comparison behavior." />}>
+                  <Row label={<Explained title="Click other sites too" hint="Visits non-target, non-ad organic results (without skipping third-party reviews that mention your brand)." />}>
                     <span className="sb-inline">
                       <NumberField
                         value={spec.other_sites_count}
@@ -623,7 +871,7 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                   </Row>
                   {spec.other_sites_count > 0 && (
                     <>
-                      <Row label={<Explained title="When to visit other sites" hint="Before target ends each keyword on your site (stronger last-click signal)." />}>
+                      <Row label={<Explained title="When to visit other sites" hint="Before target ends each keyword on your site." />}>
                         <Segmented<OtherSitesMode>
                           aria-label="When to visit other sites"
                           value={spec.other_sites_mode}
@@ -649,6 +897,30 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                       </Row>
                     </>
                   )}
+                  <Row label={<Explained title="Target scroll depth" hint="Percentage range to scroll on the landing page." />}>
+                    <span className="sb-inline">
+                      <Input
+                        value={spec.target_scroll_pct}
+                        prompt="50-90"
+                        width={96}
+                        aria-label="Target scroll depth"
+                        onChange={(v) => update({ target_scroll_pct: v }, "target_scroll_pct")}
+                      />
+                      <span className="sb-unit">%</span>
+                    </span>
+                  </Row>
+                  <Row label={<Explained title="Internal page hops" hint="Number of internal links to explore after landing." />}>
+                    <span className="sb-inline">
+                      <Input
+                        value={spec.target_internal_pages}
+                        prompt="0-2"
+                        width={96}
+                        aria-label="Internal page hops"
+                        onChange={(v) => update({ target_internal_pages: v }, "target_internal_pages")}
+                      />
+                      <span className="sb-unit">pages</span>
+                    </span>
+                  </Row>
                 </>
               )}
               <Row label={<Explained title="Pre-search warm-up" hint="Runs one unrelated everyday search first (re-runs after clearing history/cookies)." />}>
@@ -672,11 +944,35 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                   </span>
                 </Row>
               )}
-              <Row label={<Explained title="Mix in everyday searches" hint="Inserts an unrelated natural search during each round (not logged to your target CSV)." />}>
+              <Row label={<Explained title="Mix in everyday searches" hint="Inserts an unrelated natural search from the localized library during each round." />}>
                 <Knob
                   checked={spec.mix_natural_queries}
                   aria-label="Mix in everyday searches"
                   onChange={(on) => update({ mix_natural_queries: on })}
+                />
+              </Row>
+              {(spec.mix_natural_queries || spec.warmup_before_search) && (
+                <Row label={<Explained title="Custom everyday queries file" hint="Optional .txt file (one query per line, # comments ignored). Overrides built-in filler queries when non-empty." />}>
+                  <div className="sb-file-row" style={{ width: 300 }}>
+                    <Input
+                      value={spec.natural_queries_file}
+                      prompt="Built-in localized pool"
+                      mono
+                      aria-label="Custom everyday queries file"
+                      style={{ flex: 1 }}
+                      onChange={(v) => update({ natural_queries_file: v }, "natural_queries_file")}
+                    />
+                    <Button small icon="folder" onClick={() => void pickNaturalFile()}>
+                      Choose…
+                    </Button>
+                  </div>
+                </Row>
+              )}
+              <Row label={<Explained title="Reuse SERP search bar" hint="Prefer continuing searches from the current SERP search box when available." />}>
+                <Knob
+                  checked={spec.allow_serp_bar_reuse}
+                  aria-label="Reuse SERP search bar"
+                  onChange={(on) => update({ allow_serp_bar_reuse: on })}
                 />
               </Row>
               <Row label={<Explained title="Hover & read before clicking" hint="Drifts the mouse over snippets and pauses briefly before clicking results." />}>
@@ -700,7 +996,7 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
 
           <section className="sb-section">
             <div className="sb-section-head">
-              <span className="sb-section-title">Pacing, CAPTCHA & reporting</span>
+              <span className="sb-section-title">Pacing, resilience & reporting</span>
             </div>
             <Panel>
               {spec.action_mode === "click_and_browse" && (
@@ -729,7 +1025,17 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                   <span className="sb-unit">sec</span>
                 </span>
               </Row>
-              <Row label={<Explained title="Retries on CAPTCHA / error" hint="Tries Masq's solver first, then rotates proxy and retries." />}>
+              <Row label={<Explained title="Active hours window" hint="Optional local time window, e.g. 08:00-22:00 (leave empty for any hour)." />}>
+                <Input
+                  value={spec.active_hours}
+                  prompt="08:00-22:00"
+                  width={120}
+                  mono
+                  aria-label="Active hours window"
+                  onChange={(v) => update({ active_hours: v }, "active_hours")}
+                />
+              </Row>
+              <Row label={<Explained title="Retries on CAPTCHA / error" hint="Multi-locale detection covers EN/HI/ES/FR/DE/PT/JA/ZH/RU/AR plus Enterprise reCAPTCHA & hCaptcha." />}>
                 <NumberField
                   value={spec.max_retries}
                   min={0}
@@ -739,25 +1045,87 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                   onChange={(n) => update({ max_retries: n })}
                 />
               </Row>
-              <Row label={<Explained title="CSV log file" hint="Leave empty to log inside Masq's run history only." />}>
+              <Row label={<Explained title="Exponential backoff base" hint="Seconds before first retry (doubles per attempt with random jitter, max 300s)." />}>
+                <span className="sb-inline">
+                  <NumberField
+                    value={spec.backoff_base_sec}
+                    min={0}
+                    max={120}
+                    width={64}
+                    label="Backoff base seconds"
+                    onChange={(n) => update({ backoff_base_sec: n })}
+                  />
+                  <span className="sb-unit">sec</span>
+                </span>
+              </Row>
+              <Row label={<Explained title="Circuit breaker" hint="Stop run automatically after this many consecutive bot checks (0 = off)." />}>
+                <span className="sb-inline">
+                  <NumberField
+                    value={spec.breaker_max_blocks}
+                    min={0}
+                    max={50}
+                    width={64}
+                    label="Circuit breaker block limit"
+                    onChange={(n) => update({ breaker_max_blocks: n })}
+                  />
+                  <span className="sb-unit">{spec.breaker_max_blocks === 0 ? "(off)" : "blocks"}</span>
+                </span>
+              </Row>
+              <Row label={<Explained title="Log file path" hint="File-locked atomic writer prevents corruption across parallel profiles." />}>
                 <Input
                   value={spec.log_csv_path}
                   prompt="~/Downloads/search-traffic-log.csv"
-                  width={260}
+                  width={300}
                   mono
-                  aria-label="CSV log file"
+                  aria-label="Log file path"
                   onChange={(v) => update({ log_csv_path: v }, "log_csv_path")}
                 />
               </Row>
+              <Row label={<Explained title="Log format" hint="Records run_id, organic_rank, visual_position, serp_feature, click_method, referer_ok, and duration." />}>
+                <Segmented<LogFormat>
+                  aria-label="Log format"
+                  value={spec.log_format}
+                  onChange={(v) => update({ log_format: v })}
+                  options={[
+                    { value: "csv", label: "CSV" },
+                    { value: "jsonl", label: "JSONL" },
+                    { value: "both", label: "Both" },
+                  ]}
+                />
+              </Row>
               {spec.log_csv_path.trim() !== "" && (
-                <Row label={<Explained title="Separate CSV per profile" hint="Prevents header conflicts when running profiles in parallel." />}>
+                <Row label={<Explained title="Separate log per profile" hint="Creates one file per profile id alongside the locked shared writer." />}>
                   <Knob
                     checked={spec.csv_per_profile}
-                    aria-label="Separate CSV per profile"
+                    aria-label="Separate log per profile"
                     onChange={(on) => update({ csv_per_profile: on })}
                   />
                 </Row>
               )}
+              <Row label={<Explained title="Screenshot on block / fail" hint="Save diagnostic screenshot when a challenge or click failure happens." />}>
+                <Knob
+                  checked={spec.screenshot_on_issue}
+                  aria-label="Screenshot on block / fail"
+                  onChange={(on) => update({ screenshot_on_issue: on })}
+                />
+              </Row>
+              <Row label={<Explained title="Telegram alerts" hint="Send start, circuit-breaker, and completion updates via Masq's Telegram integration." />}>
+                <Knob
+                  checked={spec.notify_telegram}
+                  aria-label="Telegram alerts"
+                  onChange={(on) => update({ notify_telegram: on })}
+                />
+              </Row>
+              <Row label={<Explained title="Completion webhook URL" hint="Optional Slack, Discord, or JSON webhook for run summaries & alerts." />}>
+                <Input
+                  value={spec.webhook_url}
+                  prompt="https://hooks.example.com/..."
+                  width={260}
+                  mono
+                  aria-label="Completion webhook URL"
+                  onChange={(v) => update({ webhook_url: v }, "webhook_url")}
+                />
+              </Row>
             </Panel>
           </section>
 
@@ -869,7 +1237,7 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                 )}
               </div>
               {(spec.after_run_proxy || spec.after_run_seed || spec.after_run_clear.length > 0) && (
-                <Row label={<Explained title="Also reset after the final round" hint="If clearing data, the final round leaves the browser closed and clean." />}>
+                <Row label={<Explained title="Also reset after the final round" hint="Logs completion first, then closes the browser clean." />}>
                   <Knob
                     checked={spec.clear_after_final}
                     aria-label="Also reset after the final round"
@@ -882,7 +1250,7 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
         </div>
       </div>
 
-      {/* Right rail: live Campaign Blueprint & Readiness */}
+      {/* Right rail: live Campaign Blueprint & Pre-Flight Checks */}
       <aside className="sb-rail" aria-label="Campaign blueprint">
         <div className="sb-rail-head">
           <span className="sb-rail-title">Campaign blueprint</span>
@@ -900,7 +1268,7 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                 {spec.keyword_source === "file"
                   ? spec.keywords_file.trim()
                     ? `${spec.keywords_file.split(/[\\/]/).pop()}${spec.shuffle_keywords ? " (shuffled)" : ""}`
-                    : "Choose a .txt or .csv file"
+                    : "Choose a .txt, .csv or .tsv file"
                   : `${plural(inlineWords.length, "keyword")}${spec.shuffle_keywords ? " (shuffled)" : ""}`}
               </div>
             </div>
@@ -916,7 +1284,7 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
                   ? "No proxy (uses your direct connection)"
                   : spec.proxy_mode === "keep"
                     ? "Uses each profile's assigned proxy"
-                    : `${spec.rotate_per_keyword ? "Every keyword" : spec.rotate_on_start ? "On start & block" : "On CAPTCHA / error"}${spec.rotate_fingerprint ? " + new seed" : ""}`}
+                    : `Fail: ${proxyFailPolicyLabel(spec.proxy_fail_policy)}${spec.rotate_fingerprint ? " + seed" : ""}`}
               </div>
             </div>
           </li>
@@ -927,9 +1295,8 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
             <div>
               <div className="sb-route-label">{searchEngineLabel(spec.search_engine)}</div>
               <div className="sb-route-detail">
-                {spec.warmup_before_search ? "Warm-up, then " : "Scroll & "}
-                check up to {plural(spec.max_pages, "page")}
-                {spec.mix_natural_queries ? " + natural query" : ""}
+                {spec.localize_engine && spec.proxy_country ? `${spec.proxy_country} regional • ` : ""}
+                {spec.engine_stickiness === "session" ? "sticky" : "per kw"} • {plural(spec.max_pages, "page")}
               </div>
             </div>
           </li>
@@ -943,7 +1310,7 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
               </div>
               <div className="sb-route-detail">
                 {spec.action_mode === "click_and_browse"
-                  ? `${spec.other_sites_count > 0 ? `${spec.other_sites_count} other (${spec.other_sites_seconds.trim() || "8-22"}s), ` : ""}target ${spec.browse_seconds.trim() || "45-90"}s, pause ${spec.keyword_pause.trim() || "8-18"}s`
+                  ? `${clickPolicyLabel(spec.click_policy)} • ${spec.browse_seconds.trim() || "45-90"}s`
                   : `Scroll result into view, pause ${spec.keyword_pause.trim() || "8-18"}s`}
               </div>
             </div>
@@ -953,9 +1320,9 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
               <Icon name="checkmark.shield" size={11} weight="semibold" />
             </span>
             <div>
-              <div className="sb-route-label">Log & recover</div>
+              <div className="sb-route-label">Log & protect</div>
               <div className="sb-route-detail">
-                {spec.log_csv_path.trim() ? (spec.csv_per_profile ? "CSV per profile" : "Append shared CSV") : "Masq run log only"}
+                {spec.breaker_max_blocks > 0 ? `Breaker @${spec.breaker_max_blocks}` : "Breaker off"} • {spec.log_format.toUpperCase()}
               </div>
             </div>
           </li>
@@ -1015,7 +1382,7 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
 
         <div className="sb-rail-card">
           <div className="sb-rail-subhead">
-            <span>Readiness</span>
+            <span>Pre-flight checks</span>
           </div>
           <ul className="sb-checks">
             {checks.map((c, i) => (
@@ -1039,6 +1406,467 @@ function SearchBoostSetup({ spec, onRun, busy }: { spec: SearchBoostSpec; onRun:
           Run Campaign
         </Button>
       </aside>
+    </div>
+  );
+}
+
+// MARK: Analytics & Rank Tracker tab
+
+function pct(v: number): string {
+  return `${(v * 100).toFixed(1)}%`;
+}
+
+function SearchBoostAnalytics({ flowId, spec, campaignName }: { flowId: string; spec: SearchBoostSpec; campaignName: string }) {
+  const app = useApp();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [rawText, setRawText] = useState("");
+  const [sourceLabel, setSourceLabel] = useState("No log loaded yet");
+  const [loadErr, setLoadErr] = useState<string>();
+  const [filterText, setFilterText] = useState("");
+  const [liveCount, setLiveCount] = useState(0);
+  const [dbProxyHealth, setDbProxyHealth] = useState<{ proxy: string; until_ts: number; cooling: boolean; reason: string; blocks: number; updated_at: number }[]>([]);
+  const eventsVersion = app.searchEventsVersion;
+
+  const loadFromDb = async (silent = false) => {
+    try {
+      const [events, health] = await Promise.all([
+        app.api.listSearchEvents(flowId, 2000),
+        app.api.listSearchProxyHealth().catch(() => []),
+      ]);
+      setLiveCount(events.length);
+      setDbProxyHealth(health);
+      if (events.length > 0) {
+        setRawText(JSON.stringify(events));
+        setSourceLabel(`Live DB (${events.length} event${events.length === 1 ? "" : "s"} across all profiles)`);
+        setLoadErr(undefined);
+      } else if (!silent) {
+        setRawText("");
+        setSourceLabel("Live DB (no events yet)");
+        setLoadErr(undefined);
+      }
+    } catch (e) {
+      if (!silent) setLoadErr(`Could not load live DB events: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const clearDbEvents = async () => {
+    try {
+      await app.api.clearSearchEvents(flowId);
+      setLiveCount(0);
+      setRawText("");
+      setSourceLabel("Live DB cleared");
+      setLoadErr(undefined);
+    } catch (e) {
+      setLoadErr(`Could not clear live DB events: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  useEffect(() => {
+    void loadFromDb(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flowId, eventsVersion]);
+
+  const loadFromPath = async () => {
+    const raw = spec.log_csv_path.trim();
+    if (!raw) {
+      setLoadErr("Set a log file path in Setup first.");
+      return;
+    }
+    const stem = raw.replace(/\.(?:csv|jsonl?)$/i, "");
+    const primary = spec.log_format === "jsonl" ? `${stem}.jsonl` : `${stem}.csv`;
+    const candidates = primary === raw ? [raw] : [primary, raw];
+    let lastError: unknown;
+    for (const p of candidates) {
+      try {
+        const txt = await readTextFile(p);
+        setRawText(txt);
+        setSourceLabel(p);
+        setLoadErr(undefined);
+        return;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    const hint = spec.csv_per_profile
+      ? ` (Separate log per profile is on — pick the profile's ${stem}-<profile_id>.${spec.log_format === "jsonl" ? "jsonl" : "csv"} file with Open Log.)`
+      : "";
+    setLoadErr(`Could not read ${primary}: ${lastError instanceof Error ? lastError.message : String(lastError)}${hint}`);
+  };
+
+  const handleUpload = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    try {
+      if (files.length === 1) {
+        const txt = await files[0].text();
+        setRawText(txt);
+        setSourceLabel(files[0].name);
+        setLoadErr(undefined);
+        return;
+      }
+      const parts = await Promise.all(files.map((f) => f.text()));
+      const merged = parts.flatMap((txt) => parseSearchLogText(txt));
+      setRawText(JSON.stringify(merged));
+      setSourceLabel(`${files.length} files merged (${merged.length} rows)`);
+      setLoadErr(undefined);
+    } catch (e) {
+      setLoadErr(`Could not read log files: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const allRows: SearchLogRow[] = useMemo(() => parseSearchLogText(rawText), [rawText]);
+  const rows = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return allRows;
+    return allRows.filter((r) =>
+      r.keyword.toLowerCase().includes(q) ||
+      r.engine.toLowerCase().includes(q) ||
+      r.proxy.toLowerCase().includes(q) ||
+      r.profile.toLowerCase().includes(q) ||
+      r.status.toLowerCase().includes(q),
+    );
+  }, [allRows, filterText]);
+
+  const summary = useMemo(() => summarizeSearchLog(rows), [rows]);
+  const safeBase = campaignName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "search-report";
+
+  return (
+    <div className="sb-analytics">
+      <div className="sb-analytics-bar">
+        <div className="sb-analytics-actions">
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            accept=".csv,.jsonl,.json,.txt"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              void handleUpload(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <Button icon="arrow.clockwise" onClick={() => void loadFromDb(false)}>
+            Live DB{liveCount > 0 ? ` (${liveCount})` : ""}
+          </Button>
+          <Button icon="square.and.arrow.down" onClick={() => fileRef.current?.click()}>
+            Open Log(s)…
+          </Button>
+          <Button icon="doc.text" disabled={!spec.log_csv_path.trim()} onClick={() => void loadFromPath()}>
+            Read Configured Log
+          </Button>
+          {liveCount > 0 && (
+            <Button small onClick={() => void clearDbEvents()}>
+              Clear DB
+            </Button>
+          )}
+          <span className="sb-unit">{sourceLabel}</span>
+        </div>
+        <div className="sb-analytics-actions">
+          <Input
+            value={filterText}
+            prompt="Filter keyword, profile, engine, proxy…"
+            width={230}
+            aria-label="Filter analytics rows"
+            onChange={setFilterText}
+          />
+          <Button
+            small
+            icon="square.and.arrow.up"
+            disabled={rows.length === 0}
+            onClick={() => downloadText(`${safeBase}-filtered.csv`, exportRowsToCsv(rows), "text/csv;charset=utf-8")}
+          >
+            Export CSV
+          </Button>
+          <Button
+            small
+            icon="doc.text"
+            disabled={rows.length === 0}
+            onClick={() => downloadText(`${safeBase}-summary.json`, JSON.stringify({ summary, rows }, null, 2), "application/json;charset=utf-8")}
+          >
+            Export JSON
+          </Button>
+        </div>
+      </div>
+
+      {loadErr && <div className="sb-note-banner" style={{ color: Paint.warn }}>{loadErr}</div>}
+
+      {allRows.length === 0 ? (
+        <div className="sb-card" style={{ padding: 28 }}>
+          <EmptyState
+            symbol="magnifyingglass"
+            title="Inspect CTR, click integrity & rank trends"
+            text="Open a campaign CSV or JSONL log file (or click Read Configured Log after a run). You'll see true organic clicks vs fallback clicks, verified Referer rates, keyword rank trends, and engine/proxy health."
+          >
+            <Button kind="primary" icon="square.and.arrow.down" onClick={() => fileRef.current?.click()}>
+              Open Log File…
+            </Button>
+          </EmptyState>
+        </div>
+      ) : (
+        <>
+          <div className="sb-analytics-kpis">
+            <div className="sb-kpi">
+              <span className="sb-kpi-label">Organic CTR</span>
+              <span className="sb-kpi-val">{pct(summary.organicCtr)}</span>
+              <span className="sb-kpi-sub">{summary.organicClicks} organic / {summary.impressions} imp.</span>
+            </div>
+            <div className="sb-kpi">
+              <span className="sb-kpi-label">Fallback Clicks</span>
+              <span className="sb-kpi-val">{summary.jsFallbackClicks + summary.directFallbackClicks}</span>
+              <span className="sb-kpi-sub">JS: {summary.jsFallbackClicks} • Direct: {summary.directFallbackClicks}</span>
+            </div>
+            <div className="sb-kpi">
+              <span className="sb-kpi-label">Avg Organic Rank</span>
+              <span className="sb-kpi-val">{summary.avgRank > 0 ? `#${summary.avgRank}` : "—"}</span>
+              <span className="sb-kpi-sub">Referer OK: {summary.refererOkCount} / {summary.organicClicks + summary.jsFallbackClicks + summary.directFallbackClicks}</span>
+            </div>
+            <div className="sb-kpi">
+              <span className="sb-kpi-label">Block / Fail Rate</span>
+              <span className="sb-kpi-val">{pct(summary.blockRate)}</span>
+              <span className="sb-kpi-sub">{summary.captchaBlocks} blocks • {summary.clickFailures} click fails • {summary.errors} errors</span>
+            </div>
+          </div>
+
+          <div className="sb-card">
+            <div className="sb-card-head">
+              <span>Rank Distribution</span>
+              <span className="sb-rail-meta">{plural(summary.foundCount, "match", "matches")}</span>
+            </div>
+            <table className="sb-atable">
+              <tbody>
+                {[
+                  { label: "#1", count: summary.rankBuckets.top1 },
+                  { label: "#2–3", count: summary.rankBuckets.top3 },
+                  { label: "#4–10", count: summary.rankBuckets.top10 },
+                  { label: "#11+", count: summary.rankBuckets.deep },
+                  { label: "Not found", count: summary.rankBuckets.unranked },
+                ].map((b) => {
+                  const total = Math.max(1, summary.foundCount + summary.rankBuckets.unranked);
+                  const share = b.count / total;
+                  return (
+                    <tr key={b.label}>
+                      <td style={{ width: 96 }}>{b.label}</td>
+                      <td>
+                        <span className="sb-rank-bar-wrap">
+                          <span className="sb-rank-bar" style={{ width: 160 }}>
+                            <span className="sb-rank-fill" style={{ width: `${Math.round(share * 100)}%` }} />
+                          </span>
+                          {b.count} ({pct(share)})
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <RankTrendCard rows={rows} />
+
+          <div className="sb-card">
+            <div className="sb-card-head">
+              <span>Keyword Rank Tracker</span>
+              <span className="sb-rail-meta">{plural(summary.keywords.length, "keyword")}</span>
+            </div>
+            <table className="sb-atable">
+              <thead>
+                <tr>
+                  <th>Keyword</th>
+                  <th>Engine</th>
+                  <th>Searches</th>
+                  <th>Organic</th>
+                  <th>Fallback</th>
+                  <th>Best</th>
+                  <th>Latest</th>
+                  <th>Avg Rank</th>
+                </tr>
+              </thead>
+              <tbody>
+                {summary.keywords.slice(0, 50).map((k) => (
+                  <tr key={`${k.keyword}-${k.engine}`}>
+                    <td className="sb-atable-mono" title={k.keyword}>{k.keyword}</td>
+                    <td>{k.engine}</td>
+                    <td>{k.searches}</td>
+                    <td>{k.organicClicks}</td>
+                    <td>{k.fallbackClicks}</td>
+                    <td>{k.bestRank > 0 ? `#${k.bestRank}` : "—"}</td>
+                    <td>{k.latestRank > 0 ? `#${k.latestRank}` : "—"}</td>
+                    <td>
+                      {k.avgRank > 0 ? (
+                        <span className="sb-rank-bar-wrap">
+                          <span className="sb-rank-bar">
+                            <span className="sb-rank-fill" style={{ width: `${Math.max(8, Math.min(100, (1 - (k.avgRank - 1) / 30) * 100))}%` }} />
+                          </span>
+                          #{k.avgRank}
+                        </span>
+                      ) : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="sb-analytics-grid">
+            <div className="sb-card">
+              <div className="sb-card-head">
+                <span>Engine Breakdown</span>
+                <span className="sb-rail-meta">{plural(summary.engines.length, "engine")}</span>
+              </div>
+              <table className="sb-atable">
+                <thead>
+                  <tr>
+                    <th>Engine</th>
+                    <th>Runs</th>
+                    <th>Organic</th>
+                    <th>Block %</th>
+                    <th>Success %</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {summary.engines.map((e) => (
+                    <tr key={e.key}>
+                      <td>{e.key}</td>
+                      <td>{e.searches}</td>
+                      <td>{e.organicClicks}</td>
+                      <td>{pct(e.blockRate)}</td>
+                      <td>{pct(e.successRate)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="sb-card">
+              <div className="sb-card-head">
+                <span>Proxy Health</span>
+                <span className="sb-rail-meta">{plural(summary.proxies.length, "proxy", "proxies")}</span>
+              </div>
+              <table className="sb-atable">
+                <thead>
+                  <tr>
+                    <th>Proxy</th>
+                    <th>Runs</th>
+                    <th>Organic</th>
+                    <th>Block %</th>
+                    <th>Success %</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {summary.proxies.slice(0, 20).map((p) => (
+                    <tr key={p.key}>
+                      <td className="sb-atable-mono" title={p.key}>{p.key}</td>
+                      <td>{p.searches}</td>
+                      <td>{p.organicClicks}</td>
+                      <td>{pct(p.blockRate)}</td>
+                      <td>{pct(p.successRate)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="sb-card">
+            <div className="sb-card-head">
+              <span>SERP Feature Breakdown</span>
+              <span className="sb-rail-meta">{plural(summary.features.length, "feature")}</span>
+            </div>
+            <table className="sb-atable">
+              <thead>
+                <tr>
+                  <th>Feature</th>
+                  <th>Matches</th>
+                  <th>Organic Clicks</th>
+                  <th>Fallback Clicks</th>
+                </tr>
+              </thead>
+              <tbody>
+                {summary.features.map((f) => (
+                  <tr key={f.key}>
+                    <td>{f.key}</td>
+                    <td>{f.impressions}</td>
+                    <td>{f.organicClicks}</td>
+                    <td>{f.fallbackClicks}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {dbProxyHealth.length > 0 && (
+            <div className="sb-card">
+              <div className="sb-card-head">
+                <span>Persistent Proxy Cooldowns & Blocks (SQLite)</span>
+                <span className="sb-rail-meta">{plural(dbProxyHealth.length, "proxy", "proxies")}</span>
+              </div>
+              <table className="sb-atable">
+                <thead>
+                  <tr>
+                    <th>Proxy</th>
+                    <th>Blocks</th>
+                    <th>Last Reason</th>
+                    <th>State</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dbProxyHealth.slice(0, 20).map((ph) => (
+                    <tr key={ph.proxy}>
+                      <td className="sb-atable-mono" title={ph.proxy}>{ph.proxy}</td>
+                      <td>{ph.blocks}</td>
+                      <td>{ph.reason || "—"}</td>
+                      <td>{ph.cooling ? "Cooling down" : "Ready"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function RankTrendCard({ rows }: { rows: SearchLogRow[] }) {
+  const ranked = useMemo(
+    () =>
+      rows
+        .filter((r) => r.found && r.organic_rank > 0)
+        .slice()
+        .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+        .slice(-60),
+    [rows],
+  );
+  if (ranked.length < 2) return null;
+  const w = 680;
+  const h = 110;
+  const padX = 28;
+  const padY = 14;
+  const maxRank = Math.max(10, ...ranked.map((r) => r.organic_rank));
+  const points = ranked
+    .map((r, i) => {
+      const x = padX + (i / Math.max(1, ranked.length - 1)) * (w - padX * 2);
+      const y = padY + ((r.organic_rank - 1) / Math.max(1, maxRank - 1)) * (h - padY * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  return (
+    <div className="sb-card">
+      <div className="sb-card-head">
+        <span>Organic Rank Trend (higher = better)</span>
+        <span className="sb-rail-meta">last {ranked.length} matches</span>
+      </div>
+      <div className="sb-trend-wrap">
+        <svg viewBox={`0 0 ${w} ${h}`} className="sb-trend-svg" role="img" aria-label="Organic rank trend over time">
+          <line x1={padX} y1={padY} x2={w - padX} y2={padY} className="sb-trend-grid" />
+          <line x1={padX} y1={h / 2} x2={w - padX} y2={h / 2} className="sb-trend-grid" />
+          <line x1={padX} y1={h - padY} x2={w - padX} y2={h - padY} className="sb-trend-grid" />
+          <text x={4} y={padY + 4} className="sb-trend-axis">#1</text>
+          <text x={4} y={h - padY + 4} className="sb-trend-axis">#{maxRank}</text>
+          <polyline fill="none" points={points} className="sb-trend-line" />
+        </svg>
+      </div>
     </div>
   );
 }

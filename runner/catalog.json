@@ -412,6 +412,45 @@
    "hint": "Closes the browser, deletes the chosen data categories from the profile folder (like Clear history and data), and optionally reopens it with any queued proxy or fingerprint change."
   },
   {
+   "type": "search_db",
+   "group": "data",
+   "label": "Search ledger",
+   "summary": "Search ledger: {op}",
+   "fields": [
+    {
+     "key": "op",
+     "label": "Operation",
+     "kind": "choice",
+     "options": [
+      ["queue_seed", "Seed keyword queue"],
+      ["queue_claim", "Claim next keyword"],
+      ["queue_complete", "Complete keyword"],
+      ["queue_status", "Queue status"],
+      ["queue_reset", "Reset keyword queue"],
+      ["click_count", "Daily click count"],
+      ["cooldown_check", "Check proxy cooldown"],
+      ["cooldown_mark", "Mark proxy cooldown"],
+      ["proxy_health", "Proxy health list"]
+     ],
+     "default": "queue_status",
+     "required": true
+    },
+    { "key": "flow_id", "label": "Campaign ID", "kind": "text" },
+    { "key": "round", "label": "Round index", "kind": "number" },
+    { "key": "keyword", "label": "Keyword", "kind": "text" },
+    { "key": "keywords", "label": "Keywords list", "kind": "raw" },
+    { "key": "owner", "label": "Owner", "kind": "text" },
+    { "key": "lease_sec", "label": "Lease seconds", "kind": "number" },
+    { "key": "done", "label": "Done", "kind": "bool", "default": true },
+    { "key": "date", "label": "Date (YYYY-MM-DD)", "kind": "text" },
+    { "key": "proxy", "label": "Proxy", "kind": "text" },
+    { "key": "cooldown_min", "label": "Cooldown minutes", "kind": "number" },
+    { "key": "reason", "label": "Reason", "kind": "text" },
+    { "key": "into", "label": "Save result into", "kind": "var" }
+   ],
+   "hint": "Reads or updates Masq's SQLite Search Traffic ledger (shared parallel keyword queue, daily click caps, and proxy cooldowns)."
+  },
+  {
    "type": "mobilerun_proxy",
    "group": "profile",
    "label": "New Mobilerun proxy",

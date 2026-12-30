@@ -37,6 +37,7 @@ ANCHOR = re.compile(r"/recaptcha/(api2|enterprise)/anchor")
 BFRAME = re.compile(r"/recaptcha/(api2|enterprise)/bframe")
 TURNSTILE_HOST = "challenges.cloudflare.com"
 TURNSTILE_KEY = re.compile(r"/(0x[0-9A-Za-z_-]{10,})/")
+HCAPTCHA_HOST = "hcaptcha.com"
 TURNSTILE_FIRST_PRESS = 1.5  # seconds a Turnstile gets to pass by itself before its box is pressed
 AUDIO_ROUNDS = 4            # Google may ask for several clips in a row ("Multiple correct solutions required")
 SERVICE_LIMIT = 180.0       # seconds a service gets for one solve
@@ -47,24 +48,26 @@ PROVIDERS: dict[str, dict[str, Any]] = {
     "2captcha": {"name": "2Captcha", "base": "https://api.2captcha.com", "poll": 5.0,
                  "recaptcha": "RecaptchaV2TaskProxyless", "recaptcha_proxy": "RecaptchaV2Task",
                  "enterprise": "RecaptchaV2EnterpriseTaskProxyless", "enterprise_proxy": "RecaptchaV2EnterpriseTask",
-                 "turnstile": "TurnstileTaskProxyless", "turnstile_proxy": "TurnstileTask"},
+                 "turnstile": "TurnstileTaskProxyless", "turnstile_proxy": "TurnstileTask",
+                 "hcaptcha": "HCaptchaTaskProxyless", "hcaptcha_proxy": "HCaptchaTask"},
     "anticaptcha": {"name": "Anti-Captcha", "base": "https://api.anti-captcha.com", "poll": 5.0,
                     "recaptcha": "RecaptchaV2TaskProxyless", "enterprise": "RecaptchaV2EnterpriseTaskProxyless",
-                    "turnstile": "TurnstileTaskProxyless"},
+                    "turnstile": "TurnstileTaskProxyless", "hcaptcha": "HCaptchaTaskProxyless"},
     "capsolver": {"name": "CapSolver", "base": "https://api.capsolver.com", "poll": 2.0,
                   "recaptcha": "ReCaptchaV2TaskProxyLess", "enterprise": "ReCaptchaV2EnterpriseTaskProxyLess",
-                  "turnstile": "AntiTurnstileTaskProxyLess"},
+                  "turnstile": "AntiTurnstileTaskProxyLess", "hcaptcha": "HCaptchaTaskProxyLess"},
 }
 BAD_KEY = {"ERROR_KEY_DOES_NOT_EXIST", "ERROR_KEY_DENIED_ACCESS", "ERROR_WRONG_USER_KEY", "ERROR_IP_NOT_ALLOWED"}
 NO_MONEY = {"ERROR_ZERO_BALANCE"}
 
 # Read in Masq's isolated world: what the page's own markup says about its widget.
-PAGE_FACTS_JS = """() => { const g = document.querySelector('.g-recaptcha'), t = document.querySelector('.cf-turnstile');
+PAGE_FACTS_JS = """() => { const g = document.querySelector('.g-recaptcha'), t = document.querySelector('.cf-turnstile'), h = document.querySelector('.h-captcha');
   const v = (sel) => { const e = document.querySelector(sel); return e ? (e.value || '') : ''; };
   return {s: g ? g.getAttribute('data-s') || '' : '', action: t ? t.getAttribute('data-action') || '' : '',
           cdata: t ? t.getAttribute('data-cdata') || '' : '', tkey: t ? t.getAttribute('data-sitekey') || '' : '',
-          rkey: g ? g.getAttribute('data-sitekey') || '' : '',
-          rvalue: v('textarea[name="g-recaptcha-response"]'), tvalue: v('input[name="cf-turnstile-response"]')}; }"""
+          rkey: g ? g.getAttribute('data-sitekey') || '' : '', hkey: h ? h.getAttribute('data-sitekey') || '' : '',
+          rvalue: v('textarea[name="g-recaptcha-response"]'), tvalue: v('input[name="cf-turnstile-response"]'),
+          hvalue: v('textarea[name="h-captcha-response"], input[name="h-captcha-response"]')}; }"""
 
 # Fetched inside Google's challenge frame from an isolated world: same origin as the clip, this browser's network.
 FETCH_JS = """async (u) => { const r = await fetch(u, {credentials: 'include'}); const b = new Uint8Array(await r.arrayBuffer());
@@ -83,6 +86,9 @@ INJECT_JS = """(arg) => { const kind = arg[0], token = arg[1]; const W = window.
       const walk = (o, d) => { if (called || !o || typeof o !== 'object' || d > 5 || seen.has(o)) return; seen.add(o);
         for (const k of Object.keys(o)) { const x = o[k]; if (k === 'callback' && (typeof x === 'function' || typeof x === 'string')) call(x); else walk(x, d + 1); if (called) return; } };
       walk(cfg.clients, 0); }
+  } else if (kind === 'hcaptcha') {
+    document.querySelectorAll('textarea[name="h-captcha-response"], input[name="h-captcha-response"]').forEach((i) => { i.value = token; i.textContent = token; });
+    const host = document.querySelector('.h-captcha[data-callback]'); if (host) call(host.getAttribute('data-callback'));
   } else {
     document.querySelectorAll('input[name="cf-turnstile-response"], input[name="g-recaptcha-response"]').forEach((i) => { i.value = token; });
     const host = document.querySelector('.cf-turnstile[data-callback]'); if (host) call(host.getAttribute('data-callback'));
@@ -106,6 +112,8 @@ class Found:
     def label(self) -> str:
         if self.kind == "recaptcha":
             return "reCAPTCHA" + (" (invisible)" if self.invisible else "") + (" Enterprise" if self.enterprise else "")
+        if self.kind == "hcaptcha":
+            return "hCaptcha"
         return "Cloudflare's full-page check" if self.interstitial else "Cloudflare Turnstile"
 
 
@@ -208,6 +216,17 @@ async def find(page: Any, d: Any, want: str = "auto") -> Found | None:
                 title = ""
             interstitial = bool(CHALLENGE_TITLE.search(title or "")) or "__cf_chl" in page.url
             return Found("turnstile", f, box, facts.get("tkey") or (m[1] if m else ""), interstitial=interstitial, facts=facts)
+    if want in ("auto", "hcaptcha") and not facts.get("hvalue"):
+        for f in page.frames:
+            if f is page.main_frame or HCAPTCHA_HOST not in f.url:
+                continue
+            box = await _shown(f)
+            if not box:
+                continue
+            q = parse_qs(urlparse(f.url).query)
+            frag = parse_qs(urlparse(f.url).fragment)
+            sitekey = facts.get("hkey") or (q.get("sitekey") or [""])[0] or (frag.get("sitekey") or [""])[0]
+            return Found("hcaptcha", f, box, sitekey, facts=facts)
     return None
 
 
@@ -694,6 +713,10 @@ def task_for(provider: str, found: Found, page_url: str, *, proxy: str = "", use
                 task["recaptchaDataSValue"] = found.facts["s"]
         if user_agent and provider == "2captcha":
             task["userAgent"] = user_agent
+    elif found.kind == "hcaptcha":
+        task = {"type": spec["hcaptcha_proxy" if via else "hcaptcha"], "websiteURL": page_url, "websiteKey": found.sitekey}
+        if user_agent and provider == "2captcha":
+            task["userAgent"] = user_agent
     else:
         task = {"type": spec["turnstile_proxy" if via else "turnstile"], "websiteURL": page_url, "websiteKey": found.sitekey}
         action, cdata = found.facts.get("action"), found.facts.get("cdata")
@@ -862,6 +885,8 @@ async def solve(run: Run, want: str = "auto", method: str = "auto", wait: float 
         try:
             if clearcote_clicks(w) and not found.invisible:    # an invisible one has no box for Clearcote to click
                 ok, note = await clearcote_box(run, w, found)
+            elif found.kind == "hcaptcha":
+                ok, note = False, "hCaptcha needs a captcha service (Settings → Captcha)"
             else:
                 ok, note = await (local_recaptcha(run, w, found) if found.kind == "recaptcha" else local_turnstile(run, w, found))
         except Stopped:

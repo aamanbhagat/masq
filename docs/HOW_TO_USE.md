@@ -26,6 +26,7 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 | Use your own Android phone as a mobile proxy (ADB) | [ANDROID_ADB.md](ANDROID_ADB.md) |
 | Keep Gmail accounts healthy | [GMAIL_ACCOUNTS.md](GMAIL_ACCOUNTS.md) |
 | Sign a profile up on a site with its own email, and the Accounts page | [SIGNUPS.md](SIGNUPS.md) |
+| Run Search Traffic campaigns, track clicks/ranks, and tune stealth | [SEARCH_TRAFFIC.md](SEARCH_TRAFFIC.md) |
 
 ## Contents
 
@@ -45,7 +46,7 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 14. Cloud Browsers: hosted browsers, take control, agent runs](#part-14-cloud-browsers)
 - [Part 15. Clean Up: delete what Masq doesn't use](#part-15-clean-up)
 
-**Other guides:** [Sign-ups and the Accounts page](SIGNUPS.md) · [Gmail accounts: keep them healthy](GMAIL_ACCOUNTS.md) · [Android and ADB, A to Z (your own phone as a mobile proxy)](ANDROID_ADB.md)
+**Other guides:** [Search Traffic automation](SEARCH_TRAFFIC.md) · [Sign-ups and the Accounts page](SIGNUPS.md) · [Gmail accounts: keep them healthy](GMAIL_ACCOUNTS.md) · [Android and ADB, A to Z (your own phone as a mobile proxy)](ANDROID_ADB.md)
 
 ---
 
