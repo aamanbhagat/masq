@@ -71,6 +71,7 @@ if (mode === "login") {
       MCP_AUTH_TOKEN: authToken,
       MCP_READ_ONLY: readOnly ? "1" : "0",
       MCP_TRUST_PROXY: "1",
+      ...(mode === "named" && hostname ? { MCP_PUBLIC_URL: `https://${hostname}/mcp` } : {}),
     },
     stdio: ["ignore", "inherit", "inherit"],
   });

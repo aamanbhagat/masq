@@ -106,7 +106,20 @@ When the flow hits that step, Masq pauses that profile's run and queues the ques
 
 ## 4. Remote MCP over the internet (Cloudflare Tunnel)
 
-Masq's MCP server now supports **Streamable HTTP** (`--http`, `/mcp` + `/health`) protected by a dedicated Bearer token (`MCP_AUTH_TOKEN`, constant-time check, 120 req/min rate limit, 2 MB body cap, optional `--read-only` mode). Use either built-in mode right inside **Settings → Automation API → Remote MCP (Cloudflare Tunnel)**, or via the CLI helper `scripts/masq-mcp/tunnel.mjs`.
+Masq's MCP server now supports **Streamable HTTP** (`--http`, `/mcp` + `/health`) protected by a dedicated Bearer token (`MCP_AUTH_TOKEN`, constant-time check, 120 req/min rate limit, 2 MB body cap, optional `--read-only` mode) **and built-in single-user OAuth 2.1** (RFC 9728, RFC 8414, RFC 7591 DCR, PKCE `S256`, rotating refresh tokens, and RFC 7009 revocation) so **claude.ai** and **chatgpt.com** can connect directly — including over a no-login Quick Tunnel.
+
+### Connecting claude.ai and chatgpt.com (no Cloudflare login needed)
+
+1. Turn on **Quick Tunnel (No login)** (or **Permanent Tunnel** for a fixed URL) in **Settings → Automation API → Remote MCP (Cloudflare Tunnel)**.
+2. Copy the **Remote MCP URL** (ends in `/mcp`).
+3. Add it as a custom remote MCP connector in **claude.ai** or **chatgpt.com** (Developer Mode):
+   - Choose **OAuth** authentication and leave **Client ID / Client Secret** blank (Dynamic Client Registration is automatic).
+   - When the browser opens Masq's **Authorize Masq Remote MCP** page, paste your **MCP Bearer token** from Masq Settings and click **Approve**.
+4. Direct Bearer token clients (**Claude Code**, **Codex CLI**, `curl`) continue to work unchanged with `Authorization: Bearer <MCP_AUTH_TOKEN>`.
+
+> **Note:** Quick Tunnel URLs change every time you restart the tunnel (and in-memory OAuth sessions reset on restart), so update the connector URL and re-approve after restarts. Use **Permanent Tunnel** if you want a fixed URL. Set `MCP_OAUTH_ENABLED=0` only if you want to disable the built-in OAuth endpoints.
+
+Use either built-in mode right inside **Settings → Automation API → Remote MCP (Cloudflare Tunnel)**, or via the CLI helper `scripts/masq-mcp/tunnel.mjs`.
 
 Masq automatically downloads `cloudflared` and Node.js 22 into its app data folder when you enable **Settings → Automation API** (no Homebrew needed on macOS). To install manually for CLI use:
 - **macOS:** download `cloudflared-darwin-arm64.tgz` / `cloudflared-darwin-amd64.tgz` from `cloudflare/cloudflared` releases (no Homebrew needed)

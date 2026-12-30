@@ -838,7 +838,11 @@ impl McpTunnel {
             .env("MCP_PORT", settings.mcp_port.to_string())
             .env("MCP_AUTH_TOKEN", &settings.mcp_token)
             .env("MCP_READ_ONLY", if settings.mcp_read_only { "1" } else { "0" })
-            .env("MCP_TRUST_PROXY", "1")
+            .env("MCP_TRUST_PROXY", "1");
+        if mode == "named" && !hostname.is_empty() {
+            mcp_cmd.env("MCP_PUBLIC_URL", format!("https://{hostname}/mcp"));
+        }
+        mcp_cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -916,7 +920,7 @@ impl McpTunnel {
                 if let Some(base) = parse_trycloudflare_url(&clean) {
                     st.status.public_url = format!("{base}/mcp");
                     st.status.state = "live".into();
-                    st.status.note = "Temporary URL active (no login). URL changes when restarted; Bearer token protects /mcp.".into();
+                    st.status.note = "Temporary URL active (no login). URL changes when restarted; Bearer token & OAuth 2.1 protect /mcp.".into();
                     return;
                 }
             }

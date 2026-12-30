@@ -963,6 +963,185 @@ function constantTimeEquals(a, b) {
   return crypto.timingSafeEqual(ab, bb);
 }
 
+function sha256Hex(value) {
+  return crypto.createHash("sha256").update(String(value || ""), "utf8").digest("hex");
+}
+
+function sha256Base64Url(value) {
+  return crypto.createHash("sha256").update(String(value || ""), "ascii").digest("base64url");
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function parseCookies(header) {
+  const out = {};
+  for (const part of String(header || "").split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+function safeDecodeFormComponent(value) {
+  const replaced = String(value || "").replaceAll("+", " ");
+  try {
+    return decodeURIComponent(replaced);
+  } catch {
+    return replaced;
+  }
+}
+
+function isLoopbackHostname(hostname) {
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
+}
+
+function isValidRedirectUri(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 2048) return false;
+  if (/[\x00-\x1f\x7f\s]/.test(raw)) return false;
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.hash) return false;
+  if (u.protocol === "https:") return Boolean(u.hostname);
+  if (u.protocol === "http:") return isLoopbackHostname(u.hostname);
+  return false;
+}
+
+function normalizeResourceUrl(raw) {
+  try {
+    const u = new URL(String(raw || ""));
+    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    if (u.hash || u.search) return "";
+    const p = u.pathname.replace(/\/+$/, "") || "";
+    return `${u.origin}${p}`;
+  } catch {
+    return "";
+  }
+}
+
+function sanitizeScope(raw) {
+  const allowed = new Set(["mcp", "offline_access"]);
+  const parts = String(raw || "")
+    .slice(0, 200)
+    .split(/\s+/)
+    .filter((s) => allowed.has(s));
+  const set = new Set(["mcp", ...parts]);
+  if (parts.length === 0) set.add("offline_access");
+  return Array.from(set).join(" ");
+}
+
+function renderOAuthPage({ title, heading, bodyHtml }) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: #0f1115;
+      color: #e6e9ef;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: #171a21;
+      border: 1px solid #2b313d;
+      border-radius: 14px;
+      padding: 24px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 650; }
+    p { margin: 0 0 14px; font-size: 14px; line-height: 1.5; color: #b7bfce; }
+    .meta {
+      background: #101318;
+      border: 1px solid #262c37;
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin: 14px 0 18px;
+      font-size: 13px;
+    }
+    .meta div + div { margin-top: 8px; }
+    .label { color: #8c96aa; display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 2px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .badge-ro { background: #143628; color: #5ce0a0; }
+    .badge-rw { background: #3b2616; color: #f7b267; }
+    .err {
+      background: #3a191c;
+      border: 1px solid #723036;
+      color: #ffb4ba;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      margin-bottom: 14px;
+    }
+    label.field { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+    input[type="password"] {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid #353c4a;
+      background: #0f1115;
+      color: #e6e9ef;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      margin-bottom: 16px;
+    }
+    input[type="password"]:focus { outline: 2px solid #4c8dff; border-color: #4c8dff; }
+    .actions { display: flex; gap: 10px; }
+    button {
+      flex: 1;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.approve { background: #3b82f6; color: #fff; }
+    button.approve:hover { background: #2f74e8; }
+    button.deny { background: transparent; border-color: #3a4252; color: #cfd6e3; }
+    button.deny:hover { background: #222733; }
+    .note { margin-top: 14px; margin-bottom: 0; font-size: 12px; color: #8c96aa; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>${escapeHtml(heading)}</h1>
+    ${bodyHtml}
+  </main>
+</body>
+</html>`;
+}
+
 function startStdioServer() {
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on("line", async (line) => {
@@ -984,6 +1163,21 @@ function startHttpServer(argv) {
   const host = getFlagValue(argv, "--host") || process.env.MCP_HOST || "127.0.0.1";
   const port = Number(getFlagValue(argv, "--port") || process.env.MCP_PORT || 35101);
   const readOnly = argv.includes("--read-only") || process.env.MCP_READ_ONLY === "1" || process.env.MCP_READ_ONLY === "true";
+  const oauthEnabled = process.env.MCP_OAUTH_ENABLED !== "0" && process.env.MCP_OAUTH_ENABLED !== "false";
+  const publicUrlRaw = (process.env.MCP_PUBLIC_URL || "").trim();
+  let configuredPublicOrigin = null;
+  if (publicUrlRaw) {
+    try {
+      const parsed = new URL(publicUrlRaw);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        throw new Error("must use http:// or https://");
+      }
+      configuredPublicOrigin = parsed;
+    } catch (err) {
+      console.error(`[masq-mcp] Invalid MCP_PUBLIC_URL (${err.message}).`);
+      process.exit(1);
+    }
+  }
   const allowedOrigins = (process.env.MCP_ALLOWED_ORIGINS || "")
     .split(",")
     .map((s) => s.trim())
@@ -1004,23 +1198,48 @@ function startHttpServer(argv) {
   }
 
   const MAX_BODY_BYTES = 2 * 1024 * 1024;
+  const MAX_OAUTH_BODY_BYTES = 16 * 1024;
   const RATE_LIMIT_MAX = 120;
   const RATE_WINDOW_MS = 60_000;
+  const AUTH_FAIL_MAX = 10;
+  const AUTH_FAIL_WINDOW_MS = 15 * 60_000;
   const SESSION_TTL_MS = 2 * 60 * 60 * 1000;
   const MAX_SESSIONS = 1000;
+  const OAUTH_CLIENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+  const OAUTH_PENDING_TTL_MS = 10 * 60 * 1000;
+  const OAUTH_CODE_TTL_MS = 2 * 60 * 1000;
+  const OAUTH_ACCESS_TTL_MS = 60 * 60 * 1000;
+  const OAUTH_REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+  const MAX_OAUTH_CLIENTS = 200;
+  const MAX_OAUTH_PENDING = 200;
+  const MAX_OAUTH_CODES = 200;
+  const MAX_OAUTH_TOKENS = 500;
+
   const rateBuckets = new Map();
+  const authFailBuckets = new Map();
   // Maps session id -> last-seen epoch ms so abandoned sessions expire instead of leaking memory.
   const sessions = new Map();
+  // In-memory OAuth 2.1 stores (secrets and issued tokens are stored as SHA-256 hex digests).
+  const oauthClients = new Map();
+  const oauthPending = new Map();
+  const oauthCodes = new Map();
+  const oauthAccessTokens = new Map();
+  const oauthRefreshTokens = new Map();
+
+  function pruneMap(map, ttlMs, maxSize, now = Date.now()) {
+    for (const [key, entry] of map) {
+      const ts = typeof entry === "number" ? entry : entry.createdAt;
+      if (now - ts > ttlMs) map.delete(key);
+    }
+    while (map.size >= maxSize) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
 
   function pruneSessions(now = Date.now()) {
-    for (const [id, lastSeen] of sessions) {
-      if (now - lastSeen > SESSION_TTL_MS) sessions.delete(id);
-    }
-    while (sessions.size >= MAX_SESSIONS) {
-      const oldest = sessions.keys().next().value;
-      if (oldest === undefined) break;
-      sessions.delete(oldest);
-    }
+    pruneMap(sessions, SESSION_TTL_MS, MAX_SESSIONS, now);
   }
 
   function rateAllowed(ip) {
@@ -1041,7 +1260,67 @@ function startHttpServer(argv) {
     return true;
   }
 
+  function authFailBlocked(ip) {
+    const now = Date.now();
+    const hits = authFailBuckets.get(ip);
+    if (!hits) return false;
+    while (hits.length > 0 && now - hits[0] > AUTH_FAIL_WINDOW_MS) hits.shift();
+    if (hits.length === 0) {
+      authFailBuckets.delete(ip);
+      return false;
+    }
+    return hits.length >= AUTH_FAIL_MAX;
+  }
+
+  function recordAuthFailure(ip) {
+    const now = Date.now();
+    let hits = authFailBuckets.get(ip);
+    if (!hits) {
+      hits = [];
+      authFailBuckets.set(ip, hits);
+    }
+    while (hits.length > 0 && now - hits[0] > AUTH_FAIL_WINDOW_MS) hits.shift();
+    hits.push(now);
+    if (authFailBuckets.size > 5000) {
+      for (const [k, v] of authFailBuckets) {
+        if (v.length === 0 || now - v[v.length - 1] > AUTH_FAIL_WINDOW_MS) authFailBuckets.delete(k);
+      }
+    }
+  }
+
   const trustProxy = process.env.MCP_TRUST_PROXY === "1" || process.env.MCP_TRUST_PROXY === "true";
+
+  function clientIp(req) {
+    const rawIp = trustProxy
+      ? String(req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown")
+      : String(req.socket.remoteAddress || "unknown");
+    return rawIp.split(",")[0].trim();
+  }
+
+  function resolvePublicOrigin(req) {
+    if (configuredPublicOrigin) return configuredPublicOrigin.origin;
+    if (!trustProxy) return `http://${host}:${port}`;
+    const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    if (!rawHost || /[\s/\\@?#]/.test(rawHost)) return null;
+    let parsed;
+    try {
+      parsed = new URL(`http://${rawHost}`);
+    } catch {
+      return null;
+    }
+    if (/^[a-z0-9-]+\.trycloudflare\.com$/.test(parsed.hostname) && (parsed.port === "" || parsed.port === "443")) {
+      return `https://${parsed.hostname}`;
+    }
+    if (isLoopbackHostname(parsed.hostname)) {
+      const xfProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+      const proto = xfProto === "https" ? "https" : "http";
+      return `${proto}://${parsed.host}`;
+    }
+    return null;
+  }
 
   function corsHeaders(req) {
     const origin = req.headers.origin;
@@ -1053,39 +1332,621 @@ function startHttpServer(argv) {
     if (origin && allowedOrigins.length > 0 && allowedOrigins.includes(origin)) {
       h["Access-Control-Allow-Origin"] = origin;
       h["Access-Control-Allow-Headers"] = "Authorization, X-MCP-Token, Content-Type, Accept, Mcp-Session-Id";
-      h["Access-Control-Allow-Methods"] = "POST, DELETE, OPTIONS";
-      h["Access-Control-Expose-Headers"] = "Mcp-Session-Id";
+      h["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS";
+      h["Access-Control-Expose-Headers"] = "Mcp-Session-Id, WWW-Authenticate";
       h["Vary"] = "Origin";
     }
     return h;
+  }
+
+  function htmlHeaders(isHttps) {
+    return {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Pragma": "no-cache",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Referrer-Policy": "no-referrer",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+      ...(isHttps ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
+    };
+  }
+
+  function sendJson(res, status, payload, extraHeaders = {}) {
+    res.writeHead(status, { "Content-Type": "application/json", ...extraHeaders });
+    res.end(JSON.stringify(payload));
+  }
+
+  async function readBodyBuffer(req, maxBytes) {
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > maxBytes) return null;
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks);
+  }
+
+  async function readOAuthParams(req) {
+    const rawBuf = await readBodyBuffer(req, MAX_OAUTH_BODY_BYTES);
+    if (!rawBuf) return { tooLarge: true };
+    const text = rawBuf.toString("utf8");
+    const ct = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+    if (ct === "application/json") {
+      try {
+        const parsed = JSON.parse(text || "{}");
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { parseError: true };
+        return { params: parsed };
+      } catch {
+        return { parseError: true };
+      }
+    }
+    return { params: Object.fromEntries(new URLSearchParams(text)) };
+  }
+
+  function issueTokenPair({ clientId, scope, resource }) {
+    const now = Date.now();
+    pruneMap(oauthAccessTokens, OAUTH_ACCESS_TTL_MS, MAX_OAUTH_TOKENS, now);
+    pruneMap(oauthRefreshTokens, OAUTH_REFRESH_TTL_MS, MAX_OAUTH_TOKENS, now);
+    const accessToken = `masq_at_${crypto.randomBytes(32).toString("base64url")}`;
+    const refreshToken = `masq_rt_${crypto.randomBytes(32).toString("base64url")}`;
+    oauthAccessTokens.set(sha256Hex(accessToken), { clientId, scope, resource, createdAt: now });
+    oauthRefreshTokens.set(sha256Hex(refreshToken), { clientId, scope, resource, createdAt: now });
+    return {
+      access_token: accessToken,
+      token_type: "Bearer",
+      expires_in: Math.floor(OAUTH_ACCESS_TTL_MS / 1000),
+      refresh_token: refreshToken,
+      scope,
+    };
+  }
+
+  function verifyClientCredentials(req, params) {
+    const authHeader = String(req.headers.authorization || "");
+    let basicId = "";
+    let basicSecret = "";
+    let usedBasic = false;
+    if (authHeader.toLowerCase().startsWith("basic ")) {
+      usedBasic = true;
+      const decoded = Buffer.from(authHeader.slice(6).trim(), "base64").toString("utf8");
+      const colon = decoded.indexOf(":");
+      if (colon < 0) return { error: "invalid_client", status: 401, usedBasic: true };
+      basicId = safeDecodeFormComponent(decoded.slice(0, colon));
+      basicSecret = safeDecodeFormComponent(decoded.slice(colon + 1));
+    }
+    const bodyId = typeof params.client_id === "string" ? params.client_id : "";
+    const bodySecret = typeof params.client_secret === "string" ? params.client_secret : "";
+    if (usedBasic && bodyId && bodyId !== basicId) {
+      return { error: "invalid_request", status: 400, usedBasic };
+    }
+    if (usedBasic && bodySecret && bodySecret !== basicSecret) {
+      return { error: "invalid_request", status: 400, usedBasic };
+    }
+    const clientId = usedBasic ? basicId : bodyId;
+    const clientSecret = usedBasic ? basicSecret : bodySecret;
+    const now = Date.now();
+    pruneMap(oauthClients, OAUTH_CLIENT_TTL_MS, MAX_OAUTH_CLIENTS, now);
+    const client = oauthClients.get(clientId);
+    if (!client) return { error: "invalid_client", status: 401, usedBasic };
+    if (client.authMethod !== "none") {
+      if (!clientSecret || !constantTimeEquals(sha256Hex(clientSecret), client.secretHash)) {
+        return { error: "invalid_client", status: 401, usedBasic };
+      }
+    }
+    return { client, usedBasic };
+  }
+
+  function renderConsentForm({ clientName, redirectUri, csrf, isHttps, error = "" }) {
+    let redirectHost = redirectUri;
+    try {
+      redirectHost = new URL(redirectUri).host;
+    } catch {
+      // fallback to raw uri (escaped below)
+    }
+    const badge = readOnly
+      ? `<span class="badge badge-ro">Read-only mode</span>`
+      : `<span class="badge badge-rw">Full access (read + write + run)</span>`;
+    const bodyHtml = `
+      <p>An AI app wants to connect to your Masq Remote MCP server over OAuth 2.1.</p>
+      <div class="meta">
+        <div><span class="label">Application</span><strong>${escapeHtml(clientName || "MCP Client")}</strong></div>
+        <div><span class="label">Callback host</span><span class="mono">${escapeHtml(redirectHost)}</span></div>
+        <div><span class="label">Permissions</span>${badge}</div>
+      </div>
+      ${error ? `<div class="err">${escapeHtml(error)}</div>` : ""}
+      <form method="POST" action="/oauth/authorize" autocomplete="off">
+        <input type="hidden" name="csrf" value="${escapeHtml(csrf)}" />
+        <label class="field" for="mcp_token">MCP Bearer token</label>
+        <input id="mcp_token" name="mcp_token" type="password" placeholder="Paste token from Masq → Settings → Automation API" required autofocus />
+        <div class="actions">
+          <button class="deny" type="submit" name="decision" value="deny" formnovalidate>Deny</button>
+          <button class="approve" type="submit" name="decision" value="approve">Approve</button>
+        </div>
+      </form>
+      <p class="note">Only approve if you just started connecting this app yourself. Callback: <span class="mono">${escapeHtml(redirectUri)}</span></p>
+    `;
+    return renderOAuthPage({ title: "Authorize Masq MCP", heading: "Authorize Masq Remote MCP", bodyHtml });
+  }
+
+  function renderSimpleError(heading, message) {
+    return renderOAuthPage({
+      title: heading,
+      heading,
+      bodyHtml: `<div class="err">${escapeHtml(message)}</div><p class="note">Close this tab and retry the connection from your AI app.</p>`,
+    });
+  }
+
+  function redirectWithParams(res, baseUri, extraParams) {
+    const target = new URL(baseUri);
+    for (const [k, v] of Object.entries(extraParams)) {
+      if (v !== undefined && v !== null && v !== "") target.searchParams.set(k, String(v));
+    }
+    res.writeHead(303, { Location: target.toString(), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+    res.end();
+  }
+
+  function isValidOAuthAccessToken(bearer) {
+    if (!oauthEnabled || !bearer.startsWith("masq_at_")) return false;
+    const hash = sha256Hex(bearer);
+    const entry = oauthAccessTokens.get(hash);
+    if (!entry) return false;
+    if (Date.now() - entry.createdAt > OAUTH_ACCESS_TTL_MS) {
+      oauthAccessTokens.delete(hash);
+      return false;
+    }
+    return true;
   }
 
   function authorized(req) {
     const auth = String(req.headers.authorization || "");
     const bearer = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
     const headerTok = String(req.headers["x-mcp-token"] || "").trim();
-    return constantTimeEquals(bearer, authToken) || constantTimeEquals(headerTok, authToken);
+    return constantTimeEquals(bearer, authToken) || constantTimeEquals(headerTok, authToken) || isValidOAuthAccessToken(bearer);
   }
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://${host}:${port}`);
     const ch = corsHeaders(req);
+    const ip = clientIp(req);
 
     if (url.pathname === "/health" && req.method === "GET") {
-      res.writeHead(200, { "Content-Type": "application/json", ...ch });
-      res.end(JSON.stringify({ ok: true, mode: "http", read_only: readOnly, tools: visibleTools(readOnly).length }));
+      sendJson(res, 200, { ok: true, mode: "http", read_only: readOnly, oauth: oauthEnabled, tools: visibleTools(readOnly).length }, ch);
       return;
     }
 
+    if (oauthEnabled) {
+      // RFC 9728 Protected Resource Metadata
+      if (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+        if (req.method === "OPTIONS") {
+          res.writeHead(204, ch);
+          res.end();
+          return;
+        }
+        if (req.method !== "GET") {
+          sendJson(res, 405, { error: "Method not allowed." }, { Allow: "GET, OPTIONS", ...ch });
+          return;
+        }
+        const origin = resolvePublicOrigin(req);
+        if (!origin) {
+          sendJson(res, 400, { error: "Untrusted or unknown public host. Set MCP_PUBLIC_URL for custom domains." }, ch);
+          return;
+        }
+        sendJson(
+          res,
+          200,
+          {
+            resource: `${origin}/mcp`,
+            authorization_servers: [origin],
+            scopes_supported: ["mcp", "offline_access"],
+            bearer_methods_supported: ["header"],
+          },
+          ch,
+        );
+        return;
+      }
+
+      // RFC 8414 Authorization Server Metadata
+      if (url.pathname === "/.well-known/oauth-authorization-server" || url.pathname === "/.well-known/oauth-authorization-server/mcp") {
+        if (req.method === "OPTIONS") {
+          res.writeHead(204, ch);
+          res.end();
+          return;
+        }
+        if (req.method !== "GET") {
+          sendJson(res, 405, { error: "Method not allowed." }, { Allow: "GET, OPTIONS", ...ch });
+          return;
+        }
+        const origin = resolvePublicOrigin(req);
+        if (!origin) {
+          sendJson(res, 400, { error: "Untrusted or unknown public host. Set MCP_PUBLIC_URL for custom domains." }, ch);
+          return;
+        }
+        sendJson(
+          res,
+          200,
+          {
+            issuer: origin,
+            authorization_endpoint: `${origin}/oauth/authorize`,
+            token_endpoint: `${origin}/oauth/token`,
+            registration_endpoint: `${origin}/oauth/register`,
+            revocation_endpoint: `${origin}/oauth/revoke`,
+            response_types_supported: ["code"],
+            grant_types_supported: ["authorization_code", "refresh_token"],
+            code_challenge_methods_supported: ["S256"],
+            token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
+            scopes_supported: ["mcp", "offline_access"],
+            client_id_metadata_document_supported: false,
+          },
+          ch,
+        );
+        return;
+      }
+
+      // RFC 7591 Dynamic Client Registration
+      if (url.pathname === "/oauth/register") {
+        if (req.method === "OPTIONS") {
+          res.writeHead(204, ch);
+          res.end();
+          return;
+        }
+        if (req.method !== "POST") {
+          sendJson(res, 405, { error: "Method not allowed." }, { Allow: "POST, OPTIONS", ...ch });
+          return;
+        }
+        if (!rateAllowed(ip)) {
+          sendJson(res, 429, { error: "temporarily_unavailable", error_description: "Rate limit exceeded." }, ch);
+          return;
+        }
+        const rawBuf = await readBodyBuffer(req, MAX_OAUTH_BODY_BYTES);
+        if (!rawBuf) {
+          sendJson(res, 413, { error: "invalid_client_metadata", error_description: "Registration body too large." }, ch);
+          return;
+        }
+        let meta;
+        try {
+          meta = JSON.parse(rawBuf.toString("utf8") || "{}");
+        } catch {
+          sendJson(res, 400, { error: "invalid_client_metadata", error_description: "Invalid JSON body." }, ch);
+          return;
+        }
+        const redirectUris = Array.isArray(meta?.redirect_uris) ? meta.redirect_uris : [];
+        if (redirectUris.length === 0 || redirectUris.length > 10 || !redirectUris.every(isValidRedirectUri)) {
+          sendJson(
+            res,
+            400,
+            { error: "invalid_redirect_uri", error_description: "Provide 1-10 valid HTTPS (or loopback HTTP) redirect_uris without fragments." },
+            ch,
+          );
+          return;
+        }
+        const requestedAuth = String(meta?.token_endpoint_auth_method || "client_secret_basic");
+        if (!["none", "client_secret_basic", "client_secret_post"].includes(requestedAuth)) {
+          sendJson(res, 400, { error: "invalid_client_metadata", error_description: "Unsupported token_endpoint_auth_method." }, ch);
+          return;
+        }
+        const now = Date.now();
+        pruneMap(oauthClients, OAUTH_CLIENT_TTL_MS, MAX_OAUTH_CLIENTS, now);
+        const clientId = `masq_c_${crypto.randomBytes(16).toString("base64url")}`;
+        const clientName = String(meta?.client_name || "MCP Client").trim().slice(0, 120) || "MCP Client";
+        const clientSecret = requestedAuth === "none" ? "" : `masq_cs_${crypto.randomBytes(24).toString("base64url")}`;
+        oauthClients.set(clientId, {
+          clientId,
+          clientName,
+          redirectUris: [...new Set(redirectUris)],
+          authMethod: requestedAuth,
+          secretHash: clientSecret ? sha256Hex(clientSecret) : "",
+          createdAt: now,
+        });
+        const resp = {
+          client_id: clientId,
+          client_id_issued_at: Math.floor(now / 1000),
+          client_name: clientName,
+          redirect_uris: [...new Set(redirectUris)],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: requestedAuth,
+        };
+        if (clientSecret) {
+          resp.client_secret = clientSecret;
+          resp.client_secret_expires_at = 0;
+        }
+        sendJson(res, 201, resp, ch);
+        return;
+      }
+
+      // OAuth 2.1 Authorization Endpoint (single-user consent verified with MCP_AUTH_TOKEN)
+      if (url.pathname === "/oauth/authorize") {
+        const origin = resolvePublicOrigin(req);
+        const isHttps = origin ? origin.startsWith("https://") : false;
+        if (!origin) {
+          res.writeHead(400, htmlHeaders(false));
+          res.end(renderSimpleError("Invalid Host", "Untrusted or unknown public host. Set MCP_PUBLIC_URL for custom domains."));
+          return;
+        }
+        if (!rateAllowed(ip)) {
+          res.writeHead(429, htmlHeaders(isHttps));
+          res.end(renderSimpleError("Too Many Requests", "Rate limit exceeded. Try again in a minute."));
+          return;
+        }
+
+        if (req.method === "GET") {
+          const clientId = url.searchParams.get("client_id") || "";
+          const redirectUri = url.searchParams.get("redirect_uri") || "";
+          const responseType = url.searchParams.get("response_type") || "";
+          const state = url.searchParams.get("state") || "";
+          const codeChallenge = url.searchParams.get("code_challenge") || "";
+          const codeChallengeMethod = url.searchParams.get("code_challenge_method") || "";
+          const scopeRaw = url.searchParams.get("scope") || "";
+          const resourceRaw = url.searchParams.get("resource") || "";
+
+          pruneMap(oauthClients, OAUTH_CLIENT_TTL_MS, MAX_OAUTH_CLIENTS);
+          const client = oauthClients.get(clientId);
+          if (!client || !client.redirectUris.includes(redirectUri)) {
+            res.writeHead(400, htmlHeaders(isHttps));
+            res.end(renderSimpleError("Invalid Client", "Unknown client_id or unregistered redirect_uri. Restart the connection from your AI app."));
+            return;
+          }
+          if (responseType !== "code") {
+            redirectWithParams(res, redirectUri, { error: "unsupported_response_type", error_description: "Only response_type=code is supported.", state });
+            return;
+          }
+          if (!codeChallenge || codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)) {
+            redirectWithParams(res, redirectUri, { error: "invalid_request", error_description: "PKCE code_challenge with S256 is required.", state });
+            return;
+          }
+          let resource = `${origin}/mcp`;
+          if (resourceRaw) {
+            const norm = normalizeResourceUrl(resourceRaw);
+            if (norm !== `${origin}/mcp` && norm !== origin) {
+              redirectWithParams(res, redirectUri, { error: "invalid_target", error_description: "Requested resource does not match this MCP server.", state });
+              return;
+            }
+            resource = norm;
+          }
+
+          const now = Date.now();
+          pruneMap(oauthPending, OAUTH_PENDING_TTL_MS, MAX_OAUTH_PENDING, now);
+          const csrf = crypto.randomBytes(24).toString("base64url");
+          oauthPending.set(csrf, {
+            clientId,
+            clientName: client.clientName,
+            redirectUri,
+            state,
+            codeChallenge,
+            scope: sanitizeScope(scopeRaw),
+            resource,
+            createdAt: now,
+          });
+          res.writeHead(200, {
+            ...htmlHeaders(isHttps),
+            "Set-Cookie": `masq_oauth_csrf=${csrf}; HttpOnly; SameSite=Lax; Path=/oauth/authorize; Max-Age=600${isHttps ? "; Secure" : ""}`,
+          });
+          res.end(renderConsentForm({ clientName: client.clientName, redirectUri, csrf, isHttps }));
+          return;
+        }
+
+        if (req.method === "POST") {
+          const reqOrigin = String(req.headers.origin || "");
+          if (reqOrigin && reqOrigin !== origin) {
+            res.writeHead(403, htmlHeaders(isHttps));
+            res.end(renderSimpleError("Origin Mismatch", "Cross-origin approval request blocked."));
+            return;
+          }
+          const parsed = await readOAuthParams(req);
+          if (parsed.tooLarge || parsed.parseError) {
+            res.writeHead(parsed.tooLarge ? 413 : 400, htmlHeaders(isHttps));
+            res.end(renderSimpleError("Invalid Request", "Could not read approval form data."));
+            return;
+          }
+          const params = parsed.params || {};
+          const csrfForm = String(params.csrf || "");
+          const cookies = parseCookies(req.headers.cookie);
+          const csrfCookie = String(cookies.masq_oauth_csrf || "");
+          pruneMap(oauthPending, OAUTH_PENDING_TTL_MS, MAX_OAUTH_PENDING);
+          const pending = csrfForm && constantTimeEquals(csrfForm, csrfCookie) ? oauthPending.get(csrfForm) : null;
+          if (!pending) {
+            res.writeHead(400, htmlHeaders(isHttps));
+            res.end(renderSimpleError("Session Expired", "This approval page expired. Close this tab and retry connecting from your AI app."));
+            return;
+          }
+          const clearCookie = `masq_oauth_csrf=; HttpOnly; SameSite=Lax; Path=/oauth/authorize; Max-Age=0${isHttps ? "; Secure" : ""}`;
+          if (params.decision === "deny") {
+            oauthPending.delete(csrfForm);
+            res.writeHead(303, {
+              Location: (() => {
+                const t = new URL(pending.redirectUri);
+                t.searchParams.set("error", "access_denied");
+                if (pending.state) t.searchParams.set("state", pending.state);
+                return t.toString();
+              })(),
+              "Set-Cookie": clearCookie,
+              "Cache-Control": "no-store",
+              "Referrer-Policy": "no-referrer",
+            });
+            res.end();
+            return;
+          }
+
+          if (authFailBlocked(ip)) {
+            res.writeHead(429, htmlHeaders(isHttps));
+            res.end(renderSimpleError("Too Many Failed Attempts", "Too many wrong tokens entered. Wait 15 minutes and try again."));
+            return;
+          }
+
+          const entered = String(params.mcp_token || "").trim();
+          if (!constantTimeEquals(entered, authToken)) {
+            recordAuthFailure(ip);
+            oauthPending.delete(csrfForm);
+            const nextCsrf = crypto.randomBytes(24).toString("base64url");
+            oauthPending.set(nextCsrf, { ...pending, createdAt: Date.now() });
+            res.writeHead(403, {
+              ...htmlHeaders(isHttps),
+              "Set-Cookie": `masq_oauth_csrf=${nextCsrf}; HttpOnly; SameSite=Lax; Path=/oauth/authorize; Max-Age=600${isHttps ? "; Secure" : ""}`,
+            });
+            res.end(
+              renderConsentForm({
+                clientName: pending.clientName,
+                redirectUri: pending.redirectUri,
+                csrf: nextCsrf,
+                isHttps,
+                error: "Incorrect MCP Bearer token. Copy it from Masq → Settings → Automation API.",
+              }),
+            );
+            return;
+          }
+
+          authFailBuckets.delete(ip);
+          oauthPending.delete(csrfForm);
+          const now = Date.now();
+          pruneMap(oauthCodes, OAUTH_CODE_TTL_MS, MAX_OAUTH_CODES, now);
+          const code = crypto.randomBytes(32).toString("base64url");
+          oauthCodes.set(code, {
+            clientId: pending.clientId,
+            redirectUri: pending.redirectUri,
+            codeChallenge: pending.codeChallenge,
+            scope: pending.scope,
+            resource: pending.resource,
+            createdAt: now,
+          });
+          const target = new URL(pending.redirectUri);
+          target.searchParams.set("code", code);
+          if (pending.state) target.searchParams.set("state", pending.state);
+          res.writeHead(303, {
+            Location: target.toString(),
+            "Set-Cookie": clearCookie,
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+          });
+          res.end();
+          return;
+        }
+
+        res.writeHead(405, { Allow: "GET, POST", ...htmlHeaders(isHttps) });
+        res.end(renderSimpleError("Method Not Allowed", "Use GET or POST on /oauth/authorize."));
+        return;
+      }
+
+      // OAuth 2.1 Token Endpoint (PKCE S256 + rotating refresh tokens)
+      if (url.pathname === "/oauth/token") {
+        if (req.method === "OPTIONS") {
+          res.writeHead(204, ch);
+          res.end();
+          return;
+        }
+        if (req.method !== "POST") {
+          sendJson(res, 405, { error: "invalid_request", error_description: "Use POST /oauth/token." }, { Allow: "POST, OPTIONS", ...ch });
+          return;
+        }
+        if (!rateAllowed(ip)) {
+          sendJson(res, 429, { error: "temporarily_unavailable", error_description: "Rate limit exceeded." }, ch);
+          return;
+        }
+        const parsed = await readOAuthParams(req);
+        if (parsed.tooLarge || parsed.parseError) {
+          sendJson(res, parsed.tooLarge ? 413 : 400, { error: "invalid_request", error_description: "Invalid token request body." }, ch);
+          return;
+        }
+        const params = parsed.params || {};
+        const authRes = verifyClientCredentials(req, params);
+        if (authRes.error) {
+          const headers = authRes.usedBasic ? { "WWW-Authenticate": 'Basic realm="masq-mcp"', ...ch } : ch;
+          sendJson(res, authRes.status, { error: authRes.error, error_description: "Client authentication failed." }, headers);
+          return;
+        }
+        const { client } = authRes;
+        const grantType = String(params.grant_type || "");
+
+        if (grantType === "authorization_code") {
+          const code = String(params.code || "");
+          const redirectUri = String(params.redirect_uri || "");
+          const codeVerifier = String(params.code_verifier || "");
+          pruneMap(oauthCodes, OAUTH_CODE_TTL_MS, MAX_OAUTH_CODES);
+          const record = oauthCodes.get(code);
+          // Single-use: consume immediately even if verification fails.
+          if (code) oauthCodes.delete(code);
+          if (!record || record.clientId !== client.clientId || record.redirectUri !== redirectUri) {
+            sendJson(res, 400, { error: "invalid_grant", error_description: "Authorization code is invalid, expired, or already used." }, ch);
+            return;
+          }
+          if (!/^[A-Za-z0-9._~-]{43,128}$/.test(codeVerifier) || !constantTimeEquals(sha256Base64Url(codeVerifier), record.codeChallenge)) {
+            sendJson(res, 400, { error: "invalid_grant", error_description: "PKCE code_verifier check failed." }, ch);
+            return;
+          }
+          if (params.resource) {
+            const norm = normalizeResourceUrl(params.resource);
+            if (norm !== record.resource && `${norm}/mcp` !== record.resource && norm !== `${record.resource}/mcp`) {
+              sendJson(res, 400, { error: "invalid_target", error_description: "Requested resource does not match authorization grant." }, ch);
+              return;
+            }
+          }
+          const tokens = issueTokenPair({ clientId: client.clientId, scope: record.scope, resource: record.resource });
+          sendJson(res, 200, tokens, { Pragma: "no-cache", ...ch });
+          return;
+        }
+
+        if (grantType === "refresh_token") {
+          const refreshToken = String(params.refresh_token || "");
+          pruneMap(oauthRefreshTokens, OAUTH_REFRESH_TTL_MS, MAX_OAUTH_TOKENS);
+          const hash = refreshToken ? sha256Hex(refreshToken) : "";
+          const record = hash ? oauthRefreshTokens.get(hash) : null;
+          if (!record || record.clientId !== client.clientId) {
+            sendJson(res, 400, { error: "invalid_grant", error_description: "Refresh token is invalid or expired." }, ch);
+            return;
+          }
+          // Rotate refresh token on every exchange.
+          oauthRefreshTokens.delete(hash);
+          const tokens = issueTokenPair({ clientId: client.clientId, scope: record.scope, resource: record.resource });
+          sendJson(res, 200, tokens, { Pragma: "no-cache", ...ch });
+          return;
+        }
+
+        sendJson(res, 400, { error: "unsupported_grant_type", error_description: "Use authorization_code or refresh_token." }, ch);
+        return;
+      }
+
+      // RFC 7009 Token Revocation Endpoint
+      if (url.pathname === "/oauth/revoke") {
+        if (req.method === "OPTIONS") {
+          res.writeHead(204, ch);
+          res.end();
+          return;
+        }
+        if (req.method !== "POST") {
+          sendJson(res, 405, { error: "Method not allowed." }, { Allow: "POST, OPTIONS", ...ch });
+          return;
+        }
+        const parsed = await readOAuthParams(req);
+        if (parsed.tooLarge || parsed.parseError) {
+          sendJson(res, parsed.tooLarge ? 413 : 400, { error: "invalid_request" }, ch);
+          return;
+        }
+        const params = parsed.params || {};
+        const token = String(params.token || "");
+        if (token) {
+          const hash = sha256Hex(token);
+          const access = oauthAccessTokens.get(hash);
+          const refresh = oauthRefreshTokens.get(hash);
+          if (access || refresh) {
+            const authRes = verifyClientCredentials(req, params);
+            if (!authRes.error) {
+              if (access && access.clientId === authRes.client.clientId) oauthAccessTokens.delete(hash);
+              if (refresh && refresh.clientId === authRes.client.clientId) oauthRefreshTokens.delete(hash);
+            }
+          }
+        }
+        sendJson(res, 200, {}, ch);
+        return;
+      }
+    }
+
     if (url.pathname !== "/mcp") {
-      res.writeHead(404, { "Content-Type": "application/json", ...ch });
-      res.end(JSON.stringify({ error: "Not found. Use POST /mcp for Streamable HTTP MCP or GET /health." }));
+      sendJson(res, 404, { error: "Not found. Use POST /mcp for Streamable HTTP MCP or GET /health." }, ch);
       return;
     }
 
     if (allowedOrigins.length > 0 && req.headers.origin && !allowedOrigins.includes(req.headers.origin)) {
-      res.writeHead(403, { "Content-Type": "application/json", ...ch });
-      res.end(JSON.stringify({ error: "Origin not allowed." }));
+      sendJson(res, 403, { error: "Origin not allowed." }, ch);
       return;
     }
 
@@ -1095,19 +1956,17 @@ function startHttpServer(argv) {
       return;
     }
 
-    const rawIp = trustProxy
-      ? String(req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown")
-      : String(req.socket.remoteAddress || "unknown");
-    const ip = rawIp.split(",")[0].trim();
     if (!rateAllowed(ip)) {
-      res.writeHead(429, { "Content-Type": "application/json", ...ch });
-      res.end(JSON.stringify({ error: "Rate limit exceeded. Try again in a minute." }));
+      sendJson(res, 429, { error: "Rate limit exceeded. Try again in a minute." }, ch);
       return;
     }
 
     if (!authorized(req)) {
-      res.writeHead(401, { "Content-Type": "application/json", "WWW-Authenticate": 'Bearer realm="masq-mcp"', ...ch });
-      res.end(JSON.stringify({ error: "Unauthorized. Send Authorization: Bearer <MCP_AUTH_TOKEN>." }));
+      const origin = oauthEnabled ? resolvePublicOrigin(req) : null;
+      const wwwAuth = origin
+        ? `Bearer realm="masq-mcp", resource_metadata="${origin}/.well-known/oauth-protected-resource"`
+        : 'Bearer realm="masq-mcp"';
+      sendJson(res, 401, { error: "Unauthorized. Send Authorization: Bearer <MCP_AUTH_TOKEN> or complete OAuth 2.1." }, { "WWW-Authenticate": wwwAuth, ...ch });
       return;
     }
 
@@ -1120,29 +1979,21 @@ function startHttpServer(argv) {
     }
 
     if (req.method !== "POST") {
-      res.writeHead(405, { "Content-Type": "application/json", Allow: "POST, DELETE, OPTIONS", ...ch });
-      res.end(JSON.stringify({ error: "Method not allowed. Use POST /mcp." }));
+      sendJson(res, 405, { error: "Method not allowed. Use POST /mcp." }, { Allow: "POST, DELETE, OPTIONS", ...ch });
       return;
     }
 
-    let size = 0;
-    const chunks = [];
-    for await (const chunk of req) {
-      size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
-        res.writeHead(413, { "Content-Type": "application/json", ...ch });
-        res.end(JSON.stringify({ error: "Request body too large (max 2 MB)." }));
-        return;
-      }
-      chunks.push(chunk);
+    const rawBuf = await readBodyBuffer(req, MAX_BODY_BYTES);
+    if (!rawBuf) {
+      sendJson(res, 413, { error: "Request body too large (max 2 MB)." }, ch);
+      return;
     }
 
     let body;
     try {
-      body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      body = JSON.parse(rawBuf.toString("utf8"));
     } catch (err) {
-      res.writeHead(400, { "Content-Type": "application/json", ...ch });
-      res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: `Parse error: ${err.message}` } }));
+      sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: `Parse error: ${err.message}` } }, ch);
       return;
     }
 
@@ -1183,7 +2034,7 @@ function startHttpServer(argv) {
   });
 
   server.listen(port, host, () => {
-    console.error(`[masq-mcp] Streamable HTTP listening on http://${host}:${port}/mcp (read_only=${readOnly}, tools=${visibleTools(readOnly).length})`);
+    console.error(`[masq-mcp] Streamable HTTP listening on http://${host}:${port}/mcp (read_only=${readOnly}, oauth=${oauthEnabled}, tools=${visibleTools(readOnly).length})`);
   });
 
   const shutdown = () => {

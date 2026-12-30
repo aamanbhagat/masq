@@ -961,7 +961,7 @@ function RemoteMcpSettings({ settings, saved }: { settings: AppSettings; saved?:
     <>
       <Panel
         title="Remote MCP (Cloudflare Tunnel)"
-        note="Use Masq's MCP tools over HTTPS from anywhere without router port forwarding. Your dedicated MCP Bearer token protects /mcp."
+        note="Use Masq's MCP tools over HTTPS from anywhere without router port forwarding. Your MCP Bearer token (or built-in OAuth 2.1 for claude.ai & chatgpt.com) protects /mcp."
         footer={
           settings.mcp_tunnel_mode === "quick"
             ? "Temporary Quick Tunnel needs NO Cloudflare account or login. The trycloudflare.com URL changes every time you restart it."
@@ -1117,13 +1117,19 @@ function RemoteMcpSettings({ settings, saved }: { settings: AppSettings; saved?:
       {shownUrl && (
         <Panel title="Remote MCP Client Example">
           <pre className="m-api-example mono selectable">
-            {`# Test live endpoint (Streamable HTTP JSON-RPC):
+            {`# claude.ai & chatgpt.com (built-in OAuth 2.1 — works with Quick Tunnel too):
+#   1. Paste this URL as a custom remote MCP connector: ${shownUrl}
+#   2. Choose OAuth (leave Client ID / Client Secret blank).
+#   3. On Masq's approval page, paste your MCP Bearer token and click Approve.
+#   Note: Quick Tunnel URLs change on restart, so update the connector after restarting.
+
+# Test live endpoint (Streamable HTTP JSON-RPC):
 curl -X POST "${shownUrl}" \\
   -H "Authorization: Bearer ${settings.mcp_token}" \\
   -H "Content-Type: application/json" \\
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
-# Generic HTTP MCP client config:
+# Generic HTTP MCP client config (Claude Code, Codex CLI, etc.):
 {
   "url": "${shownUrl}",
   "headers": {
