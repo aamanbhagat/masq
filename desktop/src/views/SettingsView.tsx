@@ -1119,7 +1119,8 @@ function RemoteMcpSettings({ settings, saved }: { settings: AppSettings; saved?:
           <pre className="m-api-example mono selectable">
             {`# claude.ai & chatgpt.com (built-in OAuth 2.1 — works with Quick Tunnel too):
 #   1. Paste this URL as a custom remote MCP connector: ${shownUrl}
-#   2. Choose OAuth (leave Client ID / Client Secret blank).
+#   2. Choose OAuth. On claude.ai, set OAuth client to "Automatic registration (DCR)"
+#      (not CIMD and not "Your own OAuth client"). On chatgpt.com, leave Client ID/Secret blank.
 #   3. On Masq's approval page, paste your MCP Bearer token and click Approve.
 #   Note: Quick Tunnel URLs change on restart, so update the connector after restarting.
 

@@ -113,7 +113,7 @@ Masq's MCP server now supports **Streamable HTTP** (`--http`, `/mcp` + `/health`
 1. Turn on **Quick Tunnel (No login)** (or **Permanent Tunnel** for a fixed URL) in **Settings → Automation API → Remote MCP (Cloudflare Tunnel)**.
 2. Copy the **Remote MCP URL** (ends in `/mcp`).
 3. Add it as a custom remote MCP connector in **claude.ai** or **chatgpt.com** (Developer Mode):
-   - Choose **OAuth** authentication and leave **Client ID / Client Secret** blank (Dynamic Client Registration is automatic).
+   - Choose **OAuth**. On **claude.ai**, set **OAuth client** to **Automatic registration (DCR)** (not CIMD and not *Your own OAuth client*). On **chatgpt.com**, leave **Client ID / Client Secret** blank.
    - When the browser opens Masq's **Authorize Masq Remote MCP** page, paste your **MCP Bearer token** from Masq Settings and click **Approve**.
 4. Direct Bearer token clients (**Claude Code**, **Codex CLI**, `curl`) continue to work unchanged with `Authorization: Bearer <MCP_AUTH_TOKEN>`.
 
