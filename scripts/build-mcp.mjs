@@ -3,22 +3,22 @@
 // so installed desktop builds do not need raw .ts files or the source checkout.
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
 const outDir = path.join(root, "build", "masq-mcp");
-const esbuildBin = path.join(
-  root,
-  "desktop",
-  "node_modules",
-  ".bin",
-  process.platform === "win32" ? "esbuild.cmd" : "esbuild",
-);
+const desktopPkg = path.join(root, "desktop", "package.json");
+const requireFromDesktop = createRequire(desktopPkg);
 
-if (!fs.existsSync(esbuildBin)) {
-  throw new Error(`esbuild not found at ${esbuildBin}. Run \`cd desktop && npm ci\` first.`);
+let esbuild;
+try {
+  // Use esbuild's JS API instead of spawning node_modules/.bin/esbuild.cmd
+  // (Node 20.12+/22+ throws EINVAL when execFileSync runs .cmd files on Windows without a shell).
+  esbuild = requireFromDesktop("esbuild");
+} catch (err) {
+  throw new Error(`esbuild not found from ${desktopPkg}. Run \`cd desktop && npm ci\` first. (${err.message})`);
 }
 
 fs.rmSync(outDir, { recursive: true, force: true });
@@ -37,18 +37,16 @@ fs.writeFileSync(
 );
 
 try {
-  execFileSync(
-    esbuildBin,
-    [
-      entryPath,
-      "--bundle",
-      "--platform=node",
-      "--format=esm",
-      "--target=node20",
-      `--outfile=${path.join(outDir, "helpers.mjs")}`,
-    ],
-    { stdio: "inherit", cwd: root },
-  );
+  await esbuild.build({
+    entryPoints: [entryPath],
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node20",
+    outfile: path.join(outDir, "helpers.mjs"),
+    absWorkingDir: root,
+    logLevel: "info",
+  });
 } finally {
   fs.rmSync(entryPath, { force: true });
 }
