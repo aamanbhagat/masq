@@ -45,8 +45,9 @@ so your names will differ. Addresses such as `shop.example.com` are examples: pu
 - [Part 13. Troubleshooting and FAQ](#part-13-troubleshooting-and-faq)
 - [Part 14. Cloud Browsers: hosted browsers, take control, agent runs](#part-14-cloud-browsers)
 - [Part 15. Clean Up: delete what Masq doesn't use](#part-15-clean-up)
+- [Part 16. Search Traffic: automated search, clicks and analytics](#part-16-search-traffic-automated-search-clicks-and-analytics)
 
-**Other guides:** [Search Traffic automation](SEARCH_TRAFFIC.md) · [Sign-ups and the Accounts page](SIGNUPS.md) · [Gmail accounts: keep them healthy](GMAIL_ACCOUNTS.md) · [Android and ADB, A to Z (your own phone as a mobile proxy)](ANDROID_ADB.md)
+**Other guides:** [Search Traffic (EN)](SEARCH_TRAFFIC.md) · [Hinglish](SEARCH_TRAFFIC.hinglish.md) · [Sign-ups and the Accounts page](SIGNUPS.md) · [Gmail accounts: keep them healthy](GMAIL_ACCOUNTS.md) · [Android and ADB, A to Z (your own phone as a mobile proxy)](ANDROID_ADB.md)
 
 ---
 
@@ -4203,3 +4204,71 @@ others still do, and the page says which stayed and why. Delete is refused while
 
 **Freed room.** The notice at the bottom says how much was freed. Profiles and leftover folders go to the Trash, so
 their room comes back when you empty the Trash.
+
+---
+
+## Part 16. Search Traffic: automated search, clicks and analytics
+
+Sidebar → **Automations** → **Search Traffic**. Search Traffic campaigns search keywords across **Google, Bing,
+DuckDuckGo, Yahoo, and Brave**, locate your site accurately on results pages, click through with human-like pointer
+input (or run impressions only), browse landing and internal pages, rotate proxies safely, and track honest click
+and rank analytics.
+
+Every campaign compiles into a standard Masq flow (`kind: "search_boost"`), so **Run Plans**, **Schedules**,
+**Telegram alerts**, **Trash & Restore**, **Automation API / MCP**, and **`.masqflow.json` import/export** all work
+out of the box.
+
+> **Deep-dive reference:** [SEARCH_TRAFFIC.md](SEARCH_TRAFFIC.md) · [Hinglish](SEARCH_TRAFFIC.hinglish.md) — covers all
+> 5 presets, every default value, 16 localized country/timezone mappings, rich CSV columns, JSON/CSV remote sync,
+> SQLite tables, RPC methods, webhook payloads, and troubleshooting.
+
+![How a Search Traffic campaign runs end to end](images/search-traffic-overview.png)
+
+### 16.1 Quick walkthrough (Simple)
+
+1. Click **New Campaign** (or choose a preset: **Organic CTR**, **Impression warmup**, **Mobile IP rotate**,
+   **Local SEO**, or **Multi-engine discovery**).
+2. Under **Target & search**, enter your **Target domain** (`example.com`, or wildcard `example.com/blog/*`).
+3. Leave **Click policy** on **Strict human** so only real pointer clicks count as organic CTR.
+4. Under **Keywords**, choose **Type list** and enter 2–5 keywords (one per line, comma, or semicolon; `#` starts a
+   comment).
+5. **Save**, press **Run…**, and choose a warmed-up visible profile. Keep browser windows visible on screen (never
+   minimized or headless).
+6. Open **Analytics** to view **Live DB** SQLite events (`search_events`), or load CSV/JSONL log files directly.
+
+### 16.2 Moving from simple to advanced
+
+| Goal | What to configure |
+|---|---|
+| Warm up a new domain with zero clicks | **Impression warmup** preset (`impression_only`, `max_pages: 5`, `mix_natural_queries: true`). |
+| Target regional SEO during business hours | **Local SEO** preset, set `proxy_country` (e.g. `US`, `IN`, `GB`, `DE`), `localize_engine: true`, import GSC **Queries.csv**, and set **Active hours** (e.g. `09:00-20:30` — evaluated in the country's DST-aware IANA timezone). |
+| Run 5–10 profiles in parallel without duplicate keywords | Keep **Use shared queue** on (SQLite `search_leases`, automatically scoped per run & round so Repeat runs never collide or stop early), set **Daily click budget** + **Ramp daily %** (e.g. `40` clicks, `25%`/day), and supply a rich CSV (`keyword,target_url,weight,max_clicks,max_impressions,engine,country,lang,tags,enabled`). |
+| Rotate mobile 4G/5G IP & fingerprint per keyword | **Mobile IP rotate** preset (`proxy_mode: "ip"`, `rotate_per_keyword: true`, `verify_ip_change: true`, `rotate_fingerprint: true`, `clear_on_seed_rotate: true`, `proxy_fail_policy: "pause_and_alert"`). |
+| Sync live keywords from an API or spreadsheet | Set `keyword_sync_url` to an `http(s)` URL returning a JSON array, `{ "keywords": [...] }`, RFC 4180 CSV, or plain text (re-synced automatically between rounds). |
+| Get live alerts & edit compiled steps | Enable **Telegram alerts** (linked in **Settings → Telegram**) or set **Webhook URL** for JSON POSTs. Click **Open as Flow** in the campaign menu to customize individual steps. |
+
+### 16.3 Analytics, Trash and stealth reminders
+
+![Click policy and honest analytics classification](images/search-traffic-click-honesty.png)
+
+- **Analytics** separates **organic human clicks** from `js_fallback` and `direct_fallback`, shows rank buckets
+  (`#1`, `#2–3`, `#4–10`, `#11+`, `Not found`), keyword trends, engine/proxy breakdowns, and live proxy cooldowns,
+  and supports **Export CSV** and **Clear DB**.
+- **Deleting a campaign** moves it, its schedules, and per-profile values to **Trash** (restorable). Emptying Trash
+  or purging permanently also deletes its `search_events` and `search_leases`.
+- **Stealth:** Input uses procedural motor physics (`runner/hands.py`, including the `v0.4.44` Windows frame-pacing
+  fix), read-only scroll planning (`hands.wheel`), and neutral DOM markers. Use residential/mobile proxies matched
+  to timezone/locale/DNS/WebRTC and keep windows visible.
+
+### 16.4 Ask AI Advisor (auto-configure from follow-up questions)
+
+Click **Ask AI** in the Search Traffic editor top bar to let an AI interview you (domain age, region, proxies, scale,
+risk tolerance) and automatically apply validated settings to your campaign draft, with a **Before → After diff**,
+rationale, warnings, and **Undo these changes**.
+
+![Ask AI Advisor: from follow-up questions to auto-configured campaign](images/search-traffic-ai-advisor.png)
+
+Works with **every option in Settings → AI**: Claude, OpenAI, Google Gemini, xAI Grok, DeepSeek, Mistral, Groq,
+OpenRouter, Custom APIs, local **Ollama / LM Studio** (strict local only — never falls back online), backup chains,
+and **Claude chat (MCP)** via copy/paste or the live MCP tools (`masq_get_search_traffic_schema` and
+`masq_save_search_campaign`). See [Section 11 of SEARCH_TRAFFIC.md](SEARCH_TRAFFIC.md#11-ask-ai-advisor-auto-configure-with-follow-up-questions).

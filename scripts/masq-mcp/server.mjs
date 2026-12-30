@@ -11,7 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -41,6 +41,15 @@ async function getLocalChecker() {
   } catch {
     return null;
   }
+}
+
+let searchBoostMods = null;
+async function getSearchBoostModules() {
+  if (searchBoostMods) return searchBoostMods;
+  const sb = await import(pathToFileURL(path.join(REPO_ROOT, "desktop", "src", "kit", "searchBoost.ts")).href);
+  const ai = await import(pathToFileURL(path.join(REPO_ROOT, "desktop", "src", "kit", "searchBoostAI.ts")).href);
+  searchBoostMods = { sb, ai };
+  return searchBoostMods;
 }
 
 async function api(method, route, body) {
@@ -421,6 +430,25 @@ const TOOLS = [
       required: ["profile_id"],
     },
   },
+  {
+    name: "masq_get_search_traffic_schema",
+    description: "Return the full Search Traffic v2 configuration schema, default values, presets, stealth guidelines, and follow-up interview instructions so an MCP model can ask the user requirements and configure the best campaign settings.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "masq_save_search_campaign",
+    description: "Validate, sanitize, compile, and create (or update an existing) Search Traffic v2 campaign directly in Masq using a SearchBoostSpec patch and optional preset id. Ask follow-up questions first via masq_get_search_traffic_schema when requirements are unclear.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        flow_id: { type: "string", description: "Existing Search Traffic flow ID to update; omit to create a new campaign." },
+        name: { type: "string", description: "Campaign name (required when creating a new campaign)." },
+        preset: { type: "string", description: "Optional base preset id: organic-ctr, impression-warmup, mobile-ip, local-seo, or deep-discovery." },
+        patch: { type: "object", description: "Partial SearchBoostSpec object (validated and clamped before compiling)." },
+      },
+      required: ["patch"],
+    },
+  },
 ];
 
 async function handleTool(name, args = {}) {
@@ -640,6 +668,37 @@ async function handleTool(name, args = {}) {
 
     case "masq_get_warmup":
       return await api("GET", `/v1/warmups/${encodeURIComponent(args.profile_id)}`);
+
+    case "masq_get_search_traffic_schema": {
+      const { sb, ai } = await getSearchBoostModules();
+      return {
+        instructions: ai.SEARCH_ADVISOR_SYSTEM,
+        schema: ai.SEARCH_ADVISOR_SCHEMA,
+        defaults: sb.newSearchBoostSpec(),
+        presets: sb.searchBoostPresets,
+      };
+    }
+
+    case "masq_save_search_campaign": {
+      const { sb, ai } = await getSearchBoostModules();
+      const sanitized = ai.sanitizeSearchBoostPatch(args.patch);
+      const preset = args.preset ? sb.searchBoostPresets.find((p) => p.id === args.preset)?.patch : undefined;
+      if (args.flow_id) {
+        const existing = await api("GET", `/v1/flows/${encodeURIComponent(args.flow_id)}`);
+        if (!sb.flowIsSearchBoost(existing)) {
+          throw new Error(`Flow ${args.flow_id} is not a Search Traffic campaign.`);
+        }
+        const merged = { ...sb.flowSearchBoost(existing), ...(preset || {}), ...sanitized };
+        if (args.name && String(args.name).trim()) existing.name = String(args.name).trim();
+        sb.setFlowSearchBoost(existing, merged);
+        const saved = await api("PUT", `/v1/flows/${encodeURIComponent(args.flow_id)}`, existing);
+        return { flow: saved, applied_patch: sanitized };
+      }
+      const name = String(args.name || "").trim() || "AI Search Campaign";
+      const flow = sb.newSearchBoostFlow(name, { ...(preset || {}), ...sanitized });
+      const saved = await api("POST", "/v1/flows", flow);
+      return { flow: saved, applied_patch: sanitized };
+    }
 
     default:
       throw new Error(`Unknown tool: ${name}`);

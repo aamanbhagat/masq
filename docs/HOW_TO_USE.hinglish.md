@@ -29,6 +29,7 @@ wahi dikhte hain.
 | Apna Android phone mobile proxy ki tarah use karna hai (ADB) | [ANDROID_ADB.hinglish.md](ANDROID_ADB.hinglish.md) |
 | Gmail accounts healthy rakhne hain | [GMAIL_ACCOUNTS.hinglish.md](GMAIL_ACCOUNTS.hinglish.md) |
 | Profile ka site par sign-up uske apne email se, aur Accounts page | [SIGNUPS.hinglish.md](SIGNUPS.hinglish.md) |
+| Search Traffic campaigns chalana, clicks/ranks track karna aur stealth | [SEARCH_TRAFFIC.hinglish.md](SEARCH_TRAFFIC.hinglish.md) |
 
 ## Contents
 
@@ -47,8 +48,9 @@ wahi dikhte hain.
 - [Part 13. Problems aur FAQ](#part-13-problems-aur-faq)
 - [Part 14. Cloud Browsers: hosted browsers, take control, agent runs](#part-14-cloud-browsers)
 - [Part 15. Clean Up: jo Masq use nahi karta use delete karo](#part-15-clean-up)
+- [Part 16. Search Traffic: automated search, clicks aur analytics](#part-16-search-traffic-automated-search-clicks-aur-analytics)
 
-**Aur guides:** [Sign-up aur Accounts page](SIGNUPS.hinglish.md) · [Gmail accounts: inhe healthy rakhna](GMAIL_ACCOUNTS.hinglish.md) · [Android aur ADB, A se Z (apna phone mobile proxy ki tarah)](ANDROID_ADB.hinglish.md)
+**Aur guides:** [Search Traffic (Hinglish)](SEARCH_TRAFFIC.hinglish.md) · [English](SEARCH_TRAFFIC.md) · [Sign-up aur Accounts page](SIGNUPS.hinglish.md) · [Gmail accounts: inhe healthy rakhna](GMAIL_ACCOUNTS.hinglish.md) · [Android aur ADB, A se Z (apna phone mobile proxy ki tarah)](ANDROID_ADB.hinglish.md)
 
 ---
 
@@ -4270,3 +4272,70 @@ mana hai.
 
 **Khali hui jagah.** Neeche ka notice batata hai kitni jagah khali hui. Profiles aur leftover folders Trash mein jaate
 hain, isliye unki jagah Trash khali karne par wapas milti hai.
+
+---
+
+## Part 16. Search Traffic: automated search, clicks aur analytics
+
+Sidebar → **Automations** → **Search Traffic**. Search Traffic campaigns **Google, Bing, DuckDuckGo, Yahoo, aur Brave**
+par keywords search karte hain, results page par aapki site dhoondhte hain, insaan jaise pointer input se click karte
+hain (ya sirf impressions lete hain), landing aur internal pages browse karte hain, proxies safely rotate karte hain,
+aur honest click aur rank analytics dikhate hain.
+
+Har campaign ek standard Masq flow (`kind: "search_boost"`) banta hai, isliye **Run Plans**, **Schedules**, **Telegram
+alerts**, **Trash & Restore**, **Automation API / MCP**, aur **`.masqflow.json` import/export** sab apne aap chalte
+hain.
+
+> **Poori deep-dive guide:** [SEARCH_TRAFFIC.hinglish.md](SEARCH_TRAFFIC.hinglish.md) · [English](SEARCH_TRAFFIC.md) —
+> paanchon presets, har exact default, 16 localized country/timezone mappings, rich CSV columns, JSON/CSV remote sync,
+> SQLite tables, RPC methods, webhook payloads aur troubleshooting.
+
+![Search Traffic campaign shuru se aakhir tak kaise chalta hai](images/search-traffic-overview.hinglish.png)
+
+### 16.1 Quick walkthrough (Simple)
+
+1. **New Campaign** dabao (ya preset chuno: **Organic CTR**, **Impression warmup**, **Mobile IP rotate**, **Local SEO**,
+   ya **Multi-engine discovery**).
+2. **Target & search** mein apna **Target domain** daalo (`example.com`, ya wildcard `example.com/blog/*`).
+3. **Click policy** ko **Strict human** par rehne do taaki sirf real pointer clicks hi organic CTR mein count hon.
+4. **Keywords** mein **Type list** chuno aur 2–5 keywords daalo (ek line mein ek, comma ya semicolon se; `#` se comment).
+5. **Save** dabao, **Run…** par click karo, aur ek warmed-up visible profile chuno. Browser window saamne khuli rakho
+   (minimized ya headless mat rakho).
+6. **Analytics** tab khol kar **Live DB** SQLite events (`search_events`) dekho, ya CSV/JSONL log files load karo.
+
+### 16.2 Simple se advanced tak
+
+| Goal | Kya set karein |
+|---|---|
+| Nayi site ko bina click ke warm up karna | **Impression warmup** preset (`impression_only`, `max_pages: 5`, `mix_natural_queries: true`). |
+| Daytime business hours mein regional SEO | **Local SEO** preset, `proxy_country` (jaise `US`, `IN`, `GB`, `DE`), `localize_engine: true`, GSC **Queries.csv** import, aur **Active hours** (`09:00-20:30` — us desh ki DST-aware IANA timezone mein). |
+| 5–10 profiles saath chalana bina duplicate keywords | **Use shared queue** ON rakho (SQLite `search_leases`, har run aur round par auto-scoped taaki Repeat runs takraayein nahi), **Daily click budget** + **Ramp daily %** (`40` clicks, `25%`/day) lagao, aur rich CSV do (`keyword,target_url,weight,max_clicks,max_impressions,engine,country,lang,tags,enabled`). |
+| Har keyword par mobile 4G/5G IP & fingerprint rotate | **Mobile IP rotate** preset (`proxy_mode: "ip"`, `rotate_per_keyword: true`, `verify_ip_change: true`, `rotate_fingerprint: true`, `clear_on_seed_rotate: true`, `proxy_fail_policy: "pause_and_alert"`). |
+| API ya spreadsheet se live keywords sync | `keyword_sync_url` mein `http(s)` URL daalo (JSON array, `{ "keywords": [...] }`, RFC 4180 CSV, ya plain text — rounds ke beech auto re-sync hota hai). |
+| Live alerts aur custom steps | **Telegram alerts** (**Settings → Telegram**) ya **Webhook URL** ON karo. Steps badalne ke liye campaign menu se **Open as Flow** dabao. |
+
+### 16.3 Analytics, Trash aur stealth reminders
+
+![Click policy aur honest analytics classification](images/search-traffic-click-honesty.hinglish.png)
+
+- **Analytics** **organic human clicks** ko `js_fallback` aur `direct_fallback` se alag dikhata hai, saath mein rank
+  buckets (`#1`, `#2–3`, `#4–10`, `#11+`, `Not found`), keyword trends, engine/proxy breakdowns, live proxy cooldowns,
+  **Export CSV** aur **Clear DB**.
+- **Campaign delete karne par** woh, uske schedules, aur per-profile data **Trash** mein jaate hain (restore kar sakte
+  ho). Trash empty ya permanent delete karne par uske `search_events` aur `search_leases` bhi delete ho jaate hain.
+- **Stealth:** Input procedural motor physics (`runner/hands.py`, `v0.4.44` Windows frame-pacing fix samet), read-only
+  scroll planning (`hands.wheel`), aur neutral DOM markers use karta hai. Clean residential/mobile proxies ko
+  timezone/locale/DNS/WebRTC se match karke windows visible rakho.
+
+### 16.4 Ask AI Advisor (follow-up sawaalon se auto-configure)
+
+Search Traffic editor ke top bar mein **Ask AI** dabao — AI aapse follow-up sawaal poochta hai (domain age, region,
+proxies, scale, risk) aur validated settings seedha draft mein config karta hai, **Before → After diff**, rationale,
+warnings aur **Undo these changes** ke saath.
+
+![Ask AI Advisor: sawaalon se auto-configured campaign tak](images/search-traffic-ai-advisor.hinglish.png)
+
+**Settings → AI ke saare options** ke saath chalta hai: Claude, OpenAI, Google Gemini, xAI Grok, DeepSeek, Mistral,
+Groq, OpenRouter, Custom APIs, local **Ollama / LM Studio** (strict local — online fallback kabhi nahi), backup
+chains, aur **Claude chat (MCP)** (copy/paste ya live MCP tools `masq_get_search_traffic_schema` aur
+`masq_save_search_campaign`). Poori detail: [SEARCH_TRAFFIC.hinglish.md Section 11](SEARCH_TRAFFIC.hinglish.md#11-ask-ai-advisor-follow-up-sawaalon-se-auto-configure).

@@ -53,6 +53,8 @@ Restart **Claude Desktop**. You should see the `masq` tools available in the cha
 | `masq_list_schedules` / `masq_get_schedule` | List or inspect saved schedules |
 | `masq_create_schedule` / `masq_update_schedule` / `masq_delete_schedule` | Create, patch/pause, or delete schedules |
 | `masq_list_warmups` / `masq_get_warmup` | Read warm-up status, goals, IP warnings, and recent logs |
+| `masq_get_search_traffic_schema` | Return Search Traffic v2 schema, defaults, 5 presets, stealth rules, and follow-up interview guidelines |
+| `masq_save_search_campaign` | Validate/sanitize a `SearchBoostSpec` patch (59 keys, optional `preset` & `flow_id`), compile, and create/update the campaign in Masq |
 | `masq_get_pending_questions` / `masq_wait_for_question` | List or wait for paused `Ask AI` steps using `"ai": "chat"` |
 | `masq_answer_question` | Send a decision back to resume a paused flow run |
 
@@ -79,3 +81,5 @@ When the flow hits that step, Masq pauses that profile's run and queues the ques
 ## Example prompt in Claude Desktop
 
 > "Use the `masq` tools to list my profiles, build a flow that opens `https://the-internet.herokuapp.com/dynamic_loading/2`, clicks Start, waits for the text, and returns it as an output. Test it on my first profile, inspect the run log if anything fails, fix it, and save it to Masq."
+
+> "Call `masq_get_search_traffic_schema`, ask me follow-up questions about my domain, region, proxies, and daily goal, then call `masq_save_search_campaign` to create the best Search Traffic campaign for me."

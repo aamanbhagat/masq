@@ -48,9 +48,17 @@
   border-bottom: 1px solid var(--line);
   flex: none;
 }
+.sb-editor-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  overflow: hidden;
+}
 .sb-body {
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;

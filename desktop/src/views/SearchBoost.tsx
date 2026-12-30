@@ -28,6 +28,7 @@ import {
 } from "../ui";
 import { StepIcon } from "./FlowEditor";
 import { NumberField, RunStrip, RunsTab, ScheduleTab } from "./FlowRun";
+import { SearchBoostAI } from "./SearchBoostAI";
 import "./SearchBoost.css";
 
 // MARK: Campaigns list
@@ -203,6 +204,7 @@ export function SearchBoostEditor() {
   const app = useApp();
   const flows = app.flows;
   const busy = flows.activeRun !== undefined;
+  const [aiOpen, setAiOpen] = useState(false);
   const nameField = useRef<HTMLInputElement>(null);
   const focusName = app.focusName;
   useEffect(() => {
@@ -245,6 +247,15 @@ export function SearchBoostEditor() {
         trailing={
           <>
             <Button
+              kind={aiOpen ? "tinted" : "secondary"}
+              icon="wand.and.stars"
+              disabled={!draft}
+              title="Ask AI follow-up questions to configure the best campaign settings using any model from Settings → AI (Claude, APIs, local Ollama/LM Studio, or MCP)"
+              onClick={() => setAiOpen((v) => !v)}
+            >
+              Ask AI
+            </Button>
+            <Button
               icon="arrow.triangle.branch"
               disabled={!draft}
               title="Copy this campaign into Flows to inspect or customize individual steps"
@@ -285,15 +296,31 @@ export function SearchBoostEditor() {
         </div>
       )}
       {draft && spec && (
-        <div className="sb-body">
-          {tab === "schedule" ? (
-            <ScheduleTab key={draft.id} flow={draft} />
-          ) : tab === "runs" ? (
-            <RunsTab />
-          ) : tab === "health" ? (
-            <SearchBoostAnalytics flowId={draft.id} spec={spec} campaignName={draft.name || "campaign"} />
-          ) : (
-            <SearchBoostSetup spec={spec} onRun={() => flows.openRun()} busy={busy} />
+        <div className="sb-editor-shell">
+          <div className="sb-body">
+            {tab === "schedule" ? (
+              <ScheduleTab key={draft.id} flow={draft} />
+            ) : tab === "runs" ? (
+              <RunsTab />
+            ) : tab === "health" ? (
+              <SearchBoostAnalytics flowId={draft.id} spec={spec} campaignName={draft.name || "campaign"} />
+            ) : (
+              <SearchBoostSetup spec={spec} onRun={() => flows.openRun()} busy={busy} />
+            )}
+          </div>
+          {aiOpen && (
+            <SearchBoostAI
+              flowId={draft.id}
+              campaignName={draft.name || "campaign"}
+              spec={spec}
+              onApply={(patch, newName) => {
+                flows.edit((f) => {
+                  if (newName && newName.trim()) f.name = newName.trim();
+                  setFlowSearchBoost(f, { ...flowSearchBoost(f), ...patch });
+                });
+              }}
+              onClose={() => setAiOpen(false)}
+            />
           )}
         </div>
       )}

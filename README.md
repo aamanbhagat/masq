@@ -207,7 +207,7 @@ arrows on the picture, and a numbered list under it saying what each part is, ho
 | [docs/HOW_TO_USE.md](docs/HOW_TO_USE.md) | The complete guide in English |
 | [docs/HOW_TO_USE.hinglish.md](docs/HOW_TO_USE.hinglish.md) | The same guide in Hinglish |
 | [docs/SIGNUPS.md](docs/SIGNUPS.md) · [Hinglish](docs/SIGNUPS.hinglish.md) | Signing a profile up on a site with its own email, the AI helper, the Accounts page and steps |
-| [docs/SEARCH_TRAFFIC.md](docs/SEARCH_TRAFFIC.md) | Search Traffic automation: presets, v2 settings, analytics, stealth notes, sidecar ledgers and limits |
+| [docs/SEARCH_TRAFFIC.md](docs/SEARCH_TRAFFIC.md) · [Hinglish](docs/SEARCH_TRAFFIC.hinglish.md) | Search Traffic automation: simple-to-advanced guide, worked examples, presets, defaults, SQLite ledger/RPCs, analytics, stealth and troubleshooting |
 | [docs/GMAIL_ACCOUNTS.md](docs/GMAIL_ACCOUNTS.md) · [Hinglish](docs/GMAIL_ACCOUNTS.hinglish.md) | Keeping Gmail accounts healthy, and Masq's Gmail tools |
 | [docs/ANDROID_ADB.md](docs/ANDROID_ADB.md) · [Hinglish](docs/ANDROID_ADB.hinglish.md) | ADB from A to Z: your own Android phone as a mobile proxy |
 | [docs/claude-ai](docs/claude-ai/README.md) · [Hinglish](docs/claude-ai/README.hinglish.md) | Writing flows in claude.ai: project instructions, the full action reference, demo prompts |
