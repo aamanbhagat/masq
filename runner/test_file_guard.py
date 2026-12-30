@@ -1,5 +1,6 @@
 """Unit tests for flow file action security checks and size limits (no browser engine required)."""
 import asyncio
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,7 +17,7 @@ def _fake_run(saved: dict) -> SimpleNamespace:
 
 
 def test_file_actions_block_sensitive_paths_and_symlinks(tmp_path):
-    for blocked in [
+    blocked_paths = [
         tmp_path / "masq.db",
         tmp_path / "masq.db-wal",
         tmp_path / "masq.db-shm",
@@ -24,8 +25,10 @@ def test_file_actions_block_sensitive_paths_and_symlinks(tmp_path):
         Path.home() / ".ssh" / "id_rsa",
         Path.home() / ".aws" / "credentials",
         Path.home() / ".cloudflared" / "cert.pem",
-        Path("/etc/shadow"),
-    ]:
+    ]
+    if sys.platform != "win32":
+        blocked_paths.append(Path("/etc/shadow"))
+    for blocked in blocked_paths:
         with pytest.raises(actions.FlowError) as exc:
             actions._file({"path": str(blocked)})
         assert exc.value.kind == "value" and "security" in exc.value.message

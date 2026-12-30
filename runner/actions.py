@@ -1576,7 +1576,7 @@ def _anchored(path: str) -> Path:
 MAX_FILE_BYTES = 64 * 1024 * 1024
 _BLOCKED_FILENAMES = frozenset({"masq.db", "masq.db-wal", "masq.db-shm", "logins.key"})
 _BLOCKED_HOME_DIRS = (".ssh", ".aws", ".gnupg", ".cloudflared", ".kube", ".config/gcloud")
-_BLOCKED_SYSTEM_PATHS = ("/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d")
+_BLOCKED_SYSTEM_PATHS = () if sys.platform == "win32" else ("/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d")
 
 
 def _is_within(path: Path, parent: Path) -> bool:
@@ -1597,7 +1597,7 @@ def _check_file_allowed(path: Path) -> None:
         if _is_within(resolved, home / rel):
             raise FlowError("value", f"Flows aren't allowed to access files inside ~/{rel} for security.")
     for sys_path in _BLOCKED_SYSTEM_PATHS:
-        target = Path(sys_path)
+        target = Path(sys_path).resolve(strict=False)
         if resolved == target or _is_within(resolved, target):
             raise FlowError("value", f"Flows aren't allowed to access {sys_path} for security.")
 

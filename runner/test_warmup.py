@@ -482,6 +482,8 @@ def test_two_people_of_one_country_look_up_different_things(monkeypatch):
 
     async def asks(seed):
         s = warmup.Session(None, {"seed": seed, "country": "GR", "lang": "el"})
+        s.rng = random.Random(seed)
+        s.feeds.rng = s.rng
         got = [await s.query() for _ in range(12)]
         songs = {await s.video_query() for _ in range(12)}
         return [q for q in got if q], songs
