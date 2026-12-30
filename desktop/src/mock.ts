@@ -1339,7 +1339,17 @@ export class MockBackend implements Backend {
         return {
           state: "stopped", mode: this.settings.mcp_tunnel_mode, public_url: "", local_url: "",
           cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
-          server_script_found: true, cloudflare_logged_in: false, login_running: false, login_url: "",
+          node_version: "v22.24.0", server_script_found: true, installing_deps: false, install_note: "", install_error: "",
+          cloudflare_logged_in: false, login_running: false, login_url: "",
+          read_only: this.settings.mcp_read_only, note: "", error: "",
+        };
+      case "mcp_tunnel_install_deps":
+        return {
+          state: "stopped", mode: this.settings.mcp_tunnel_mode, public_url: "", local_url: "",
+          cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
+          node_version: "v22.24.0", server_script_found: true, installing_deps: false,
+          install_note: "Remote MCP requirements installed.", install_error: "",
+          cloudflare_logged_in: false, login_running: false, login_url: "",
           read_only: this.settings.mcp_read_only, note: "", error: "",
         };
       case "mcp_tunnel_start": {
@@ -1350,7 +1360,8 @@ export class MockBackend implements Backend {
         return {
           state: "live", mode, public_url: url, local_url: `http://127.0.0.1:${this.settings.mcp_port}/mcp`,
           cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
-          server_script_found: true, cloudflare_logged_in: mode === "named", login_running: false, login_url: "",
+          node_version: "v22.24.0", server_script_found: true, installing_deps: false, install_note: "", install_error: "",
+          cloudflare_logged_in: mode === "named", login_running: false, login_url: "",
           read_only: this.settings.mcp_read_only,
           note: mode === "quick" ? "Temporary URL active (no login)." : "Permanent Cloudflare Tunnel connected.",
           error: "",
@@ -1360,14 +1371,16 @@ export class MockBackend implements Backend {
         return {
           state: "stopped", mode: this.settings.mcp_tunnel_mode, public_url: "", local_url: "",
           cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
-          server_script_found: true, cloudflare_logged_in: false, login_running: false, login_url: "",
+          node_version: "v22.24.0", server_script_found: true, installing_deps: false, install_note: "", install_error: "",
+          cloudflare_logged_in: false, login_running: false, login_url: "",
           read_only: this.settings.mcp_read_only, note: "", error: "",
         };
       case "mcp_tunnel_login":
         return {
           state: "stopped", mode: "named", public_url: "", local_url: "",
           cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
-          server_script_found: true, cloudflare_logged_in: false, login_running: true,
+          node_version: "v22.24.0", server_script_found: true, installing_deps: false, install_note: "", install_error: "",
+          cloudflare_logged_in: false, login_running: true,
           login_url: "https://dash.cloudflare.com/argotunnel", read_only: this.settings.mcp_read_only,
           note: "Complete login in your browser.", error: "",
         };

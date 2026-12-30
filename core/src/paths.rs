@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 ///   <data>/Masq/state/<id>/      tabs.json, preview.jpg, runner.log, firefox.json
 ///   <data>/Masq/engines/         AliasMode Chromium and Firefox, downloaded on first use
 ///   <data>/Masq/extensions/      Chrome Web Store extensions any profile can load: <id>/ unpacked, <id>.json its entry
+///   <data>/Masq/tools/           Managed helper binaries (cloudflared, Node.js 22) downloaded without Homebrew/sudo
 ///   <cache>/Masq/profiles/<id>/  Chromium's disk cache (macOS mirrors the udd path under ~/Library/Caches)
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -44,6 +45,10 @@ impl Paths {
 
     pub fn extensions(&self) -> PathBuf {
         self.root.join("extensions")
+    }
+
+    pub fn tools(&self) -> PathBuf {
+        self.root.join("tools")
     }
 
     pub fn profile_dir(&self, id: &str) -> PathBuf {

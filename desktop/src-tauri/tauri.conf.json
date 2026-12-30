@@ -40,7 +40,21 @@
     "copyright": "",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "externalBin": ["binaries/masq-core"],
-    "resources": { "../../build/sidecar-bundle/masq-runner/": "masq-runner/" },
+    "resources": {
+      "../../build/sidecar-bundle/masq-runner/": "masq-runner/",
+      "../../scripts/masq-mcp/server.mjs": "masq-mcp/server.mjs",
+      "../../runner/catalog.json": "masq-mcp/catalog.json",
+      "../../docs/claude-ai/PROJECT_INSTRUCTIONS.md": "masq-mcp/PROJECT_INSTRUCTIONS.md",
+      "../../docs/claude-ai/MASQ_FLOW_REFERENCE.md": "masq-mcp/MASQ_FLOW_REFERENCE.md",
+      "../../desktop/src/kit/searchBoost.ts": "masq-mcp/kit/searchBoost.ts",
+      "../../desktop/src/kit/searchBoostAI.ts": "masq-mcp/kit/searchBoostAI.ts",
+      "../../desktop/src/kit/searchBoostKeywords.ts": "masq-mcp/kit/searchBoostKeywords.ts",
+      "../../desktop/src/kit/aiConnections.ts": "masq-mcp/kit/aiConnections.ts",
+      "../../desktop/src/kit/flowTree.ts": "masq-mcp/kit/flowTree.ts",
+      "../../desktop/src/kit/json.ts": "masq-mcp/kit/json.ts",
+      "../../desktop/src/kit/models.ts": "masq-mcp/kit/models.ts",
+      "../../desktop/src/kit/accounts.ts": "masq-mcp/kit/accounts.ts"
+    },
     "macOS": { "minimumSystemVersion": "13.0" },
     "windows": { "nsis": { "installMode": "currentUser" } },
     "linux": {

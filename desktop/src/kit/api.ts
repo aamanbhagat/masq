@@ -352,6 +352,9 @@ export class API {
   mcpTunnelLogin(): Promise<McpTunnelStatus> {
     return this.get("mcp_tunnel_login");
   }
+  mcpTunnelInstallDeps(): Promise<McpTunnelStatus> {
+    return this.get("mcp_tunnel_install_deps");
+  }
   mcpRegenerateToken(): Promise<string> {
     return this.get("mcp_regenerate_token");
   }

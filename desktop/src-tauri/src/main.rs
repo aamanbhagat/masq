@@ -59,6 +59,12 @@ fn locate_runner(app: &AppHandle) -> Option<PathBuf> {
     bin.is_file().then_some(bin)
 }
 
+/// The bundled Remote MCP server script among the app's resources, if this is an installed copy.
+fn locate_mcp_server(app: &AppHandle) -> Option<PathBuf> {
+    let script = app.path().resource_dir().ok()?.join("masq-mcp").join("server.mjs");
+    script.is_file().then_some(script)
+}
+
 fn start_core(app: &AppHandle, core: &Arc<Core>) -> Result<(), String> {
     let (path, from_source) = locate_core().ok_or("Masq's background service is missing from the app. Install Masq again.")?;
     let mut cmd = Command::new(&path);
@@ -66,6 +72,9 @@ fn start_core(app: &AppHandle, core: &Arc<Core>) -> Result<(), String> {
     // A core from the source tree runs runner/runner.py, the runner being worked on, when it is told of no other.
     if let Some(runner) = locate_runner(app).filter(|_| !from_source) {
         cmd.env("MASQ_RUNNER", runner);
+    }
+    if let Some(mcp_server) = locate_mcp_server(app).filter(|_| !from_source) {
+        cmd.env("MASQ_MCP_SERVER", mcp_server);
     }
     #[cfg(windows)]
     {

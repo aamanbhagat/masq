@@ -78,7 +78,7 @@ export function SettingsView() {
               ) : tab === "telegram" ? (
                 <TelegramSettings settings={s} saved={model.settingsSaved} />
               ) : tab === "api" ? (
-                <APISettings settings={s} />
+                <APISettings settings={s} saved={model.settingsSaved} />
               ) : tab === "backup" ? (
                 <BackupSettings />
               ) : (
@@ -802,14 +802,14 @@ function BackupSettings() {
   );
 }
 
-function APISettings({ settings }: { settings: AppSettings }) {
+function APISettings({ settings, saved }: { settings: AppSettings; saved?: AppSettings }) {
   const model = useApp();
   const base = `http://127.0.0.1:${settings.api_port}`;
   return (
     <>
       <Panel footer="Start and stop profiles and run flows from your own scripts, then drive the browsers with Playwright or Puppeteer.">
         <Switch checked={settings.api_enabled} onChange={(on) => (settings.api_enabled = on)}>
-          <Explained title="Turn on the local API" hint="Listens on 127.0.0.1 only. Profiles started while it's on expose a CDP endpoint." />
+          <Explained title="Turn on the local API" hint="Listens on 127.0.0.1 only. Profiles started while it's on expose a CDP endpoint. Enabling it also downloads cloudflared and Node.js 22 automatically (no Homebrew needed on macOS)." />
         </Switch>
         <Disabled when={!settings.api_enabled}>
           <Row label="Port">
@@ -858,12 +858,12 @@ curl -H "Authorization: Bearer $TOKEN" ${base}/v1/warmups`}
           </pre>
         </Panel>
       )}
-      <RemoteMcpSettings settings={settings} />
+      <RemoteMcpSettings settings={settings} saved={saved} />
     </>
   );
 }
 
-function RemoteMcpSettings({ settings }: { settings: AppSettings }) {
+function RemoteMcpSettings({ settings, saved }: { settings: AppSettings; saved?: AppSettings }) {
   const model = useApp();
   const [st, setSt] = useState<McpTunnelStatus | undefined>();
   const [busy, setBusy] = useState(false);
@@ -877,14 +877,27 @@ function RemoteMcpSettings({ settings }: { settings: AppSettings }) {
   }, []);
 
   useEffect(() => {
-    if (!st || (st.state !== "starting" && !st.login_running)) return;
+    if (!saved?.api_enabled) return;
+    void refresh();
+    const t = setTimeout(() => void refresh(), 400);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saved?.api_enabled]);
+
+  useEffect(() => {
+    if (!st || (st.state !== "starting" && !st.login_running && !st.installing_deps)) return;
     const t = setInterval(() => void refresh(), 1500);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [st?.state, st?.login_running]);
+  }, [st?.state, st?.login_running, st?.installing_deps]);
 
   const running = st?.state === "live" || st?.state === "starting";
   const dirty = model.settingsDirty;
+  const missingDeps = st !== undefined && (!st.cloudflared_installed || !st.node_installed);
+  const missingNames = [
+    ...(st && !st.cloudflared_installed ? ["cloudflared"] : []),
+    ...(st && !st.node_installed ? ["Node.js 22"] : []),
+  ];
 
   const start = () => {
     setBusy(true);
@@ -911,6 +924,19 @@ function RemoteMcpSettings({ settings }: { settings: AppSettings }) {
       setSt(await model.api.mcpTunnelLogin());
     });
   };
+  const installDeps = () => {
+    setBusy(true);
+    const t = setInterval(() => void refresh(), 1200);
+    model.run(async () => {
+      try {
+        setSt(await model.api.mcpTunnelInstallDeps());
+      } finally {
+        clearInterval(t);
+        setBusy(false);
+        void refresh();
+      }
+    });
+  };
 
   const shownUrl =
     st?.public_url ||
@@ -923,6 +949,8 @@ function RemoteMcpSettings({ settings }: { settings: AppSettings }) {
       <Pill text="Live" color={Paint.good} fill={Paint.goodSoft} />
     ) : st?.state === "starting" ? (
       <Pill text="Starting…" color={Paint.accentText} fill={Paint.accentSoft} />
+    ) : st?.installing_deps ? (
+      <Pill text="Installing…" color={Paint.accentText} fill={Paint.accentSoft} />
     ) : st?.state === "error" ? (
       <Pill text="Error" color={Paint.bad} fill={Paint.badSoft} />
     ) : (
@@ -945,7 +973,8 @@ function RemoteMcpSettings({ settings }: { settings: AppSettings }) {
           <Spacer min={8} />
           {st && (
             <span className="m-caption">
-              cloudflared: {st.cloudflared_installed ? "installed" : "not found"} · Cloudflare:{" "}
+              cloudflared: {st.cloudflared_installed ? "installed" : st.installing_deps ? "installing…" : "not found"} · Node:{" "}
+              {st.node_installed ? (st.node_version || "ready") : st.installing_deps ? "installing…" : (st.node_version || "not found")} · Cloudflare:{" "}
               {st.cloudflare_logged_in ? "logged in" : "not logged in"}
             </span>
           )}
@@ -986,7 +1015,7 @@ function RemoteMcpSettings({ settings }: { settings: AppSettings }) {
         {settings.mcp_tunnel_mode === "named" && (
           <>
             <Row label="Cloudflare account">
-              <Button small onClick={login} disabled={!st?.cloudflared_installed || st?.login_running}>
+              <Button small onClick={login} disabled={!st?.cloudflared_installed || st?.login_running || st?.installing_deps}>
                 {st?.login_running ? "Waiting for browser…" : st?.cloudflare_logged_in ? "Re-login to Cloudflare" : "Login to Cloudflare"}
               </Button>
               {st?.login_url && (
@@ -1028,8 +1057,17 @@ function RemoteMcpSettings({ settings }: { settings: AppSettings }) {
               Stop Tunnel
             </Button>
           ) : (
-            <Button kind="primary" disabled={busy || !settings.api_enabled || dirty || !st?.cloudflared_installed} onClick={start}>
+            <Button
+              kind="primary"
+              disabled={busy || !settings.api_enabled || dirty || st?.installing_deps || (st !== undefined && !st.server_script_found)}
+              onClick={start}
+            >
               {settings.mcp_tunnel_mode === "quick" ? "Start Quick Tunnel" : "Start Permanent Tunnel"}
+            </Button>
+          )}
+          {missingDeps && !st?.installing_deps && (
+            <Button kind="secondary" small disabled={busy} onClick={installDeps}>
+              {st.install_error ? "Retry Install" : "Install Requirements"}
             </Button>
           )}
           <Button kind="ghost" small onClick={() => void refresh()}>
@@ -1043,12 +1081,28 @@ function RemoteMcpSettings({ settings }: { settings: AppSettings }) {
         {dirty && settings.api_enabled && (
           <InlineNotice tone="caution" text="Save your Settings changes first so the tunnel uses the latest port, mode, and token." />
         )}
-        {st && !st.cloudflared_installed && (
+        {st && !st.server_script_found && (
           <InlineNotice
-            tone="caution"
-            title="cloudflared not found."
-            text="Install it first: macOS (`brew install cloudflared`), Windows (`winget install Cloudflare.cloudflared`), or Linux (`cloudflared` package)."
+            tone="error"
+            title="Bundled MCP server missing."
+            text="Could not locate `masq-mcp/server.mjs` in this build. Reinstall Masq or run from the source repo."
           />
+        )}
+        {st?.installing_deps && (
+          <InlineNotice tone="info" text={st.install_note || "Installing cloudflared and Node.js 22…"} />
+        )}
+        {st?.install_error && (
+          <InlineNotice tone="error" title="Automatic install failed." text={st.install_error} />
+        )}
+        {missingDeps && !st?.installing_deps && !st?.install_error && (
+          <InlineNotice
+            tone="info"
+            title={`Missing: ${missingNames.join(", ")}.`}
+            text="Masq downloads official cloudflared and Node.js 22 binaries directly into its app data folder when you enable the Automation API (no Homebrew needed on macOS), or click Install Requirements."
+          />
+        )}
+        {!missingDeps && !st?.installing_deps && !st?.install_error && st?.install_note && (
+          <InlineNotice tone="success" text={st.install_note} />
         )}
         {st?.note && <InlineNotice tone={st.state === "live" ? "success" : "info"} text={st.note} />}
         {st?.error && <InlineNotice tone="error" text={st.error} />}

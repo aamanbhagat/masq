@@ -827,7 +827,11 @@ export interface McpTunnelStatus {
   cloudflared_installed: boolean;
   cloudflared_path: string;
   node_installed: boolean;
+  node_version: string;
   server_script_found: boolean;
+  installing_deps: boolean;
+  install_note: string;
+  install_error: string;
   cloudflare_logged_in: boolean;
   login_running: boolean;
   login_url: string;

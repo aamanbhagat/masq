@@ -108,10 +108,10 @@ When the flow hits that step, Masq pauses that profile's run and queues the ques
 
 Masq's MCP server now supports **Streamable HTTP** (`--http`, `/mcp` + `/health`) protected by a dedicated Bearer token (`MCP_AUTH_TOKEN`, constant-time check, 120 req/min rate limit, 2 MB body cap, optional `--read-only` mode). Use either built-in mode right inside **Settings → Automation API → Remote MCP (Cloudflare Tunnel)**, or via the CLI helper `scripts/masq-mcp/tunnel.mjs`.
 
-First install `cloudflared` once:
-- **macOS:** `brew install cloudflared`
-- **Windows:** `winget install Cloudflare.cloudflared`
-- **Linux:** install the official `cloudflared` package from Cloudflare
+Masq automatically downloads `cloudflared` and Node.js 22 into its app data folder when you enable **Settings → Automation API** (no Homebrew needed on macOS). To install manually for CLI use:
+- **macOS:** download `cloudflared-darwin-arm64.tgz` / `cloudflared-darwin-amd64.tgz` from `cloudflare/cloudflared` releases (no Homebrew needed)
+- **Windows:** `winget install Cloudflare.cloudflared` (or download from `cloudflare/cloudflared` releases)
+- **Linux:** install the official `cloudflared` binary/package from Cloudflare
 
 ### Mode A: Temporary Cloudflare Quick Tunnel (NO login required)
 Gives you an instant free `https://<random>.trycloudflare.com/mcp` URL with no Cloudflare account. The URL changes every time you restart it, so keep the dedicated **MCP Bearer token** enabled.

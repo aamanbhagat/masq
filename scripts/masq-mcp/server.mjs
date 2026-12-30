@@ -17,9 +17,26 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
-const CATALOG_PATH = path.join(REPO_ROOT, "runner", "catalog.json");
-const INSTRUCTIONS_PATH = path.join(REPO_ROOT, "docs", "claude-ai", "PROJECT_INSTRUCTIONS.md");
-const REFERENCE_PATH = path.join(REPO_ROOT, "docs", "claude-ai", "MASQ_FLOW_REFERENCE.md");
+
+function firstExisting(paths) {
+  for (const p of paths) {
+    if (fs.existsSync(p)) return p;
+  }
+  return paths[0];
+}
+
+const CATALOG_PATH = firstExisting([
+  path.join(REPO_ROOT, "runner", "catalog.json"),
+  path.join(__dirname, "catalog.json"),
+]);
+const INSTRUCTIONS_PATH = firstExisting([
+  path.join(REPO_ROOT, "docs", "claude-ai", "PROJECT_INSTRUCTIONS.md"),
+  path.join(__dirname, "PROJECT_INSTRUCTIONS.md"),
+]);
+const REFERENCE_PATH = firstExisting([
+  path.join(REPO_ROOT, "docs", "claude-ai", "MASQ_FLOW_REFERENCE.md"),
+  path.join(__dirname, "MASQ_FLOW_REFERENCE.md"),
+]);
 
 const API_URL = (process.env.MASQ_API_URL || "http://127.0.0.1:35100").replace(/\/+$/, "");
 const API_TOKEN = process.env.MASQ_API_TOKEN || "";
@@ -48,8 +65,12 @@ async function getLocalChecker() {
 let searchBoostMods = null;
 async function getSearchBoostModules() {
   if (searchBoostMods) return searchBoostMods;
-  const sb = await import(pathToFileURL(path.join(REPO_ROOT, "desktop", "src", "kit", "searchBoost.ts")).href);
-  const ai = await import(pathToFileURL(path.join(REPO_ROOT, "desktop", "src", "kit", "searchBoostAI.ts")).href);
+  const kitDir = firstExisting([
+    path.join(REPO_ROOT, "desktop", "src", "kit"),
+    path.join(__dirname, "kit"),
+  ]);
+  const sb = await import(pathToFileURL(path.join(kitDir, "searchBoost.ts")).href);
+  const ai = await import(pathToFileURL(path.join(kitDir, "searchBoostAI.ts")).href);
   searchBoostMods = { sb, ai };
   return searchBoostMods;
 }

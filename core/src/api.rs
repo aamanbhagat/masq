@@ -432,7 +432,7 @@ async fn one_warmup(State(ctx): State<Ctx>, Path(profile_id): Path<String>) -> R
 /// reading raw API keys, passwords, tokens, backups, or hijacking the tunnel/settings.
 pub const RPC_DENYLIST: &[&str] = &[
     "get_settings", "save_settings", "regenerate_token", "mcp_regenerate_token",
-    "mcp_tunnel_status", "mcp_tunnel_start", "mcp_tunnel_stop", "mcp_tunnel_login",
+    "mcp_tunnel_status", "mcp_tunnel_start", "mcp_tunnel_stop", "mcp_tunnel_login", "mcp_tunnel_install_deps",
     "reveal_login", "account_password", "export_accounts", "export_logins_csv", "import_logins_csv",
     "login_code", "phone_stream_token", "backup_profiles", "backup_app", "restore_backup", "restore_stop",
     "telegram_state", "telegram_link_code", "telegram_unlink",

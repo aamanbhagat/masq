@@ -4,16 +4,33 @@
 //!   - Permanent Named Tunnel (`mode = "named"`): free Cloudflare login (`cloudflared tunnel login` →
 //!     `~/.cloudflared/cert.pem`) or a Zero Trust dashboard tunnel token, exposing a fixed `https://<host>/mcp`.
 //!
+//! When the Automation API is enabled in Settings (or when starting a tunnel), Masq automatically downloads any
+//! missing `cloudflared` or Node.js 22+ binaries directly from their official release servers into
+//! `<data>/Masq/tools/` with SHA-256 verification. It never uses Homebrew on macOS and never requires admin/sudo.
+//!
 //! In both modes, the local Streamable HTTP MCP server (`scripts/masq-mcp/server.mjs --http`) binds strictly
 //! to 127.0.0.1 and enforces a dedicated Bearer `mcp_token` (constant-time comparison, rate limiting, optional
 //! read-only tool filtering). Secrets are never written into status messages or logs.
 use anyhow::{anyhow, bail, Context, Result};
+use flate2::read::GzDecoder;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
+use tar::Archive;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
+
+const CLOUDFLARED_API_URL: &str = "https://api.github.com/repos/cloudflare/cloudflared/releases/latest";
+const CLOUDFLARED_DOWNLOAD_PREFIX: &str = "https://github.com/cloudflare/cloudflared/releases/download/";
+const NODE_DIST_BASE: &str = "https://nodejs.org/dist/latest-v22.x";
+const MIN_NODE_MAJOR: u32 = 22;
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct McpTunnelStatus {
@@ -28,7 +45,11 @@ pub struct McpTunnelStatus {
     pub cloudflared_installed: bool,
     pub cloudflared_path: String,
     pub node_installed: bool,
+    pub node_version: String,
     pub server_script_found: bool,
+    pub installing_deps: bool,
+    pub install_note: String,
+    pub install_error: String,
     pub cloudflare_logged_in: bool,
     pub login_running: bool,
     pub login_url: String,
@@ -58,38 +79,80 @@ impl Default for Running {
 #[derive(Clone, Default)]
 pub struct McpTunnel {
     inner: Arc<Mutex<Running>>,
+    install_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
-/// Checks common binary locations in addition to `PATH` so GUI launches find Homebrew/Program Files installs.
-fn find_bin(name: &str, extra: &[&str]) -> Option<PathBuf> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NodeAsset {
+    TarGz { suffix: &'static str },
+    RawExe { rel_path: &'static str },
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn managed_cloudflared_path(tools_dir: &Path) -> PathBuf {
+    let exe = if cfg!(windows) { "cloudflared.exe" } else { "cloudflared" };
+    tools_dir.join("cloudflared").join(exe)
+}
+
+fn managed_node_path(tools_dir: &Path) -> PathBuf {
+    if cfg!(windows) {
+        tools_dir.join("node").join("node.exe")
+    } else {
+        tools_dir.join("node").join("bin").join("node")
+    }
+}
+
+/// Checks `PATH`, common install locations, and Masq's managed tools directory so GUI launches find binaries
+/// regardless of shell PATH inheritance or package managers.
+fn find_bin_candidates(name: &str, extra: &[&str], managed: Option<PathBuf>) -> Vec<PathBuf> {
     let exe_name = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    let mut out = Vec::new();
+    if let Some(m) = managed {
+        if is_executable_file(&m) {
+            out.push(m);
+        }
+    }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             let p = dir.join(&exe_name);
-            if p.is_file() {
-                return Some(p);
+            if is_executable_file(&p) && !out.contains(&p) {
+                out.push(p);
             }
         }
     }
     for cand in extra {
         let p = PathBuf::from(cand);
-        if p.is_file() {
-            return Some(p);
+        if is_executable_file(&p) && !out.contains(&p) {
+            out.push(p);
         }
     }
     if cfg!(windows) {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             let p = PathBuf::from(local).join(name).join(&exe_name);
-            if p.is_file() {
-                return Some(p);
+            if is_executable_file(&p) && !out.contains(&p) {
+                out.push(p);
             }
         }
     }
-    None
+    out
 }
 
-fn find_cloudflared() -> Option<PathBuf> {
-    find_bin(
+fn find_cloudflared(tools_dir: &Path) -> Option<PathBuf> {
+    find_bin_candidates(
         "cloudflared",
         &[
             "/opt/homebrew/bin/cloudflared",
@@ -98,11 +161,50 @@ fn find_cloudflared() -> Option<PathBuf> {
             r"C:\Program Files\cloudflared\cloudflared.exe",
             r"C:\Program Files (x86)\cloudflared\cloudflared.exe",
         ],
+        Some(managed_cloudflared_path(tools_dir)),
     )
+    .into_iter()
+    .next()
 }
 
-fn find_node() -> Option<PathBuf> {
-    find_bin(
+fn parse_node_major(version_output: &str) -> Option<u32> {
+    let trimmed = version_output.trim();
+    let rest = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    let major = rest.split('.').next()?;
+    major.parse::<u32>().ok()
+}
+
+type NodeCacheKey = (PathBuf, u64, Option<SystemTime>);
+
+fn probe_node_version(path: &Path) -> Option<String> {
+    static CACHE: OnceLock<Mutex<HashMap<NodeCacheKey, Option<String>>>> = OnceLock::new();
+    let meta = std::fs::metadata(path).ok()?;
+    let key = (path.to_path_buf(), meta.len(), meta.modified().ok());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap().get(&key).cloned() {
+        return hit;
+    }
+    let mut cmd = std::process::Command::new(path);
+    cmd.arg("-v").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let ver = cmd
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+    cache.lock().unwrap().insert(key, ver.clone());
+    ver
+}
+
+/// Returns `(usable_v22_plus_path, display_version)`. If only an older Node (< 22) is installed, returns
+/// `(None, "v18.x (need 22+)")` so the auto-installer fetches a managed Node.js 22 LTS alongside it.
+fn find_node(tools_dir: &Path) -> (Option<PathBuf>, String) {
+    let candidates = find_bin_candidates(
         "node",
         &[
             "/opt/homebrew/bin/node",
@@ -110,7 +212,20 @@ fn find_node() -> Option<PathBuf> {
             "/usr/bin/node",
             r"C:\Program Files\nodejs\node.exe",
         ],
-    )
+        Some(managed_node_path(tools_dir)),
+    );
+    let mut oldest_seen = String::new();
+    for cand in candidates {
+        if let Some(ver) = probe_node_version(&cand) {
+            if parse_node_major(&ver).is_some_and(|m| m >= MIN_NODE_MAJOR) {
+                return (Some(cand), ver);
+            }
+            if oldest_seen.is_empty() {
+                oldest_seen = format!("{ver} (need {MIN_NODE_MAJOR}+)");
+            }
+        }
+    }
+    (None, oldest_seen)
 }
 
 fn find_server_script() -> Option<PathBuf> {
@@ -124,6 +239,9 @@ fn find_server_script() -> Option<PathBuf> {
         Path::new("scripts/masq-mcp/server.mjs"),
         Path::new("masq-mcp/server.mjs"),
         Path::new("../Resources/masq-mcp/server.mjs"),
+        Path::new("../lib/Masq/masq-mcp/server.mjs"),
+        Path::new("../lib/masq/masq-mcp/server.mjs"),
+        Path::new("../share/masq/masq-mcp/server.mjs"),
         Path::new("../scripts/masq-mcp/server.mjs"),
         Path::new("../../scripts/masq-mcp/server.mjs"),
     ];
@@ -152,6 +270,285 @@ fn find_server_script() -> Option<PathBuf> {
         return Some(dev);
     }
     None
+}
+
+fn cloudflared_asset_name(os: &str, arch: &str) -> Result<(&'static str, bool)> {
+    match (os, arch) {
+        ("macos", "aarch64") => Ok(("cloudflared-darwin-arm64.tgz", true)),
+        ("macos", "x86_64") => Ok(("cloudflared-darwin-amd64.tgz", true)),
+        ("linux", "x86_64") => Ok(("cloudflared-linux-amd64", false)),
+        ("linux", "aarch64") => Ok(("cloudflared-linux-arm64", false)),
+        ("linux", "arm") => Ok(("cloudflared-linux-arm", false)),
+        ("linux", "x86") => Ok(("cloudflared-linux-386", false)),
+        ("windows", "x86_64" | "aarch64") => Ok(("cloudflared-windows-amd64.exe", false)),
+        ("windows", "x86") => Ok(("cloudflared-windows-386.exe", false)),
+        _ => bail!("Automatic cloudflared download isn't available for {os}/{arch}."),
+    }
+}
+
+fn node_asset_spec(os: &str, arch: &str) -> Result<NodeAsset> {
+    match (os, arch) {
+        ("macos", "aarch64") => Ok(NodeAsset::TarGz { suffix: "darwin-arm64.tar.gz" }),
+        ("macos", "x86_64") => Ok(NodeAsset::TarGz { suffix: "darwin-x64.tar.gz" }),
+        ("linux", "x86_64") => Ok(NodeAsset::TarGz { suffix: "linux-x64.tar.gz" }),
+        ("linux", "aarch64") => Ok(NodeAsset::TarGz { suffix: "linux-arm64.tar.gz" }),
+        ("linux", "arm") => Ok(NodeAsset::TarGz { suffix: "linux-armv7l.tar.gz" }),
+        ("windows", "x86_64") => Ok(NodeAsset::RawExe { rel_path: "win-x64/node.exe" }),
+        ("windows", "aarch64") => Ok(NodeAsset::RawExe { rel_path: "win-arm64/node.exe" }),
+        ("windows", "x86") => Ok(NodeAsset::RawExe { rel_path: "win-x86/node.exe" }),
+        _ => bail!("Automatic Node.js 22 download isn't available for {os}/{arch}."),
+    }
+}
+
+fn parse_node_shasum(shasums: &str, spec: NodeAsset) -> Option<(String, String)> {
+    for line in shasums.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(file) = parts.next() else { continue };
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let matches = match spec {
+            NodeAsset::TarGz { suffix } => file.starts_with("node-v22.") && file.ends_with(&format!("-{suffix}")),
+            NodeAsset::RawExe { rel_path } => file == rel_path,
+        };
+        if matches {
+            return Some((file.to_string(), hash.to_lowercase()));
+        }
+    }
+    None
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn verify_sha256(bytes: &[u8], expected_hex: &str, label: &str) -> Result<()> {
+    let actual = sha256_hex(bytes);
+    if !actual.eq_ignore_ascii_case(expected_hex) {
+        bail!("SHA-256 verification failed for {label} (expected {expected_hex}, got {actual}).");
+    }
+    Ok(())
+}
+
+fn extract_tar_gz_entry<F>(tar_gz_bytes: &[u8], matcher: F, label: &str) -> Result<Vec<u8>>
+where
+    F: Fn(&Path) -> bool,
+{
+    let gz = GzDecoder::new(tar_gz_bytes);
+    let mut archive = Archive::new(gz);
+    for entry in archive.entries().with_context(|| format!("Could not read {label} archive"))? {
+        let mut entry = entry.with_context(|| format!("Corrupt entry in {label} archive"))?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry.path().with_context(|| format!("Invalid path in {label} archive"))?;
+        if matcher(&path) {
+            let mut out = Vec::new();
+            entry.read_to_end(&mut out).with_context(|| format!("Could not extract {label}"))?;
+            return Ok(out);
+        }
+    }
+    bail!("Expected binary not found inside {label} archive.")
+}
+
+fn matches_node_bin(path: &Path) -> bool {
+    let parts: Vec<&OsStr> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s),
+            Component::CurDir => None,
+            _ => Some(OsStr::new("\0")),
+        })
+        .collect();
+    parts.len() == 3 && parts[0] != OsStr::new("\0") && parts[1] == OsStr::new("bin") && parts[2] == OsStr::new("node")
+}
+
+fn write_atomic_executable(dest: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = dest.parent().ok_or_else(|| anyhow!("Invalid destination path: {}", dest.display()))?;
+    std::fs::create_dir_all(parent).with_context(|| format!("Could not create {}", parent.display()))?;
+    let part = parent.join(format!(
+        ".{}.part",
+        dest.file_name().and_then(OsStr::to_str).unwrap_or("bin")
+    ));
+    let write_res = (|| -> Result<()> {
+        std::fs::write(&part, bytes).with_context(|| format!("Could not write {}", part.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))
+                .with_context(|| format!("Could not mark {} executable", part.display()))?;
+        }
+        #[cfg(windows)]
+        if dest.exists() {
+            let _ = std::fs::remove_file(dest);
+        }
+        std::fs::rename(&part, dest).with_context(|| format!("Could not install {}", dest.display()))?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    write_res
+}
+
+fn download_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(concat!("Masq/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(300))
+        .build()
+        .context("Could not initialize HTTPS downloader")
+}
+
+async fn install_cloudflared(tools_dir: &Path, inner: &Arc<Mutex<Running>>) -> Result<PathBuf> {
+    let (asset_name, is_tgz) = cloudflared_asset_name(std::env::consts::OS, std::env::consts::ARCH)?;
+    {
+        let mut st = inner.lock().unwrap();
+        st.status.install_note = "Checking latest official cloudflared release…".into();
+    }
+    let http = download_client()?;
+    let release: Value = http
+        .get(CLOUDFLARED_API_URL)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .context("Could not reach GitHub Releases for cloudflared")?
+        .error_for_status()
+        .context("GitHub Releases returned an error for cloudflared")?
+        .json()
+        .await
+        .context("Could not parse cloudflared release metadata")?;
+
+    let tag = release["tag_name"].as_str().unwrap_or("latest");
+    let asset = release["assets"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|a| a["name"].as_str() == Some(asset_name)))
+        .ok_or_else(|| anyhow!("cloudflared release {tag} did not include {asset_name}."))?;
+    let url = asset["browser_download_url"]
+        .as_str()
+        .filter(|u| u.starts_with(CLOUDFLARED_DOWNLOAD_PREFIX))
+        .ok_or_else(|| anyhow!("Unexpected cloudflared download URL for {asset_name}."))?;
+    let expected_sha256 = asset["digest"]
+        .as_str()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .map(str::to_string);
+
+    {
+        let mut st = inner.lock().unwrap();
+        st.status.install_note = format!("Downloading cloudflared ({tag})…");
+    }
+    let bytes = http
+        .get(url)
+        .send()
+        .await
+        .with_context(|| format!("Could not download {asset_name}"))?
+        .error_for_status()
+        .with_context(|| format!("Download failed for {asset_name}"))?
+        .bytes()
+        .await
+        .with_context(|| format!("Interrupted while downloading {asset_name}"))?;
+
+    if let Some(expected) = expected_sha256.as_deref() {
+        verify_sha256(&bytes, expected, asset_name)?;
+    }
+
+    let bin = if is_tgz {
+        {
+            let mut st = inner.lock().unwrap();
+            st.status.install_note = format!("Extracting cloudflared ({tag})…");
+        }
+        let raw = bytes.to_vec();
+        tokio::task::spawn_blocking(move || {
+            extract_tar_gz_entry(
+                &raw,
+                |p| p.file_name() == Some(OsStr::new("cloudflared")),
+                "cloudflared",
+            )
+        })
+        .await
+        .context("cloudflared extraction task failed")??
+    } else {
+        bytes.to_vec()
+    };
+
+    let dest = managed_cloudflared_path(tools_dir);
+    let dest_write = dest.clone();
+    tokio::task::spawn_blocking(move || write_atomic_executable(&dest_write, &bin))
+        .await
+        .context("cloudflared install task failed")??;
+    Ok(dest)
+}
+
+async fn install_node(tools_dir: &Path, inner: &Arc<Mutex<Running>>) -> Result<PathBuf> {
+    let spec = node_asset_spec(std::env::consts::OS, std::env::consts::ARCH)?;
+    {
+        let mut st = inner.lock().unwrap();
+        st.status.install_note = "Checking latest official Node.js 22 release…".into();
+    }
+    let http = download_client()?;
+    let shasums = http
+        .get(format!("{NODE_DIST_BASE}/SHASUMS256.txt"))
+        .send()
+        .await
+        .context("Could not reach nodejs.org for Node.js 22 checksums")?
+        .error_for_status()
+        .context("nodejs.org returned an error for SHASUMS256.txt")?
+        .text()
+        .await
+        .context("Could not read Node.js 22 checksums")?;
+
+    let (filename, expected_sha256) = parse_node_shasum(&shasums, spec)
+        .ok_or_else(|| anyhow!("Could not find a matching Node.js 22 download for {}/{}.", std::env::consts::OS, std::env::consts::ARCH))?;
+
+    let label = filename
+        .strip_prefix("node-")
+        .and_then(|s| s.split('-').next())
+        .filter(|s| s.starts_with('v'))
+        .unwrap_or("22");
+    {
+        let mut st = inner.lock().unwrap();
+        st.status.install_note = format!("Downloading Node.js ({label})…");
+    }
+    let bytes = http
+        .get(format!("{NODE_DIST_BASE}/{filename}"))
+        .send()
+        .await
+        .with_context(|| format!("Could not download {filename}"))?
+        .error_for_status()
+        .with_context(|| format!("Download failed for {filename}"))?
+        .bytes()
+        .await
+        .with_context(|| format!("Interrupted while downloading {filename}"))?;
+
+    verify_sha256(&bytes, &expected_sha256, &filename)?;
+
+    let bin = match spec {
+        NodeAsset::TarGz { .. } => {
+            {
+                let mut st = inner.lock().unwrap();
+                st.status.install_note = format!("Extracting Node.js ({label})…");
+            }
+            let raw = bytes.to_vec();
+            tokio::task::spawn_blocking(move || extract_tar_gz_entry(&raw, matches_node_bin, "Node.js 22"))
+                .await
+                .context("Node.js extraction task failed")??
+        }
+        NodeAsset::RawExe { .. } => bytes.to_vec(),
+    };
+
+    let dest = managed_node_path(tools_dir);
+    let dest_write = dest.clone();
+    tokio::task::spawn_blocking(move || write_atomic_executable(&dest_write, &bin))
+        .await
+        .context("Node.js install task failed")??;
+    Ok(dest)
 }
 
 fn cloudflared_cert_path() -> Option<PathBuf> {
@@ -220,9 +617,13 @@ fn kill_child_sync(child: &mut Option<Child>) {
 }
 
 impl McpTunnel {
-    pub fn status(&self) -> McpTunnelStatus {
-        let cf = find_cloudflared();
-        let node = find_node();
+    pub fn deps_ready(&self, tools_dir: &Path) -> bool {
+        find_cloudflared(tools_dir).is_some() && find_node(tools_dir).0.is_some()
+    }
+
+    pub fn status(&self, tools_dir: &Path) -> McpTunnelStatus {
+        let cf = find_cloudflared(tools_dir);
+        let (node, node_version) = find_node(tools_dir);
         let script = find_server_script();
         let logged_in = is_cloudflare_logged_in();
 
@@ -253,9 +654,75 @@ impl McpTunnel {
         st.status.cloudflared_installed = cf.is_some();
         st.status.cloudflared_path = cf.map(|p| p.display().to_string()).unwrap_or_default();
         st.status.node_installed = node.is_some();
+        st.status.node_version = node_version;
         st.status.server_script_found = script.is_some();
         st.status.cloudflare_logged_in = logged_in;
         st.status.clone()
+    }
+
+    pub fn spawn_ensure_deps(&self, tools_dir: PathBuf) {
+        if self.deps_ready(&tools_dir) {
+            return;
+        }
+        {
+            let st = self.inner.lock().unwrap();
+            if st.status.installing_deps {
+                return;
+            }
+        }
+        let me = self.clone();
+        tokio::spawn(async move {
+            let _ = me.ensure_deps(&tools_dir).await;
+        });
+    }
+
+    pub async fn ensure_deps(&self, tools_dir: &Path) -> Result<McpTunnelStatus> {
+        let _guard = self.install_lock.lock().await;
+        let need_cf = find_cloudflared(tools_dir).is_none();
+        let need_node = find_node(tools_dir).0.is_none();
+        if !need_cf && !need_node {
+            let mut st = self.inner.lock().unwrap();
+            st.status.installing_deps = false;
+            st.status.install_error.clear();
+            st.status.install_note.clear();
+            drop(st);
+            return Ok(self.status(tools_dir));
+        }
+
+        {
+            let mut st = self.inner.lock().unwrap();
+            st.status.installing_deps = true;
+            st.status.install_error.clear();
+            st.status.install_note = "Preparing Remote MCP requirements…".into();
+        }
+
+        let res: Result<()> = async {
+            if need_cf {
+                install_cloudflared(tools_dir, &self.inner).await?;
+            }
+            if need_node {
+                install_node(tools_dir, &self.inner).await?;
+            }
+            Ok(())
+        }
+        .await;
+
+        {
+            let mut st = self.inner.lock().unwrap();
+            st.status.installing_deps = false;
+            match &res {
+                Ok(()) => {
+                    st.status.install_error.clear();
+                    st.status.install_note = "Remote MCP requirements installed.".into();
+                }
+                Err(e) => {
+                    st.status.install_note.clear();
+                    st.status.install_error = format!("{e:#}");
+                }
+            }
+        }
+        res?;
+        Ok(self.status(tools_dir))
     }
 
     pub fn stop_sync(&self) {
@@ -271,8 +738,8 @@ impl McpTunnel {
         st.status.error.clear();
     }
 
-    pub fn start_login(&self) -> Result<McpTunnelStatus> {
-        let cf = find_cloudflared().ok_or_else(|| anyhow!("cloudflared isn't installed yet. Install it first (e.g. `brew install cloudflared` on macOS, `winget install Cloudflare.cloudflared` on Windows, or Cloudflare's package on Linux)."))?;
+    pub fn start_login(&self, tools_dir: &Path) -> Result<McpTunnelStatus> {
+        let cf = find_cloudflared(tools_dir).ok_or_else(|| anyhow!("cloudflared isn't installed yet. Wait for automatic installation to finish or click Install Requirements."))?;
         {
             let mut st = self.inner.lock().unwrap();
             kill_child_sync(&mut st.login_child);
@@ -314,10 +781,10 @@ impl McpTunnel {
                 });
             }
         }
-        Ok(self.status())
+        Ok(self.status(tools_dir))
     }
 
-    pub async fn start(&self, settings: &crate::profiles::Settings, mode_override: Option<&str>) -> Result<McpTunnelStatus> {
+    pub async fn start(&self, settings: &crate::profiles::Settings, tools_dir: &Path, mode_override: Option<&str>) -> Result<McpTunnelStatus> {
         if !settings.api_enabled {
             bail!("Turn on the local Automation API above and save settings first (the remote MCP server talks to it on 127.0.0.1).");
         }
@@ -333,10 +800,7 @@ impl McpTunnel {
             bail!("MCP access token is too short (minimum 16 characters). Regenerate it first.");
         }
 
-        let cf = find_cloudflared().ok_or_else(|| anyhow!("cloudflared isn't installed. Install it (`brew install cloudflared` / `winget install Cloudflare.cloudflared` / Linux package) and try again."))?;
-        let node = find_node().ok_or_else(|| anyhow!("Node.js 22+ is required to run Masq's MCP server (`scripts/masq-mcp/server.mjs`), and `node` wasn't found in PATH."))?;
-        let script = find_server_script().ok_or_else(|| anyhow!("Could not locate `scripts/masq-mcp/server.mjs`."))?;
-
+        let script = find_server_script().ok_or_else(|| anyhow!("Could not locate the bundled MCP server (`masq-mcp/server.mjs`). Reinstall Masq or run from the source repo."))?;
         let hostname = clean_hostname(&settings.mcp_tunnel_hostname);
         let tunnel_name = settings.mcp_tunnel_name.trim().to_string();
         let tunnel_token = settings.mcp_tunnel_token.trim().to_string();
@@ -349,6 +813,13 @@ impl McpTunnel {
                 bail!("Not logged in to Cloudflare yet. Click Login to Cloudflare first (free account), or paste a Zero Trust tunnel token.");
             }
         }
+
+        if !self.deps_ready(tools_dir) {
+            self.ensure_deps(tools_dir).await?;
+        }
+        let cf = find_cloudflared(tools_dir).ok_or_else(|| anyhow!("cloudflared could not be installed automatically. Check your internet connection and click Install Requirements."))?;
+        let (node, _) = find_node(tools_dir);
+        let node = node.ok_or_else(|| anyhow!("Node.js 22+ could not be installed automatically. Check your internet connection and click Install Requirements."))?;
 
         // Stop any existing tunnel first.
         self.stop_sync();
@@ -491,13 +962,16 @@ impl McpTunnel {
 
         // Wait briefly so quick failures or instant URLs surface in the first response.
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-        Ok(self.status())
+        Ok(self.status(tools_dir))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use tar::Builder;
 
     #[test]
     fn parses_quick_tunnel_url_and_cleans_hostnames() {
@@ -512,5 +986,91 @@ mod tests {
     fn redacts_secrets_from_log_lines() {
         let got = redact("error connecting with secret123 and tok456", &["secret123".into(), "tok456".into()]);
         assert!(!got.contains("secret123") && !got.contains("tok456"));
+    }
+
+    #[test]
+    fn selects_direct_assets_without_brew() {
+        assert_eq!(cloudflared_asset_name("macos", "aarch64").unwrap(), ("cloudflared-darwin-arm64.tgz", true));
+        assert_eq!(cloudflared_asset_name("macos", "x86_64").unwrap(), ("cloudflared-darwin-amd64.tgz", true));
+        assert_eq!(cloudflared_asset_name("linux", "x86_64").unwrap(), ("cloudflared-linux-amd64", false));
+        assert_eq!(cloudflared_asset_name("linux", "aarch64").unwrap(), ("cloudflared-linux-arm64", false));
+        assert_eq!(cloudflared_asset_name("windows", "x86_64").unwrap(), ("cloudflared-windows-amd64.exe", false));
+        assert_eq!(cloudflared_asset_name("windows", "aarch64").unwrap(), ("cloudflared-windows-amd64.exe", false));
+
+        assert_eq!(node_asset_spec("macos", "aarch64").unwrap(), NodeAsset::TarGz { suffix: "darwin-arm64.tar.gz" });
+        assert_eq!(node_asset_spec("macos", "x86_64").unwrap(), NodeAsset::TarGz { suffix: "darwin-x64.tar.gz" });
+        assert_eq!(node_asset_spec("linux", "x86_64").unwrap(), NodeAsset::TarGz { suffix: "linux-x64.tar.gz" });
+        assert_eq!(node_asset_spec("windows", "x86_64").unwrap(), NodeAsset::RawExe { rel_path: "win-x64/node.exe" });
+        assert_eq!(node_asset_spec("windows", "aarch64").unwrap(), NodeAsset::RawExe { rel_path: "win-arm64/node.exe" });
+    }
+
+    #[test]
+    fn parses_node_shasums_and_versions() {
+        let sample = "\
+3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b  node-v22.24.0-darwin-arm64.tar.gz
+041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463  node-v22.24.0-linux-x64.tar.gz
+f691be7921d1e32d13307f3ed4ef16958d2ea36b69586c5a51043cbd220ca825  win-x64/node.exe
+";
+        assert_eq!(
+            parse_node_shasum(sample, NodeAsset::TarGz { suffix: "darwin-arm64.tar.gz" }),
+            Some((
+                "node-v22.24.0-darwin-arm64.tar.gz".into(),
+                "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b".into(),
+            ))
+        );
+        assert_eq!(
+            parse_node_shasum(sample, NodeAsset::RawExe { rel_path: "win-x64/node.exe" }),
+            Some((
+                "win-x64/node.exe".into(),
+                "f691be7921d1e32d13307f3ed4ef16958d2ea36b69586c5a51043cbd220ca825".into(),
+            ))
+        );
+        assert_eq!(parse_node_shasum(sample, NodeAsset::TarGz { suffix: "freebsd-x64.tar.gz" }), None);
+        assert_eq!(parse_node_major("v22.24.0\n"), Some(22));
+        assert_eq!(parse_node_major("v20.19.0"), Some(20));
+        assert_eq!(parse_node_major("unknown"), None);
+    }
+
+    #[test]
+    fn verifies_sha256_and_extracts_archives_atomically() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(verify_sha256(b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "test").is_ok());
+        assert!(verify_sha256(b"xyz", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "test").is_err());
+
+        let make_tgz = |entry_path: &str, data: &[u8]| -> Vec<u8> {
+            let enc = GzEncoder::new(Vec::new(), Compression::default());
+            let mut tar = Builder::new(enc);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            tar.append_data(&mut header, entry_path, data).unwrap();
+            tar.into_inner().unwrap().finish().unwrap()
+        };
+
+        let cf_tgz = make_tgz("cloudflared", b"fake-cf");
+        let cf_got = extract_tar_gz_entry(&cf_tgz, |p| p.file_name() == Some(OsStr::new("cloudflared")), "cloudflared").unwrap();
+        assert_eq!(cf_got, b"fake-cf");
+
+        let node_tgz = make_tgz("./node-v22.24.0-darwin-arm64/bin/node", b"fake-node");
+        let node_got = extract_tar_gz_entry(&node_tgz, matches_node_bin, "Node.js 22").unwrap();
+        assert_eq!(node_got, b"fake-node");
+
+        let bad_tgz = make_tgz("node-v22.24.0-darwin-arm64/share/doc/node", b"not-a-bin");
+        assert!(extract_tar_gz_entry(&bad_tgz, matches_node_bin, "Node.js 22").is_err());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("node/bin/node");
+        write_atomic_executable(&dest, b"#!/bin/sh\necho ok\n").unwrap();
+        assert!(is_executable_file(&dest));
+        assert!(!dest.parent().unwrap().join(".node.part").exists());
+    }
+
+    #[test]
+    fn locates_repo_server_script() {
+        assert!(find_server_script().is_some());
     }
 }

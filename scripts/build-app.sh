@@ -27,9 +27,11 @@ fi
 BIN=$(cd app && swift build -c release --product Masq --show-bin-path)
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/masq-mcp/kit"
 cp "$BIN/Masq" core/target/release/masq-core "$APP/Contents/MacOS/"
 cp -R "$RUNNER" "$APP/Contents/Resources/masq-runner"
+cp scripts/masq-mcp/server.mjs runner/catalog.json docs/claude-ai/PROJECT_INSTRUCTIONS.md docs/claude-ai/MASQ_FLOW_REFERENCE.md "$APP/Contents/Resources/masq-mcp/"
+cp desktop/src/kit/searchBoost.ts desktop/src/kit/searchBoostAI.ts desktop/src/kit/searchBoostKeywords.ts desktop/src/kit/aiConnections.ts desktop/src/kit/flowTree.ts desktop/src/kit/json.ts desktop/src/kit/models.ts desktop/src/kit/accounts.ts "$APP/Contents/Resources/masq-mcp/kit/"
 cp runner/catalog.json app/Resources/Masq.icns "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
