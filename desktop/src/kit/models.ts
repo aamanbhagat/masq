@@ -386,6 +386,13 @@ export interface AppSettings {
   api_enabled: boolean;
   api_port: number;
   api_token: string;
+  mcp_port: number;
+  mcp_token: string;
+  mcp_read_only: boolean;
+  mcp_tunnel_mode: "quick" | "named";
+  mcp_tunnel_name: string;
+  mcp_tunnel_hostname: string;
+  mcp_tunnel_token: string;
   /** Values every flow can read as `globals.name`. */
   global_vars: Record<string, string>;
   /** The person's own Mobilerun API key (`dr_sk_…`), for cloud phones. Empty: no phones. */
@@ -548,6 +555,13 @@ export function withSettingsDefaults(s: AppSettings): AppSettings {
       ? raw.mobilerun_key.trim()
       : (list(raw.mobilerun_keys)[0] ?? ""),
     clear_cache_on_close: raw.clear_cache_on_close === true,
+    mcp_port: typeof raw.mcp_port === "number" && raw.mcp_port > 0 ? raw.mcp_port : 35101,
+    mcp_token: typeof raw.mcp_token === "string" ? raw.mcp_token : "",
+    mcp_read_only: raw.mcp_read_only === true,
+    mcp_tunnel_mode: raw.mcp_tunnel_mode === "named" ? "named" : "quick",
+    mcp_tunnel_name: typeof raw.mcp_tunnel_name === "string" ? raw.mcp_tunnel_name : "",
+    mcp_tunnel_hostname: typeof raw.mcp_tunnel_hostname === "string" ? raw.mcp_tunnel_hostname : "",
+    mcp_tunnel_token: typeof raw.mcp_tunnel_token === "string" ? raw.mcp_tunnel_token : "",
     rustproxy_worker_url: typeof raw.rustproxy_worker_url === "string" ? raw.rustproxy_worker_url : "",
     rustproxy_api_key: typeof raw.rustproxy_api_key === "string" ? raw.rustproxy_api_key : "",
     signup: {
@@ -802,6 +816,24 @@ export interface OllamaState {
   loaded?: { name: string; bytes: number }[];
   /** A Homebrew service: whether it starts at login. */
   at_login?: boolean | null;
+}
+
+/** What `mcp_tunnel_status` answers. */
+export interface McpTunnelStatus {
+  state: "stopped" | "starting" | "live" | "error";
+  mode: string;
+  public_url: string;
+  local_url: string;
+  cloudflared_installed: boolean;
+  cloudflared_path: string;
+  node_installed: boolean;
+  server_script_found: boolean;
+  cloudflare_logged_in: boolean;
+  login_running: boolean;
+  login_url: string;
+  read_only: boolean;
+  note: string;
+  error: string;
 }
 
 /** What `ai_ask` answers. */

@@ -3,7 +3,7 @@
 // The edits live in the app's model, so the Save shortcut and Revert reach them, and leaving the page, closing the
 // window or quitting asks (MainWindow shows that question).
 import { useEffect, useState } from "react";
-import { aiEfforts, aiModels, browserStateIsActive, captchaServices, engineName, type AppSettings, type Engine, type KeyStatus, type TelegramUser } from "../kit/models";
+import { aiEfforts, aiModels, browserStateIsActive, captchaServices, engineName, type AppSettings, type Engine, type KeyStatus, type McpTunnelStatus, type TelegramUser } from "../kit/models";
 import { maskKey, plural, errorText } from "../kit/format";
 import { openUrl, platform } from "../native";
 import { useStore } from "../store";
@@ -855,6 +855,227 @@ curl -X POST -H "Authorization: Bearer $TOKEN" ${base}/v1/profiles/<id>/check
 curl -H "Authorization: Bearer $TOKEN" ${base}/v1/proxies
 curl -H "Authorization: Bearer $TOKEN" ${base}/v1/schedules
 curl -H "Authorization: Bearer $TOKEN" ${base}/v1/warmups`}
+          </pre>
+        </Panel>
+      )}
+      <RemoteMcpSettings settings={settings} />
+    </>
+  );
+}
+
+function RemoteMcpSettings({ settings }: { settings: AppSettings }) {
+  const model = useApp();
+  const [st, setSt] = useState<McpTunnelStatus | undefined>();
+  const [busy, setBusy] = useState(false);
+
+  const refresh = () =>
+    model.api.mcpTunnelStatus().then(setSt).catch(() => undefined);
+
+  useEffect(() => {
+    void refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!st || (st.state !== "starting" && !st.login_running)) return;
+    const t = setInterval(() => void refresh(), 1500);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [st?.state, st?.login_running]);
+
+  const running = st?.state === "live" || st?.state === "starting";
+  const dirty = model.settingsDirty;
+
+  const start = () => {
+    setBusy(true);
+    model.run(async () => {
+      try {
+        setSt(await model.api.mcpTunnelStart(settings.mcp_tunnel_mode));
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+  const stop = () => {
+    setBusy(true);
+    model.run(async () => {
+      try {
+        setSt(await model.api.mcpTunnelStop());
+      } finally {
+        setBusy(false);
+      }
+    });
+  };
+  const login = () => {
+    model.run(async () => {
+      setSt(await model.api.mcpTunnelLogin());
+    });
+  };
+
+  const shownUrl =
+    st?.public_url ||
+    (settings.mcp_tunnel_mode === "named" && settings.mcp_tunnel_hostname.trim()
+      ? `https://${settings.mcp_tunnel_hostname.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "")}/mcp`
+      : "");
+
+  const statusPill =
+    st?.state === "live" ? (
+      <Pill text="Live" color={Paint.good} fill={Paint.goodSoft} />
+    ) : st?.state === "starting" ? (
+      <Pill text="Starting…" color={Paint.accentText} fill={Paint.accentSoft} />
+    ) : st?.state === "error" ? (
+      <Pill text="Error" color={Paint.bad} fill={Paint.badSoft} />
+    ) : (
+      <Pill text="Off" color={Paint.text2} fill={Paint.hover} />
+    );
+
+  return (
+    <>
+      <Panel
+        title="Remote MCP (Cloudflare Tunnel)"
+        note="Use Masq's MCP tools over HTTPS from anywhere without router port forwarding. Your dedicated MCP Bearer token protects /mcp."
+        footer={
+          settings.mcp_tunnel_mode === "quick"
+            ? "Temporary Quick Tunnel needs NO Cloudflare account or login. The trycloudflare.com URL changes every time you restart it."
+            : "Permanent Tunnel requires a free Cloudflare account (`cloudflared tunnel login`) or a Zero Trust dashboard token. Optionally add Cloudflare Access on top for extra protection."
+        }
+      >
+        <Row label="Status">
+          {statusPill}
+          <Spacer min={8} />
+          {st && (
+            <span className="m-caption">
+              cloudflared: {st.cloudflared_installed ? "installed" : "not found"} · Cloudflare:{" "}
+              {st.cloudflare_logged_in ? "logged in" : "not logged in"}
+            </span>
+          )}
+        </Row>
+        <Row label="Tunnel mode">
+          <Segmented<"quick" | "named">
+            value={settings.mcp_tunnel_mode}
+            onChange={(m) => (settings.mcp_tunnel_mode = m)}
+            options={[
+              { value: "quick", label: "Quick Tunnel (No login)" },
+              { value: "named", label: "Permanent Tunnel (Login)" },
+            ]}
+          />
+        </Row>
+        <Row label="Local MCP port">
+          <NumberField label="Local MCP port" value={settings.mcp_port} onChange={(n) => (settings.mcp_port = n)} width={100} min={1} max={65535} />
+        </Row>
+        <Row label="MCP Bearer token">
+          <span className="m-api-token mono selectable">{settings.mcp_token}</span>
+          <CopyButton text={settings.mcp_token} what="MCP token" />
+          <Button
+            kind="icon"
+            icon="arrow.clockwise"
+            title="Make a new MCP token"
+            aria-label="Make a new MCP token"
+            onClick={() =>
+              model.run(async () => {
+                const token = await model.api.mcpRegenerateToken();
+                if (model.settingsDraft) model.settingsDraft.mcp_token = token;
+              })
+            }
+          />
+        </Row>
+        <Switch checked={settings.mcp_read_only} onChange={(on) => (settings.mcp_read_only = on)}>
+          <Explained title="Read-only mode" hint="Exposes only get/list/validate/check/wait tools over the internet. Blocks deletes, profile edits, and runs." />
+        </Switch>
+
+        {settings.mcp_tunnel_mode === "named" && (
+          <>
+            <Row label="Cloudflare account">
+              <Button small onClick={login} disabled={!st?.cloudflared_installed || st?.login_running}>
+                {st?.login_running ? "Waiting for browser…" : st?.cloudflare_logged_in ? "Re-login to Cloudflare" : "Login to Cloudflare"}
+              </Button>
+              {st?.login_url && (
+                <Button kind="textLink" onClick={() => openUrl(st.login_url)}>
+                  Open login URL
+                </Button>
+              )}
+            </Row>
+            <Row label="Fixed hostname">
+              <Input
+                mono
+                value={settings.mcp_tunnel_hostname}
+                onChange={(v) => (settings.mcp_tunnel_hostname = v)}
+                prompt="mcp.yourdomain.com"
+                style={{ width: 260 }}
+              />
+            </Row>
+            <Row label="Tunnel name">
+              <Input
+                mono
+                value={settings.mcp_tunnel_name}
+                onChange={(v) => (settings.mcp_tunnel_name = v)}
+                prompt="masq-mcp (CLI tunnel)"
+                style={{ width: 260 }}
+              />
+            </Row>
+            <ApiKey
+              name="Zero Trust tunnel token"
+              value={settings.mcp_tunnel_token}
+              onChange={(v) => (settings.mcp_tunnel_token = v)}
+              prompt="Optional: paste token from Cloudflare Zero Trust (instead of tunnel name)"
+            />
+          </>
+        )}
+
+        <Row label="Control">
+          {running ? (
+            <Button kind="secondary" destructive disabled={busy} onClick={stop}>
+              Stop Tunnel
+            </Button>
+          ) : (
+            <Button kind="primary" disabled={busy || !settings.api_enabled || dirty || !st?.cloudflared_installed} onClick={start}>
+              {settings.mcp_tunnel_mode === "quick" ? "Start Quick Tunnel" : "Start Permanent Tunnel"}
+            </Button>
+          )}
+          <Button kind="ghost" small onClick={() => void refresh()}>
+            Refresh
+          </Button>
+        </Row>
+
+        {!settings.api_enabled && (
+          <InlineNotice tone="info" text="Turn on the local Automation API above and save settings first." />
+        )}
+        {dirty && settings.api_enabled && (
+          <InlineNotice tone="caution" text="Save your Settings changes first so the tunnel uses the latest port, mode, and token." />
+        )}
+        {st && !st.cloudflared_installed && (
+          <InlineNotice
+            tone="caution"
+            title="cloudflared not found."
+            text="Install it first: macOS (`brew install cloudflared`), Windows (`winget install Cloudflare.cloudflared`), or Linux (`cloudflared` package)."
+          />
+        )}
+        {st?.note && <InlineNotice tone={st.state === "live" ? "success" : "info"} text={st.note} />}
+        {st?.error && <InlineNotice tone="error" text={st.error} />}
+        {st?.public_url && (
+          <Row label="Remote MCP URL">
+            <span className="m-api-token mono selectable">{st.public_url}</span>
+            <CopyButton text={st.public_url} what="Remote MCP URL" />
+          </Row>
+        )}
+      </Panel>
+
+      {shownUrl && (
+        <Panel title="Remote MCP Client Example">
+          <pre className="m-api-example mono selectable">
+            {`# Test live endpoint (Streamable HTTP JSON-RPC):
+curl -X POST "${shownUrl}" \\
+  -H "Authorization: Bearer ${settings.mcp_token}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+# Generic HTTP MCP client config:
+{
+  "url": "${shownUrl}",
+  "headers": {
+    "Authorization": "Bearer ${settings.mcp_token}"
+  }
+}`}
           </pre>
         </Panel>
       )}

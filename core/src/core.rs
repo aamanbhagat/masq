@@ -152,6 +152,8 @@ pub struct Core {
     pub(crate) restore: crate::backup::RestoreGate,
     /// The Telegram bot, when one is set up.
     pub(crate) telegram: crate::telegram::Telegram,
+    /// Remote MCP Streamable HTTP server + Cloudflare Quick / Permanent Tunnel manager.
+    pub(crate) mcp_tunnel: crate::mcp_tunnel::McpTunnel,
 }
 
 impl Core {
@@ -254,6 +256,7 @@ impl Core {
             cloud: Default::default(),
             restore,
             telegram: Default::default(),
+            mcp_tunnel: Default::default(),
         });
         let closer = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -614,10 +617,39 @@ impl Core {
     /// started after this would be left behind, running, when the core ends.
     pub fn begin_quit(&self) {
         self.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.mcp_tunnel.stop_sync();
         // A restore still unpacking stops and undoes itself; one that is putting things in place finishes (seconds).
         self.restore.stop();
         let going: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
         self.stopping.lock().unwrap().extend(going);
+    }
+
+    pub fn mcp_tunnel_status(&self) -> crate::mcp_tunnel::McpTunnelStatus {
+        self.mcp_tunnel.status()
+    }
+
+    pub async fn mcp_tunnel_start(&self, mode: Option<&str>) -> Result<crate::mcp_tunnel::McpTunnelStatus> {
+        if self.quitting() {
+            bail!("Masq is closing.");
+        }
+        let s = self.settings()?;
+        self.mcp_tunnel.start(&s, mode).await
+    }
+
+    pub fn mcp_tunnel_stop(&self) -> crate::mcp_tunnel::McpTunnelStatus {
+        self.mcp_tunnel.stop_sync();
+        self.mcp_tunnel.status()
+    }
+
+    pub fn mcp_tunnel_login(&self) -> Result<crate::mcp_tunnel::McpTunnelStatus> {
+        self.mcp_tunnel.start_login()
+    }
+
+    pub fn mcp_regenerate_token(&self) -> Result<String> {
+        let mut s = self.settings()?;
+        s.mcp_token = profiles::new_token();
+        self.with_db(|c| profiles::save_settings(c, &s))?;
+        Ok(s.mcp_token)
     }
 
     pub(crate) fn quitting(&self) -> bool {

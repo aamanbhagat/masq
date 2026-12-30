@@ -428,6 +428,33 @@ async fn one_warmup(State(ctx): State<Ctx>, Path(profile_id): Path<String>) -> R
     Ok(Json(json!(w)))
 }
 
+/// RPC methods blocked over HTTP `/v1/rpc` so remote MCP clients can automate everything safely without
+/// reading raw API keys, passwords, tokens, backups, or hijacking the tunnel/settings.
+pub const RPC_DENYLIST: &[&str] = &[
+    "get_settings", "save_settings", "regenerate_token", "mcp_regenerate_token",
+    "mcp_tunnel_status", "mcp_tunnel_start", "mcp_tunnel_stop", "mcp_tunnel_login",
+    "reveal_login", "account_password", "export_accounts", "export_logins_csv", "import_logins_csv",
+    "login_code", "phone_stream_token", "backup_profiles", "backup_app", "restore_backup", "restore_stop",
+    "telegram_state", "telegram_link_code", "telegram_unlink",
+    "ai_test", "ai_models", "ai_ask", "ai_chat",
+];
+
+async fn rpc_bridge(State(ctx): State<Ctx>, Json(body): Json<Value>) -> Result<Json<Value>, ApiError> {
+    let method = body["method"].as_str().unwrap_or("").trim().to_string();
+    if method.is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "Provide { \"method\": \"...\", \"params\": { ... } }.".into()));
+    }
+    if RPC_DENYLIST.contains(&method.as_str()) {
+        return Err(ApiError(StatusCode::FORBIDDEN, format!("RPC method {method:?} is blocked over the HTTP Automation API for security.")));
+    }
+    if !crate::rpc::METHODS.contains(&method.as_str()) {
+        return Err(ApiError(StatusCode::NOT_FOUND, format!("Unknown RPC method {method:?}.")));
+    }
+    let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
+    let result = crate::rpc::dispatch(&ctx.core, &method, params).await.map_err(bad)?;
+    Ok(Json(json!({ "ok": true, "method": method, "result": result })))
+}
+
 pub fn router(core: Arc<Core>, token: String) -> Router {
     let ctx = Ctx { core, token: Arc::new(token) };
     Router::new()
@@ -461,6 +488,7 @@ pub fn router(core: Arc<Core>, token: String) -> Router {
         .route("/v1/schedules/{id}", get(one_schedule).put(update_schedule).patch(patch_schedule).delete(remove_schedule))
         .route("/v1/warmups", get(list_warmups))
         .route("/v1/warmups/{profile_id}", get(one_warmup))
+        .route("/v1/rpc", post(rpc_bridge))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such endpoint".into()) })
         .method_not_allowed_fallback(|| async { ApiError(StatusCode::METHOD_NOT_ALLOWED, "this endpoint doesn't take that method".into()) })
         .layer(middleware::from_fn_with_state(ctx.clone(), auth))
@@ -839,5 +867,33 @@ mod tests {
         assert!(super::token_eq(b"abc", b"abc"));
         assert!(!super::token_eq(b"abc", b"abd"));
         assert!(!super::token_eq(b"abc", b"ab"));
+    }
+
+    #[tokio::test]
+    async fn rpc_bridge_allows_automation_and_blocks_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::open(
+            Paths::new(tmp.path().join("data"), tmp.path().join("cache")),
+            Arc::new(|_: &StatusInfo| {}),
+            Arc::new(|_: &str| {}),
+            Arc::new(|_| {}),
+            Arc::new(|_, _| {}),
+        )
+        .unwrap();
+        let token = "test-bearer-token-123456";
+        let app = super::router(core, token.into());
+
+        let (st_ok, body_ok) = call(&app, "POST", "/v1/rpc", token, Some(json!({ "method": "list_groups", "params": {} }))).await;
+        assert_eq!(st_ok, StatusCode::OK);
+        assert_eq!(body_ok["ok"], json!(true));
+        assert!(body_ok["result"].is_array());
+
+        for denied in ["get_settings", "save_settings", "reveal_login", "account_password", "mcp_tunnel_start", "backup_app"] {
+            let (st, _) = call(&app, "POST", "/v1/rpc", token, Some(json!({ "method": denied, "params": {} }))).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 for {denied}");
+        }
+
+        let (st_404, _) = call(&app, "POST", "/v1/rpc", token, Some(json!({ "method": "no_such_method", "params": {} }))).await;
+        assert_eq!(st_404, StatusCode::NOT_FOUND);
     }
 }

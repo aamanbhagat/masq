@@ -13,7 +13,7 @@ import {
   type RunSummary, type RuntimeInfo, type Schedule, type ScreenArea, type StatusInfo, type SyncState, type Warmup, type WindowLayout,
   withSettingsDefaults, type AccountItem, type AccountSecret, type AiAnswer, type AiConnection, type AiTestResult, type OllamaState, type SignupOptions, type SignupRoute,
   type MobilerunProxy, type MobilerunProxyKind, type NewPhone, type Phone, type PhoneCountry, type PhoneDetails, type PhoneLink, type PhoneWarmup, type Persona,
-  type RustProxyStatus,
+  type RustProxyStatus, type McpTunnelStatus,
 } from "./models.ts";
 import type { GoogleInfo } from "./google.ts";
 import type { CloudList, CloudLogin, CloudObject, CloudRun, CloudSession, LiveMessage, NewCloudBrowser, NewCloudRun } from "./cloud.ts";
@@ -339,6 +339,21 @@ export class API {
   }
   regenerateToken(): Promise<string> {
     return this.get("regenerate_token");
+  }
+  mcpTunnelStatus(): Promise<McpTunnelStatus> {
+    return this.get("mcp_tunnel_status");
+  }
+  mcpTunnelStart(mode?: "quick" | "named"): Promise<McpTunnelStatus> {
+    return this.get("mcp_tunnel_start", mode ? { mode } : {});
+  }
+  mcpTunnelStop(): Promise<McpTunnelStatus> {
+    return this.get("mcp_tunnel_stop");
+  }
+  mcpTunnelLogin(): Promise<McpTunnelStatus> {
+    return this.get("mcp_tunnel_login");
+  }
+  mcpRegenerateToken(): Promise<string> {
+    return this.get("mcp_regenerate_token");
   }
   telegramState(): Promise<TelegramState> {
     return this.get("telegram_state");

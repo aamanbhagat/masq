@@ -211,6 +211,7 @@ arrows on the picture, and a numbered list under it saying what each part is, ho
 | [docs/GMAIL_ACCOUNTS.md](docs/GMAIL_ACCOUNTS.md) · [Hinglish](docs/GMAIL_ACCOUNTS.hinglish.md) | Keeping Gmail accounts healthy, and Masq's Gmail tools |
 | [docs/ANDROID_ADB.md](docs/ANDROID_ADB.md) · [Hinglish](docs/ANDROID_ADB.hinglish.md) | ADB from A to Z: your own Android phone as a mobile proxy |
 | [docs/claude-ai](docs/claude-ai/README.md) · [Hinglish](docs/claude-ai/README.hinglish.md) | Writing flows in claude.ai: project instructions, the full action reference, demo prompts |
+| [docs/prompts](docs/prompts/README.md) · [Hinglish](docs/prompts/README.hinglish.md) | Prompts & system instructions for Google AI Studio, Claude/ChatGPT Projects, local models & MCP (basic to advanced, use-case cookbook, and how to write custom prompts) |
 | [INSTALL.md](INSTALL.md) | Installing and building on each system |
 
 The guide in 15 parts:

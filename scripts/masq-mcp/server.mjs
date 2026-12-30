@@ -8,7 +8,9 @@
 //   MASQ_API_URL    Default: http://127.0.0.1:35100
 //   MASQ_API_TOKEN  Bearer token from Masq -> Settings -> Automation API
 
+import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -82,6 +84,11 @@ async function api(method, route, body) {
     throw new Error(`Masq API ${method} ${route} failed (${res.status}): ${msg}`);
   }
   return json;
+}
+
+async function rpc(method, params = {}) {
+  const out = await api("POST", "/v1/rpc", { method, params });
+  return out && Object.prototype.hasOwnProperty.call(out, "result") ? out.result : out;
 }
 
 function asFlowObject(flowOrText) {
@@ -449,7 +456,133 @@ const TOOLS = [
       required: ["patch"],
     },
   },
+  // Full automation & control coverage via guarded /v1/rpc + /v1/* endpoints
+  {
+    name: "masq_get_flows_health",
+    description: "Read pass rates, top failing steps, and backup selectors across all flows.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "masq_get_flow_health",
+    description: "Read health metrics for one flow by flow_id.",
+    inputSchema: { type: "object", properties: { flow_id: { type: "string" } }, required: ["flow_id"] },
+  },
+  {
+    name: "masq_preflight_flow",
+    description: "Run preflight checks (proxies, URLs, AI jobs, readiness) before running a flow.",
+    inputSchema: {
+      type: "object",
+      properties: { flow_id: { type: "string" }, profile_ids: { type: "array", items: { type: "string" } } },
+      required: ["flow_id"],
+    },
+  },
+  {
+    name: "masq_preflight_run",
+    description: "Run preflight checks for a full RunRequest payload before launching.",
+    inputSchema: { type: "object", properties: { request: { type: "object" } }, required: ["request"] },
+  },
+  {
+    name: "masq_purge_deleted_flow",
+    description: "Permanently delete a flow from Trash (also deletes its search_events and search_leases).",
+    inputSchema: { type: "object", properties: { flow_id: { type: "string" } }, required: ["flow_id"] },
+  },
+  {
+    name: "masq_rpc",
+    description: "Call any allowed Masq automation RPC method directly via POST /v1/rpc (secret keys, passwords, backups, raw settings, and tunnel controls are strictly blocked for safety). Covers profiles, groups, templates, proxies, proxy watch, warm-ups, plans, flow inputs, trash, run pause/resume, Search Traffic events/queues, sync, window arrangement, phones, cloud browsers, personas, accounts metadata, cleanup, and system status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        method: { type: "string", description: "RPC method name from core/src/rpc.rs (e.g. 'list_groups', 'list_plans', 'control_run')." },
+        params: { type: "object", description: "JSON parameters object for the RPC method." },
+      },
+      required: ["method"],
+    },
+  },
 ];
+
+// Declarative RPC-backed tools: [toolName, rpcMethod, description, properties, required]
+const RPC_TOOL_DEFS = [
+  // Profiles, groups & templates
+  ["masq_create_profile", "create_profile", "Create a browser profile.", { fields: { type: "object" } }, ["fields"]],
+  ["masq_update_profile", "update_profile", "Update fields on a browser profile.", { id: { type: "string" }, fields: { type: "object" } }, ["id", "fields"]],
+  ["masq_delete_profiles", "delete_profiles", "Move one or more browser profiles to Trash.", { ids: { type: "array", items: { type: "string" } } }, ["ids"]],
+  ["masq_clone_profile", "clone_profile", "Clone an existing browser profile.", { id: { type: "string" } }, ["id"]],
+  ["masq_bulk_create_profiles", "bulk_create", "Bulk create multiple browser profiles from a BulkSpec.", { spec: { type: "object" } }, ["spec"]],
+  ["masq_stop_all_profiles", "stop_all", "Stop all currently running browser profiles.", {}, []],
+  ["masq_clear_profile_data", "clear_data", "Clear chosen data categories (cache, cookies, history, session, passwords, everything) for profiles.", { ids: { type: "array", items: { type: "string" } }, categories: { type: "array", items: { type: "string" } } }, ["ids", "categories"]],
+  ["masq_reseed_profiles", "reseed_profiles", "Assign fresh fingerprint seeds to profiles.", { ids: { type: "array", items: { type: "string" } } }, ["ids"]],
+  ["masq_set_profile_proxies", "set_proxies", "Assign proxies as [profile_id, proxy_url] pairs (empty string for direct).", { proxies: { type: "array", items: { type: "array", items: { type: "string" } } } }, ["proxies"]],
+  ["masq_reset_profile_traffic", "reset_profile_traffic", "Reset cumulative proxy/network traffic counters for one profile.", { id: { type: "string" } }, ["id"]],
+  ["masq_list_groups", "list_groups", "List all profile groups.", {}, []],
+  ["masq_save_group", "save_group", "Create or rename a profile group.", { id: { type: ["string", "null"] }, name: { type: "string" }, color: { type: "string" } }, ["name", "color"]],
+  ["masq_delete_group", "delete_group", "Delete a profile group (profiles become ungrouped).", { id: { type: "string" } }, ["id"]],
+  ["masq_set_profile_group", "set_group", "Move profiles into a group (null to ungroup).", { ids: { type: "array", items: { type: "string" } }, group_id: { type: ["string", "null"] } }, ["ids"]],
+  ["masq_list_templates", "list_templates", "List saved profile templates.", {}, []],
+  ["masq_save_template", "save_template", "Save a profile template.", { template: { type: "object" } }, ["template"]],
+  ["masq_delete_template", "delete_template", "Delete a profile template.", { id: { type: "string" } }, ["id"]],
+  ["masq_create_from_template", "create_from_template", "Create profiles from a saved template.", { spec: { type: "object" } }, ["spec"]],
+  // Proxies & proxy watch
+  ["masq_add_pool_proxies", "add_pool_proxies", "Add proxy lines to the proxy pool.", { lines: { type: "array", items: { type: "string" } } }, ["lines"]],
+  ["masq_delete_pool_proxies", "delete_pool_proxies", "Delete proxies from the proxy pool.", { ids: { type: "array", items: { type: "string" } } }, ["ids"]],
+  ["masq_check_pool_proxies", "check_pool_proxies", "Health-check pool proxies (pass ids or null to check all).", { ids: { type: ["array", "null"], items: { type: "string" } } }, []],
+  ["masq_test_proxy", "test_proxy", "Test one proxy URL directly and return IP/country/latency.", { proxy: { type: "string" } }, ["proxy"]],
+  ["masq_change_proxy_ip", "change_proxy_ip", "Rotate a pool proxy's exit IP via its change URL or linked phone.", { id: { type: "string" } }, ["id"]],
+  ["masq_set_proxy_change_url", "set_proxy_change_url", "Set the IP-rotation URL on a pool proxy.", { id: { type: "string" }, url: { type: "string" } }, ["id", "url"]],
+  ["masq_replace_dead_proxies", "replace_dead_proxies", "Replace failing proxies on affected profiles with working spares.", { ids: { type: "array", items: { type: "string" } } }, ["ids"]],
+  ["masq_get_proxy_watch", "get_proxy_watch", "Read automatic proxy watch settings and status.", {}, []],
+  ["masq_set_proxy_watch", "set_proxy_watch", "Update automatic proxy watch settings.", { watch: { type: "object" } }, ["watch"]],
+  // Flow inputs, trash & run control
+  ["masq_get_flow_inputs", "flow_inputs", "Read saved input rows for a flow.", { flow_id: { type: "string" } }, ["flow_id"]],
+  ["masq_save_flow_inputs", "save_flow_inputs", "Save input rows for a flow.", { flow_id: { type: "string" }, rows: { type: "array", items: { type: "object" } } }, ["flow_id", "rows"]],
+  ["masq_empty_flow_trash", "empty_flow_trash", "Permanently empty all flows from Trash (including their search_events and search_leases).", {}, []],
+  ["masq_control_run", "control_run", "Pause, resume, or stop a single profile inside an active run.", { run_id: { type: "string" }, profile_id: { type: "string" }, op: { type: "string", enum: ["pause", "resume", "stop"] } }, ["run_id", "profile_id", "op"]],
+  // Search Traffic SQLite ledger & queue
+  ["masq_list_search_events", "list_search_events", "List live Search Traffic SQLite events (optional flow_id and limit).", { flow_id: { type: ["string", "null"] }, limit: { type: ["number", "null"] } }, []],
+  ["masq_clear_search_events", "clear_search_events", "Clear Search Traffic events (for one flow_id or all when null).", { flow_id: { type: ["string", "null"] } }, []],
+  ["masq_list_search_proxy_health", "list_search_proxy_health", "List Search Traffic proxy cooldowns and block counts.", {}, []],
+  ["masq_search_queue_seed", "search_queue_seed", "Seed keywords into a Search Traffic SQLite lease queue.", { flow_id: { type: "string" }, keywords: { type: "array", items: { type: "string" } } }, ["flow_id", "keywords"]],
+  ["masq_search_queue_claim", "search_queue_claim", "Claim the next available keyword lease from a Search Traffic queue.", { flow_id: { type: "string" }, owner: { type: "string" }, lease_sec: { type: ["number", "null"] } }, ["flow_id", "owner"]],
+  ["masq_search_queue_complete", "search_queue_complete", "Mark a claimed keyword lease complete or requeue it.", { flow_id: { type: "string" }, keyword: { type: "string" }, done: { type: ["boolean", "null"] } }, ["flow_id", "keyword"]],
+  ["masq_search_queue_status", "search_queue_status", "Inspect pending/leased/done counts for a Search Traffic queue.", { flow_id: { type: "string" } }, ["flow_id"]],
+  ["masq_search_queue_reset", "search_queue_reset", "Reset a Search Traffic queue back to pending.", { flow_id: { type: "string" } }, ["flow_id"]],
+  // Run Plans
+  ["masq_list_plans", "list_plans", "List all multi-profile Run Plans.", {}, []],
+  ["masq_save_plan", "save_plan", "Create or update a Run Plan.", { plan: { type: "object" } }, ["plan"]],
+  ["masq_delete_plan", "delete_plan", "Delete a Run Plan.", { id: { type: "string" } }, ["id"]],
+  ["masq_start_plan", "start_plan", "Start executing a Run Plan immediately.", { id: { type: "string" } }, ["id"]],
+  ["masq_stop_plan", "stop_plan", "Stop a running Run Plan by run_id.", { run_id: { type: "string" } }, ["run_id"]],
+  ["masq_list_plan_runs", "list_plan_runs", "List Run Plan execution history.", { plan_id: { type: ["string", "null"] } }, []],
+  // Warm-up control
+  ["masq_warmup_start", "warmup_start", "Start warm-up plans for profiles (days 1-21).", { ids: { type: "array", items: { type: "string" } }, days: { type: "number" }, upkeep: { type: "boolean" }, targets: { type: "array", items: { type: "string" } }, socials: { type: "array", items: { type: "string" } }, pack: { type: ["string", "null"] } }, ["ids", "days", "targets"]],
+  ["masq_warmup_pause", "warmup_pause", "Pause a profile's warm-up plan.", { id: { type: "string" } }, ["id"]],
+  ["masq_warmup_resume", "warmup_resume", "Resume a paused warm-up plan.", { id: { type: "string" } }, ["id"]],
+  ["masq_warmup_stop", "warmup_stop", "Stop an active warm-up session.", { id: { type: "string" } }, ["id"]],
+  ["masq_warmup_run_now", "warmup_run_now", "Trigger a profile's next warm-up session immediately.", { id: { type: "string" } }, ["id"]],
+  ["masq_warmup_delete", "warmup_delete", "Delete a profile's warm-up plan.", { id: { type: "string" } }, ["id"]],
+  ["masq_warmup_set_upkeep", "warmup_set_upkeep", "Toggle ongoing upkeep after warm-up build completes.", { id: { type: "string" }, on: { type: "boolean" } }, ["id", "on"]],
+  // Synchronizer, windows, phones, cloud, accounts, cleanup, personas & system
+  ["masq_sync_state", "sync_state", "Read current browser Synchronizer state.", {}, []],
+  ["masq_sync_start", "sync_start", "Start mirroring one leader browser into follower profiles.", { leader: { type: "string" }, followers: { type: "array", items: { type: "string" } } }, ["leader", "followers"]],
+  ["masq_sync_stop", "sync_stop", "Stop the browser Synchronizer.", {}, []],
+  ["masq_arrange_windows", "arrange_windows", "Tile/cascade open browser windows.", { ids: { type: "array", items: { type: "string" } }, layout: { type: "string" }, area: { type: "object" } }, ["ids", "layout", "area"]],
+  ["masq_list_accounts", "list_accounts", "List saved account metadata (passwords excluded).", { profile: { type: ["string", "null"] }, site: { type: ["string", "null"] } }, []],
+  ["masq_get_runtime_info", "runtime_info", "Read Masq runtime status, versions, and API info.", {}, []],
+  ["masq_get_captcha_balance", "captcha_balance", "Check configured CAPTCHA service balance.", {}, []],
+  ["masq_list_personas", "list_personas", "List saved warm-up persona packs.", {}, []],
+  ["masq_cleanup_scan", "cleanup_scan", "Scan unused caches, profiles, flows, schedules, proxies, and leftover files older than N days.", { days: { type: "number" } }, ["days"]],
+  ["masq_cleanup_delete", "cleanup_delete", "Delete selected items returned by masq_cleanup_scan.", { items: { type: "array", items: { type: "object" } } }, ["items"]],
+  ["masq_list_android_phones", "list_android_phones", "List connected local Android ADB phones.", {}, []],
+  ["masq_list_phones", "list_phones", "List Mobilerun cloud phones.", {}, []],
+  ["masq_start_phone", "start_phone", "Start a Mobilerun cloud phone.", { id: { type: "string" } }, ["id"]],
+  ["masq_stop_phone", "stop_phone", "Stop a Mobilerun cloud phone.", { id: { type: "string" } }, ["id"]],
+  ["masq_cloud_list", "cloud_list", "List active Clearcote cloud browsers.", {}, []],
+  ["masq_cloud_stop", "cloud_stop", "Stop a Clearcote cloud browser.", { id: { type: "string" } }, ["id"]],
+];
+
+const RPC_TOOL_MAP = new Map(RPC_TOOL_DEFS.map(([name, method]) => [name, method]));
+for (const [name, , description, properties, required] of RPC_TOOL_DEFS) {
+  TOOLS.push({ name, description, inputSchema: { type: "object", properties, ...(required.length ? { required } : {}) } });
+}
 
 async function handleTool(name, args = {}) {
   switch (name) {
@@ -700,87 +833,324 @@ async function handleTool(name, args = {}) {
       return { flow: saved, applied_patch: sanitized };
     }
 
-    default:
+    case "masq_get_flows_health":
+      return await api("GET", "/v1/flows/health");
+
+    case "masq_get_flow_health":
+      return await api("GET", `/v1/flows/${encodeURIComponent(args.flow_id)}/health`);
+
+    case "masq_preflight_flow":
+      return await api("POST", `/v1/flows/${encodeURIComponent(args.flow_id)}/preflight`, {
+        ...(args.profile_ids ? { profile_ids: args.profile_ids } : {}),
+      });
+
+    case "masq_preflight_run":
+      return await api("POST", "/v1/runs/preflight", args.request);
+
+    case "masq_purge_deleted_flow":
+      return await api("DELETE", `/v1/flows/trash/${encodeURIComponent(args.flow_id)}`);
+
+    case "masq_rpc":
+      return await rpc(args.method, args.params || {});
+
+    default: {
+      const rpcMethod = RPC_TOOL_MAP.get(name);
+      if (rpcMethod) return await rpc(rpcMethod, args);
       throw new Error(`Unknown tool: ${name}`);
+    }
   }
 }
 
 // ---------------------------------------------------------------------------
-// Stdio JSON-RPC 2.0 loop
+// Transport: stdio (default) OR Streamable HTTP (--http) for Cloudflare Tunnels
 // ---------------------------------------------------------------------------
 
-function send(msg) {
-  process.stdout.write(`${JSON.stringify(msg)}\n`);
+const READ_ONLY_TOOL_RE = /^(masq_(get|list|validate|check|preflight|wait)_|masq_sync_state$|masq_search_queue_status$|masq_cleanup_scan$)/;
+
+function getFlagValue(argv, flag) {
+  const i = argv.indexOf(flag);
+  if (i >= 0 && i + 1 < argv.length) return argv[i + 1];
+  const prefix = `${flag}=`;
+  const hit = argv.find((a) => a.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : undefined;
 }
 
-function sendError(id, code, message) {
-  send({ jsonrpc: "2.0", id, error: { code, message } });
+function visibleTools(readOnly) {
+  return readOnly ? TOOLS.filter((t) => READ_ONLY_TOOL_RE.test(t.name)) : TOOLS;
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-
-rl.on("line", async (line) => {
-  const trimmed = line.trim();
-  if (!trimmed) return;
-  let req;
-  try {
-    req = JSON.parse(trimmed);
-  } catch (err) {
-    sendError(null, -32700, `Parse error: ${err.message}`);
-    return;
-  }
-
-  const { id, method, params } = req;
+async function processRpcMessage(req, { readOnly = false } = {}) {
+  const { id, method, params } = req || {};
   // Notifications have no id and expect no response.
-  if (id === undefined || id === null) return;
-
+  if (id === undefined || id === null) return null;
   try {
     switch (method) {
-      case "initialize": {
-        send({
+      case "initialize":
+        return {
           jsonrpc: "2.0",
           id,
           result: {
             protocolVersion: params?.protocolVersion || "2024-11-05",
             capabilities: { tools: {} },
-            serverInfo: { name: "masq-mcp", version: "1.0.0" },
+            serverInfo: { name: "masq-mcp", version: "1.1.0" },
           },
-        });
-        break;
-      }
-      case "ping": {
-        send({ jsonrpc: "2.0", id, result: {} });
-        break;
-      }
-      case "tools/list": {
-        send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
-        break;
-      }
+        };
+      case "ping":
+        return { jsonrpc: "2.0", id, result: {} };
+      case "tools/list":
+        return { jsonrpc: "2.0", id, result: { tools: visibleTools(readOnly) } };
       case "tools/call": {
         const toolName = params?.name;
         const toolArgs = params?.arguments || {};
+        if (readOnly && !READ_ONLY_TOOL_RE.test(String(toolName || ""))) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: `Tool "${toolName}" is blocked because this remote MCP server is running in read-only mode.` }],
+              isError: true,
+            },
+          };
+        }
         try {
           const data = await handleTool(toolName, toolArgs);
           const text = typeof data === "string" ? data : JSON.stringify(data, null, 2);
-          send({
+          return {
             jsonrpc: "2.0",
             id,
             result: { content: [{ type: "text", text }], isError: false },
-          });
+          };
         } catch (err) {
-          send({
+          return {
             jsonrpc: "2.0",
             id,
             result: { content: [{ type: "text", text: err.message || String(err) }], isError: true },
-          });
+          };
         }
-        break;
       }
-      default: {
-        sendError(id, -32601, `Method not found: ${method}`);
-      }
+      default:
+        return { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } };
     }
   } catch (err) {
-    sendError(id, -32603, err.message || String(err));
+    return { jsonrpc: "2.0", id, error: { code: -32603, message: err.message || String(err) } };
   }
-});
+}
+
+function constantTimeEquals(a, b) {
+  const ab = Buffer.from(String(a || ""), "utf8");
+  const bb = Buffer.from(String(b || ""), "utf8");
+  if (ab.length !== bb.length || ab.length === 0) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+function startStdioServer() {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on("line", async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let req;
+    try {
+      req = JSON.parse(trimmed);
+    } catch (err) {
+      process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: `Parse error: ${err.message}` } })}\n`);
+      return;
+    }
+    const reply = await processRpcMessage(req, { readOnly: false });
+    if (reply) process.stdout.write(`${JSON.stringify(reply)}\n`);
+  });
+}
+
+function startHttpServer(argv) {
+  const host = getFlagValue(argv, "--host") || process.env.MCP_HOST || "127.0.0.1";
+  const port = Number(getFlagValue(argv, "--port") || process.env.MCP_PORT || 35101);
+  const readOnly = argv.includes("--read-only") || process.env.MCP_READ_ONLY === "1" || process.env.MCP_READ_ONLY === "true";
+  const allowedOrigins = (process.env.MCP_ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  let authToken = getFlagValue(argv, "--auth-token") || process.env.MCP_AUTH_TOKEN || "";
+  if (!authToken && argv.includes("--generate-token")) {
+    authToken = crypto.randomBytes(24).toString("hex");
+    console.error(`[masq-mcp] Generated MCP_AUTH_TOKEN: ${authToken}`);
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error("[masq-mcp] Invalid MCP port (must be 1..65535).");
+    process.exit(1);
+  }
+  if (authToken.length < 16) {
+    console.error("[masq-mcp] Refusing to start --http without MCP_AUTH_TOKEN (minimum 16 characters). Pass MCP_AUTH_TOKEN or --generate-token.");
+    process.exit(1);
+  }
+
+  const MAX_BODY_BYTES = 2 * 1024 * 1024;
+  const RATE_LIMIT_MAX = 120;
+  const RATE_WINDOW_MS = 60_000;
+  const rateBuckets = new Map();
+  const sessions = new Set();
+
+  function rateAllowed(ip) {
+    const now = Date.now();
+    let hits = rateBuckets.get(ip);
+    if (!hits) {
+      hits = [];
+      rateBuckets.set(ip, hits);
+    }
+    while (hits.length > 0 && now - hits[0] > RATE_WINDOW_MS) hits.shift();
+    if (hits.length >= RATE_LIMIT_MAX) return false;
+    hits.push(now);
+    if (rateBuckets.size > 5000) {
+      for (const [k, v] of rateBuckets) {
+        if (v.length === 0 || now - v[v.length - 1] > RATE_WINDOW_MS) rateBuckets.delete(k);
+      }
+    }
+    return true;
+  }
+
+  function corsHeaders(req) {
+    const origin = req.headers.origin;
+    const h = {
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    };
+    if (origin && (allowedOrigins.length === 0 || allowedOrigins.includes(origin))) {
+      h["Access-Control-Allow-Origin"] = origin;
+      h["Access-Control-Allow-Headers"] = "Authorization, X-MCP-Token, Content-Type, Accept, Mcp-Session-Id";
+      h["Access-Control-Allow-Methods"] = "POST, DELETE, OPTIONS";
+      h["Access-Control-Expose-Headers"] = "Mcp-Session-Id";
+    }
+    return h;
+  }
+
+  function authorized(req) {
+    const auth = String(req.headers.authorization || "");
+    const bearer = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+    const headerTok = String(req.headers["x-mcp-token"] || "").trim();
+    return constantTimeEquals(bearer, authToken) || constantTimeEquals(headerTok, authToken);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", `http://${host}:${port}`);
+    const ch = corsHeaders(req);
+
+    if (url.pathname === "/health" && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "application/json", ...ch });
+      res.end(JSON.stringify({ ok: true, mode: "http", read_only: readOnly, tools: visibleTools(readOnly).length }));
+      return;
+    }
+
+    if (url.pathname !== "/mcp") {
+      res.writeHead(404, { "Content-Type": "application/json", ...ch });
+      res.end(JSON.stringify({ error: "Not found. Use POST /mcp for Streamable HTTP MCP or GET /health." }));
+      return;
+    }
+
+    if (allowedOrigins.length > 0 && req.headers.origin && !allowedOrigins.includes(req.headers.origin)) {
+      res.writeHead(403, { "Content-Type": "application/json", ...ch });
+      res.end(JSON.stringify({ error: "Origin not allowed." }));
+      return;
+    }
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, ch);
+      res.end();
+      return;
+    }
+
+    const ip = String(req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+    if (!rateAllowed(ip)) {
+      res.writeHead(429, { "Content-Type": "application/json", ...ch });
+      res.end(JSON.stringify({ error: "Rate limit exceeded. Try again in a minute." }));
+      return;
+    }
+
+    if (!authorized(req)) {
+      res.writeHead(401, { "Content-Type": "application/json", "WWW-Authenticate": 'Bearer realm="masq-mcp"', ...ch });
+      res.end(JSON.stringify({ error: "Unauthorized. Send Authorization: Bearer <MCP_AUTH_TOKEN>." }));
+      return;
+    }
+
+    if (req.method === "DELETE") {
+      const sid = req.headers["mcp-session-id"];
+      if (typeof sid === "string") sessions.delete(sid);
+      res.writeHead(204, ch);
+      res.end();
+      return;
+    }
+
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "application/json", Allow: "POST, DELETE, OPTIONS", ...ch });
+      res.end(JSON.stringify({ error: "Method not allowed. Use POST /mcp." }));
+      return;
+    }
+
+    let size = 0;
+    const chunks = [];
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        res.writeHead(413, { "Content-Type": "application/json", ...ch });
+        res.end(JSON.stringify({ error: "Request body too large (max 2 MB)." }));
+        return;
+      }
+      chunks.push(chunk);
+    }
+
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch (err) {
+      res.writeHead(400, { "Content-Type": "application/json", ...ch });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: `Parse error: ${err.message}` } }));
+      return;
+    }
+
+    let sid = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"] : "";
+    if (!sid && body && !Array.isArray(body) && body.method === "initialize") {
+      sid = crypto.randomUUID();
+      sessions.add(sid);
+    }
+
+    const outHeaders = { "Content-Type": "application/json", ...ch };
+    if (sid) outHeaders["Mcp-Session-Id"] = sid;
+
+    if (Array.isArray(body)) {
+      const replies = (await Promise.all(body.map((msg) => processRpcMessage(msg, { readOnly })))).filter(Boolean);
+      if (replies.length === 0) {
+        res.writeHead(202, ch);
+        res.end();
+        return;
+      }
+      res.writeHead(200, outHeaders);
+      res.end(JSON.stringify(replies));
+      return;
+    }
+
+    const reply = await processRpcMessage(body, { readOnly });
+    if (!reply) {
+      res.writeHead(202, ch);
+      res.end();
+      return;
+    }
+    res.writeHead(200, outHeaders);
+    res.end(JSON.stringify(reply));
+  });
+
+  server.listen(port, host, () => {
+    console.error(`[masq-mcp] Streamable HTTP listening on http://${host}:${port}/mcp (read_only=${readOnly}, tools=${visibleTools(readOnly).length})`);
+  });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+const argv = process.argv.slice(2);
+if (argv.includes("--http") || process.env.MCP_TRANSPORT === "http") {
+  startHttpServer(argv);
+} else {
+  startStdioServer();
+}

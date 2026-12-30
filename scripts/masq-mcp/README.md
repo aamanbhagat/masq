@@ -55,6 +55,26 @@ Restart **Claude Desktop**. You should see the `masq` tools available in the cha
 | `masq_list_warmups` / `masq_get_warmup` | Read warm-up status, goals, IP warnings, and recent logs |
 | `masq_get_search_traffic_schema` | Return Search Traffic v2 schema, defaults, 5 presets, stealth rules, and follow-up interview guidelines |
 | `masq_save_search_campaign` | Validate/sanitize a `SearchBoostSpec` patch (59 keys, optional `preset` & `flow_id`), compile, and create/update the campaign in Masq |
+| `masq_get_flows_health` / `masq_get_flow_health` | Read flow pass rates, top failing steps, and backup selectors |
+| `masq_preflight_flow` / `masq_preflight_run` | Run readiness/proxy/URL/AI preflight checks before launching |
+| `masq_get_flow_inputs` / `masq_save_flow_inputs` | Read or replace saved flow input rows |
+| `masq_purge_deleted_flow` / `masq_empty_flow_trash` | Permanently delete one trashed flow or empty Trash (also clears its `search_events` & `search_leases`) |
+| `masq_control_run` | Pause, resume, or stop one profile inside a live run |
+| `masq_create_profile` / `masq_update_profile` / `masq_delete_profiles` / `masq_clone_profile` / `masq_bulk_create_profiles` | Full profile lifecycle CRUD & bulk creation |
+| `masq_stop_all_profiles` / `masq_clear_profile_data` / `masq_reseed_profiles` / `masq_set_profile_proxies` / `masq_reset_profile_traffic` | Stop all, wipe selected data, reseed fingerprints, assign proxies, reset traffic |
+| `masq_list_groups` / `masq_save_group` / `masq_delete_group` / `masq_set_profile_group` | Full profile group management |
+| `masq_list_templates` / `masq_save_template` / `masq_delete_template` / `masq_create_from_template` | Profile templates management & creation |
+| `masq_add_pool_proxies` / `masq_delete_pool_proxies` / `masq_check_pool_proxies` / `masq_test_proxy` / `masq_change_proxy_ip` / `masq_set_proxy_change_url` / `masq_replace_dead_proxies` | Full proxy pool management, testing & IP rotation |
+| `masq_get_proxy_watch` / `masq_set_proxy_watch` | Read or update automatic proxy watch settings |
+| `masq_list_search_events` / `masq_clear_search_events` / `masq_list_search_proxy_health` | Live Search Traffic SQLite analytics & proxy cooldowns |
+| `masq_search_queue_seed` / `masq_search_queue_claim` / `masq_search_queue_complete` / `masq_search_queue_status` / `masq_search_queue_reset` | Distributed Search Traffic keyword lease queue control |
+| `masq_list_plans` / `masq_save_plan` / `masq_delete_plan` / `masq_start_plan` / `masq_stop_plan` / `masq_list_plan_runs` | Full multi-profile Run Plans management & control |
+| `masq_warmup_start` / `masq_warmup_pause` / `masq_warmup_resume` / `masq_warmup_stop` / `masq_warmup_run_now` / `masq_warmup_delete` / `masq_warmup_set_upkeep` | Full warm-up control |
+| `masq_sync_state` / `masq_sync_start` / `masq_sync_stop` / `masq_arrange_windows` | Browser Synchronizer & window tiling/cascading |
+| `masq_list_accounts` / `masq_get_runtime_info` / `masq_get_captcha_balance` / `masq_list_personas` | Account metadata (no passwords), runtime status, captcha balance, persona packs |
+| `masq_cleanup_scan` / `masq_cleanup_delete` | Scan and clean unused caches, profiles, flows, schedules, proxies & leftovers |
+| `masq_list_android_phones` / `masq_list_phones` / `masq_start_phone` / `masq_stop_phone` / `masq_cloud_list` / `masq_cloud_stop` | Local ADB phones, Mobilerun cloud phones & Clearcote cloud browsers |
+| `masq_rpc` | Call any other non-secret automation RPC via guarded `POST /v1/rpc` (raw settings, API keys, passwords, backups, Telegram tokens & tunnel controls are strictly denied) |
 | `masq_get_pending_questions` / `masq_wait_for_question` | List or wait for paused `Ask AI` steps using `"ai": "chat"` |
 | `masq_answer_question` | Send a decision back to resume a paused flow run |
 
@@ -83,3 +103,50 @@ When the flow hits that step, Masq pauses that profile's run and queues the ques
 > "Use the `masq` tools to list my profiles, build a flow that opens `https://the-internet.herokuapp.com/dynamic_loading/2`, clicks Start, waits for the text, and returns it as an output. Test it on my first profile, inspect the run log if anything fails, fix it, and save it to Masq."
 
 > "Call `masq_get_search_traffic_schema`, ask me follow-up questions about my domain, region, proxies, and daily goal, then call `masq_save_search_campaign` to create the best Search Traffic campaign for me."
+
+## 4. Remote MCP over the internet (Cloudflare Tunnel)
+
+Masq's MCP server now supports **Streamable HTTP** (`--http`, `/mcp` + `/health`) protected by a dedicated Bearer token (`MCP_AUTH_TOKEN`, constant-time check, 120 req/min rate limit, 2 MB body cap, optional `--read-only` mode). Use either built-in mode right inside **Settings → Automation API → Remote MCP (Cloudflare Tunnel)**, or via the CLI helper `scripts/masq-mcp/tunnel.mjs`.
+
+First install `cloudflared` once:
+- **macOS:** `brew install cloudflared`
+- **Windows:** `winget install Cloudflare.cloudflared`
+- **Linux:** install the official `cloudflared` package from Cloudflare
+
+### Mode A: Temporary Cloudflare Quick Tunnel (NO login required)
+Gives you an instant free `https://<random>.trycloudflare.com/mcp` URL with no Cloudflare account. The URL changes every time you restart it, so keep the dedicated **MCP Bearer token** enabled.
+
+```bash
+MASQ_API_TOKEN=YOUR_API_TOKEN node scripts/masq-mcp/tunnel.mjs quick
+```
+
+### Mode B: Permanent Cloudflare Tunnel (free Cloudflare login required)
+Gives you a fixed `https://mcp.yourdomain.com/mcp` URL that never changes, and lets you optionally layer **Cloudflare Access** login on top.
+
+1. One-time free Cloudflare login (saves `~/.cloudflared/cert.pem`, or click **Login to Cloudflare** in Settings):
+   ```bash
+   node scripts/masq-mcp/tunnel.mjs login
+   ```
+2. Either create a local named tunnel (`cloudflared tunnel create masq-mcp` + DNS route `cloudflared tunnel route dns masq-mcp mcp.yourdomain.com`) and run:
+   ```bash
+   MASQ_API_TOKEN=YOUR_API_TOKEN node scripts/masq-mcp/tunnel.mjs named \
+     --name masq-mcp --hostname mcp.yourdomain.com
+   ```
+   **OR** copy a tunnel token from the Cloudflare Zero Trust dashboard and run:
+   ```bash
+   MASQ_API_TOKEN=YOUR_API_TOKEN node scripts/masq-mcp/tunnel.mjs named \
+     --token ZERO_TRUST_TOKEN --hostname mcp.yourdomain.com
+   ```
+
+Optional flags for both modes: `--port 35101`, `--auth-token <16+ chars>`, `--read-only`.
+
+### Testing the remote endpoint
+
+```bash
+curl -X POST "https://YOUR_TUNNEL_URL/mcp" \
+  -H "Authorization: Bearer YOUR_MCP_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+> **Reminder:** Your computer running Masq must stay awake (and browser windows visible for Search Traffic). Keep **Read-only mode** enabled when you only want inspection/analytics remotely.

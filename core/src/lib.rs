@@ -23,6 +23,7 @@ mod google;
 mod identity;
 mod keys;
 mod logins;
+mod mcp_tunnel;
 mod ollama;
 mod passkeys;
 mod paths;

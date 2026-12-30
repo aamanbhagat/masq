@@ -586,6 +586,27 @@ pub struct Settings {
     pub api_enabled: bool,
     pub api_port: u16,
     pub api_token: String,
+    /// Local port for Streamable HTTP MCP server (`scripts/masq-mcp/server.mjs --http`) behind Cloudflare Tunnel.
+    #[serde(default = "default_mcp_port")]
+    pub mcp_port: u16,
+    /// Dedicated Bearer token protecting remote `/mcp` requests (separate from `api_token`).
+    #[serde(default = "new_token")]
+    pub mcp_token: String,
+    /// Expose only read/inspect MCP tools over the remote tunnel when enabled.
+    #[serde(default)]
+    pub mcp_read_only: bool,
+    /// "quick" (temporary trycloudflare.com, no login) or "named" (permanent tunnel, free Cloudflare login / token).
+    #[serde(default = "default_mcp_tunnel_mode")]
+    pub mcp_tunnel_mode: String,
+    /// Named tunnel identifier for local CLI-created Cloudflare tunnels (`cloudflared tunnel run <name>`).
+    #[serde(default)]
+    pub mcp_tunnel_name: String,
+    /// Fixed hostname mapped to the permanent tunnel (e.g. `mcp.yourdomain.com`).
+    #[serde(default)]
+    pub mcp_tunnel_hostname: String,
+    /// Optional Cloudflare Zero Trust dashboard tunnel token (`cloudflared tunnel run --token …`).
+    #[serde(default)]
+    pub mcp_tunnel_token: String,
     /// Values every flow can read as `globals.name`.
     pub global_vars: std::collections::BTreeMap<String, String>,
     /// The person's Mobilerun API keys (`dr_sk_…`), for cloud phones and Connect proxies across multiple accounts.
@@ -745,6 +766,13 @@ impl Default for Settings {
             api_enabled: false,
             api_port: 35100,
             api_token: new_token(),
+            mcp_port: default_mcp_port(),
+            mcp_token: new_token(),
+            mcp_read_only: false,
+            mcp_tunnel_mode: default_mcp_tunnel_mode(),
+            mcp_tunnel_name: String::new(),
+            mcp_tunnel_hostname: String::new(),
+            mcp_tunnel_token: String::new(),
             global_vars: Default::default(),
             mobilerun_keys: Vec::new(),
             mobilerun_key: String::new(),
@@ -956,6 +984,14 @@ fn check_signup(g: &mut SignupSettings) -> Result<()> {
     Ok(())
 }
 
+fn default_mcp_port() -> u16 {
+    35101
+}
+
+fn default_mcp_tunnel_mode() -> String {
+    "quick".into()
+}
+
 pub fn new_token() -> String {
     let bytes: [u8; 24] = rand::thread_rng().gen();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -979,6 +1015,15 @@ pub fn load_settings(conn: &Connection) -> Result<Settings> {
                 s.mobilerun_keys.insert(0, s.mobilerun_key.trim().to_string());
             }
             s.mobilerun_key = s.mobilerun_keys.first().cloned().unwrap_or_default();
+            if s.mcp_port == 0 {
+                s.mcp_port = default_mcp_port();
+            }
+            if s.mcp_token.len() < 16 {
+                s.mcp_token = new_token();
+            }
+            if !matches!(s.mcp_tunnel_mode.as_str(), "quick" | "named") {
+                s.mcp_tunnel_mode = default_mcp_tunnel_mode();
+            }
             Ok(s)
         }
         None => {
@@ -1012,6 +1057,15 @@ pub fn save_settings(conn: &Connection, s: &Settings) -> Result<()> {
     }
     if s.api_port == 0 {
         bail!("The Automation API's port must be a number from 1 to 65535");
+    }
+    if s.mcp_port == 0 {
+        bail!("The Remote MCP port must be a number from 1 to 65535");
+    }
+    if !s.mcp_token.is_empty() && s.mcp_token.len() < 16 {
+        bail!("Remote MCP token is too short (minimum 16 characters)");
+    }
+    if !matches!(s.mcp_tunnel_mode.as_str(), "quick" | "named") {
+        bail!("MCP tunnel mode must be quick or named");
     }
     conn.execute(
         "INSERT INTO settings (key, value) VALUES ('settings', ?1)

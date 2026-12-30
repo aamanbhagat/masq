@@ -298,7 +298,10 @@ function settings(): AppSettings {
   return {
     license_keys: ["cb_demo0000000000000000a1b2", "cb_demo0000000000000000c3d4", "cb_demo0000000000000000e5f6"], release_channel: "stable",
     clearcote_keys: ["cc_lic_demo00000000000009xk2"], python_path: "python3", api_enabled: true, api_port: 35100,
-    api_token: "demo-token-7f3a9c1e5b2d4f6a8c0e", global_vars: { site: "https://shop.example.com", team: "growth" },
+    api_token: "demo-token-7f3a9c1e5b2d4f6a8c0e",
+    mcp_port: 35101, mcp_token: "demo-mcp-9a4b7c2d1e8f0a3b5c6d", mcp_read_only: false,
+    mcp_tunnel_mode: "quick", mcp_tunnel_name: "", mcp_tunnel_hostname: "", mcp_tunnel_token: "",
+    global_vars: { site: "https://shop.example.com", team: "growth" },
     mobilerun_keys: ["dr_sk_demo000000000000000000m7q2"], mobilerun_key: "dr_sk_demo000000000000000000m7q2", clearcote_api_key: "cc_live_demo0000000000000000k4v8",
     brightdata_username: "", brightdata_password: "", brightdata_host: "",
     rustproxy_worker_url: "", rustproxy_api_key: "",
@@ -1330,6 +1333,44 @@ export class MockBackend implements Backend {
         return 4.82;
       case "regenerate_token":
         return `demo-token-${Math.random().toString(16).slice(2, 22)}`;
+      case "mcp_regenerate_token":
+        return `demo-mcp-${Math.random().toString(16).slice(2, 22)}`;
+      case "mcp_tunnel_status":
+        return {
+          state: "stopped", mode: this.settings.mcp_tunnel_mode, public_url: "", local_url: "",
+          cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
+          server_script_found: true, cloudflare_logged_in: false, login_running: false, login_url: "",
+          read_only: this.settings.mcp_read_only, note: "", error: "",
+        };
+      case "mcp_tunnel_start": {
+        const mode = (a.mode as string) || this.settings.mcp_tunnel_mode;
+        const url = mode === "named" && this.settings.mcp_tunnel_hostname
+          ? `https://${this.settings.mcp_tunnel_hostname.replace(/^https?:\/\//i, "").replace(/\/.*$/, "")}/mcp`
+          : "https://quiet-river-42.trycloudflare.com/mcp";
+        return {
+          state: "live", mode, public_url: url, local_url: `http://127.0.0.1:${this.settings.mcp_port}/mcp`,
+          cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
+          server_script_found: true, cloudflare_logged_in: mode === "named", login_running: false, login_url: "",
+          read_only: this.settings.mcp_read_only,
+          note: mode === "quick" ? "Temporary URL active (no login)." : "Permanent Cloudflare Tunnel connected.",
+          error: "",
+        };
+      }
+      case "mcp_tunnel_stop":
+        return {
+          state: "stopped", mode: this.settings.mcp_tunnel_mode, public_url: "", local_url: "",
+          cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
+          server_script_found: true, cloudflare_logged_in: false, login_running: false, login_url: "",
+          read_only: this.settings.mcp_read_only, note: "", error: "",
+        };
+      case "mcp_tunnel_login":
+        return {
+          state: "stopped", mode: "named", public_url: "", local_url: "",
+          cloudflared_installed: true, cloudflared_path: "/opt/homebrew/bin/cloudflared", node_installed: true,
+          server_script_found: true, cloudflare_logged_in: false, login_running: true,
+          login_url: "https://dash.cloudflare.com/argotunnel", read_only: this.settings.mcp_read_only,
+          note: "Complete login in your browser.", error: "",
+        };
       case "telegram_state":
         return this.telegramState();
       case "telegram_link_code":
