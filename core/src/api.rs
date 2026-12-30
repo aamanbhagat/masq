@@ -922,7 +922,7 @@ mod tests {
         for denied in [
             "get_settings", "save_settings", "reveal_login", "account_password", "mcp_tunnel_start",
             "backup_app", "export_cookies", "import_cookies", "cloud_import_cookies", "ollama_set",
-            "list_logins", "delete_passkey", "telegram_state", "phone_stream_token", "ai_chat", "claude_check_key", "claude_stream", "claude_stream_stop",
+            "list_logins", "delete_passkey", "telegram_state", "phone_stream_token", "ai_chat", "claude_check_key", "claude_stream", "claude_stream_stop", "mcp_tunnel_install_deps",
         ] {
             let (st, _) = call(&app, "POST", "/v1/rpc", token, Some(json!({ "method": denied, "params": {} }))).await;
             assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 for {denied}");

@@ -563,6 +563,9 @@ impl Core {
             let _ = self.restart_api().await;
             return Err(e);
         }
+        if !before.api_enabled && s.api_enabled {
+            self.mcp_tunnel.spawn_ensure_deps(self.paths.tools());
+        }
         if (before.telegram_enabled, &before.telegram_token) != (s.telegram_enabled, &s.telegram_token) {
             self.restart_telegram().await;
         }
@@ -631,8 +634,24 @@ impl Core {
         self.stopping.lock().unwrap().extend(going);
     }
 
+    pub fn ensure_mcp_deps_if_enabled(&self) {
+        if self.quitting() {
+            return;
+        }
+        if self.settings().is_ok_and(|s| s.api_enabled) {
+            self.mcp_tunnel.spawn_ensure_deps(self.paths.tools());
+        }
+    }
+
     pub fn mcp_tunnel_status(&self) -> crate::mcp_tunnel::McpTunnelStatus {
-        self.mcp_tunnel.status()
+        self.mcp_tunnel.status(&self.paths.tools())
+    }
+
+    pub async fn mcp_tunnel_install_deps(&self) -> Result<crate::mcp_tunnel::McpTunnelStatus> {
+        if self.quitting() {
+            bail!("Masq is closing.");
+        }
+        self.mcp_tunnel.ensure_deps(&self.paths.tools()).await
     }
 
     pub async fn mcp_tunnel_start(&self, mode: Option<&str>) -> Result<crate::mcp_tunnel::McpTunnelStatus> {
@@ -640,16 +659,16 @@ impl Core {
             bail!("Masq is closing.");
         }
         let s = self.settings()?;
-        self.mcp_tunnel.start(&s, mode).await
+        self.mcp_tunnel.start(&s, &self.paths.tools(), mode).await
     }
 
     pub fn mcp_tunnel_stop(&self) -> crate::mcp_tunnel::McpTunnelStatus {
         self.mcp_tunnel.stop_sync();
-        self.mcp_tunnel.status()
+        self.mcp_tunnel.status(&self.paths.tools())
     }
 
     pub fn mcp_tunnel_login(&self) -> Result<crate::mcp_tunnel::McpTunnelStatus> {
-        self.mcp_tunnel.start_login()
+        self.mcp_tunnel.start_login(&self.paths.tools())
     }
 
     pub fn mcp_regenerate_token(&self) -> Result<String> {

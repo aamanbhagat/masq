@@ -85,6 +85,7 @@ pub async fn serve() -> anyhow::Result<()> {
         if let Err(e) = starter.restart_api().await {
             eprintln!("{e:#}");
         }
+        starter.ensure_mcp_deps_if_enabled();
         starter.restart_telegram().await;
         starter.autolaunch().await;
     });
