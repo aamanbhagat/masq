@@ -984,8 +984,8 @@ class Hands:
                 # frame never gets two moves.
                 continue
             await self._mouse("mouseMoved", x, y, stamp_ms=stamp)
-            last_sent = now_ms()
             await asyncio.sleep(0)                  # let the scheduled send run now rather than bundling with the next move
+            last_sent = now_ms()                    # stamped after the send task has actually run, not when it was queued
             self.last_stamp, self.pos = stamp, (x, y)
             if math.hypot(x - end[0], y - end[1]) > 2.0:
                 rested = None
