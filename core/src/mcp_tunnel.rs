@@ -40,7 +40,7 @@ const MCP_UPDATE_MAX_BYTES: usize = 10 * 1024 * 1024;
 const MCP_UPDATE_MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// Base64 minisign public key produced by `npx tauri signer generate` (same key as `desktop/src-tauri/tauri.conf.json`).
 /// Leave empty until the release signing keypair is configured; live MCP updates fail closed while empty.
-const MCP_UPDATE_PUBKEY: &str = "";
+const MCP_UPDATE_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYyQTQwQzM2Q0ExQzNGOTcKUldTWFB4ektOZ3lrWXBFd2tOS3NaUGRFUUIzZ2JXcEd2Wjg3MStzaTR4dkhJek5KRmhxbFBqVHEK";
 const MCP_ALLOWED_FILES: &[&str] = &[
     "server.mjs",
     "helpers.mjs",
