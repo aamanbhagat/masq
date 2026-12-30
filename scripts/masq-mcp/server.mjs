@@ -1339,15 +1339,19 @@ function startHttpServer(argv) {
     return h;
   }
 
-  function htmlHeaders(isHttps) {
+  function htmlHeaders(isHttps, formRedirectOrigin = "") {
+    let formAction = "'self'";
+    if (formRedirectOrigin && /^https?:\/\/[A-Za-z0-9.\-:\[\]]+$/.test(formRedirectOrigin)) {
+      formAction = `'self' ${formRedirectOrigin}`;
+    }
     return {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "Pragma": "no-cache",
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Options": "DENY",
-      "Referrer-Policy": "no-referrer",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+      "Referrer-Policy": "same-origin",
+      "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'`,
       ...(isHttps ? { "Strict-Transport-Security": "max-age=31536000" } : {}),
     };
   }
@@ -1718,8 +1722,9 @@ function startHttpServer(argv) {
             resource,
             createdAt: now,
           });
+          const redirectOrigin = new URL(redirectUri).origin;
           res.writeHead(200, {
-            ...htmlHeaders(isHttps),
+            ...htmlHeaders(isHttps, redirectOrigin),
             "Set-Cookie": `masq_oauth_csrf=${csrf}; HttpOnly; SameSite=Lax; Path=/oauth/authorize; Max-Age=600${isHttps ? "; Secure" : ""}`,
           });
           res.end(renderConsentForm({ clientName: client.clientName, redirectUri, csrf, isHttps }));
@@ -1728,7 +1733,15 @@ function startHttpServer(argv) {
 
         if (req.method === "POST") {
           const reqOrigin = String(req.headers.origin || "");
-          if (reqOrigin && reqOrigin !== origin) {
+          const secFetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+          // Brave/Chromium/Safari may send Origin: null on privacy-hardened same-origin form POSTs.
+          // Allow Origin: null only when Sec-Fetch-Site is same-origin (or absent), relying on the HttpOnly CSRF cookie below.
+          const originOk =
+            !reqOrigin ||
+            reqOrigin === origin ||
+            (reqOrigin === "null" && (!secFetchSite || secFetchSite === "same-origin"));
+          const fetchSiteOk = !secFetchSite || secFetchSite === "same-origin" || secFetchSite === "none";
+          if (!originOk || !fetchSiteOk) {
             res.writeHead(403, htmlHeaders(isHttps));
             res.end(renderSimpleError("Origin Mismatch", "Cross-origin approval request blocked."));
             return;
@@ -1780,8 +1793,9 @@ function startHttpServer(argv) {
             oauthPending.delete(csrfForm);
             const nextCsrf = crypto.randomBytes(24).toString("base64url");
             oauthPending.set(nextCsrf, { ...pending, createdAt: Date.now() });
+            const pendingRedirectOrigin = new URL(pending.redirectUri).origin;
             res.writeHead(403, {
-              ...htmlHeaders(isHttps),
+              ...htmlHeaders(isHttps, pendingRedirectOrigin),
               "Set-Cookie": `masq_oauth_csrf=${nextCsrf}; HttpOnly; SameSite=Lax; Path=/oauth/authorize; Max-Age=600${isHttps ? "; Secure" : ""}`,
             });
             res.end(

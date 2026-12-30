@@ -240,6 +240,8 @@ test("OAuth 2.1 public client flow works end-to-end with PKCE, rotation, revocat
     })}`;
     const pageRes = await fetch(authzUrl, { redirect: "manual" });
     assert.equal(pageRes.status, 200);
+    assert.equal(pageRes.headers.get("referrer-policy"), "same-origin");
+    assert.match(pageRes.headers.get("content-security-policy") || "", /form-action 'self' https:\/\/claude\.ai\b/);
     const html = await pageRes.text();
     assert.ok(!html.includes("<script>alert(1)</script>"), "client_name must be HTML-escaped");
     assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
@@ -255,6 +257,15 @@ test("OAuth 2.1 public client flow works end-to-end with PKCE, rotation, revocat
       redirect: "manual",
     });
     assert.equal(xOrigin.status, 403);
+
+    // Cross-site sandboxed Origin: null POST must be blocked.
+    const xSiteNull = await fetch(`${base}/oauth/authorize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookie1, Origin: "null", "Sec-Fetch-Site": "cross-site" },
+      body: new URLSearchParams({ csrf: csrf1, decision: "approve", mcp_token: TOKEN }),
+      redirect: "manual",
+    });
+    assert.equal(xSiteNull.status, 403);
 
     // Missing CSRF cookie must fail.
     const noCsrf = await fetch(`${base}/oauth/authorize`, {
@@ -273,15 +284,16 @@ test("OAuth 2.1 public client flow works end-to-end with PKCE, rotation, revocat
       redirect: "manual",
     });
     assert.equal(wrongTok.status, 403);
+    assert.match(wrongTok.headers.get("content-security-policy") || "", /form-action 'self' https:\/\/claude\.ai\b/);
     const wrongHtml = await wrongTok.text();
     const cookie2 = extractCookie(wrongTok.headers.get("set-cookie"));
     const csrf2 = extractCsrf(wrongHtml);
     assert.ok(cookie2 && csrf2 && csrf2 !== csrf1);
 
-    // Correct token issues a single-use authorization code.
+    // Correct token with Brave/Chromium Origin: null + Sec-Fetch-Site: same-origin succeeds.
     const approveRes = await fetch(`${base}/oauth/authorize`, {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookie2, Origin: base },
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookie2, Origin: "null", "Sec-Fetch-Site": "same-origin" },
       body: new URLSearchParams({ csrf: csrf2, decision: "approve", mcp_token: TOKEN }),
       redirect: "manual",
     });
