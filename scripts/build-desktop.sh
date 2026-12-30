@@ -29,6 +29,8 @@ if [ "$stale" = 1 ]; then
   scripts/build-sidecar.sh
 fi
 
+node scripts/build-mcp.mjs
+
 (cd core && cargo build --release --bin masq-core)
 mkdir -p desktop/src-tauri/binaries
 cp "core/target/release/masq-core$EXE" "desktop/src-tauri/binaries/masq-core-$TRIPLE$EXE"

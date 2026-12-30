@@ -1918,6 +1918,20 @@ impl Core {
         chat_with(c, body, AI_CHAT_LIMIT).await
     }
 
+    /// Validates a Claude API key (and optional model ID) directly in `masq-core`.
+    pub async fn claude_check_key(&self, key: &str, model: &str) -> Result<Value> {
+        crate::claude::check_key(key, model).await
+    }
+
+    pub async fn claude_stream(&self, stream_id: &str, body: Value, betas: Vec<String>) -> Result<Value> {
+        let key = self.settings()?.claude_api_key;
+        crate::claude::stream_messages(&self.notify, &self.claude_streams, &key, stream_id, body, betas).await
+    }
+
+    pub fn claude_stream_stop(&self, stream_id: &str) {
+        self.claude_streams.stop(stream_id);
+    }
+
     /// Stops a whole run: running parts are told to stop, waiting parts never start.
     pub async fn run_stop(&self, run_id: &str) -> Result<()> {
         if !self.active.lock().unwrap().contains_key(run_id) {

@@ -2,8 +2,12 @@
 import asyncio
 import base64
 
+import pytest
+
 import look
-from test_actions import b  # noqa: F401  (the shared browser fixture)
+from test_actions import _engine_installed, b  # noqa: F401  (the shared browser fixture)
+
+pytestmark = pytest.mark.skipif(not _engine_installed(), reason="AliasMode Chromium isn't installed")
 
 
 def test_the_ai_is_told_the_elements_with_ways_to_find_them_the_text_and_a_picture(b):

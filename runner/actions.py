@@ -1573,11 +1573,42 @@ def _anchored(path: str) -> Path:
     return found if found.is_absolute() else Path.home() / found
 
 
+MAX_FILE_BYTES = 64 * 1024 * 1024
+_BLOCKED_FILENAMES = frozenset({"masq.db", "masq.db-wal", "masq.db-shm", "logins.key"})
+_BLOCKED_HOME_DIRS = (".ssh", ".aws", ".gnupg", ".cloudflared", ".kube", ".config/gcloud")
+_BLOCKED_SYSTEM_PATHS = ("/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d")
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _check_file_allowed(path: Path) -> None:
+    """Blocks flows from reading or overwriting Masq's own DB/key or common credential stores."""
+    resolved = path.resolve(strict=False)
+    if resolved.name.lower() in _BLOCKED_FILENAMES:
+        raise FlowError("value", f"Flows aren't allowed to access {resolved.name} for security.")
+    home = Path.home().resolve(strict=False)
+    for rel in _BLOCKED_HOME_DIRS:
+        if _is_within(resolved, home / rel):
+            raise FlowError("value", f"Flows aren't allowed to access files inside ~/{rel} for security.")
+    for sys_path in _BLOCKED_SYSTEM_PATHS:
+        target = Path(sys_path)
+        if resolved == target or _is_within(resolved, target):
+            raise FlowError("value", f"Flows aren't allowed to access {sys_path} for security.")
+
+
 def _file(p: dict) -> Path:
     path = to_text(p.get("path")).strip()
     if not path:
         raise FlowError("value", "Choose a file.")
-    return _anchored(path)
+    found = _anchored(path)
+    _check_file_allowed(found)
+    return found
 
 
 def _decoded(data: bytes, path: Path) -> str:
@@ -1609,13 +1640,17 @@ def _delimiter(text: str) -> str:
 async def do_file_read(run: Run, _s: dict, p: dict) -> None:
     path, fmt = _file(p), p.get("format") or "text"
     try:
+        size = path.stat().st_size
+        if size > MAX_FILE_BYTES:
+            limit_mb = MAX_FILE_BYTES // (1024 * 1024)
+            raise FlowError("value", f"{path.name} is too big to read ({size // (1024 * 1024)} MB; limit is {limit_mb} MB).")
         text = _decoded(path.read_bytes(), path)
     except OSError as e:
         raise FlowError("value", f"Couldn't read {path}: {e.strerror or e}")
     if fmt == "lines":
         value: Any = lines_of(text)
     elif fmt == "csv":
-        csv.field_size_limit(2**31 - 1)      # as when a scraper's file is read back: a cell may hold a page's whole text
+        csv.field_size_limit(min(sys.maxsize, MAX_FILE_BYTES))
         value = [dict(r) for r in csv.DictReader(io.StringIO(text, newline=""), delimiter=_delimiter(text))][:MAX_ITEMS]
         if [r.pop(None) for r in value if None in r]:   # cells past the last column have no name to be read by
             run.log(f"Some rows of {path.name} have more cells than its first row. The extra cells were left out.", "warn")
@@ -1652,8 +1687,8 @@ def _file_lock(path: Path):
                 fh.seek(0)
                 msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
                 locked = True
-            except Exception:
-                pass
+            except OSError as e:
+                sys.stderr.write(f"[masq] warning: could not lock {lock_path}: {e}\n")
         yield
     finally:
         if fh is not None:
@@ -1668,8 +1703,8 @@ def _file_lock(path: Path):
 
                         fh.seek(0)
                         msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                    except Exception:
-                        pass
+                    except OSError as e:
+                        sys.stderr.write(f"[masq] warning: could not unlock {lock_path}: {e}\n")
             try:
                 fh.close()
             except OSError:

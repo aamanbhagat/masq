@@ -1,0 +1,36 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v5
+        with: { node-version: "22", cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "core\ndesktop/src-tauri" }
+      - name: Rust core tests
+        run: cd core && cargo test --lib
+      - name: Desktop typecheck, tests, and build
+        run: cd desktop && npm ci --no-audit --no-fund && npx tsc --noEmit && npm test && npm run build
+      - name: Remote MCP bundle and smoke test
+        run: node scripts/build-mcp.mjs && node --test scripts/masq-mcp/server.test.mjs
+      - name: Python runner tests
+        run: |
+          python -m pip install --quiet pytest pytest-asyncio
+          scripts/build-sidecar.sh --deps
+          cd runner && python -m pytest -q

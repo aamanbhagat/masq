@@ -13,6 +13,7 @@ mod automation;
 mod backup;
 mod captcha;
 mod checkup;
+mod claude;
 mod cleanup;
 mod clear;
 mod cloud;

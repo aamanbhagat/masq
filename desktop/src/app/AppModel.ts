@@ -23,6 +23,7 @@ import { matchesFilter, type FilterFacts, type ProfileFilter } from "../kit/prof
 import { runQueue, verdict, type BulkCheckRow } from "../kit/bulkCheck";
 import { googleView, googleSummary, mergeGoogle, type GoogleInfo, type GoogleState } from "../kit/google";
 import { FlowModel } from "./FlowModel";
+import { dispatchClaudeStream } from "../kit/claudeStream";
 import { claudeKeyProblem } from "./claudeKey";
 import { PhonesModel } from "./PhonesModel";
 import { CloudModel } from "./CloudModel";
@@ -421,6 +422,9 @@ export class AppModel {
   private handle(event: CoreEvent): void {
     const payload = event.payload as JSONValue;
     switch (event.name) {
+      case "claude-stream":
+        dispatchClaudeStream(payload);
+        break;
       case "profile-status": {
         const s = payload as unknown as StatusInfo;
         if (!s || typeof s.id !== "string") return;
@@ -1234,7 +1238,10 @@ export class AppModel {
       const sent = cloneJSON(s);
       const key = sent.claude_api_key.trim();
       if (key !== "" && (key !== before?.claude_api_key.trim() || sent.ai_model !== before?.ai_model)) {
-        const why = await claudeKeyProblem(key, sent.ai_model, (this.api.backend as { aiBaseURL?: string }).aiBaseURL);
+        const aiBaseURL = (this.api.backend as { aiBaseURL?: string }).aiBaseURL;
+        const why = aiBaseURL
+          ? await claudeKeyProblem(key, sent.ai_model, aiBaseURL)
+          : await this.api.claudeCheckKey(key, sent.ai_model);
         if (why) {
           this.settingsError = why;
           return false;

@@ -428,15 +428,46 @@ async fn one_warmup(State(ctx): State<Ctx>, Path(profile_id): Path<String>) -> R
     Ok(Json(json!(w)))
 }
 
-/// RPC methods blocked over HTTP `/v1/rpc` so remote MCP clients can automate everything safely without
-/// reading raw API keys, passwords, tokens, backups, or hijacking the tunnel/settings.
-pub const RPC_DENYLIST: &[&str] = &[
-    "get_settings", "save_settings", "regenerate_token", "mcp_regenerate_token",
-    "mcp_tunnel_status", "mcp_tunnel_start", "mcp_tunnel_stop", "mcp_tunnel_login",
-    "reveal_login", "account_password", "export_accounts", "export_logins_csv", "import_logins_csv",
-    "login_code", "phone_stream_token", "backup_profiles", "backup_app", "restore_backup", "restore_stop",
-    "telegram_state", "telegram_link_code", "telegram_unlink",
-    "ai_test", "ai_models", "ai_ask", "ai_chat",
+/// Explicit allowlist of RPC methods reachable over HTTP `/v1/rpc`. Using an allowlist (instead of a denylist)
+/// ensures new RPC methods stay inaccessible over HTTP/remote MCP until explicitly reviewed and added here.
+/// Secrets, raw settings, tunnel controls, saved logins/passkeys, backups, Telegram, AI provider calls, and
+/// arbitrary local file cookie import/export are intentionally excluded.
+pub const RPC_ALLOWLIST: &[&str] = &[
+    // Profiles, groups & templates
+    "list_profiles", "create_profile", "update_profile", "clone_profile", "bulk_create",
+    "delete_profiles", "default_profile", "new_seed", "reseed_profiles", "set_proxies",
+    "list_groups", "save_group", "delete_group", "set_group",
+    "list_templates", "save_template", "delete_template", "create_from_template",
+    "statuses", "start_profiles", "stop_profiles", "stop_all", "clear_data",
+    "list_profile_traffic", "reset_profile_traffic", "get_preview",
+    // Proxies & proxy watch
+    "list_proxy_pool", "add_pool_proxies", "delete_pool_proxies", "check_pool_proxies",
+    "test_proxy", "change_proxy_ip", "set_proxy_change_url", "set_proxy_phone",
+    "replace_dead_proxies", "get_proxy_watch", "set_proxy_watch", "run_failures", "adopt_proxies",
+    "check_profile", "google_status", "google_check",
+    // Flows, inputs, versions, trash, runs & health
+    "list_flows", "save_flow", "delete_flow", "check_flow", "flow_inputs", "save_flow_inputs",
+    "list_flow_versions", "get_flow_version", "restore_flow_version",
+    "list_flow_trash", "restore_deleted_flow", "purge_deleted_flow", "empty_flow_trash",
+    "run_flow", "control_run", "stop_run", "list_runs", "get_run", "retry_failed_run",
+    "preflight_run", "flow_health", "flows_health", "run_answer",
+    // Schedules & run plans
+    "list_schedules", "save_schedule", "delete_schedule",
+    "list_plans", "save_plan", "delete_plan", "start_plan", "stop_plan", "list_plan_runs",
+    // Search Traffic SQLite ledger & queue
+    "list_search_events", "clear_search_events", "list_search_proxy_health",
+    "search_queue_seed", "search_queue_claim", "search_queue_complete", "search_queue_status", "search_queue_reset",
+    // Warm-up & personas
+    "list_warmups", "warmup_start", "warmup_pause", "warmup_resume", "warmup_stop",
+    "warmup_set_upkeep", "warmup_set_follow_ip", "warmup_set_socials", "warmup_set_pack",
+    "warmup_delete", "warmup_run_now", "list_personas",
+    // Synchronizer & windows
+    "sync_state", "sync_start", "sync_stop", "sync_set_follower", "sync_align", "arrange_windows",
+    // Accounts metadata (no passwords/export), system status, cleanup, phones & cloud browsers
+    "list_accounts", "runtime_info", "captcha_balance", "list_engines", "list_extensions", "check_extensions",
+    "cleanup_scan", "cleanup_delete",
+    "list_android_phones", "list_phones", "start_phone", "stop_phone", "phone_details", "phone_countries", "phone_warmups",
+    "cloud_list", "cloud_get", "cloud_stop", "cloud_label",
 ];
 
 async fn rpc_bridge(State(ctx): State<Ctx>, Json(body): Json<Value>) -> Result<Json<Value>, ApiError> {
@@ -444,11 +475,11 @@ async fn rpc_bridge(State(ctx): State<Ctx>, Json(body): Json<Value>) -> Result<J
     if method.is_empty() {
         return Err(ApiError(StatusCode::BAD_REQUEST, "Provide { \"method\": \"...\", \"params\": { ... } }.".into()));
     }
-    if RPC_DENYLIST.contains(&method.as_str()) {
-        return Err(ApiError(StatusCode::FORBIDDEN, format!("RPC method {method:?} is blocked over the HTTP Automation API for security.")));
-    }
     if !crate::rpc::METHODS.contains(&method.as_str()) {
         return Err(ApiError(StatusCode::NOT_FOUND, format!("Unknown RPC method {method:?}.")));
+    }
+    if !RPC_ALLOWLIST.contains(&method.as_str()) {
+        return Err(ApiError(StatusCode::FORBIDDEN, format!("RPC method {method:?} is blocked over the HTTP Automation API for security.")));
     }
     let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
     let result = crate::rpc::dispatch(&ctx.core, &method, params).await.map_err(bad)?;
@@ -888,9 +919,18 @@ mod tests {
         assert_eq!(body_ok["ok"], json!(true));
         assert!(body_ok["result"].is_array());
 
-        for denied in ["get_settings", "save_settings", "reveal_login", "account_password", "mcp_tunnel_start", "backup_app"] {
+        for denied in [
+            "get_settings", "save_settings", "reveal_login", "account_password", "mcp_tunnel_start",
+            "backup_app", "export_cookies", "import_cookies", "cloud_import_cookies", "ollama_set",
+            "list_logins", "delete_passkey", "telegram_state", "phone_stream_token", "ai_chat", "claude_check_key", "claude_stream", "claude_stream_stop",
+        ] {
             let (st, _) = call(&app, "POST", "/v1/rpc", token, Some(json!({ "method": denied, "params": {} }))).await;
             assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 for {denied}");
+        }
+
+        // Every allowlisted method must exist in core::rpc::METHODS.
+        for allowed in super::RPC_ALLOWLIST {
+            assert!(crate::rpc::METHODS.contains(allowed), "allowlist entry {allowed:?} missing from rpc::METHODS");
         }
 
         let (st_404, _) = call(&app, "POST", "/v1/rpc", token, Some(json!({ "method": "no_such_method", "params": {} }))).await;

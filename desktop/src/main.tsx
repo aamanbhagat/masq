@@ -7,7 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { createApp } from "./app/AppModel";
 import { TauriBackend, inTauri } from "./backend";
 import { guardClose, guardWebview } from "./native";
-import { EmptyState, installChrome } from "./ui";
+import { EmptyState, ErrorBoundary, installChrome } from "./ui";
 import { AppContext } from "./views/context";
 import { MainWindow } from "./views/MainWindow";
 import { MockBackend, applyScreen, screenName } from "./mock";
@@ -43,9 +43,11 @@ async function launch(): Promise<void> {
     void guardClose((closeAnyway) => app.shouldClose(closeAnyway));
     root.render(
       <StrictMode>
-        <AppContext.Provider value={app}>
-          <MainWindow />
-        </AppContext.Provider>
+        <ErrorBoundary>
+          <AppContext.Provider value={app}>
+            <MainWindow />
+          </AppContext.Provider>
+        </ErrorBoundary>
       </StrictMode>,
     );
     void app.start();
@@ -56,9 +58,11 @@ async function launch(): Promise<void> {
   const app = createApp(new MockBackend(screen));
   root.render(
     <StrictMode>
-      <AppContext.Provider value={app}>
-        <MainWindow />
-      </AppContext.Provider>
+      <ErrorBoundary>
+        <AppContext.Provider value={app}>
+          <MainWindow />
+        </AppContext.Provider>
+      </ErrorBoundary>
     </StrictMode>,
   );
   await app.start();

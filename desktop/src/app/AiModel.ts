@@ -6,8 +6,8 @@
 // tools, the tools run here against Masq, their results go back, until Claude is done. Its edits go into the
 // editor's draft as one undo step per reply, and are saved only when the person saves. Pictures in steps and the
 // values of secret variables are never sent (see kit/aiFlow.ts Stash), and the key is never logged.
-import Anthropic from "@anthropic-ai/sdk";
 import type { BetaContentBlockParam, BetaMessage, BetaMessageParam, BetaToolResultBlockParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import { isCoreClaudeError, streamClaudeViaCore, streamClaudeViaFetch } from "../kit/claudeStream";
 import { ref } from "../store";
 import { applyEdits, claudeError, claudeErrorInSettings, costOfReply, dollars, EditError, emptySecrets, flowForAI, formProblems, Stash, trialFlow } from "../kit/aiFlow";
 import { historyTurn, LOCAL_GUIDE, openSchema, outline, systemPrompt, TOOLS, trimPictures } from "../kit/aiPrompt";
@@ -384,7 +384,6 @@ export class AiModel {
   private async loop(s: AppSettings, h: Hooks, messages: BetaMessageParam[]): Promise<void> {
     // Only the stand-in core for screen reviews (mock.ts) names another address, a test server.
     const baseURL = (this.flows.api.backend as { aiBaseURL?: string }).aiBaseURL;
-    const client = new Anthropic({ apiKey: s.claude_api_key.trim(), dangerouslyAllowBrowser: true, maxRetries: 2, timeout: 10 * 60 * 1000, ...(baseURL ? { baseURL: decodeURIComponent(baseURL) } : {}) });
     const cat = this.flows.catalog;
     const system = systemPrompt(cat);
     const tools = TOOLS.map((t) => ({ ...t, eager_input_streaming: true }));
@@ -421,10 +420,10 @@ export class AiModel {
       let msg: BetaMessage;
       const made: string[] = []; // the chat rows this request's words and notes are shown in
       try {
-        msg = await this.stream(client, body, h, made);
+        msg = await this.stream(s.claude_api_key, baseURL, body as unknown as JSONObject, betas, h, made);
       } catch (e) {
-        if (h.stopped || e instanceof Anthropic.APIUserAbortError) return;
-        if (e instanceof Anthropic.BadRequestError && !plain) {
+        if (h.stopped || (isCoreClaudeError(e) && e.aborted)) return;
+        if (isCoreClaudeError(e) && e.status === 400 && !plain) {
           plain = true; // an account or model without the beta extras: once more, plain
           round--;
           continue;
@@ -577,26 +576,27 @@ export class AiModel {
   }
 
   /** One request, its text and progress notes shown as they come. */
-  private async stream(client: Anthropic, body: Parameters<Anthropic["beta"]["messages"]["stream"]>[0], h: Hooks, made: string[]): Promise<BetaMessage> {
-    const stream = client.beta.messages.stream(body);
-    h.stream = { abort: () => stream.abort() };
+  private async stream(apiKey: string, baseURL: string | undefined, body: JSONObject, betas: string[], h: Hooks, made: string[]): Promise<BetaMessage> {
+    const ctl = new AbortController();
+    h.stream = { abort: () => ctl.abort() };
     const live: Record<number, string> = {};
-    stream.on("streamEvent", (ev) => {
-      if (ev.type === "content_block_start") {
-        if (ev.content_block.type === "text") live[ev.index] = this.push({ kind: "text", id: newID(), text: "", live: true }).id;
-        else if (ev.content_block.type === "thinking") live[ev.index] = this.push({ kind: "note", id: newID(), text: "" }).id;
+    const onEvent = (ev: JSONObject) => {
+      if (ev.type === "content_block_start" && typeof ev.index === "number" && ev.content_block && typeof ev.content_block === "object") {
+        const blk = ev.content_block as JSONObject;
+        if (blk.type === "text") live[ev.index] = this.push({ kind: "text", id: newID(), text: "", live: true }).id;
+        else if (blk.type === "thinking") live[ev.index] = this.push({ kind: "note", id: newID(), text: "" }).id;
         if (live[ev.index] !== undefined) made.push(live[ev.index]);
-      } else if (ev.type === "content_block_delta") {
+      } else if (ev.type === "content_block_delta" && typeof ev.index === "number" && ev.delta && typeof ev.delta === "object") {
         const id = live[ev.index];
         if (id === undefined) return;
-        const d = ev.delta;
+        const d = ev.delta as JSONObject;
         if (d.type === "text_delta" || d.type === "thinking_delta") {
-          const add = d.type === "text_delta" ? d.text : d.thinking;
+          const add = d.type === "text_delta" ? (typeof d.text === "string" ? d.text : "") : (typeof d.thinking === "string" ? d.thinking : "");
           this.patch(id, (i) => {
             if (i.kind === "text" || i.kind === "note") i.text += add;
           });
         }
-      } else if (ev.type === "content_block_stop") {
+      } else if (ev.type === "content_block_stop" && typeof ev.index === "number") {
         const id = live[ev.index];
         if (id === undefined) return;
         this.patch(id, (i) => {
@@ -606,9 +606,11 @@ export class AiModel {
         const hit = this.items.find((i) => i.id === id);
         if (hit && (hit.kind === "note" || hit.kind === "text") && hit.text.trim() === "") this.items = this.items.filter((i) => i.id !== id);
       }
-    });
+    };
     try {
-      return await stream.finalMessage();
+      return baseURL
+        ? await streamClaudeViaFetch(baseURL, apiKey, body, betas, onEvent, ctl.signal)
+        : await streamClaudeViaCore(this.flows.api, body, betas, onEvent, ctl.signal);
     } finally {
       for (const i of this.items) if (i.kind === "text" && i.live) i.live = false;
       this.items = this.items.filter((i) => !((i.kind === "note" || i.kind === "text") && i.text.trim() === ""));

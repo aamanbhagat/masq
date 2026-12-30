@@ -17,9 +17,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
-const CATALOG_PATH = path.join(REPO_ROOT, "runner", "catalog.json");
-const INSTRUCTIONS_PATH = path.join(REPO_ROOT, "docs", "claude-ai", "PROJECT_INSTRUCTIONS.md");
-const REFERENCE_PATH = path.join(REPO_ROOT, "docs", "claude-ai", "MASQ_FLOW_REFERENCE.md");
+function pickAsset(bundledName, repoRel) {
+  const beside = path.join(__dirname, bundledName);
+  return fs.existsSync(beside) ? beside : path.join(REPO_ROOT, ...repoRel);
+}
+const CATALOG_PATH = pickAsset("catalog.json", ["runner", "catalog.json"]);
+const INSTRUCTIONS_PATH = pickAsset("PROJECT_INSTRUCTIONS.md", ["docs", "claude-ai", "PROJECT_INSTRUCTIONS.md"]);
+const REFERENCE_PATH = pickAsset("MASQ_FLOW_REFERENCE.md", ["docs", "claude-ai", "MASQ_FLOW_REFERENCE.md"]);
 
 const API_URL = (process.env.MASQ_API_URL || "http://127.0.0.1:35100").replace(/\/+$/, "");
 const API_TOKEN = process.env.MASQ_API_TOKEN || "";
@@ -32,12 +36,15 @@ function loadCatalog() {
   return catalogCache;
 }
 
-// Optional local validator powered by Masq's own scripts/claude-ai/checkFlow.ts
+// Optional local validator powered by Masq's own scripts/claude-ai/checkFlow.ts (or bundled helpers.mjs).
 let checkTextFn = null;
 async function getLocalChecker() {
   if (checkTextFn) return checkTextFn;
+  const bundledHelpers = path.join(__dirname, "helpers.mjs");
   try {
-    const cf = await import(path.join(REPO_ROOT, "scripts", "claude-ai", "checkFlow.ts"));
+    const cf = fs.existsSync(bundledHelpers)
+      ? await import(pathToFileURL(bundledHelpers).href)
+      : await import(pathToFileURL(path.join(REPO_ROOT, "scripts", "claude-ai", "checkFlow.ts")).href);
     checkTextFn = cf.checkText;
     return checkTextFn;
   } catch {
@@ -48,6 +55,12 @@ async function getLocalChecker() {
 let searchBoostMods = null;
 async function getSearchBoostModules() {
   if (searchBoostMods) return searchBoostMods;
+  const bundledHelpers = path.join(__dirname, "helpers.mjs");
+  if (fs.existsSync(bundledHelpers)) {
+    const h = await import(pathToFileURL(bundledHelpers).href);
+    searchBoostMods = { sb: h.sb, ai: h.ai };
+    return searchBoostMods;
+  }
   const sb = await import(pathToFileURL(path.join(REPO_ROOT, "desktop", "src", "kit", "searchBoost.ts")).href);
   const ai = await import(pathToFileURL(path.join(REPO_ROOT, "desktop", "src", "kit", "searchBoostAI.ts")).href);
   searchBoostMods = { sb, ai };
@@ -865,7 +878,9 @@ async function handleTool(name, args = {}) {
 // Transport: stdio (default) OR Streamable HTTP (--http) for Cloudflare Tunnels
 // ---------------------------------------------------------------------------
 
-const READ_ONLY_TOOL_RE = /^(masq_(get|list|validate|check|preflight|wait)_|masq_sync_state$|masq_search_queue_status$|masq_cleanup_scan$)/;
+const READ_ONLY_TOOL_RE = /^(masq_(get|list|validate|preflight|wait)_|masq_sync_state$|masq_search_queue_status$|masq_cleanup_scan$)/;
+// Exclude read-named tools that mutate state, launch browsers, or make authenticated external API calls.
+const READ_ONLY_DENY = new Set(["masq_check_pool_proxies", "masq_check_profile", "masq_get_captcha_balance"]);
 
 function getFlagValue(argv, flag) {
   const i = argv.indexOf(flag);
@@ -875,8 +890,13 @@ function getFlagValue(argv, flag) {
   return hit ? hit.slice(prefix.length) : undefined;
 }
 
+function isReadOnlyTool(name) {
+  const s = String(name || "");
+  return READ_ONLY_TOOL_RE.test(s) && !READ_ONLY_DENY.has(s);
+}
+
 function visibleTools(readOnly) {
-  return readOnly ? TOOLS.filter((t) => READ_ONLY_TOOL_RE.test(t.name)) : TOOLS;
+  return readOnly ? TOOLS.filter((t) => isReadOnlyTool(t.name)) : TOOLS;
 }
 
 async function processRpcMessage(req, { readOnly = false } = {}) {
@@ -902,7 +922,7 @@ async function processRpcMessage(req, { readOnly = false } = {}) {
       case "tools/call": {
         const toolName = params?.name;
         const toolArgs = params?.arguments || {};
-        if (readOnly && !READ_ONLY_TOOL_RE.test(String(toolName || ""))) {
+        if (readOnly && !isReadOnlyTool(toolName)) {
           return {
             jsonrpc: "2.0",
             id,
@@ -986,8 +1006,22 @@ function startHttpServer(argv) {
   const MAX_BODY_BYTES = 2 * 1024 * 1024;
   const RATE_LIMIT_MAX = 120;
   const RATE_WINDOW_MS = 60_000;
+  const SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+  const MAX_SESSIONS = 1000;
   const rateBuckets = new Map();
-  const sessions = new Set();
+  // Maps session id -> last-seen epoch ms so abandoned sessions expire instead of leaking memory.
+  const sessions = new Map();
+
+  function pruneSessions(now = Date.now()) {
+    for (const [id, lastSeen] of sessions) {
+      if (now - lastSeen > SESSION_TTL_MS) sessions.delete(id);
+    }
+    while (sessions.size >= MAX_SESSIONS) {
+      const oldest = sessions.keys().next().value;
+      if (oldest === undefined) break;
+      sessions.delete(oldest);
+    }
+  }
 
   function rateAllowed(ip) {
     const now = Date.now();
@@ -1007,17 +1041,21 @@ function startHttpServer(argv) {
     return true;
   }
 
+  const trustProxy = process.env.MCP_TRUST_PROXY === "1" || process.env.MCP_TRUST_PROXY === "true";
+
   function corsHeaders(req) {
     const origin = req.headers.origin;
     const h = {
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
     };
-    if (origin && (allowedOrigins.length === 0 || allowedOrigins.includes(origin))) {
+    // Only emit CORS allow headers for explicitly configured origins (never reflect arbitrary origins).
+    if (origin && allowedOrigins.length > 0 && allowedOrigins.includes(origin)) {
       h["Access-Control-Allow-Origin"] = origin;
       h["Access-Control-Allow-Headers"] = "Authorization, X-MCP-Token, Content-Type, Accept, Mcp-Session-Id";
       h["Access-Control-Allow-Methods"] = "POST, DELETE, OPTIONS";
       h["Access-Control-Expose-Headers"] = "Mcp-Session-Id";
+      h["Vary"] = "Origin";
     }
     return h;
   }
@@ -1057,7 +1095,10 @@ function startHttpServer(argv) {
       return;
     }
 
-    const ip = String(req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+    const rawIp = trustProxy
+      ? String(req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown")
+      : String(req.socket.remoteAddress || "unknown");
+    const ip = rawIp.split(",")[0].trim();
     if (!rateAllowed(ip)) {
       res.writeHead(429, { "Content-Type": "application/json", ...ch });
       res.end(JSON.stringify({ error: "Rate limit exceeded. Try again in a minute." }));
@@ -1106,9 +1147,14 @@ function startHttpServer(argv) {
     }
 
     let sid = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"] : "";
-    if (!sid && body && !Array.isArray(body) && body.method === "initialize") {
+    const now = Date.now();
+    if (sid && sessions.has(sid)) {
+      sessions.delete(sid);
+      sessions.set(sid, now);
+    } else if (!sid && body && !Array.isArray(body) && body.method === "initialize") {
+      pruneSessions(now);
       sid = crypto.randomUUID();
-      sessions.add(sid);
+      sessions.set(sid, now);
     }
 
     const outHeaders = { "Content-Type": "application/json", ...ch };

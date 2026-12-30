@@ -1974,6 +1974,8 @@ export class MockBackend implements Backend {
         return null;
 
       // Other AIs
+      case "claude_check_key":
+        return sleep(150).then(() => ({ problem: null }));
       case "ai_test": {
         const c = a.connection as AiConnection;
         return sleep(this.screen === "settings-ai-testing" ? 600000 : 900).then(() => {

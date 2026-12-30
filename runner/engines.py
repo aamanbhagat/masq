@@ -146,6 +146,20 @@ def supported_host() -> bool:
     return HOST is not None
 
 
+def default_engines_dir() -> str:
+    """Platform-appropriate default directory for downloaded browser engines."""
+    env = os.environ.get("MASQ_ENGINES_DIR")
+    if env:
+        return env
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/Masq/engines")
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")
+        return os.path.join(local, "Masq", "engines")
+    data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(data, "Masq", "engines")
+
+
 UNSUPPORTED = "AliasMode engines need Windows x64, Linux x64 or a Mac."
 
 

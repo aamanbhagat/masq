@@ -1119,8 +1119,9 @@ captcha** step (Part 10) or the flow setting **When a bot check shows: Try to so
 open yourself, when **Solve captchas while I browse** is on (below). Warm-up, Browse like a person, social warm-up
 and scrapers never solve one: they leave the site or pause, as before.
 
-**What it solves:** reCAPTCHA v2 (the "I'm not a robot" box, also the invisible kind) and Cloudflare Turnstile.
-Other checks (hCaptcha, "Press & Hold", a page that blocks the IP) still pause for you.
+**What it solves:** reCAPTCHA v2 (the "I'm not a robot" box, also the invisible kind) and Cloudflare Turnstile
+(in the browser first, then via your captcha service), plus hCaptcha (only via your configured captcha service in
+Settings → Captcha). Other checks ("Press & Hold", a page that blocks the IP) still pause for you.
 
 **How, in order:**
 1. **In the profile's own browser, free.** Masq presses the box with the same human-like mouse as every step; a
@@ -3869,7 +3870,7 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | *The browser didn't start: the proxy didn't connect* | Use **Test Proxy** on the Network tab; check the address format; for rotating proxies press **New Session**. SOCKS4 is not supported. |
 | A step says the element *wasn't found* | Open the page, use **Test** on the step; **Pick** it again; add another way; raise *Give up after*; add a **Wait for element** before it. |
 | A click does nothing | The element may be covered or still moving: add **Wait for element** *Stops moving* or *Can be used*; turn on *This opens a new page* if it navigates. |
-| A flow stops with a bot check / CAPTCHA | Masq pauses unless the flow solves it (6.5.1). Solve it in the browser, then **Resume**; or add a **Solve captcha** step, or set *When a bot check shows: Try to solve it*. hCaptcha and other checks pause too, unless the setting is *Try to solve it, never pause* or *Ignore it* (or a **Bot checks from here** step sets one). |
+| A flow stops with a bot check / CAPTCHA | Masq pauses unless the flow solves it (6.5.1). Solve it in the browser, then **Resume**; or add a **Solve captcha** step, or set *When a bot check shows: Try to solve it*. hCaptcha requires a configured captcha service; other checks pause too, unless the setting is *Try to solve it, never pause* or *Ignore it* (or a **Bot checks from here** step sets one). |
 | *Solve captcha* fails with "Google refused the audio challenge" | Google has flagged the proxy's IP. Set up a captcha service (Settings → Captcha) to fall back on, or use a cleaner IP. |
 | *Solve captchas while I browse* doesn't solve | It is off for profiles opened for a flow or a warm-up, and waits while a flow, warm-up, recording or Sync goes on. Did you press **Save**? After 6 failed tries on one page it stops there and tells you why. |
 | *Solve captcha* says the speech model isn't ready | The first audio challenge downloads a 145 MB model; it needs the internet once. Try again; the download picks up where it stopped. |
@@ -3888,8 +3889,8 @@ On Windows and Linux use **Ctrl** where a Mac uses **⌘**.
 | Where is my data? | macOS `~/Library/Application Support/Masq`, Windows `%LOCALAPPDATA%\Masq`, Linux `~/.local/share/Masq`. Each profile's folder is on its Data tab. |
 
 **What Masq never does**, by design: solve a captcha anywhere but in a flow that asks for it or, with *Solve captchas
-while I browse* on, a profile you opened yourself (6.5.1), solve
-hCaptcha or other bot checks, click ads, and (in warm-up and Browse like a person) sign in, fill in forms, buy, post
+while I browse* on, a profile you opened yourself (6.5.1), solve hCaptcha without a configured captcha service or
+other unsupported bot checks, click ads, and (in warm-up and Browse like a person) sign in, fill in forms, buy, post
 or download. Automate only accounts and sites you are allowed to.
 
 ---

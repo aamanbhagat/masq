@@ -121,9 +121,9 @@ fn find_server_script() -> Option<PathBuf> {
         }
     }
     let rels = [
-        Path::new("scripts/masq-mcp/server.mjs"),
         Path::new("masq-mcp/server.mjs"),
         Path::new("../Resources/masq-mcp/server.mjs"),
+        Path::new("scripts/masq-mcp/server.mjs"),
         Path::new("../scripts/masq-mcp/server.mjs"),
         Path::new("../../scripts/masq-mcp/server.mjs"),
     ];
@@ -367,6 +367,7 @@ impl McpTunnel {
             .env("MCP_PORT", settings.mcp_port.to_string())
             .env("MCP_AUTH_TOKEN", &settings.mcp_token)
             .env("MCP_READ_ONLY", if settings.mcp_read_only { "1" } else { "0" })
+            .env("MCP_TRUST_PROXY", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -379,7 +380,8 @@ impl McpTunnel {
         if mode == "quick" {
             cf_cmd.args(["--url", &format!("http://127.0.0.1:{}", settings.mcp_port)]);
         } else if !tunnel_token.is_empty() {
-            cf_cmd.args(["run", "--token", &tunnel_token]);
+            // Pass Zero Trust token via env var instead of CLI argv so it isn't exposed in process listings.
+            cf_cmd.arg("run").env("TUNNEL_TOKEN", &tunnel_token);
         } else {
             cf_cmd.args(["run", "--url", &format!("http://127.0.0.1:{}", settings.mcp_port), &tunnel_name]);
         }

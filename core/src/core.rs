@@ -154,6 +154,8 @@ pub struct Core {
     pub(crate) telegram: crate::telegram::Telegram,
     /// Remote MCP Streamable HTTP server + Cloudflare Quick / Permanent Tunnel manager.
     pub(crate) mcp_tunnel: crate::mcp_tunnel::McpTunnel,
+    /// Active Anthropic SSE streams so Stop and quit cancel in-flight HTTP reads immediately.
+    pub(crate) claude_streams: crate::claude::ClaudeStreams,
 }
 
 impl Core {
@@ -195,7 +197,7 @@ impl Core {
         automation::interrupt_stale(&db)?;
         crate::plans::interrupt_stale(&db)?;
         crate::accounts::cut_off(&db, None, "Masq closed during the sign-up.")?;
-        let clear_left = if let Ok(s) = profiles::load_settings(&db) {
+        let clear_left = if let Ok(s) = profiles::load_settings_public(&db) {
             crate::accounts::sweep_shots(&paths, s.signup.shots_days);
             s.clear_cache_on_close
         } else {
@@ -257,6 +259,7 @@ impl Core {
             restore,
             telegram: Default::default(),
             mcp_tunnel: Default::default(),
+            claude_streams: Default::default(),
         });
         let closer = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -514,7 +517,8 @@ impl Core {
     // ----- settings -------------------------------------------------------
 
     pub fn settings(&self) -> Result<Settings> {
-        self.with_db(profiles::load_settings)
+        let key = self.logins_key(false)?;
+        self.with_db(|c| profiles::load_settings_with_key(c, key.as_ref()))
     }
 
     pub async fn save_settings(self: &Arc<Self>, mut s: Settings) -> Result<Settings> {
@@ -546,14 +550,16 @@ impl Core {
         if !s.captcha_provider.is_empty() && (before.captcha_provider != s.captcha_provider || before.captcha_key != s.captcha_key) {
             crate::captcha::balance(&s.captcha_provider, &s.captcha_key).await?;   // a new key is checked once: the call is free
         }
-        self.with_db(|c| profiles::save_settings(c, &s))?;
+        let key = self.logins_key(profiles::has_secret_settings(&s))?;
+        self.with_db(|c| profiles::save_settings_with_key(c, &s, key.as_ref()))?;
         if s.mobilerun_keys != before.mobilerun_keys {
             *self.mobilerun_owners.lock().unwrap() = Default::default();
         }
         if let Err(e) = self.restart_api().await {
             // The port is taken: nothing was saved, and the API goes on as it was, rather than stored settings
             // that say it is on while nothing listens.
-            let _ = self.with_db(|c| profiles::save_settings(c, &before));
+            let old_key = self.logins_key(profiles::has_secret_settings(&before)).ok().flatten();
+            let _ = self.with_db(|c| profiles::save_settings_with_key(c, &before, old_key.as_ref()));
             let _ = self.restart_api().await;
             return Err(e);
         }
@@ -618,6 +624,7 @@ impl Core {
     pub fn begin_quit(&self) {
         self.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
         self.mcp_tunnel.stop_sync();
+        self.claude_streams.stop_all();
         // A restore still unpacking stops and undoes itself; one that is putting things in place finishes (seconds).
         self.restore.stop();
         let going: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
@@ -648,7 +655,8 @@ impl Core {
     pub fn mcp_regenerate_token(&self) -> Result<String> {
         let mut s = self.settings()?;
         s.mcp_token = profiles::new_token();
-        self.with_db(|c| profiles::save_settings(c, &s))?;
+        let key = self.logins_key(profiles::has_secret_settings(&s))?;
+        self.with_db(|c| profiles::save_settings_with_key(c, &s, key.as_ref()))?;
         Ok(s.mcp_token)
     }
 

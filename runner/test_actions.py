@@ -18,12 +18,16 @@ import engines
 import hands
 import testsite
 
-ENGINES = os.environ.get("MASQ_ENGINES_DIR") or os.path.expanduser("~/Library/Application Support/Masq/engines")
+ENGINES = engines.default_engines_dir()
 ENGINE = "aliasmode-chromium"
 QUICK = dataclasses.replace(hands.persona(7), fitts_a=70, fitts_b=22, rhythm=70, react=60, dwell=45, hold=50, wpm=82 * 6, key_hold=40,
                             shift_lead=50, think=0.15, typo=0.02, flick_pause=180, dbl_gap=120)
-pytestmark = pytest.mark.skipif(not (Path(ENGINES).is_dir() and any(p.name.startswith(ENGINE) for p in Path(ENGINES).iterdir())),
-                                reason="AliasMode Chromium isn't installed")
+def _engine_installed(engine: str = ENGINE) -> bool:
+    p = Path(ENGINES)
+    return p.is_dir() and any(entry.name.startswith(engine) for entry in p.iterdir())
+
+
+pytestmark = pytest.mark.skipif(not _engine_installed(), reason="AliasMode Chromium isn't installed")
 _n = 0
 
 
@@ -85,6 +89,8 @@ class Browser:
 
 @pytest.fixture(scope="module")
 def b():
+    if not _engine_installed():
+        pytest.skip("AliasMode Chromium isn't installed")
     browser = Browser()
     yield browser
     browser.close()

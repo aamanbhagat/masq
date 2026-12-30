@@ -525,7 +525,8 @@ if __name__ == "__main__":
         _pydeps = HERE.parent / "build" / "pydeps"
         if _pydeps.is_dir():
             sys.path.append(str(_pydeps))
-        _dir = os.environ.get("MASQ_ENGINES_DIR") or os.path.expanduser("~/Library/Application Support/Masq/engines")
+        import engines
+        _dir = engines.default_engines_dir()
         _cap = asyncio.run(run_engine(sys.argv[2], _dir, headless="--visible" not in sys.argv, reps=int(os.environ.get("BENCH_REPS") or 4),
                                       key=os.environ.get("MASQ_BENCH_KEY") or ""))
         if "--save" in sys.argv:
@@ -553,7 +554,8 @@ if __name__ == "__main__":
         _pydeps = HERE.parent / "build" / "pydeps"
         if _pydeps.is_dir():
             sys.path.append(str(_pydeps))
-        _dir = os.environ.get("MASQ_ENGINES_DIR") or os.path.expanduser("~/Library/Application Support/Masq/engines")
+        import engines
+        _dir = engines.default_engines_dir()
         _saved = asyncio.run(human_session(sys.argv[2], _dir, short="--short" in sys.argv))
         print(f"{_saved}\n{told(summary(load(_saved)))}" if _saved else "no recording was saved", flush=True)
     elif len(sys.argv) > 2 and sys.argv[1] == "add":

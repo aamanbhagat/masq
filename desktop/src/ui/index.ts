@@ -6,3 +6,4 @@ export * from "./kit";
 export * from "./menu";
 export * from "./modal";
 export * from "./parts";
+export * from "./ErrorBoundary";

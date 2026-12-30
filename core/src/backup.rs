@@ -910,11 +910,16 @@ impl Core {
             dirs.push((&p.id, udd));
         }
         // A copy of the database as it is now, without the saved logins or passkeys: those are locked with this
-        // computer's key and go in the manifest unlocked instead.
+        // computer's key and go in the manifest unlocked instead. Settings are written unsealed inside the backup
+        // (which is itself Argon2id + XChaCha20-Poly1305 encrypted) so they restore cleanly on another computer.
+        let plain_settings = self.settings()?;
         let copy = self.paths.root.join(format!(".backup-{}.db", uuid::Uuid::new_v4()));
         let _copy_gone = Cleanup(copy.clone());
         self.with_db(|c| Ok(c.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?))?;
-        Connection::open(&copy)?.execute_batch("DELETE FROM logins; DELETE FROM passkeys; DELETE FROM settings WHERE key = 'logins_key';")?;
+        let copy_conn = Connection::open(&copy)?;
+        copy_conn.execute_batch("DELETE FROM logins; DELETE FROM passkeys; DELETE FROM settings WHERE key IN ('logins_key', 'settings_secrets');")?;
+        profiles::save_settings(&copy_conn, &plain_settings)?;
+        drop(copy_conn);
 
         let app = AppPart { root: self.paths.root.to_string_lossy().into_owned(), logins, passkeys };
         let manifest = serde_json::to_vec(&Manifest { version: 2, made_at: chrono::Utc::now().to_rfc3339(), masq: env!("CARGO_PKG_VERSION").into(), profiles: Vec::new(), app: Some(app) })?;
@@ -1184,7 +1189,9 @@ impl Core {
             profiles::load_settings(&conn)?
         };
         // Made (in the keychain) before the database is changed: the keychain may ask the person first.
-        let key = if app.logins.is_empty() && app.passkeys.is_empty() { None } else { self.logins_key(true)? };
+        let our_key = self.logins_key(false)?;
+        let need_key = !app.logins.is_empty() || !app.passkeys.is_empty() || profiles::has_secret_settings(&theirs);
+        let key = if need_key { self.logins_key(true)? } else { our_key };
         // The last moment to stop: from here it is renames and one transaction, seconds even for many profiles.
         self.restore.check()?;
         journal.moves = plan_moves(staging, &self.paths)?;
@@ -1195,7 +1202,7 @@ impl Core {
         let token = journal.token.clone();
         self.with_db(|c| {
             c.execute("ATTACH DATABASE ?1 AS backup", [db.to_string_lossy()])?;
-            let r = self.adopt(c, theirs, &app, key.as_ref(), &token);
+            let r = self.adopt(c, theirs, &app, our_key.as_ref(), key.as_ref(), &token);
             let _ = c.execute("DETACH DATABASE backup", []);
             r
         })
@@ -1205,7 +1212,15 @@ impl Core {
     /// Copies everything from the attached `backup` database into this one, in one transaction, and fits it to this
     /// computer: folders, extension paths, settings that belong to this computer, paused warm-ups and schedules.
     /// The transaction also marks the restore (`token`) as finished, for `recover`.
-    fn adopt(&self, c: &Connection, theirs: profiles::Settings, app: &AppPart, key: Option<&crate::logins::Key>, token: &str) -> Result<Value> {
+    fn adopt(
+        &self,
+        c: &Connection,
+        theirs: profiles::Settings,
+        app: &AppPart,
+        our_key: Option<&crate::logins::Key>,
+        key: Option<&crate::logins::Key>,
+        token: &str,
+    ) -> Result<Value> {
         let tx = c.unchecked_transaction()?;
         let tables: Vec<String> = tx
             .prepare("SELECT name FROM backup.sqlite_master WHERE type = 'table' AND name NOT IN ('settings', 'logins', 'passkeys') AND name NOT LIKE 'sqlite_%'")?
@@ -1221,7 +1236,7 @@ impl Core {
         }
 
         // Their settings, but this computer's Python, and the license keys of both.
-        let ours = profiles::load_settings(&tx)?;
+        let ours = profiles::load_settings_with_key(&tx, our_key)?;
         let mut s = theirs;
         s.python_path = ours.python_path;
         for k in ours.license_keys {
@@ -1270,7 +1285,7 @@ impl Core {
             s.telegram_enabled = false;
             tx.execute("INSERT OR REPLACE INTO main.settings (key, value) SELECT key, value FROM backup.settings WHERE key = 'telegram_users'", [])?;
         }
-        profiles::save_settings(&tx, &s)?;
+        profiles::save_settings_with_key(&tx, &s, key)?;
 
         // A profile's id names its folders: one that isn't an id Masq makes would be a path of the backup's choosing.
         if profiles::list(&tx)?.iter().any(|p| p.id.is_empty() || !p.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
@@ -1638,6 +1653,12 @@ mod tests {
         assert_eq!(s.license_keys, vec!["cloak-old".to_string(), "cloak-new".to_string()]);
         let keys: Vec<(&str, &str)> = s.ai_connections.iter().map(|c| (c.id.as_str(), c.key.as_str())).collect();
         assert_eq!(keys, vec![("c_00000001", "sk-ours"), ("c_00000002", "sk-theirs"), ("c_00000003", "sk-only-here")]);
+        let raw_settings: String = there
+            .with_db(|c| Ok(c.query_row("SELECT value FROM settings WHERE key = 'settings'", [], |r| r.get(0))?))
+            .unwrap();
+        for secret in ["cloak-old", "cloak-new", "sk-ours", "sk-theirs", "123456:bot-token"] {
+            assert!(!raw_settings.contains(secret), "restored settings leaked {secret} in plaintext");
+        }
         let at = |site: &str| there.accounts(Some(&p.id), Some(site)).unwrap()[0]["status"].clone();
         assert_eq!((at("example.com"), at("half.org")), (json!("verified"), json!("failed")));
         assert_eq!(there.signup_routes().unwrap().len(), 1);

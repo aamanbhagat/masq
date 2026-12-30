@@ -337,8 +337,9 @@ hai jo pehle wala Swift version use karta tha, isliye sab kuch saath aa jaata ha
 
 Jaan bujh kar, Masq captcha sirf wahan solve karta hai jahan aap kaho: us flow mein jo iske liye kahe (**Solve
 captcha** step, ya flow ki setting *When a bot check shows: Try to solve it*), ya *Solve captchas while I browse* on
-hone par (Settings → Captcha) aapke khud khole profiles mein, aur sirf reCAPTCHA v2 aur Cloudflare Turnstile: pehle profile
-ke apne browser mein free, phir aapki apni captcha service se agar set ki ho. Baaki har bot check, aur warm-up,
+hone par (Settings → Captcha) aapke khud khole profiles mein: reCAPTCHA v2 aur Cloudflare Turnstile (pehle profile
+ke apne browser mein free, phir aapki apni captcha service se agar set ki ho), aur hCaptcha (sirf aapki configured
+captcha service ke through). Baaki har bot check, aur warm-up,
 Browse aur scrapers mein har captcha par run rukta hai aur aapko batata hai; khud solve karke **Resume** dabao
 (flow ko na rukne ko bhi keh sakte ho: *When a bot check shows: Ignore it*). Ye kabhi ads click nahi karta. Warm-up aur *Browse like a person*
 kabhi sign in, form bharna, kharidna, post ya download nahi karte. Sirf woh accounts aur sites automate karo jinki
@@ -384,8 +385,7 @@ aapko ijazat hai.
 | `scripts/claude-ai/` | `make-reference.ts` action catalogue se `docs/claude-ai/MASQ_FLOW_REFERENCE.md` dobara banata hai; `check.ts` Masq ke bahar likha flow check karta hai |
 | `scripts/masq-mcp/` | Local zero-dependency MCP server jo Claude Desktop ko Masq ke Automation API se jodta hai |
 | `docs/` | User guide English aur Hinglish mein, aur uski images |
-| `.github/workflows/release.yml` | GitHub par teeno systems ke installers banata hai |
-| `app/` | Purana native Swift app, reference ke liye rakha hai |
+| `.github/workflows/` | CI checks aur teeno systems ke release builds |
 
 ### Source se chalana
 

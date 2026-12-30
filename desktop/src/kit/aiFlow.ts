@@ -2,6 +2,7 @@
 // a flow (each batch checked first and applied whole or not at all), what changed, pictures and secrets kept out of
 // what it is sent, and what a chat costs. No screens and no requests in here (those are app/AiModel.ts).
 import Anthropic from "@anthropic-ai/sdk";
+import { isCoreClaudeError } from "./claudeStream.ts";
 import type { Action, Catalog, Field } from "./catalog.ts";
 import { deepEqual, errorText } from "./format.ts";
 import { findStep, insert, locate, matchText, move, newStepID, remove, roots, walk, type Branch, type ErrorPolicy, type Flow, type FlowVar, type Loc, type Step } from "./flowTree.ts";
@@ -930,6 +931,28 @@ export function costOfReply(model: string, u: ReplyUsage): number {
 
 /** What went wrong with a request to Claude, in words for the person. */
 export function claudeError(e: unknown): string {
+  if (isCoreClaudeError(e)) {
+    const s = e.status;
+    const t = e.errorType ?? "";
+    const said = e.apiMessage ?? e.message;
+    if (s === 401 || t === "authentication_error") return "Claude didn't accept the API key. Check it in Settings → AI.";
+    if (s === 403 || t === "permission_error") return "This API key can't use that model. Pick another model in Settings → AI, or check the key's workspace.";
+    if (s === 404 || t === "not_found_error") return "This API key can't find that model. Pick another model in Settings → AI.";
+    if (s === 402 || t === "billing_error") return "The Claude account behind this key is out of credit. Add credit at platform.claude.com.";
+    if (s === 429 || t === "rate_limit_error") return "Too many requests for this API key just now. Wait a minute and try again.";
+    if (s === 413) return "This chat has grown too big to send (it holds many pictures of pages). Start a New Chat from the … menu.";
+    if (s === 400 || t === "invalid_request_error") {
+      if (/credit balance|billing/i.test(said)) return "The Claude account behind this key is out of credit. Add credit at platform.claude.com.";
+      if (/prompt is too long|too many images|context window/i.test(said)) return "This chat has grown too long for Claude. Start a New Chat from the … menu.";
+      return `Claude couldn't take the request: ${said}`;
+    }
+    if (s === 529 || t === "overloaded_error") return "Claude is overloaded just now. Try again in a few minutes.";
+    if (e.connectionError) return "Couldn't reach Claude. Check the internet connection and try again.";
+    if (s !== undefined && s >= 500) return "Claude's service had a problem. Try again in a moment.";
+    if (/tool parameter JSON/i.test(e.message)) return "Claude's reply came back garbled. Press Go On to try again.";
+    if (s !== undefined) return `Claude answered with an error (${s}): ${said}`;
+    return errorText(e);
+  }
   if (e instanceof Anthropic.AuthenticationError) return "Claude didn't accept the API key. Check it in Settings → AI.";
   if (e instanceof Anthropic.PermissionDeniedError) return "This API key can't use that model. Pick another model in Settings → AI, or check the key's workspace.";
   if (e instanceof Anthropic.NotFoundError) return "This API key can't find that model. Pick another model in Settings → AI.";
@@ -955,6 +978,10 @@ export function claudeError(e: unknown): string {
 
 /** The fix for an error is in Settings → AI (the key, or the model it may use). */
 export function claudeErrorInSettings(e: unknown): boolean {
+  if (isCoreClaudeError(e)) {
+    return e.status === 401 || e.status === 403 || e.status === 404
+      || e.errorType === "authentication_error" || e.errorType === "permission_error" || e.errorType === "not_found_error";
+  }
   return e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError || e instanceof Anthropic.NotFoundError;
 }
 

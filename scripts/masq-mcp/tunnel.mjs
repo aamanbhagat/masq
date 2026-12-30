@@ -70,20 +70,24 @@ if (mode === "login") {
       MCP_PORT: String(port),
       MCP_AUTH_TOKEN: authToken,
       MCP_READ_ONLY: readOnly ? "1" : "0",
+      MCP_TRUST_PROXY: "1",
     },
     stdio: ["ignore", "inherit", "inherit"],
   });
 
   const cfArgs = ["tunnel", "--no-autoupdate"];
+  const cfEnv = { ...process.env };
   if (mode === "quick") {
     cfArgs.push("--url", `http://127.0.0.1:${port}`);
   } else if (token) {
-    cfArgs.push("run", "--token", token);
+    // Pass Zero Trust token via env var instead of CLI argv so it isn't exposed in process listings.
+    cfArgs.push("run");
+    cfEnv.TUNNEL_TOKEN = token;
   } else {
     cfArgs.push("run", "--url", `http://127.0.0.1:${port}`, name);
   }
 
-  const cf = spawn("cloudflared", cfArgs, { stdio: ["ignore", "pipe", "pipe"] });
+  const cf = spawn("cloudflared", cfArgs, { env: cfEnv, stdio: ["ignore", "pipe", "pipe"] });
   let printedUrl = false;
   if (mode === "named" && hostname) {
     console.error(`[masq-mcp-tunnel] Permanent MCP URL: https://${hostname}/mcp`);

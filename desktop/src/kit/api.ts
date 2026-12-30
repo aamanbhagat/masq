@@ -770,6 +770,16 @@ export class API {
   }
 
   // Other AIs (docs/dev/signup-engine.md §4.4): the connection as it is on the page, saved or not.
+  async claudeCheckKey(key: string, model: string): Promise<string | undefined> {
+    const got = await this.get<{ problem?: unknown }>("claude_check_key", { key, model });
+    return typeof got?.problem === "string" && got.problem !== "" ? got.problem : undefined;
+  }
+  claudeStream(streamId: string, body: JSONObject, betas: string[]): Promise<{ ok: boolean; status?: number; error_type?: string; message?: string; aborted?: boolean; connection_error?: boolean }> {
+    return this.get("claude_stream", { stream_id: streamId, body, betas });
+  }
+  claudeStreamStop(streamId: string): Promise<void> {
+    return this.run("claude_stream_stop", { stream_id: streamId });
+  }
   aiTest(connection: AiConnection): Promise<AiTestResult> {
     return this.get("ai_test", { connection: wire(connection) });
   }

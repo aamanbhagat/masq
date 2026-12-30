@@ -329,8 +329,9 @@ earlier Swift version used, so everything carries over.
 
 On purpose, Masq solves a captcha only where you ask: in a flow (a **Solve captcha** step, or the flow setting
 *When a bot check shows: Try to solve it*), or in profiles you open yourself with *Solve captchas while I browse*
-on (Settings → Captcha), and only reCAPTCHA v2 and Cloudflare Turnstile: first for free in the
-profile's own browser, then with your own captcha service if you set one up. Every other bot check, and every
+on (Settings → Captcha): reCAPTCHA v2 and Cloudflare Turnstile (first for free in the profile's own browser,
+then with your own captcha service if you set one up), and hCaptcha (only through your own configured captcha
+service). Every other bot check, and every
 captcha in warm-up, Browse and scrapers, pauses the run and tells you; solve it yourself and click **Resume**
 (a flow can be told not to pause: *When a bot check shows: Ignore it*). It never clicks ads. Warm-up and *Browse like a person* never sign in,
 fill forms, buy, post or download. Automate only accounts and sites you are allowed to.
@@ -374,8 +375,7 @@ fill forms, buy, post or download. Automate only accounts and sites you are allo
 | `scripts/claude-ai/` | `make-reference.ts` remakes `docs/claude-ai/MASQ_FLOW_REFERENCE.md` from the action catalogue; `check.ts` checks a flow written outside Masq |
 | `scripts/masq-mcp/` | Local zero-dependency MCP server connecting Claude Desktop to Masq's Automation API for real-time flow building and debugging |
 | `docs/` | The user guide in English and Hinglish, and its images |
-| `.github/workflows/release.yml` | Builds installers for all three systems on GitHub |
-| `app/` | The earlier native Swift app, kept for reference |
+| `.github/workflows/` | CI checks and cross-platform release builds |
 
 ### Run from source
 

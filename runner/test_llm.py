@@ -517,7 +517,9 @@ def test_the_picture_shows_a_digit():
     import io
     img = Image.open(io.BytesIO(base64.b64decode(llm.digit_picture("8"))))
     assert img.format == "JPEG" and img.size == (240, 240)
-    dark = sum(1 for p in img.convert("L").getdata() if p < 128)
+    gray = img.convert("L")
+    pixels = gray.get_flattened_data() if hasattr(gray, "get_flattened_data") else gray.getdata()
+    dark = sum(1 for p in pixels if p < 128)
     assert dark > 1000, "a big digit, not a speck"
 
 

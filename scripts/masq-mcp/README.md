@@ -19,7 +19,7 @@ Open (or create) `~/Library/Application Support/Claude/claude_desktop_config.jso
       "command": "node",
       "args": [
         "--experimental-strip-types",
-        "/Users/aman/browser/scripts/masq-mcp/server.mjs"
+        "/path/to/masq/scripts/masq-mcp/server.mjs"
       ],
       "env": {
         "MASQ_API_URL": "http://127.0.0.1:35100",

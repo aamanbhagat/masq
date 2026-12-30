@@ -58,7 +58,7 @@ pub const METHODS: &[&str] = &[
     "cloud_tabs", "cloud_tab", "cloud_share", "cloud_events", "cloud_save_recording", "cloud_profiles", "cloud_profile_delete",
     "cloud_import_cookies", "cloud_cookies_to_profile", "cloud_runs", "cloud_run_create", "cloud_run_get", "cloud_run_cancel", "cloud_handoff_done",
     "list_accounts", "delete_account", "account_password", "export_accounts", "signup_start", "signup_sites_start", "account_check_start", "login_start",
-    "signup_routes", "signup_route_delete", "run_answer", "ai_test", "ai_models", "ai_ask", "ai_chat", "ollama_state", "ollama_set",
+    "signup_routes", "signup_route_delete", "run_answer", "claude_check_key", "claude_stream", "claude_stream_stop", "ai_test", "ai_models", "ai_ask", "ai_chat", "ollama_state", "ollama_set",
     "cleanup_scan", "cleanup_delete",
 ];
 
@@ -411,6 +411,16 @@ pub async fn dispatch(core: &Arc<Core>, method: &str, p: Value) -> Result<Value>
         "signup_routes" => json!(core.signup_routes()?),
         "signup_route_delete" => json!(core.signup_route_delete(&arg::<String>(&p, "site")?)?),
         "run_answer" => json!(core.run_answer(&arg::<String>(&p, "run")?, &arg::<String>(&p, "profile")?, &arg::<String>(&p, "value")?).await?),
+        "claude_check_key" => core.claude_check_key(&arg::<String>(&p, "key")?, &arg::<String>(&p, "model")?).await?,
+        "claude_stream" => core.claude_stream(
+            &arg::<String>(&p, "stream_id")?,
+            p.get("body").cloned().unwrap_or(Value::Null),
+            arg::<Option<Vec<String>>>(&p, "betas")?.unwrap_or_default(),
+        ).await?,
+        "claude_stream_stop" => {
+            core.claude_stream_stop(&arg::<String>(&p, "stream_id")?);
+            json!({ "ok": true })
+        }
         "ai_test" | "ai_models" => core.ai_connection(method, &arg::<Value>(&p, "connection")?).await?,
         "ai_ask" => core.ai_ask(p).await?,
         "ai_chat" => core.ai_chat(&arg::<String>(&p, "connection_id")?, p.get("body").cloned().unwrap_or(Value::Null)).await?,

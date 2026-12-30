@@ -1,7 +1,7 @@
 //! Profiles, groups and settings persistence.
 use crate::db::Missing;
 use crate::paths::Paths;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use rand::Rng;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -997,38 +997,165 @@ pub fn new_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn load_settings(conn: &Connection) -> Result<Settings> {
+pub const SETTINGS_SECRETS_KEY: &str = "settings_secrets";
+const SETTINGS_SECRETS_AAD: &str = "settings_secrets";
+
+/// Sensitive fields split out of the `settings` JSON row and encrypted with XChaCha20-Poly1305 under the
+/// same OS keychain (or Linux 0600 file) key used by `logins.rs`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+struct SettingsSecrets {
+    license_keys: Vec<String>,
+    clearcote_keys: Vec<String>,
+    api_token: String,
+    mcp_token: String,
+    mcp_tunnel_token: String,
+    mobilerun_keys: Vec<String>,
+    mobilerun_key: String,
+    clearcote_api_key: String,
+    brightdata_password: String,
+    claude_api_key: String,
+    telegram_token: String,
+    captcha_key: String,
+    rustproxy_api_key: String,
+    ai_connection_keys: std::collections::BTreeMap<String, String>,
+    ai_connection_headers: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+}
+
+/// True when `s` holds any user-configured secret (or turns on the Automation API, which exposes `api_token`).
+/// Default first-launch settings keep this false so Masq never prompts for the OS keychain until needed.
+pub fn has_secret_settings(s: &Settings) -> bool {
+    s.api_enabled
+        || !s.license_keys.is_empty()
+        || !s.clearcote_keys.is_empty()
+        || !s.mcp_tunnel_token.trim().is_empty()
+        || !s.mobilerun_keys.is_empty()
+        || !s.mobilerun_key.trim().is_empty()
+        || !s.clearcote_api_key.trim().is_empty()
+        || !s.brightdata_password.trim().is_empty()
+        || !s.claude_api_key.trim().is_empty()
+        || !s.telegram_token.trim().is_empty()
+        || !s.captcha_key.trim().is_empty()
+        || !s.rustproxy_api_key.trim().is_empty()
+        || s.ai_connections.iter().any(|c| !c.key.trim().is_empty() || !c.headers.is_empty())
+}
+
+fn split_settings_secrets(s: &Settings) -> (Settings, SettingsSecrets) {
+    let mut public = s.clone();
+    let mut sec = SettingsSecrets {
+        license_keys: std::mem::take(&mut public.license_keys),
+        clearcote_keys: std::mem::take(&mut public.clearcote_keys),
+        api_token: std::mem::take(&mut public.api_token),
+        mcp_token: std::mem::take(&mut public.mcp_token),
+        mcp_tunnel_token: std::mem::take(&mut public.mcp_tunnel_token),
+        mobilerun_keys: std::mem::take(&mut public.mobilerun_keys),
+        mobilerun_key: std::mem::take(&mut public.mobilerun_key),
+        clearcote_api_key: std::mem::take(&mut public.clearcote_api_key),
+        brightdata_password: std::mem::take(&mut public.brightdata_password),
+        claude_api_key: std::mem::take(&mut public.claude_api_key),
+        telegram_token: std::mem::take(&mut public.telegram_token),
+        captcha_key: std::mem::take(&mut public.captcha_key),
+        rustproxy_api_key: std::mem::take(&mut public.rustproxy_api_key),
+        ai_connection_keys: std::collections::BTreeMap::new(),
+        ai_connection_headers: std::collections::BTreeMap::new(),
+    };
+    for c in &mut public.ai_connections {
+        if !c.key.is_empty() {
+            sec.ai_connection_keys.insert(c.id.clone(), std::mem::take(&mut c.key));
+        }
+        if !c.headers.is_empty() {
+            sec.ai_connection_headers.insert(c.id.clone(), std::mem::take(&mut c.headers));
+        }
+    }
+    (public, sec)
+}
+
+fn merge_settings_secrets(s: &mut Settings, sec: SettingsSecrets) {
+    s.license_keys = sec.license_keys;
+    s.clearcote_keys = sec.clearcote_keys;
+    s.api_token = sec.api_token;
+    s.mcp_token = sec.mcp_token;
+    s.mcp_tunnel_token = sec.mcp_tunnel_token;
+    s.mobilerun_keys = sec.mobilerun_keys;
+    s.mobilerun_key = sec.mobilerun_key;
+    s.clearcote_api_key = sec.clearcote_api_key;
+    s.brightdata_password = sec.brightdata_password;
+    s.claude_api_key = sec.claude_api_key;
+    s.telegram_token = sec.telegram_token;
+    s.captcha_key = sec.captcha_key;
+    s.rustproxy_api_key = sec.rustproxy_api_key;
+    for c in &mut s.ai_connections {
+        if let Some(k) = sec.ai_connection_keys.get(&c.id) {
+            c.key = k.clone();
+        }
+        if let Some(h) = sec.ai_connection_headers.get(&c.id) {
+            c.headers = h.clone();
+        }
+    }
+}
+
+fn finish_loaded_settings(mut s: Settings) -> Settings {
+    let legacy = std::mem::take(&mut s.license_key);
+    if !legacy.trim().is_empty() && !s.license_keys.iter().any(|k| k == legacy.trim()) {
+        s.license_keys.insert(0, legacy.trim().to_string());
+    }
+    let legacy = std::mem::take(&mut s.clearcote_key);
+    if !legacy.trim().is_empty() && !s.clearcote_keys.iter().any(|k| k == legacy.trim()) {
+        s.clearcote_keys.insert(0, legacy.trim().to_string());
+    }
+    if !s.mobilerun_key.trim().is_empty() && !s.mobilerun_keys.iter().any(|k| k == s.mobilerun_key.trim()) {
+        s.mobilerun_keys.insert(0, s.mobilerun_key.trim().to_string());
+    }
+    s.mobilerun_key = s.mobilerun_keys.first().cloned().unwrap_or_default();
+    if s.mcp_port == 0 {
+        s.mcp_port = default_mcp_port();
+    }
+    if s.mcp_token.len() < 16 {
+        s.mcp_token = new_token();
+    }
+    if !matches!(s.mcp_tunnel_mode.as_str(), "quick" | "named") {
+        s.mcp_tunnel_mode = default_mcp_tunnel_mode();
+    }
+    s
+}
+
+/// Reads non-secret settings fields at startup without accessing the OS keychain.
+pub fn load_settings_public(conn: &Connection) -> Result<Settings> {
     let raw: Option<String> =
         conn.query_row("SELECT value FROM settings WHERE key = 'settings'", [], |r| r.get(0)).optional()?;
     match raw {
-        Some(s) => {
-            let mut s: Settings = serde_json::from_str(&s)?;
-            let legacy = std::mem::take(&mut s.license_key);
-            if !legacy.trim().is_empty() && !s.license_keys.iter().any(|k| k == legacy.trim()) {
-                s.license_keys.insert(0, legacy.trim().to_string());
+        Some(raw) => Ok(finish_loaded_settings(serde_json::from_str(&raw)?)),
+        None => Ok(Settings::default()),
+    }
+}
+
+pub fn load_settings(conn: &Connection) -> Result<Settings> {
+    load_settings_with_key(conn, None)
+}
+
+pub fn load_settings_with_key(conn: &Connection, key: Option<&crate::logins::Key>) -> Result<Settings> {
+    let raw: Option<String> =
+        conn.query_row("SELECT value FROM settings WHERE key = 'settings'", [], |r| r.get(0)).optional()?;
+    match raw {
+        Some(raw) => {
+            let mut s: Settings = serde_json::from_str(&raw)?;
+            let sealed: Option<String> = conn
+                .query_row("SELECT value FROM settings WHERE key = ?1", [SETTINGS_SECRETS_KEY], |r| r.get(0))
+                .optional()?;
+            if let Some(b64) = sealed {
+                let key = key.ok_or_else(|| anyhow!("The key for Masq's saved settings is missing, so they can't be unlocked."))?;
+                let blob = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
+                    .context("Masq's saved settings secrets are damaged.")?;
+                let plain = crate::logins::open_bytes(key, SETTINGS_SECRETS_AAD, &blob)
+                    .map_err(|_| anyhow!("Masq's saved settings can't be unlocked with this computer's key. They were saved by another Masq, or the key was replaced."))?;
+                let sec: SettingsSecrets = serde_json::from_slice(&plain).context("Masq's saved settings secrets are damaged.")?;
+                merge_settings_secrets(&mut s, sec);
             }
-            let legacy = std::mem::take(&mut s.clearcote_key);
-            if !legacy.trim().is_empty() && !s.clearcote_keys.iter().any(|k| k == legacy.trim()) {
-                s.clearcote_keys.insert(0, legacy.trim().to_string());
-            }
-            if !s.mobilerun_key.trim().is_empty() && !s.mobilerun_keys.iter().any(|k| k == s.mobilerun_key.trim()) {
-                s.mobilerun_keys.insert(0, s.mobilerun_key.trim().to_string());
-            }
-            s.mobilerun_key = s.mobilerun_keys.first().cloned().unwrap_or_default();
-            if s.mcp_port == 0 {
-                s.mcp_port = default_mcp_port();
-            }
-            if s.mcp_token.len() < 16 {
-                s.mcp_token = new_token();
-            }
-            if !matches!(s.mcp_tunnel_mode.as_str(), "quick" | "named") {
-                s.mcp_tunnel_mode = default_mcp_tunnel_mode();
-            }
-            Ok(s)
+            Ok(finish_loaded_settings(s))
         }
         None => {
             let s = Settings::default();
-            save_settings(conn, &s)?; // persist the generated API token
+            save_settings_with_key(conn, &s, key)?; // persist the generated API token
             Ok(s)
         }
     }
@@ -1049,6 +1176,10 @@ pub fn normalize_keys(keys: &[String]) -> Result<Vec<String>> {
 }
 
 pub fn save_settings(conn: &Connection, s: &Settings) -> Result<()> {
+    save_settings_with_key(conn, s, None)
+}
+
+pub fn save_settings_with_key(conn: &Connection, s: &Settings, key: Option<&crate::logins::Key>) -> Result<()> {
     if !matches!(s.release_channel.as_str(), "stable" | "preview") {
         bail!("Release channel must be stable or preview");
     }
@@ -1067,11 +1198,38 @@ pub fn save_settings(conn: &Connection, s: &Settings) -> Result<()> {
     if !matches!(s.mcp_tunnel_mode.as_str(), "quick" | "named") {
         bail!("MCP tunnel mode must be quick or named");
     }
-    conn.execute(
-        "INSERT INTO settings (key, value) VALUES ('settings', ?1)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [serde_json::to_string(s)?],
-    )?;
+    let write = |c: &Connection| -> Result<()> {
+        if let Some(k) = key {
+            let (public, sec) = split_settings_secrets(s);
+            let blob = crate::logins::seal_bytes(k, SETTINGS_SECRETS_AAD, &serde_json::to_vec(&sec)?)?;
+            let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, blob);
+            c.execute(
+                "INSERT INTO settings (key, value) VALUES ('settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [serde_json::to_string(&public)?],
+            )?;
+            c.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [SETTINGS_SECRETS_KEY, encoded.as_str()],
+            )?;
+        } else {
+            c.execute(
+                "INSERT INTO settings (key, value) VALUES ('settings', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [serde_json::to_string(s)?],
+            )?;
+            c.execute("DELETE FROM settings WHERE key = ?1", [SETTINGS_SECRETS_KEY])?;
+        }
+        Ok(())
+    };
+    if conn.is_autocommit() {
+        let tx = conn.unchecked_transaction()?;
+        write(&tx)?;
+        tx.commit()?;
+    } else {
+        write(conn)?;
+    }
     Ok(())
 }
 
@@ -1449,5 +1607,55 @@ mod tests {
         let b = load_settings(&conn).unwrap();
         assert_eq!(a.api_token, b.api_token);
         assert!(!a.api_enabled);
+        assert!(!has_secret_settings(&a));
+    }
+
+    #[test]
+    fn settings_secrets_are_sealed_out_of_plaintext_row() {
+        let conn = crate::db::memory();
+        let key: crate::logins::Key = [7u8; 32];
+        let wrong_key: crate::logins::Key = [9u8; 32];
+        let mut s = Settings::default();
+        s.license_keys = vec!["cloak-secret-1".into()];
+        s.clearcote_keys = vec!["cc_lic_secret".into()];
+        s.clearcote_api_key = "cc_live_secret".into();
+        s.mobilerun_keys = vec!["dr_sk_secret".into()];
+        s.mobilerun_key = "dr_sk_secret".into();
+        s.brightdata_password = "brd-password-secret".into();
+        s.claude_api_key = "sk-ant-secret".into();
+        s.telegram_token = "123456:tg-secret".into();
+        s.captcha_key = "cap-secret".into();
+        s.mcp_tunnel_token = "cf-tunnel-secret".into();
+        s.rustproxy_api_key = "rp-secret".into();
+        s.ai_connections = vec![AiConnection {
+            id: "c_11111111".into(),
+            provider: "openai".into(),
+            name: "OpenAI".into(),
+            key: "sk-openai-secret".into(),
+            headers: std::collections::BTreeMap::from([("Authorization".into(), "Bearer hdr-secret".into())]),
+            ..Default::default()
+        }];
+        assert!(has_secret_settings(&s));
+        save_settings_with_key(&conn, &s, Some(&key)).unwrap();
+
+        let raw: String = conn.query_row("SELECT value FROM settings WHERE key = 'settings'", [], |r| r.get(0)).unwrap();
+        for needle in [
+            "cloak-secret-1", "cc_lic_secret", "cc_live_secret", "dr_sk_secret",
+            "brd-password-secret", "sk-ant-secret", "123456:tg-secret", "cap-secret",
+            "cf-tunnel-secret", "rp-secret", "sk-openai-secret", "hdr-secret",
+            s.api_token.as_str(), s.mcp_token.as_str(),
+        ] {
+            assert!(!raw.contains(needle), "plaintext row leaked {needle}");
+        }
+        assert!(load_settings_with_key(&conn, None).is_err(), "missing key must fail loudly");
+        assert!(load_settings_with_key(&conn, Some(&wrong_key)).is_err(), "wrong key must fail loudly");
+        let loaded = load_settings_with_key(&conn, Some(&key)).unwrap();
+        assert_eq!(loaded.claude_api_key, "sk-ant-secret");
+        assert_eq!(loaded.api_token, s.api_token);
+        assert_eq!(loaded.mcp_token, s.mcp_token);
+        assert_eq!(loaded.mcp_tunnel_token, "cf-tunnel-secret");
+        assert_eq!(loaded.rustproxy_api_key, "rp-secret");
+        assert_eq!(loaded.ai_connections[0].key, "sk-openai-secret");
+        assert_eq!(loaded.ai_connections[0].headers.get("Authorization").map(String::as_str), Some("Bearer hdr-secret"));
     }
 }

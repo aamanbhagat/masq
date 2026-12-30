@@ -1163,8 +1163,9 @@ kaho: flow mein, ek **Solve captcha** step (Part 10) ya flow ki setting **When a
 (7.8) se; aur jo profiles aap khud kholte ho unme, jab **Solve captchas while I browse** on ho (neeche). Warm-up, Browse like a person, social warm-up aur scrapers kabhi solve nahi karte:
 woh pehle jaisa site chhod dete hain ya rukte hain.
 
-**Kya solve hota hai:** reCAPTCHA v2 ("I'm not a robot" wala box, invisible wala bhi) aur Cloudflare Turnstile.
-Baaki checks (hCaptcha, "Press & Hold", IP ko block karne wala page) par run pehle jaisa aapke liye rukta hai.
+**Kya solve hota hai:** reCAPTCHA v2 ("I'm not a robot" wala box, invisible wala bhi) aur Cloudflare Turnstile
+(pehle browser mein, phir aapki captcha service se), aur hCaptcha (sirf aapki configured captcha service ke through,
+Settings → Captcha). Baaki checks ("Press & Hold", IP ko block karne wala page) par run pehle jaisa aapke liye rukta hai.
 
 **Kaise, is order mein:**
 1. **Profile ke apne browser mein, free.** Masq box ko usi insaan jaise mouse se dabata hai jo har step use karta
@@ -3931,7 +3932,7 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 | *The browser didn't start: the proxy didn't connect* | Network tab par **Test Proxy**; address ka format check karo; rotating proxy ke liye **New Session**. SOCKS4 supported nahi hai. |
 | Step kehta hai element *wasn't found* | Page kholo, step par **Test** karo; dobara **Pick** karo; aur way jodo; *Give up after* badhao; uske pehle **Wait for element** jodo. |
 | Click se kuch nahi hota | Element dhaka ho sakta hai ya abhi hil raha ho: **Wait for element** *Stops moving* ya *Can be used* jodo; navigate karta ho to *This opens a new page* on karo. |
-| Flow bot check / CAPTCHA par rukta hai | Jab tak flow solve na kare (6.5.1), Masq rukta hai. Browser mein khud solve karo, phir **Resume**; ya **Solve captcha** step daalo, ya *When a bot check shows: Try to solve it* chuno. hCaptcha aur baaki checks par bhi rukta hai, jab tak setting *Try to solve it, never pause* ya *Ignore it* na ho (ya **Bot checks from here** step use set na kare). |
+| Flow bot check / CAPTCHA par rukta hai | Jab tak flow solve na kare (6.5.1), Masq rukta hai. Browser mein khud solve karo, phir **Resume**; ya **Solve captcha** step daalo, ya *When a bot check shows: Try to solve it* chuno. hCaptcha ke liye configured captcha service chahiye; baaki checks par bhi rukta hai, jab tak setting *Try to solve it, never pause* ya *Ignore it* na ho (ya **Bot checks from here** step use set na kare). |
 | *Solve captcha* "Google refused the audio challenge" ke saath fail hota hai | Google ne proxy ki IP flag ki hai. Fallback ke liye captcha service set karo (Settings → Captcha), ya saaf IP use karo. |
 | *Solve captchas while I browse* solve nahi karta | Flow ya warm-up ke liye khule profiles mein yeh off hai, aur flow, warm-up, recording ya Sync ke dauran rukta hai. **Save** dabaya? Ek page par 6 fail tries ke baad woh wahan ruk kar wajah batata hai. |
 | *Solve captcha* kehta hai speech model ready nahi | Pehla audio challenge 145 MB ka model download karta hai; ek baar internet chahiye. Phir try karo; download wahin se chalta hai jahan ruka tha. |
@@ -3945,7 +3946,7 @@ Windows aur Linux par jahan Mac mein **⌘** hai wahan **Ctrl** use karo.
 
 **Masq ye kabhi nahi karta**, jaan bujh kar: us flow ke alawa, ya *Solve captchas while I browse* on hone par aapke
 khud khole profile ke alawa, kahin captcha solve karna (6.5.1),
-hCaptcha ya baaki bot checks solve karna, ads click karna, aur (warm-up aur
+configured captcha service ke bina hCaptcha ya baaki unsupported bot checks solve karna, ads click karna, aur (warm-up aur
 Browse like a person mein) sign in, form bharna, kharidna, post ya download karna. Sirf woh accounts aur sites
 automate karo jinki aapko ijazat hai.
 
