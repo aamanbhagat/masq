@@ -48,3 +48,23 @@ Optional flags and environment variables:
 - **File dialogs:** Native OS open/save pickers aren't available in a web browser tab; local paths refer to the Codespace filesystem.
 - **Idle timeout:** GitHub Codespaces stops idle environments after 30 minutes by default; keep that in mind for long scheduled runs.
 - **Sandbox note:** `MASQ_NO_SANDBOX=1` is only set inside `.devcontainer/devcontainer.json`. Normal desktop builds keep Chromium's sandbox enabled.
+
+## Optional: Automated Windows 11 VM (`dockur/windows`)
+
+If you need a **real Windows OS fingerprint** and have a Linux host with **`/dev/kvm`** (hardware/nested virtualization), you can spin up a Windows 11 VM that **automatically installs and launches Masq**:
+
+```sh
+bash scripts/start-windows.sh
+# Or pass a local installer / URL / custom resources:
+bash scripts/start-windows.sh --installer /path/to/Masq_x64-setup.exe --ram 6G --cpus 4
+```
+
+What happens automatically:
+
+1. `scripts/start-windows.sh` verifies `/dev/kvm`, stages your Windows installer into `windows/oem/` (or downloads it from the latest GitHub release via `gh`), and starts `docker-compose.windows.yml`.
+2. `dockur/windows` downloads and installs Windows 11, copies `windows/oem/` → `C:\OEM\`, and runs `install.bat` → `install.ps1` at the end of setup.
+3. `install.ps1` installs WebView2 Runtime if missing, silently installs Masq (`masq-setup.exe /S` or `msiexec /i ... /qn`), creates Desktop and Startup shortcuts so Masq launches on every Windows login, and opens Masq immediately.
+4. Watch and control Windows in your browser on port **`8006`** (or via **RDP** on port **`3389`**, default login `Masq` / `masq`). Logs are saved to `C:\OEM\install.log`.
+
+> **Codespaces caveat:** Check `ls -l /dev/kvm` in your Codespace terminal first. Standard GitHub Codespaces usually don't expose `/dev/kvm`, and passing `--no-kvm` (`KVM=N`) falls back to very slow software emulation (~10× slower). For Codespaces without `/dev/kvm`, use the native Linux Web Mode (`bash scripts/start-codespace.sh`) above.
+

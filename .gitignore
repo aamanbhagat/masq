@@ -12,3 +12,12 @@ __pycache__/
 masq-input-*.json.gz
 # Local portable data directory when running in web/Codespaces mode.
 .masq-data/
+# dockur/windows VM disk, shared files, downloaded installers, and install logs.
+windows/storage/
+windows/shared/
+windows/oem/*.exe
+windows/oem/*.msi
+windows/oem/*.masqbackup
+windows/oem/install.log
+windows/oem/installer-url.txt
+windows/oem/config.*

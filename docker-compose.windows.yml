@@ -1,0 +1,30 @@
+# Automated Windows 11 VM via dockur/windows that silently installs and auto-launches Masq.
+# Start with: bash scripts/start-windows.sh
+# Note: requires /dev/kvm (hardware/nested virtualization) for usable speed.
+services:
+  windows:
+    image: dockurr/windows
+    container_name: masq-windows
+    environment:
+      VERSION: "${WINDOWS_VERSION:-11}"
+      RAM_SIZE: "${WINDOWS_RAM:-4G}"
+      CPU_CORES: "${WINDOWS_CPUS:-2}"
+      DISK_SIZE: "${WINDOWS_DISK:-64G}"
+      USERNAME: "${WINDOWS_USER:-Masq}"
+      PASSWORD: "${WINDOWS_PASS:-masq}"
+      DHCP: "N"
+    devices:
+      - /dev/kvm
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - "${WINDOWS_WEB_PORT:-8006}:8006"
+      - "${WINDOWS_RDP_PORT:-3389}:3389/tcp"
+      - "${WINDOWS_RDP_PORT:-3389}:3389/udp"
+    volumes:
+      - ./windows/storage:/storage
+      - ./windows/oem:/oem
+      - ./windows/shared:/shared
+    stop_grace_period: 2m
+    restart: unless-stopped
