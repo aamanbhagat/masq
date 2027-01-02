@@ -81,6 +81,10 @@ import { emptyPersona } from "./kit/persona";
 import { newConnection } from "./kit/aiConnections";
 
 /** The screen the address asks for (`#screen=<name>`), or "profiles". */
+export function hasScreenParam(): boolean {
+  return /(?:^#|&)screen=([^&]+)/.test(location.hash);
+}
+
 export function screenName(): string {
   const m = /(?:^#|&)screen=([^&]+)/.exec(location.hash);
   return m ? decodeURIComponent(m[1]) : "profiles";

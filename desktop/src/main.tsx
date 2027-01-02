@@ -21,7 +21,7 @@ import { Button, EmptyState, ErrorBoundary, installChrome } from "./ui";
 import { AppContext } from "./views/context";
 import { MainWindow } from "./views/MainWindow";
 import { WebShell } from "./views/WebConnect";
-import { MockBackend, applyScreen, screenName } from "./mock";
+import { MockBackend, applyScreen, hasScreenParam, screenName } from "./mock";
 
 installChrome();
 guardWebview();
@@ -65,8 +65,7 @@ async function launch(): Promise<void> {
     return;
   }
 
-  const screen = screenName();
-  if (!screen && !isExplicitMock()) {
+  if (!hasScreenParam() && !isExplicitMock()) {
     const webInfo = injectedWebMode() ?? (await probeWebMode());
     if (webInfo) {
       webMode.active = true;
@@ -98,6 +97,7 @@ async function launch(): Promise<void> {
     }
   }
 
+  const screen = screenName();
   const app = createApp(new MockBackend(screen));
   root.render(
     <StrictMode>
