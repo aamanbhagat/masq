@@ -70,6 +70,15 @@ def test_chromium_extensions_are_allowed_through_playwright_defaults():
     assert opts["chromium_sandbox"] is True, "no --no-sandbox warning bar, sandbox stays on"
 
 
+def test_chromium_no_sandbox_is_opt_in(monkeypatch):
+    monkeypatch.setenv("MASQ_NO_SANDBOX", "1")
+    opts = engines.chromium_options(BASE, EXE, Geo(), headless=False, cdp=False)
+    assert opts["chromium_sandbox"] is False
+    monkeypatch.delenv("MASQ_NO_SANDBOX", raising=False)
+    opts = engines.chromium_options(BASE, EXE, Geo(), headless=False, cdp=False)
+    assert opts["chromium_sandbox"] is True
+
+
 def test_firefox_proxy_option_or_relay():
     assert engines._firefox_proxy("") == (None, None)
     assert engines._firefox_proxy("http://u%40x:p@h:8080") == ({"server": "http://h:8080", "username": "u@x", "password": "p"}, None)

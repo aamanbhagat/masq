@@ -194,6 +194,8 @@ def build_launch(profile: dict, settings: dict, *, headless: bool = False, cdp: 
     args.append(engines.NO_RESTORE_BUBBLE)
     if cdp:
         args.append("--remote-debugging-port=0")
+    if engines.no_sandbox() and "--no-sandbox" not in args:
+        args.append("--no-sandbox")
 
     proxy = (profile.get("proxy") or "").strip() or None
     kwargs: dict[str, Any] = {

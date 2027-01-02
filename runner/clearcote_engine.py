@@ -70,7 +70,7 @@ def launch_options(profile: dict, key: str, *, headless: bool, cdp: bool, offlin
         "headless": headless,
         "quiet": True,
         # Playwright otherwise adds --no-sandbox: sandbox off and a warning bar on every window.
-        "chromium_sandbox": True,
+        "chromium_sandbox": os.environ.get("MASQ_NO_SANDBOX", "").strip().lower() not in ("1", "true", "yes"),
         "humanize": bool(profile.get("humanize")),
     }
     proxy = proxy_option((profile.get("proxy") or "").strip())  # offline: the closed local port the runner gives

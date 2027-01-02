@@ -5,11 +5,20 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { createApp } from "./app/AppModel";
-import { TauriBackend, inTauri } from "./backend";
+import {
+  TauriBackend,
+  extractHashToken,
+  inTauri,
+  probeWebMode,
+  resolveVncUrl,
+  savedWebToken,
+  webMode,
+} from "./backend";
 import { guardClose, guardWebview } from "./native";
 import { EmptyState, ErrorBoundary, installChrome } from "./ui";
 import { AppContext } from "./views/context";
 import { MainWindow } from "./views/MainWindow";
+import { WebShell } from "./views/WebConnect";
 import { MockBackend, applyScreen, screenName } from "./mock";
 
 installChrome();
@@ -55,6 +64,21 @@ async function launch(): Promise<void> {
   }
 
   const screen = screenName();
+  if (!screen) {
+    const webInfo = await probeWebMode();
+    if (webInfo) {
+      webMode.active = true;
+      webMode.vncUrl = resolveVncUrl(webInfo.vnc_url);
+      const initialToken = extractHashToken() ?? savedWebToken();
+      root.render(
+        <StrictMode>
+          <WebShell initialToken={initialToken} />
+        </StrictMode>,
+      );
+      return;
+    }
+  }
+
   const app = createApp(new MockBackend(screen));
   root.render(
     <StrictMode>

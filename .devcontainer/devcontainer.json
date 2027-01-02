@@ -1,0 +1,50 @@
+{
+  "name": "Masq Web & Live Automation",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-22.04",
+  "features": {
+    "ghcr.io/devcontainers/features/rust:1": {
+      "version": "stable",
+      "profile": "minimal"
+    },
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    },
+    "ghcr.io/devcontainers/features/python:1": {
+      "version": "3.12"
+    },
+    "ghcr.io/devcontainers/features/desktop-lite:1": {
+      "webPort": "6080",
+      "vncPort": "5901",
+      "password": "masq",
+      "desktopResolution": "1440x900"
+    }
+  },
+  "runArgs": [
+    "--shm-size=2g"
+  ],
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "8gb",
+    "storage": "32gb"
+  },
+  "remoteEnv": {
+    "DISPLAY": ":1",
+    "MASQ_DATA_DIR": "/workspaces/.masq-data",
+    "MASQ_NO_SANDBOX": "1",
+    "MASQ_WEB_PORT": "35200"
+  },
+  "forwardPorts": [35200, 6080],
+  "portsAttributes": {
+    "35200": {
+      "label": "Masq Web UI",
+      "onAutoForward": "notify",
+      "visibility": "private"
+    },
+    "6080": {
+      "label": "Live Browsers (noVNC)",
+      "onAutoForward": "notify",
+      "visibility": "private"
+    }
+  },
+  "postCreateCommand": "bash scripts/setup-codespace.sh"
+}

@@ -10,3 +10,5 @@ __pycache__/
 .DS_Store
 # The user's own recorded mouse/trackpad input: personal data, never in the repo.
 masq-input-*.json.gz
+# Local portable data directory when running in web/Codespaces mode.
+.masq-data/

@@ -23,9 +23,27 @@ impl Paths {
         Paths { profiles: root.join("profiles"), state: root.join("state"), root, data_base, cache_base }
     }
 
+    /// Uses an explicit root directory (keeping caches beside profiles so the folder is portable).
+    pub fn at_root(root: PathBuf) -> anyhow::Result<Self> {
+        if root.to_str().is_none() {
+            anyhow::bail!("Masq can't use this data folder: its path has characters that aren't valid text ({}).", root.to_string_lossy());
+        }
+        Ok(Paths {
+            profiles: root.join("profiles"),
+            state: root.join("state"),
+            data_base: root.clone(),
+            cache_base: root.clone(),
+            root,
+        })
+    }
+
     /// The local data folder, not the roaming one: on a Windows domain a roaming folder is copied to the server at
     /// every sign-out, browsers and all. (macOS and Linux have one data folder; it is the same as before there.)
+    /// If `MASQ_DATA_DIR` is set, Masq stores all data directly inside that folder instead.
     pub fn system() -> anyhow::Result<Self> {
+        if let Some(custom) = std::env::var_os("MASQ_DATA_DIR").filter(|v| !v.is_empty()) {
+            return Self::at_root(PathBuf::from(custom));
+        }
         let data = dirs::data_local_dir().ok_or_else(|| anyhow::anyhow!("This account has no folder for application data."))?;
         let cache = dirs::cache_dir().ok_or_else(|| anyhow::anyhow!("This account has no folder for caches."))?;
         // Paths go to the runner and the page as JSON text, which can't carry any other kind of name.
@@ -85,5 +103,10 @@ mod tests {
         let win = Paths::new("/Users/a/AppData/Local".into(), "/Users/a/AppData/Local".into());
         assert_eq!(win.cache_dir_for(&win.profile_dir("p1")), None);
         assert_eq!(mac.cache_dir_for(Path::new("/elsewhere/p1")), None);
+
+        let portable = Paths::at_root("/workspaces/.masq-data".into()).unwrap();
+        assert_eq!(portable.db(), PathBuf::from("/workspaces/.masq-data/masq.db"));
+        assert_eq!(portable.profile_dir("p1"), PathBuf::from("/workspaces/.masq-data/profiles/p1"));
+        assert_eq!(portable.cache_dir_for(&portable.profile_dir("p1")), None);
     }
 }

@@ -28,6 +28,7 @@ import { AccountLoginSheet, AccountsPage, SignupSheet } from "./Accounts";
 import { BulkCreateSheet, ClearDataSheet, GroupSheet, ProxySheet, SyncSheet } from "./Sheets";
 import { BulkWarmupSheet } from "./Warmup";
 import { TemplatesSheet } from "./Templates";
+import { WebWatchButton } from "./WebConnect";
 import "./MainWindow.css";
 
 /** The app's one window: where to go on the left, the page for it on the right. */
@@ -370,6 +371,7 @@ export function Sidebar() {
       </div>
 
       <div className="m-sidebar-license">
+        <WebWatchButton />
         <LicenseStatus />
       </div>
       <div className="m-sidebar-foot">

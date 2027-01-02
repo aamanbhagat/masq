@@ -832,6 +832,11 @@ def _read_playwright_disabled_features() -> tuple[str, ...] | None:
     return names if "MediaRouter" in names and len(names) >= 3 else None
 
 
+def no_sandbox() -> bool:
+    """Opt-in sandbox bypass for containers/Codespaces where Chromium's user-namespace sandbox is blocked."""
+    return os.environ.get("MASQ_NO_SANDBOX", "").strip().lower() in ("1", "true", "yes")
+
+
 def chromium_options(profile: dict, exe: Path, geo: Geo, *, headless: bool, cdp: bool) -> dict:
     """kwargs for playwright's chromium.launch_persistent_context."""
     from cloakbrowser.config import IGNORE_DEFAULT_ARGS
@@ -884,9 +889,9 @@ def chromium_options(profile: dict, exe: Path, geo: Geo, *, headless: bool, cdp:
     if cdp:
         args.append("--remote-debugging-port=0")
     # Playwright adds --no-sandbox unless told otherwise; that turns off Chromium's process sandbox and
-    # puts an "unsupported command-line flag" bar on every window.
+    # puts an "unsupported command-line flag" bar on every window. Keep it on unless MASQ_NO_SANDBOX=1 is set.
     return {"executable_path": str(exe), "headless": headless, "args": args, "ignore_default_args": ignore,
-            "no_viewport": True, "chromium_sandbox": True}
+            "no_viewport": True, "chromium_sandbox": not no_sandbox()}
 
 
 # ---------------------------------------------------------------------------
