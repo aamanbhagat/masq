@@ -120,14 +120,32 @@ export function resolveVncUrl(serverVncUrl?: string | null): string | undefined 
   return undefined;
 }
 
+/** Returns the Web Mode config injected directly into `index.html` by `masq-core --web`, if present. */
+export function injectedWebMode(): WebModeInfo | null {
+  if (typeof window === "undefined" || inTauri) return null;
+  const info = (window as { __MASQ_WEB__?: WebModeInfo }).__MASQ_WEB__;
+  if (info && info.mode === "web" && info.ok === true) return info;
+  return null;
+}
+
+/** True only when `?mock=1` is explicitly passed in the query string. */
+export function isExplicitMock(): boolean {
+  if (typeof window === "undefined") return false;
+  return new URLSearchParams(window.location.search).get("mock") === "1";
+}
+
 /** Probes `/healthz` on the current origin to check if `masq-core --web` is serving this page. */
 export async function probeWebMode(): Promise<WebModeInfo | null> {
   if (typeof window === "undefined" || inTauri) return null;
+  const injected = injectedWebMode();
+  if (injected) return injected;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 1500);
+  const timer = setTimeout(() => ctrl.abort(), 8000);
   try {
-    const res = await fetch("/healthz", { cache: "no-store", signal: ctrl.signal });
+    const res = await fetch("/healthz", { cache: "no-store", credentials: "same-origin", signal: ctrl.signal });
     if (!res.ok) return null;
+    const ctype = res.headers.get("content-type") ?? "";
+    if (!ctype.includes("application/json")) return null;
     const data = await res.json();
     if (data && data.mode === "web" && data.ok === true) return data as WebModeInfo;
     return null;

@@ -20,7 +20,8 @@ use tokio::sync::{broadcast, mpsc};
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 35200;
-const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
+const PING_INTERVAL: Duration = Duration::from_secs(25);
 const EVENT_BUFFER: usize = 1024;
 
 #[derive(Clone, Debug)]
@@ -159,9 +160,25 @@ async fn handle_ws(state: WebState, socket: WebSocket) {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
-        while let Some(line) = rx.recv().await {
-            if sink.send(Message::Text(line.into())).await.is_err() {
-                break;
+        let mut ping = tokio::time::interval(PING_INTERVAL);
+        ping.tick().await;
+        loop {
+            tokio::select! {
+                line = rx.recv() => {
+                    match line {
+                        Some(text) => {
+                            if sink.send(Message::Text(text.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                _ = ping.tick() => {
+                    if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
@@ -253,6 +270,30 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
+fn inject_web_marker(html: Vec<u8>, vnc_url: &Option<String>) -> Vec<u8> {
+    let Ok(text) = String::from_utf8(html) else {
+        return Vec::new();
+    };
+    let meta = json!({
+        "ok": true,
+        "mode": "web",
+        "version": env!("CARGO_PKG_VERSION"),
+        "vnc_url": vnc_url,
+    })
+    .to_string()
+    .replace("</", "<\\/");
+    let snippet = format!("<script>window.__MASQ_WEB__={meta};</script>");
+    if let Some(idx) = text.find("</head>") {
+        let mut out = String::with_capacity(text.len() + snippet.len());
+        out.push_str(&text[..idx]);
+        out.push_str(&snippet);
+        out.push_str(&text[idx..]);
+        out.into_bytes()
+    } else {
+        format!("{snippet}{text}").into_bytes()
+    }
+}
+
 fn resolve_safe(root: &Path, req_path: &str) -> Option<PathBuf> {
     if req_path.contains('\0') || req_path.contains('\\') {
         return None;
@@ -311,9 +352,18 @@ async fn serve_static(State(state): State<WebState>, OriginalUri(uri): OriginalU
     };
 
     match tokio::fs::read(&file).await {
-        Ok(bytes) => {
+        Ok(raw_bytes) => {
             let ctype = content_type(&file);
-            let cache = if decoded_path.starts_with("/assets/") {
+            let is_html = ctype.starts_with("text/html");
+            let bytes = if is_html {
+                let injected = inject_web_marker(raw_bytes.clone(), &state.vnc_url);
+                if injected.is_empty() { raw_bytes } else { injected }
+            } else {
+                raw_bytes
+            };
+            let cache = if is_html {
+                "no-store"
+            } else if decoded_path.starts_with("/assets/") {
                 "public, max-age=31536000, immutable"
             } else {
                 "no-cache"
@@ -425,11 +475,15 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert!(res.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap().contains("javascript"));
 
-        // SPA fallback works for extensionless route.
+        // SPA fallback works for extensionless route and injects __MASQ_WEB__ marker.
         let res = app.clone().oneshot(Request::builder().uri("/profiles/123").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
         let body = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
-        assert_eq!(body.as_ref(), b"<html>masq</html>");
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains("window.__MASQ_WEB__="), "expected __MASQ_WEB__ marker in {html}");
+        assert!(html.contains("https://vnc.example"));
+        assert!(html.contains("<html>masq</html>"));
 
         // Missing static asset returns 404 (not index.html).
         let res = app.clone().oneshot(Request::builder().uri("/missing.js").body(Body::empty()).unwrap()).await.unwrap();

@@ -9,13 +9,15 @@ import {
   TauriBackend,
   extractHashToken,
   inTauri,
+  injectedWebMode,
+  isExplicitMock,
   probeWebMode,
   resolveVncUrl,
   savedWebToken,
   webMode,
 } from "./backend";
 import { guardClose, guardWebview } from "./native";
-import { EmptyState, ErrorBoundary, installChrome } from "./ui";
+import { Button, EmptyState, ErrorBoundary, installChrome } from "./ui";
 import { AppContext } from "./views/context";
 import { MainWindow } from "./views/MainWindow";
 import { WebShell } from "./views/WebConnect";
@@ -64,8 +66,8 @@ async function launch(): Promise<void> {
   }
 
   const screen = screenName();
-  if (!screen) {
-    const webInfo = await probeWebMode();
+  if (!screen && !isExplicitMock()) {
+    const webInfo = injectedWebMode() ?? (await probeWebMode());
     if (webInfo) {
       webMode.active = true;
       webMode.vncUrl = resolveVncUrl(webInfo.vnc_url);
@@ -74,6 +76,23 @@ async function launch(): Promise<void> {
         <StrictMode>
           <WebShell initialToken={initialToken} />
         </StrictMode>,
+      );
+      return;
+    }
+    if ((import.meta as { env?: { PROD?: boolean } }).env?.PROD) {
+      root.render(
+        <div className="m-cant-start">
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16 }}>
+            <EmptyState
+              symbol="exclamationmark.triangle"
+              title="Masq Web can't reach masq-core"
+              text="Start the server with `bash scripts/start-codespace.sh` (or `masq-core --web`), then reload this page. Fake/mock profiles are disabled in production builds."
+            />
+            <Button kind="primary" onClick={() => location.reload()}>
+              Retry
+            </Button>
+          </div>
+        </div>,
       );
       return;
     }

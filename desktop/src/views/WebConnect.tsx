@@ -71,11 +71,14 @@ export function WebShell({ initialToken }: WebShellProps) {
       })
       .catch((e: unknown) => {
         if (cancelled) return;
-        clearWebToken();
         setApp(undefined);
         setToken("");
         setConnecting(false);
-        setError(e instanceof Error ? e.message : String(e));
+        setError(
+          e instanceof Error
+            ? e.message
+            : "Couldn't connect to masq-core --web. Make sure the server is running and try again.",
+        );
       });
 
     return () => {
