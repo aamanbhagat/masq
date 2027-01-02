@@ -213,6 +213,7 @@ arrows on the picture, and a numbered list under it saying what each part is, ho
 | [docs/claude-ai](docs/claude-ai/README.md) · [Hinglish](docs/claude-ai/README.hinglish.md) | Writing flows in claude.ai: project instructions, the full action reference, demo prompts |
 | [docs/prompts](docs/prompts/README.md) · [Hinglish](docs/prompts/README.hinglish.md) | Prompts & system instructions for Google AI Studio, Claude/ChatGPT Projects, local models & MCP (basic to advanced, use-case cookbook, and how to write custom prompts) |
 | [INSTALL.md](INSTALL.md) | Installing and building on each system |
+| [docs/CODESPACES.md](docs/CODESPACES.md) | Running Masq on Linux (Web Mode & GitHub Codespaces + live noVNC) and automated Windows 11 VM (`dockur/windows`) |
 
 The guide in 15 parts:
 

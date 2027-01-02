@@ -127,3 +127,22 @@ In this mode the core is the one you just built (`core/target/debug/masq-core`) 
 `runner/runner.py`, run by `python3` (`python` on Windows), so a change to either shows without building an
 installer again. The runner's packages are the ones the build installed; `scripts/build-sidecar.sh --deps`
 installs them again without bundling. You can set the Python to use in **Settings → Browsers**.
+
+## 3. Run in a browser, GitHub Codespaces, or a Windows VM
+
+- **Linux (GitHub Codespaces + Web Mode + live noVNC):**
+  ```sh
+  bash scripts/start-codespace.sh
+  ```
+  Open the printed port `35200` link (`#token=...`) for the full Masq UI and click **Watch Live** (port `6080`, password `masq`) to watch and interact with the real browsers.
+- **Linux locally (Web Mode):**
+  ```sh
+  ./core/target/release/masq-core --web --host 127.0.0.1 --port 35200 --static desktop/dist
+  ```
+- **Automated Windows 11 VM (`dockur/windows`, requires `/dev/kvm`):**
+  ```sh
+  bash scripts/start-windows.sh
+  ```
+  Downloads/boots Windows 11, silently installs Masq, adds Startup + Desktop shortcuts, and launches it automatically. Watch on port `8006` or connect via RDP on port `3389` (`Masq` / `masq`).
+
+Full flags, env vars, persistence, and `/dev/kvm` notes are in **[docs/CODESPACES.md](docs/CODESPACES.md)**.
